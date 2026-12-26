@@ -25,7 +25,9 @@ rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-
 cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 ```
 
-`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+`--all-features` builds the compiler driver, and the command won't run without it. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+
+To upgrade, keep the library and the checker on the same version. Allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then repeat the checker installation above.
 
 ## Example
 

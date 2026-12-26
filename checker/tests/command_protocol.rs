@@ -26,6 +26,7 @@ const HOST: &str = "x86_64-unknown-linux-gnu";
 const TOOLCHAIN: &str = "nightly-2026-11-10-x86_64-unknown-linux-gnu";
 const EXPECT: &str = include_str!("../../fixtures/frame-demo/expect.json");
 const PACKAGE_ID: &str = "path+file:///work/frame-demo#0.0.0";
+const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Compiles the selected unit once, like Cargo does
 const BUILD_ONCE: &str =
@@ -95,7 +96,7 @@ impl Setup {
                 }],
                 "workspace_members": [PACKAGE_ID],
                 "resolve": {
-                    "nodes": [{"id": PACKAGE_ID, "dependencies": [], "features": []}],
+                    "nodes": [{"id": PACKAGE_ID, "dependencies": [], "deps": [], "features": []}],
                     "root": null,
                 },
                 "workspace_root": "/work", "target_directory": "/work/target", "version": 1,
@@ -123,6 +124,40 @@ impl Setup {
 
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// Adds a resolved package and an edge from its consumer
+    fn dependency(
+        &mut self,
+        consumer: &str,
+        name: &str,
+        version: &str,
+        alias: &str,
+        kind: Option<&str>,
+    ) -> String {
+        let id = format!("path+file:///work/{name}-{version}#{name}@{version}");
+        self.metadata["packages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name": name, "version": version, "id": id,
+                "dependencies": [], "targets": [], "features": {},
+                "manifest_path": format!("/work/{name}-{version}/Cargo.toml"),
+            }));
+        let nodes = self.metadata["resolve"]["nodes"].as_array_mut().unwrap();
+        let parent = nodes
+            .iter_mut()
+            .find(|node| node["id"] == consumer)
+            .unwrap();
+        parent["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
+        parent["deps"].as_array_mut().unwrap().push(json!({
+            "name": alias, "pkg": id, "dep_kinds": [{"kind": kind, "target": null}],
+        }));
+        nodes.push(json!({"id": id, "dependencies": [], "deps": [], "features": []}));
+        id
     }
 
     fn sysroot(&self) -> PathBuf {
@@ -463,9 +498,9 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     assert_eq!(env("CARGO_BUILD_BUILD_DIR"), format!("{run}/build"));
 
     let calls = setup.calls();
-    assert!(
-        calls.contains("cargo metadata --format-version 1 --locked --manifest-path Cargo.toml\n")
-    );
+    assert!(calls.contains(&format!(
+        "cargo metadata --format-version 1 --locked --filter-platform {HOST} --manifest-path Cargo.toml\n"
+    )));
     assert!(calls.contains(&format!(
         "cargo build --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
@@ -1011,6 +1046,56 @@ fn a_timeout_stops_the_whole_process_tree() {
 }
 
 // selection
+
+#[test]
+fn both_commands_explain_a_library_mismatch_before_building() {
+    let mut setup = Setup::new("old-library");
+    setup.dependency(PACKAGE_ID, "bloodlust", "0.1.0", "bloodlust", None);
+    let check = setup.check();
+    let inventory = setup.run(&INVENTORY);
+    let reason = format!("bloodlust 0.1.0, but bloodlust-checker is {CHECKER_VERSION}");
+    check.tool_failure(&reason);
+    inventory.unrecorded_failure(&reason);
+    for outcome in [check, inventory] {
+        assert!(outcome.stderr.contains(&reason));
+        assert!(outcome.stderr.contains(&format!(
+            "cargo update -p bloodlust@0.1.0 --precise {CHECKER_VERSION}"
+        )));
+        assert!(outcome.stderr.contains(
+            "cargo +nightly-2026-11-10 install bloodlust-checker --version 0.1.0 --all-features --locked"
+        ));
+        assert!(outcome.stdout.is_empty());
+    }
+    assert!(!setup.calls().contains("cargo build"));
+}
+
+#[test]
+fn a_matching_indirect_version_cannot_hide_a_renamed_direct_dependency() {
+    let mut setup = Setup::new("renamed-library");
+    let helper = setup.dependency(PACKAGE_ID, "helper", "1.0.0", "helper", None);
+    setup.dependency(&helper, "bloodlust", CHECKER_VERSION, "bloodlust", None);
+    setup.dependency(PACKAGE_ID, "bloodlust", "0.1.0", "contracts", None);
+    setup.check().tool_failure("uses bloodlust 0.1.0");
+    assert!(!setup.calls().contains("cargo build"));
+}
+
+#[test]
+fn an_older_indirect_library_does_not_block_the_selected_package() {
+    let mut setup = Setup::new("indirect-library");
+    let helper = setup.dependency(PACKAGE_ID, "helper", "1.0.0", "helper", None);
+    setup.dependency(&helper, "bloodlust", "0.1.0", "bloodlust", None);
+    setup.dependency(PACKAGE_ID, "bloodlust", CHECKER_VERSION, "contracts", None);
+    assert_eq!(setup.check().complete(0).verdict(), Verdict::Pass);
+}
+
+#[test]
+fn only_a_direct_runtime_dependency_on_the_package_counts() {
+    let mut setup = Setup::new("no-library");
+    setup.dependency(PACKAGE_ID, "other", "0.1.0", "bloodlust", None);
+    setup.dependency(PACKAGE_ID, "bloodlust", "0.1.0", "tools", Some("build"));
+    setup.dependency(PACKAGE_ID, "bloodlust", "0.0.1", "tests", Some("dev"));
+    assert_eq!(setup.check().complete(0).verdict(), Verdict::Pass);
+}
 
 #[test]
 fn unresolvable_selections_are_refused() {
