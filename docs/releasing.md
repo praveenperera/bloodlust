@@ -20,10 +20,11 @@
    just accept
    ```
 
-4. Run the [Steps accounting proofs](steps.md#verify-the-accounting) with Kani 0.68.0 and its bundled CBMC 6.11.0. CI runs this check separately on each release tag.
+4. Run the [Steps accounting proofs](steps.md#verify-the-accounting) with Kani 0.68.0 and its bundled CBMC 6.11.0. Run the [bound checks](../checker/tests/bounds/README.md) with the same tools and Lean 4.37.1. CI runs both on each release tag.
 
    ```sh
    just prove-steps
+   just prove-bounds
    ```
 
 5. Commit, push `master` and wait until CI passes.
