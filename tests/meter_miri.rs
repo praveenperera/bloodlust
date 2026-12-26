@@ -4,6 +4,8 @@
 //! cargo +nightly-2026-08-21 miri test --test meter_miri
 //! ```
 
+#![cfg(feature = "budget")]
+
 use std::{alloc::System, hint::black_box};
 
 use bloodlust::{Counting, Limits, Run, check, prepare_thread};

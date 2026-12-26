@@ -1,0 +1,18 @@
+[package]
+name = "feature-selection"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[features]
+budget = ["bloodlust/budget"]
+# everything that the library has, for contracts that need less
+everything = ["budget", "bloodlust/default"]
+# a limit without the feature that guards it, which must not compile
+unguarded = []
+
+[dependencies]
+bloodlust = { path = "../..", default-features = false, features = ["contract"] }
+
+[lints]
+workspace = true

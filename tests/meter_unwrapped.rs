@@ -1,5 +1,7 @@
 //! Checks that a binary without a counting global allocator can never measure anything
 
+#![cfg(feature = "budget")]
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     panic::{AssertUnwindSafe, catch_unwind},

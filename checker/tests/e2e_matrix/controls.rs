@@ -40,6 +40,8 @@ pub enum Area {
     Scratch,
     /// Sequences of builds and runs
     Integration,
+    /// A library with only some of its features
+    Features,
 }
 
 /// One check and the judgment of every contract in its target
@@ -174,6 +176,7 @@ const LOOKALIKE: &str = "fixed-storage/src/main.rs";
 const CACHE_KEY: &str = "cache-key/src/main.rs";
 const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
+const SELECTION: &str = "feature-selection/src/lib.rs";
 
 /// Clock read in the fixtures at the line with `text`
 const fn clock(via: &'static [&'static str], file: &'static str, text: &'static str) -> Finding {
@@ -281,6 +284,49 @@ pub const DEMO_WITH_CLOCK: Case = case(
     ],
 );
 
+/// Contracts that need nothing but the attribute
+const SELECTED_CONTRACT: [Root; 2] = [
+    holds("crate::doubled", Area::Features),
+    breaks(
+        "crate::stamped",
+        Area::Features,
+        &[clock(
+            &["feature_selection::jitter"],
+            SELECTION,
+            "Instant::now()",
+        )],
+    ),
+];
+
+/// The same contracts and two with a limit
+const SELECTED_BUDGET: &[Root] = {
+    let [doubled, stamped] = SELECTED_CONTRACT;
+    &[
+        doubled,
+        stamped,
+        holds("crate::filled", Area::Features),
+        breaks(
+            "crate::copied",
+            Area::Features,
+            &[finding(
+                "BL102",
+                "allocation",
+                &[],
+                "alloc::slice::[]::to_vec",
+                (SELECTION, "pixels.to_vec()"),
+            )],
+        ),
+    ]
+};
+
+/// Limit on a library that has no guard for it, which no expectation file announces
+pub const UNGUARDED: Selection = Selection {
+    package: "feature-selection",
+    target: Lib,
+    features: "unguarded",
+    expect: "feature-selection/expect.json",
+};
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
     case(
@@ -363,6 +409,28 @@ pub const CASES: &[Case] = &[
                 &[clock(&[], CLOCK, "Instant::now()")],
             ),
         ],
+    ),
+    case(
+        "feature-selection",
+        Lib,
+        "",
+        "feature-selection/expect.json",
+        &SELECTED_CONTRACT,
+    ),
+    case(
+        "feature-selection",
+        Lib,
+        "budget",
+        "feature-selection/expect-budget.json",
+        SELECTED_BUDGET,
+    ),
+    // more features change nothing about contracts that do not need them
+    case(
+        "feature-selection",
+        Lib,
+        "everything",
+        "feature-selection/expect-everything.json",
+        SELECTED_BUDGET,
     ),
     case(
         "bounded-transform",
