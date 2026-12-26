@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # build the command last so it can verify its paired driver before starting it
 set -euo pipefail
+export BLOODLUST_GLIBC_SYSROOT=${BLOODLUST_GLIBC_SYSROOT:?run just driver-sysroot first}
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$PWD/checker/dist/linker"
+export CFLAGS_x86_64_unknown_linux_gnu="--sysroot=$BLOODLUST_GLIBC_SYSROOT"
+export RUSTC_WRAPPER=""
 pin=checker/toolchain-pin.json
 channel=$(jq -er .channel "$pin")
 host=$(jq -er .host "$pin")
@@ -48,6 +52,11 @@ while IFS=$'\t' read -r name release path; do
     fi
 done < "$stage/packages"
 rm "$stage/packages"
+for binary in "$stage"/bin/*; do
+    newest=$(readelf --version-info "$binary" | grep -oE "GLIBC_[.0-9]+" | sort -Vu | tail -1)
+    echo "$binary requires $newest"
+    printf "%s\n" "$newest" GLIBC_2.17 | sort -VC
+done
 archive="bloodlust-$version-rust-$channel-$host.tar.gz"
 tar -czf "$out/$archive" -C "$stage" bin licenses LICENSE manifest.json
 (cd "$out" && sha256sum "$archive" > "$archive.sha256")

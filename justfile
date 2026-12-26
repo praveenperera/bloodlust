@@ -488,9 +488,13 @@ _ci-check:
 accept: fmt-check clippy stable features checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
 
+# install the C headers and libraries for the Linux release baseline
+driver-sysroot:
+    bash checker/dist/glibc.sh _scratch/driver-glibc
+
 # build a paired release archive without publishing it
 driver-archive: _pin-check
-    {{ pin_env }} bash checker/dist/build.sh
+    {{ pin_env }} BLOODLUST_GLIBC_SYSROOT="$PWD/_scratch/driver-glibc/x86_64-conda-linux-gnu/sysroot" bash checker/dist/build.sh
 
 # verify the archive with only a fresh minimal toolchain
 [script]

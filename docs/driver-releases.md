@@ -4,7 +4,7 @@ A prebuilt driver matched to your stable release uses the private compiler inter
 
 ## Build and check an archive
 
-From a checkout with the [development components](pin-upgrade.md) installed, run `just driver-consumer`. This builds both programs, then runs the fixture matrix in a fresh home with a minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
+From a checkout with the [development components](pin-upgrade.md) installed, run `just driver-sysroot` once, then `just driver-consumer`. This builds both programs, then runs the fixture matrix in a fresh home with a minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
 
 The archive in `checker/target` includes the two executables, a manifest, the Apache-2.0 license, Rust's library notices and the licenses of the linked dependencies. The manifest records the full compiler version, host, commit, compiler library name and SHA-256, checker and rules versions, and SHA-256 of each binary.
 
@@ -17,3 +17,7 @@ In Rust 1.101.0 the [bootstrap tool builder](https://github.com/rust-lang/rust/b
 [`cargo clippy`](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/src/main.rs) starts Cargo with a workspace wrapper and `CLIPPY_ARGS`. The [driver](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/src/driver.rs) sets the MIR optimization level in a compiler callback, tracks settings for rebuilds and respects an explicit sysroot. Its Linux runpath is `$ORIGIN/../lib`. [rustc](https://github.com/rust-lang/rust/blob/1.101.0/compiler/rustc_session/src/filesearch.rs) can find the sysroot from its loaded library.
 
 Bloodlust needs bodies from dependencies outside the workspace too. It runs the driver on target dependencies and sets the search path for the selected compiler libraries. Only the driver build requests private interfaces.
+
+## Linux baseline
+
+The release build uses the host GCC with glibc 2.17 headers and libraries from the checksum-pinned conda-forge sysroot. The build checks the ELF version requirements of both executables against glibc 2.17, the minimum for Rust on this host. Install GCC, binutils, curl, unzip, tar and zstd on a Debian or Ubuntu build host. The host's `libgcc_s` is used only for linking. The destination system supplies its own runtime libraries.
