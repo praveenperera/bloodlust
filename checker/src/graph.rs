@@ -1541,13 +1541,20 @@ impl<'a> Reach<'a> {
             choices: Vec::new(),
         };
         #[cfg_attr(verus_only, verus_spec(outer => invariant
-            proof::is_done(*self), proof::routed(self.nodes@, *routes),
+            proof::is_done(*self),
+            routes.hops@.len() == self.nodes@.len(),
+            routes.owners@.len() == self.nodes@.len(),
+            forall|i: int| 0 <= i < self.nodes@.len()
+                ==> (#[trigger] routes.owners@[i]) == self.nodes@[i].owner,
             proof::indexed(places), proof::all_real(*self, *routes, places.choices@),
             proof::accounts_for(*self, *routes, places.choices@, outer.index() as int),
         ))]
         for (position, visit) in self.visits.iter().enumerate() {
             #[cfg(verus_only)]
-            proof! { proof::lemma_visit_inside(*self, position as int); }
+            proof! {
+                proof::lemma_visit_inside(*self, position as int);
+                assert(routes.owners@[visit.node as int] == self.nodes@[visit.node as int].owner);
+            }
             if routes.owners[visit.node] == Owner::Local {
                 let node = &self.nodes[visit.node];
                 #[cfg(verus_only)]
