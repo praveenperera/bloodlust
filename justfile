@@ -5,6 +5,8 @@ pin_channel := `jq -er .channel checker/toolchain-pin.json`
 pin_commit := `jq -er .commit checker/toolchain-pin.json`
 miri_channel := "nightly-2026-08-21"
 miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
+steps_kani_version := "0.68.0"
+steps_cbmc_version := "6.11.0"
 
 # the packages on crates.io, no other package may be publishable
 published := "bloodlust-macros bloodlust bloodlust-checker"
@@ -32,6 +34,7 @@ fmt-check: (_fmt "--check")
 
 _fmt mode:
     cargo +{{ stable }} fmt --all -- {{ mode }}
+    rustfmt +{{ stable }} --edition 2024 {{ mode }} src/steps/proofs.rs tests/ui/steps.rs
     cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml -- {{ mode }}
     @just _fmt-checker {{ mode }}
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} fmt --all --manifest-path measure/Cargo.toml -- {{ mode }}; fi
@@ -402,6 +405,12 @@ _miri-check:
 [script]
 prove-steps:
     command -v kani >/dev/null || { echo "error: install Kani to prove Steps" >&2; exit 1; }
+    versions=$(kani --version 2>&1)
+    if ! grep -Fxq 'Kani Rust Verifier {{ steps_kani_version }} (standalone)' <<< "$versions" ||
+        ! grep -Fxq 'CBMC {{ steps_cbmc_version }}' <<< "$versions"; then
+        echo "error: expected Kani {{ steps_kani_version }} with CBMC {{ steps_cbmc_version }}, found $versions" >&2
+        exit 1
+    fi
     echo "Steps: one transition from any valid u64 balance, including every loan size and spend"
     echo "Assumes Rust's borrowing and drop rules. Unwinding is tested separately with Miri."
     tmp=$(mktemp -d)
@@ -424,6 +433,10 @@ prove-steps:
     reject() {
         local name=$1 change=$2 check=$3
         sed "$change" src/steps.rs > "$tmp/steps.rs"
+        if cmp -s src/steps.rs "$tmp/steps.rs"; then
+            echo "error: mutation for $name did not change the source: $change" >&2
+            exit 1
+        fi
         if prove --harness "$name" --exact > "$tmp/log" 2>&1 ||
             ! grep -Fxq "Verification failed for - $name" "$tmp/log" ||
             ! grep -F 'Failed Checks:' "$tmp/log" | grep -Fq "$check"; then

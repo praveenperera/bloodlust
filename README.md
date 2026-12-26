@@ -239,7 +239,8 @@ just features     # library with single features
 just checker      # command, and the static check of all example consumers
 just downstream   # example consumers at run time
 just package      # packages as crates.io gets them, installed and used
-just accept       # everything, including format, lint and Miri
+just accept       # all of the above, plus format, lint and Miri
+just prove-steps  # separate accounting proofs with Kani and CBMC
 ```
 
 ## What a result means
