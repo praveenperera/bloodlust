@@ -1,0 +1,87 @@
+//! Holds the public signatures in place while their implementations change
+
+use bloodlust::{
+    __private::{BudgetGuard, enter_budget},
+    Counting, Excess, Limits, Run, SetupError, check,
+    linear::{self, Abort, Closed, Open, Outcome, Resource},
+    prepare_thread,
+};
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
+
+type Checker = fn(Limits, fn() -> u8) -> Result<Run<u8>, SetupError>;
+
+struct Buffer(Vec<u8>);
+
+impl Resource for Buffer {
+    type Output = Vec<u8>;
+    type Error = &'static str;
+    type View<'a> = &'a mut Vec<u8>;
+
+    fn view(&mut self) -> Self::View<'_> {
+        &mut self.0
+    }
+
+    fn finish(self) -> Result<Self::Output, Self::Error> {
+        Ok(self.0)
+    }
+
+    fn abort(self) -> Result<(), Self::Error> {
+        Err("cleanup failed")
+    }
+}
+
+fn close<'id>(open: Open<'id, Buffer>, cause: Option<&'static str>) -> Closed<'id, Buffer> {
+    match cause {
+        Some(error) => open.abort(Abort::Failed(error)),
+        None => open.finish(),
+    }
+}
+
+#[test]
+fn limits_report_only_the_dimensions_they_bound() {
+    let bounds = |limits: Limits| (limits.max_requests(), limits.max_bytes());
+
+    assert_eq!(bounds(Limits::NONE), (Some(0), Some(0)));
+    assert_eq!(bounds(Limits::requests(4)), (Some(4), None));
+    assert_eq!(bounds(Limits::bytes(4096)), (None, Some(4096)));
+    assert_eq!(bounds(Limits::both(4, 4096)), (Some(4), Some(4096)));
+}
+
+#[test]
+fn scopes_keep_both_abort_errors() {
+    let finished = linear::run(Buffer(vec![1]), |mut open| {
+        open.view().push(2);
+        close(open, None)
+    });
+    assert_eq!(finished, Outcome::Finished(Ok(vec![1, 2])));
+
+    let aborted = linear::run(Buffer(Vec::new()), |open| close(open, Some("write failed")));
+    assert_eq!(
+        aborted,
+        Outcome::Aborted {
+            cause: Abort::Failed("write failed"),
+            cleanup: Err("cleanup failed"),
+        }
+    );
+}
+
+#[test]
+fn meter_signatures_are_stable() {
+    // naming the types is the check, because calling them needs a working meter
+    let _: fn() -> Result<(), SetupError> = prepare_thread;
+    let _: Checker = check;
+    let _: fn(Limits, &'static str) -> BudgetGuard = enter_budget;
+
+    let value = |run: Run<u8>| match run {
+        Run::Within { value, usage: _ } | Run::Incomplete { value, reason: _ } => (value, None),
+        Run::Exceeded {
+            value,
+            usage: _,
+            excess,
+        } => (value, Some(excess)),
+    };
+    let _: fn(Run<u8>) -> (u8, Option<Excess>) = value;
+}

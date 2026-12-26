@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "package": "frame-demo",
+  "target": {"kind": "bin", "name": "frame-demo"},
+  "features": [],
+  "roots": [
+    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::host_time", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}}
+  ]
+}

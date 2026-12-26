@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "run_id": "golden-1",
+  "package": "frame-demo",
+  "target": {"kind": "bin", "name": "frame-demo"},
+  "compiler_commit": "ac8310ba643a3796cbe77d2e06944d7c8513999f",
+  "host": "x86_64-unknown-linux-gnu",
+  "features": [],
+  "profile": "release",
+  "rules_version": 1,
+  "roots": [
+    {
+      "path": "crate::draw",
+      "declared": {"effects": [], "allocation": {"kind": "none"}},
+      "check_mode": "static-zero-and-runtime",
+      "inferred": {
+        "effects": ["clock"],
+        "may_allocate": false,
+        "unknowns": [{"reason": "function-pointer", "dimension": "both"}]
+      },
+      "rule_hits": {"clock::instant-now": 1},
+      "findings": [
+        {
+          "code": "BL101",
+          "violation": {"kind": "forbidden-service", "service": "clock"},
+          "sources": 1,
+          "witnesses": [
+            {
+              "steps": [
+                {
+                  "callee": "frame_demo::shade",
+                  "kind": "call",
+                  "path": "normal",
+                  "site": {"file": "src/main.rs", "line": 13, "column": 17}
+                }
+              ],
+              "operation": "std::time::Instant::now",
+              "rule": "clock::instant-now",
+              "site": {"file": "src/main.rs", "line": 20, "column": 5}
+            }
+          ]
+        },
+        {
+          "code": "BL201",
+          "violation": {"kind": "unknown", "unknown": {"reason": "function-pointer", "dimension": "both"}},
+          "sources": 1,
+          "witnesses": [
+            {
+              "steps": [],
+              "operation": "call through fn(u8) -> u8",
+              "rule": null,
+              "site": {"file": "src/main.rs", "line": 14, "column": 17}
+            }
+          ]
+        }
+      ],
+      "verdict": "fail"
+    },
+    {
+      "path": "crate::copy_frame",
+      "declared": {"effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}},
+      "check_mode": "runtime-only",
+      "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
+      "rule_hits": {"alloc::slice-to-vec": 1},
+      "findings": [],
+      "verdict": "pass"
+    }
+  ],
+  "assumptions": ["panic-machinery", "allocator-internals"],
+  "stats": {"instances": 6, "edges": 5, "roots": 2, "failed_roots": 1},
+  "verdict": "fail"
+}

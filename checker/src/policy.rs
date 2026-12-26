@@ -1,0 +1,878 @@
+//! Declared contracts, build identity and the reviewed expectation file
+
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Debug, Display, Formatter},
+    str::FromStr,
+};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Version of the marker attribute emitted by `#[contract]`
+pub const MARKER_SCHEMA: u64 = 1;
+
+/// Version of the expectation file
+pub const EXPECTATION_SCHEMA: u32 = 1;
+
+/// Text that is not a valid value of a named type
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("`{value}` is not a valid {expected}")]
+pub struct InvalidValue {
+    expected: &'static str,
+    value: String,
+}
+
+impl InvalidValue {
+    pub(crate) fn new(expected: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            expected,
+            value: value.into(),
+        }
+    }
+}
+
+/// Defines a string type that can only hold text accepted by its predicate
+macro_rules! parsed_string {
+    ($(#[$doc:meta])* $name:ident, $expected:literal, $is_valid:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            /// Returns the validated text
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl Display for $name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = InvalidValue;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                let is_valid: fn(&str) -> bool = $is_valid;
+                if is_valid(&value) {
+                    Ok(Self(value))
+                } else {
+                    Err(InvalidValue::new($expected, value))
+                }
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = InvalidValue;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::try_from(value.to_owned())
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
+parsed_string!(
+    /// Name of a Cargo package
+    PackageName,
+    "package name",
+    is_cargo_name
+);
+
+parsed_string!(
+    /// Name of a Cargo target, before Cargo replaces dashes in the crate name
+    TargetName,
+    "target name",
+    is_cargo_name
+);
+
+parsed_string!(
+    /// Name of a Cargo feature
+    FeatureName,
+    "feature name",
+    |value| !value.is_empty() && !value.contains(|c: char| c.is_whitespace() || c == ',')
+);
+
+parsed_string!(
+    /// Path of a contract function from its crate root, such as `crate::scene::draw`
+    RootPath,
+    "root path starting with `crate::`",
+    |value| value
+        .strip_prefix("crate::")
+        .is_some_and(|rest| rest.split("::").all(is_path_segment))
+);
+
+parsed_string!(
+    /// Identity of one check, unique across runs
+    RunId,
+    "run ID of 1 to 64 lowercase letters, digits or dashes",
+    |value| (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+);
+
+parsed_string!(
+    /// Full commit hash of a compiler
+    CompilerCommit,
+    "40-digit lowercase commit hash",
+    |value| value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+);
+
+parsed_string!(
+    /// Target triple of the analyzed build
+    HostTriple,
+    "host triple",
+    |value| value.split('-').count() >= 3 && value.split('-').all(is_cargo_name)
+);
+
+parsed_string!(
+    /// Stable name of a classification rule, such as `clock::instant-now`
+    RuleId,
+    "rule ID of lowercase words joined by `::`",
+    |value| value.split("::").all(|word| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+);
+
+fn is_cargo_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn is_path_segment(value: &str) -> bool {
+    let name = value.strip_prefix("r#").unwrap_or(value);
+
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Host service that a function can use
+///
+/// The declaration order is the canonical order of every list of services
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    /// Files and directories
+    Fs,
+    /// Network connections and sockets
+    Net,
+    /// Standard input, output and error
+    Stdio,
+    /// Current time
+    Clock,
+    /// Environment variables, arguments and the current directory
+    Env,
+    /// Child processes
+    Process,
+}
+
+impl Service {
+    /// Every service in canonical order
+    pub const ALL: [Self; 6] = [
+        Self::Fs,
+        Self::Net,
+        Self::Stdio,
+        Self::Clock,
+        Self::Env,
+        Self::Process,
+    ];
+
+    /// Returns the name used in contracts, expectation files and reports
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fs => "fs",
+            Self::Net => "net",
+            Self::Stdio => "stdio",
+            Self::Clock => "clock",
+            Self::Env => "env",
+            Self::Process => "process",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl Display for Service {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Service {
+    type Err = InvalidValue;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|service| service.as_str() == value)
+            .ok_or_else(|| InvalidValue::new("service", value))
+    }
+}
+
+/// Set of services that always iterates in canonical order
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Service>", into = "Vec<Service>")]
+pub struct ServiceSet(u8);
+
+impl ServiceSet {
+    /// Set without any service
+    pub const EMPTY: Self = Self(0);
+
+    /// Returns whether the set has no service
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns whether the set has `service`
+    pub const fn contains(self, service: Service) -> bool {
+        self.0 & service.bit() != 0
+    }
+
+    /// Adds `service` and returns whether it was new
+    pub const fn insert(&mut self, service: Service) -> bool {
+        let is_new = !self.contains(service);
+        self.0 |= service.bit();
+
+        is_new
+    }
+
+    /// Returns the services in either set
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns the services in this set that are missing from `other`
+    #[must_use]
+    pub const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Iterates in canonical order
+    pub fn iter(self) -> impl Iterator<Item = Service> {
+        Service::ALL
+            .into_iter()
+            .filter(move |service| self.contains(*service))
+    }
+}
+
+impl Debug for ServiceSet {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<Service> for ServiceSet {
+    fn from_iter<I: IntoIterator<Item = Service>>(services: I) -> Self {
+        let mut set = Self::EMPTY;
+        for service in services {
+            set.insert(service);
+        }
+
+        set
+    }
+}
+
+impl From<ServiceSet> for Vec<Service> {
+    fn from(set: ServiceSet) -> Self {
+        set.iter().collect()
+    }
+}
+
+/// Service that a declaration names more than once
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("service `{0}` is listed more than once")]
+pub struct DuplicateService(pub Service);
+
+impl TryFrom<Vec<Service>> for ServiceSet {
+    type Error = DuplicateService;
+
+    fn try_from(services: Vec<Service>) -> Result<Self, Self::Error> {
+        let mut set = Self::EMPTY;
+        for service in services {
+            if !set.insert(service) {
+                return Err(DuplicateService(service));
+            }
+        }
+
+        Ok(set)
+    }
+}
+
+/// Numeric limits of a `budget(...)` clause, with at least one of them present
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocationLimits(Bound);
+
+/// Keeps a budget with no limit unrepresentable
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Allocations(u64),
+    Bytes(u64),
+    Both { allocations: u64, bytes: u64 },
+}
+
+/// Budget that limits neither dimension
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a limited allocation policy needs `allocations`, `bytes` or both")]
+pub struct EmptyBudget;
+
+impl AllocationLimits {
+    /// Builds limits from the fields that are present
+    ///
+    /// # Errors
+    ///
+    /// Fails when both fields are missing
+    pub const fn new(allocations: Option<u64>, bytes: Option<u64>) -> Result<Self, EmptyBudget> {
+        match (allocations, bytes) {
+            (Some(allocations), Some(bytes)) => Ok(Self(Bound::Both { allocations, bytes })),
+            (Some(allocations), None) => Ok(Self(Bound::Allocations(allocations))),
+            (None, Some(bytes)) => Ok(Self(Bound::Bytes(bytes))),
+            (None, None) => Err(EmptyBudget),
+        }
+    }
+
+    /// Returns the request limit, or `None` when requests are unlimited
+    pub const fn allocations(self) -> Option<u64> {
+        match self.0 {
+            Bound::Allocations(allocations) | Bound::Both { allocations, .. } => Some(allocations),
+            Bound::Bytes(_) => None,
+        }
+    }
+
+    /// Returns the byte limit, or `None` when bytes are unlimited
+    pub const fn bytes(self) -> Option<u64> {
+        match self.0 {
+            Bound::Bytes(bytes) | Bound::Both { bytes, .. } => Some(bytes),
+            Bound::Allocations(_) => None,
+        }
+    }
+}
+
+/// Declared allocation policy
+///
+/// `no_alloc` and a budget of two zeros enforce the same thing but compare as different
+/// declarations, so rewriting one as the other shows up in the expectation check
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AllocationWire", into = "AllocationWire")]
+pub enum AllocationPolicy {
+    /// No allocation claim
+    Unlimited,
+    /// `no_alloc`
+    None,
+    /// `budget(...)`
+    Limited(AllocationLimits),
+}
+
+impl AllocationPolicy {
+    /// Returns how this policy is checked
+    pub const fn check_mode(self) -> AllocationCheckMode {
+        match self {
+            Self::Unlimited => AllocationCheckMode::None,
+            Self::None => AllocationCheckMode::StaticZeroAndRuntime,
+            Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {
+                (Some(0), _) | (_, Some(0)) => AllocationCheckMode::StaticZeroAndRuntime,
+                _ => AllocationCheckMode::RuntimeOnly,
+            },
+        }
+    }
+}
+
+// the variants are braced because serde ignores unknown fields on tagged unit variants
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum AllocationWire {
+    Unlimited {},
+    None {},
+    Limited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allocations: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+}
+
+impl From<AllocationPolicy> for AllocationWire {
+    fn from(policy: AllocationPolicy) -> Self {
+        match policy {
+            AllocationPolicy::Unlimited => Self::Unlimited {},
+            AllocationPolicy::None => Self::None {},
+            AllocationPolicy::Limited(limits) => Self::Limited {
+                allocations: limits.allocations(),
+                bytes: limits.bytes(),
+            },
+        }
+    }
+}
+
+impl TryFrom<AllocationWire> for AllocationPolicy {
+    type Error = EmptyBudget;
+
+    fn try_from(wire: AllocationWire) -> Result<Self, Self::Error> {
+        match wire {
+            AllocationWire::Unlimited {} => Ok(Self::Unlimited),
+            AllocationWire::None {} => Ok(Self::None),
+            AllocationWire::Limited { allocations, bytes } => {
+                AllocationLimits::new(allocations, bytes).map(Self::Limited)
+            }
+        }
+    }
+}
+
+/// How the allocation policy of a root is checked
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllocationCheckMode {
+    /// Nothing is claimed or checked
+    None,
+    /// A zero limit rejects potential allocation statically and is also measured at runtime
+    StaticZeroAndRuntime,
+    /// Positive limits are only measured at runtime
+    RuntimeOnly,
+}
+
+/// Declared upper bound of one root
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    /// Services the root may use
+    pub effects: ServiceSet,
+    /// Allocations the root may make
+    pub allocation: AllocationPolicy,
+}
+
+/// Fields of one marker attribute as written, before validation
+///
+/// The driver rejects missing, repeated and unknown fields while it reads the attribute
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerRecord {
+    /// Value of `schema`
+    pub schema: u64,
+    /// Names inside `effects(...)`
+    pub effects: Vec<String>,
+    /// Value of `alloc`
+    pub alloc: String,
+    /// Value of `allocations`, when present
+    pub allocations: Option<u64>,
+    /// Value of `bytes`, when present
+    pub bytes: Option<u64>,
+}
+
+/// Marker attribute that does not describe a contract
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MarkerError {
+    /// The macro and checker versions do not match
+    #[error("marker schema {0} is not supported, expected {MARKER_SCHEMA}")]
+    Schema(u64),
+    /// An effect name is not a service
+    #[error(transparent)]
+    Service(#[from] InvalidValue),
+    /// An effect name is repeated
+    #[error(transparent)]
+    DuplicateService(#[from] DuplicateService),
+    /// The allocation kind is unknown
+    #[error("allocation kind `{0}` is not supported")]
+    AllocationKind(String),
+    /// A kind without limits has a numeric field
+    #[error("allocation kind `{0}` cannot have numeric limits")]
+    UnexpectedLimits(String),
+    /// A limited kind has no numeric field
+    #[error(transparent)]
+    EmptyBudget(#[from] EmptyBudget),
+}
+
+impl TryFrom<MarkerRecord> for Contract {
+    type Error = MarkerError;
+
+    fn try_from(record: MarkerRecord) -> Result<Self, Self::Error> {
+        if record.schema != MARKER_SCHEMA {
+            return Err(MarkerError::Schema(record.schema));
+        }
+
+        let services = record
+            .effects
+            .iter()
+            .map(|name| name.parse())
+            .collect::<Result<Vec<Service>, _>>()?;
+        let effects = ServiceSet::try_from(services)?;
+
+        let has_limits = record.allocations.is_some() || record.bytes.is_some();
+        let allocation = match record.alloc.as_str() {
+            "unlimited" | "none" if has_limits => {
+                return Err(MarkerError::UnexpectedLimits(record.alloc));
+            }
+            "unlimited" => AllocationPolicy::Unlimited,
+            "none" => AllocationPolicy::None,
+            "limited" => {
+                AllocationPolicy::Limited(AllocationLimits::new(record.allocations, record.bytes)?)
+            }
+            _ => return Err(MarkerError::AllocationKind(record.alloc)),
+        };
+
+        Ok(Self {
+            effects,
+            allocation,
+        })
+    }
+}
+
+/// Kind of a selected Cargo target
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    /// Library target
+    Lib,
+    /// Binary target
+    Bin,
+}
+
+/// The single Cargo target under analysis
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// Library or binary
+    pub kind: TargetKind,
+    /// Cargo target name
+    pub name: TargetName,
+}
+
+/// Cargo profile of the analyzed build
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// Default development profile
+    Dev,
+    /// `--release`
+    Release,
+}
+
+/// Enabled features of the selected package in sorted order
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "Vec<FeatureName>", into = "Vec<FeatureName>")]
+pub struct FeatureSet(BTreeSet<FeatureName>);
+
+impl FeatureSet {
+    /// Iterates in sorted order
+    pub fn iter(&self) -> impl Iterator<Item = &FeatureName> {
+        self.0.iter()
+    }
+}
+
+/// Feature that a list names more than once
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("feature `{0}` is listed more than once")]
+pub struct DuplicateFeature(pub FeatureName);
+
+impl TryFrom<Vec<FeatureName>> for FeatureSet {
+    type Error = DuplicateFeature;
+
+    fn try_from(features: Vec<FeatureName>) -> Result<Self, Self::Error> {
+        let mut set = BTreeSet::new();
+        for feature in features {
+            if let Some(duplicate) = set.replace(feature) {
+                return Err(DuplicateFeature(duplicate));
+            }
+        }
+
+        Ok(Self(set))
+    }
+}
+
+impl From<FeatureSet> for Vec<FeatureName> {
+    fn from(features: FeatureSet) -> Self {
+        features.0.into_iter().collect()
+    }
+}
+
+/// Root and policy that a reviewer accepted
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedRoot {
+    /// Path of the root
+    pub path: RootPath,
+    /// Exact declaration that the root must carry
+    pub contract: Contract,
+}
+
+/// Reviewed inventory of one package, target and feature set
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ExpectationWire", into = "ExpectationWire")]
+pub struct ExpectationFile {
+    package: PackageName,
+    target: Target,
+    features: FeatureSet,
+    roots: Vec<ExpectedRoot>,
+}
+
+/// Expectation file that cannot serve as an inventory
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ExpectationError {
+    /// The file has another version
+    #[error("expectation schema {0} is not supported, expected {EXPECTATION_SCHEMA}")]
+    Schema(u32),
+    /// The file names no root
+    #[error("an expectation file needs at least one root")]
+    NoRoots,
+    /// A root is listed twice
+    #[error("root `{0}` is listed more than once")]
+    DuplicateRoot(RootPath),
+}
+
+impl ExpectationFile {
+    /// Builds an inventory, keeping the order of `roots`
+    ///
+    /// # Errors
+    ///
+    /// Fails when `roots` is empty or repeats a path
+    pub fn new(
+        package: PackageName,
+        target: Target,
+        features: FeatureSet,
+        roots: Vec<ExpectedRoot>,
+    ) -> Result<Self, ExpectationError> {
+        if roots.is_empty() {
+            return Err(ExpectationError::NoRoots);
+        }
+
+        let mut seen = BTreeSet::new();
+        for root in &roots {
+            if !seen.insert(&root.path) {
+                return Err(ExpectationError::DuplicateRoot(root.path.clone()));
+            }
+        }
+
+        Ok(Self {
+            package,
+            target,
+            features,
+            roots,
+        })
+    }
+
+    /// Returns the selected package
+    pub const fn package(&self) -> &PackageName {
+        &self.package
+    }
+
+    /// Returns the selected target
+    pub const fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Returns the exact enabled features
+    pub const fn features(&self) -> &FeatureSet {
+        &self.features
+    }
+
+    /// Returns the roots, never empty and without repeated paths
+    pub fn roots(&self) -> &[ExpectedRoot] {
+        &self.roots
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectationWire {
+    schema: u32,
+    package: PackageName,
+    target: Target,
+    features: FeatureSet,
+    roots: Vec<ExpectedRootWire>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedRootWire {
+    path: RootPath,
+    effects: ServiceSet,
+    allocation: AllocationPolicy,
+}
+
+impl From<ExpectationFile> for ExpectationWire {
+    fn from(file: ExpectationFile) -> Self {
+        let roots = file
+            .roots
+            .into_iter()
+            .map(|ExpectedRoot { path, contract }| ExpectedRootWire {
+                path,
+                effects: contract.effects,
+                allocation: contract.allocation,
+            })
+            .collect();
+
+        Self {
+            schema: EXPECTATION_SCHEMA,
+            package: file.package,
+            target: file.target,
+            features: file.features,
+            roots,
+        }
+    }
+}
+
+impl TryFrom<ExpectationWire> for ExpectationFile {
+    type Error = ExpectationError;
+
+    fn try_from(wire: ExpectationWire) -> Result<Self, Self::Error> {
+        if wire.schema != EXPECTATION_SCHEMA {
+            return Err(ExpectationError::Schema(wire.schema));
+        }
+
+        let roots = wire
+            .roots
+            .into_iter()
+            .map(|root| ExpectedRoot {
+                path: root.path,
+                contract: Contract {
+                    effects: root.effects,
+                    allocation: root.allocation,
+                },
+            })
+            .collect();
+
+        Self::new(wire.package, wire.target, wire.features, roots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, from_str, from_value, json, to_value};
+
+    use super::{
+        AllocationCheckMode, AllocationLimits, AllocationPolicy, Contract, EmptyBudget,
+        ExpectationFile, MarkerError, MarkerRecord, Service, ServiceSet,
+    };
+
+    const FRAME_DEMO: &str = include_str!("../../fixtures/frame-demo/expect.json");
+
+    #[test]
+    fn frame_demo_expectations_round_trip() {
+        let original: Value = from_str(FRAME_DEMO).unwrap();
+        let file: ExpectationFile = from_str(FRAME_DEMO).unwrap();
+
+        assert_eq!(file.roots().len(), 3);
+        assert_eq!(
+            file.roots()[2].contract.allocation,
+            AllocationPolicy::Limited(AllocationLimits::new(Some(4), Some(4096)).unwrap())
+        );
+        assert_eq!(to_value(&file).unwrap(), original);
+    }
+
+    #[test]
+    fn invalid_expectations_are_rejected() {
+        let rejected = |edit: fn(&mut Value), message: &str| {
+            let mut value: Value = from_str(FRAME_DEMO).unwrap();
+            edit(&mut value);
+            let error = from_value::<ExpectationFile>(value)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(message), "{error}");
+        };
+
+        rejected(|v| v["schema"] = json!(2), "schema 2");
+        rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
+        rejected(|v| v["roots"] = json!([]), "at least one root");
+        rejected(
+            |v| v["roots"][1]["path"] = json!("crate::draw"),
+            "`crate::draw` is listed more than once",
+        );
+        rejected(|v| v["roots"][0]["path"] = json!("draw"), "root path");
+        rejected(
+            |v| v["roots"][0]["effects"] = json!(["fs", "fs"]),
+            "`fs` is listed more than once",
+        );
+        rejected(
+            |v| v["roots"][0]["allocation"] = json!({"kind": "limited"}),
+            "needs `allocations`",
+        );
+        rejected(
+            |v| v["roots"][0]["allocation"] = json!({"kind": "none", "bytes": 1}),
+            "unknown field `bytes`",
+        );
+    }
+
+    #[test]
+    fn service_sets_keep_canonical_order() {
+        let set = ServiceSet::from_iter([Service::Process, Service::Clock, Service::Fs]);
+
+        assert_eq!(to_value(set).unwrap(), json!(["fs", "clock", "process"]));
+        assert_eq!(
+            set.difference(ServiceSet::from_iter([Service::Clock])),
+            ServiceSet::from_iter([Service::Fs, Service::Process])
+        );
+    }
+
+    #[test]
+    fn any_zero_limit_is_checked_statically() {
+        let mode = |allocations, bytes| {
+            AllocationPolicy::Limited(AllocationLimits::new(allocations, bytes).unwrap())
+                .check_mode()
+        };
+
+        assert_eq!(
+            mode(Some(0), Some(9)),
+            AllocationCheckMode::StaticZeroAndRuntime
+        );
+        assert_eq!(
+            mode(None, Some(0)),
+            AllocationCheckMode::StaticZeroAndRuntime
+        );
+        assert_eq!(mode(Some(1), None), AllocationCheckMode::RuntimeOnly);
+    }
+
+    #[test]
+    fn markers_become_contracts_or_specific_errors() {
+        let record = |effects: &[&str], alloc: &str, allocations, bytes| MarkerRecord {
+            schema: 1,
+            effects: effects.iter().map(|name| (*name).to_owned()).collect(),
+            alloc: alloc.to_owned(),
+            allocations,
+            bytes,
+        };
+
+        assert_eq!(
+            Contract::try_from(record(&["clock"], "limited", None, Some(8))),
+            Ok(Contract {
+                effects: ServiceSet::from_iter([Service::Clock]),
+                allocation: AllocationPolicy::Limited(
+                    AllocationLimits::new(None, Some(8)).unwrap()
+                ),
+            })
+        );
+        assert_eq!(
+            Contract::try_from(record(&[], "none", Some(0), None)),
+            Err(MarkerError::UnexpectedLimits("none".to_owned()))
+        );
+        assert_eq!(
+            Contract::try_from(record(&[], "limited", None, None)),
+            Err(MarkerError::EmptyBudget(EmptyBudget))
+        );
+        assert_eq!(
+            Contract::try_from(MarkerRecord {
+                schema: 2,
+                ..record(&[], "none", None, None)
+            }),
+            Err(MarkerError::Schema(2))
+        );
+    }
+}

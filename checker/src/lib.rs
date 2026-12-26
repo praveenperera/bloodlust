@@ -1,0 +1,9 @@
+//! Policies, graphs and reports of the bloodlust checker
+//!
+//! Nothing in this library names a compiler type. The `bloodlust-driver` binary converts compiler
+//! values into [`graph`] input, and the `cargo-bloodlust` binary enters through [`command`]
+
+pub mod command;
+pub mod graph;
+pub mod policy;
+pub mod report;

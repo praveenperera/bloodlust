@@ -1,0 +1,37 @@
+[package]
+name = "bloodlust-checker"
+description = "Transitive service and allocation checks for bloodlust contracts"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "cargo-bloodlust"
+
+[features]
+# builds the compiler driver, which needs the exact toolchain in toolchain-pin.json
+rustc-driver = []
+
+[[bin]]
+name = "bloodlust-driver"
+path = "src/bin/bloodlust-driver.rs"
+required-features = ["rustc-driver"]
+
+[dependencies]
+cargo_metadata = "0.23"
+color-eyre = "0.6"
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[lints]
+workspace = true
+
+[workspace]
+resolver = "3"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

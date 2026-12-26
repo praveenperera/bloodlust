@@ -1,0 +1,6 @@
+{
+  "channel": "nightly-2026-11-10",
+  "commit": "ac8310ba643a3796cbe77d2e06944d7c8513999f",
+  "host": "x86_64-unknown-linux-gnu",
+  "components": ["rustc-dev", "llvm-tools", "rust-src", "cargo", "rust-std", "clippy", "rustfmt"]
+}

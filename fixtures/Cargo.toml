@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["frame-demo"]
+
+[workspace.package]
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
