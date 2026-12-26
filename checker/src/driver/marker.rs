@@ -1,0 +1,380 @@
+//! Contract markers, from attribute tokens to validated roots
+
+use bloodlust_checker::policy::{Contract, InvalidValue, MarkerError, MarkerRecord, RootPath};
+use rustc_abi::ExternAbi;
+use rustc_ast::{
+    ast::LitKind,
+    token::{Delimiter, Lit, LitKind as TokenLitKind, TokenKind},
+    tokenstream::{TokenStream, TokenStreamIter, TokenTree},
+};
+use rustc_attr_ir::{AttrArgs, AttrItem, Attribute};
+use rustc_hir::{Constness, HirId, Node, def::DefKind, def_id::LocalDefId};
+use rustc_hir_id::definitions::DefPathData;
+use rustc_middle::ty::{self, TyCtxt};
+use rustc_span::{Symbol, def_id::DefId};
+use thiserror::Error;
+
+/// Tool namespace of every attribute that the macro or the wrapper emits
+const TOOL: &str = "bloodlust_check";
+
+/// Marker that cannot be read as exactly one contract
+#[derive(Debug, Error)]
+#[error("invalid contract marker at {site}: {problem}")]
+pub struct MarkerFailure {
+    site: String,
+    problem: MarkerProblem,
+}
+
+#[derive(Debug, Error)]
+enum MarkerProblem {
+    #[error("unknown attribute `{0}`")]
+    UnknownAttribute(String),
+    #[error("the item has more than one marker")]
+    Repeated,
+    #[error("only an item can carry a marker")]
+    NotAnItem,
+    #[error("expected {0}")]
+    Expected(&'static str),
+    #[error("unknown field `{0}`")]
+    UnknownField(String),
+    #[error("field `{0}` is repeated")]
+    RepeatedField(String),
+    #[error("field `{0}` is missing")]
+    MissingField(&'static str),
+    #[error(transparent)]
+    Contract(#[from] MarkerError),
+    #[error(transparent)]
+    Path(#[from] InvalidValue),
+}
+
+/// Item that carries a valid contract
+pub struct MarkedItem {
+    /// The annotated item
+    pub def_id: LocalDefId,
+    /// Path from the crate root, independent of any alias of the crate
+    pub path: RootPath,
+    /// Declared policy
+    pub contract: Contract,
+    /// Whether the item can be the start of a check
+    pub form: RootForm,
+}
+
+/// Whether an annotated item can be analyzed as a root
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootForm {
+    /// Synchronous, safe and non-generic free function with the Rust ABI and a body
+    Supported,
+    /// Anything else, with the first reason found
+    Unsupported(&'static str),
+}
+
+/// Finds every marker in the local crate, whether or not its item is used
+pub fn discover(tcx: TyCtxt<'_>) -> Result<Vec<MarkedItem>, MarkerFailure> {
+    let mut items = Vec::new();
+    for owner in tcx.hir_crate_items(()).owners() {
+        // the map also holds statements, expressions, fields and parameters of the owner
+        for (local_id, attributes) in tcx.hir_attr_map(owner).map.iter() {
+            let hir_id = HirId {
+                owner,
+                local_id: *local_id,
+            };
+            // the constructor of a unit or tuple struct repeats the attributes of the struct
+            if matches!(tcx.hir_node(hir_id), Node::Ctor(_)) {
+                continue;
+            }
+            if let Some(item) = read_attributes(tcx, hir_id, attributes)? {
+                items.push(item);
+            }
+        }
+    }
+
+    Ok(items)
+}
+
+fn read_attributes(
+    tcx: TyCtxt<'_>,
+    hir_id: HirId,
+    attributes: &[Attribute],
+) -> Result<Option<MarkedItem>, MarkerFailure> {
+    let is_crate = hir_id == rustc_hir::CRATE_HIR_ID;
+    let mut found = None;
+    for item in attributes.iter().filter_map(tool_attribute) {
+        let fail = |problem| MarkerFailure {
+            site: tcx.sess.source_map().span_to_diagnostic_string(item.span),
+            problem,
+        };
+        let name = item.path.segments[1..]
+            .iter()
+            .map(|segment| segment.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        match name.as_str() {
+            "v1" => {}
+            // the wrapper adds this one to the crate itself
+            "package" if is_crate => continue,
+            _ => return Err(fail(MarkerProblem::UnknownAttribute(name))),
+        }
+        if found.is_some() {
+            return Err(fail(MarkerProblem::Repeated));
+        }
+
+        let contract = parse_contract(item).map_err(fail)?;
+        let def_id = hir_id
+            .as_owner()
+            .filter(|_| !is_crate)
+            .ok_or_else(|| fail(MarkerProblem::NotAnItem))?
+            .def_id;
+        let path = root_path(tcx, def_id).map_err(|error| fail(error.into()))?;
+        found = Some(MarkedItem {
+            def_id,
+            path,
+            contract,
+            form: root_form(tcx, def_id),
+        });
+    }
+
+    Ok(found)
+}
+
+/// Returns the item of an attribute in the tool namespace
+fn tool_attribute(attribute: &Attribute) -> Option<&AttrItem> {
+    match attribute {
+        Attribute::Tool(item) => {
+            let tool = item.path.segments.first()?;
+            (tool.as_str() == TOOL).then_some(&**item)
+        }
+        Attribute::Parsed(_) | Attribute::DeriveHelper(_) => None,
+    }
+}
+
+/// Returns the Cargo package that the wrapper stamped on a crate
+///
+/// A stamp written in the source makes a second one, which identifies nothing
+pub fn stamped_package(tcx: TyCtxt<'_>, crate_root: DefId) -> Option<String> {
+    let name = [Symbol::intern(TOOL), Symbol::intern("package")];
+    let mut stamps = tcx.tool_attrs(crate_root, &name);
+    let (Some(stamp), None) = (stamps.next(), stamps.next()) else {
+        return None;
+    };
+    let mut tokens = Tokens::of(stamp).ok()?;
+    let package = tokens.string().ok()?;
+
+    tokens.end().is_ok().then_some(package)
+}
+
+fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
+    let mut tokens = Tokens::of(item)?;
+    let mut schema = None;
+    let mut effects = None;
+    let mut alloc = None;
+    let mut allocations = None;
+    let mut bytes = None;
+    while let Some(field) = tokens.next_field()? {
+        let is_new = match field.as_str() {
+            "schema" => set(&mut schema, tokens.assigned(Tokens::integer)?),
+            "effects" => set(&mut effects, tokens.services()?),
+            "alloc" => set(&mut alloc, tokens.assigned(Tokens::string)?),
+            "allocations" => set(&mut allocations, tokens.assigned(Tokens::integer)?),
+            "bytes" => set(&mut bytes, tokens.assigned(Tokens::integer)?),
+            _ => return Err(MarkerProblem::UnknownField(field)),
+        };
+        if !is_new {
+            return Err(MarkerProblem::RepeatedField(field));
+        }
+        tokens.separator()?;
+    }
+
+    let record = MarkerRecord {
+        schema: schema.ok_or(MarkerProblem::MissingField("schema"))?,
+        effects: effects.ok_or(MarkerProblem::MissingField("effects"))?,
+        alloc: alloc.ok_or(MarkerProblem::MissingField("alloc"))?,
+        allocations,
+        bytes,
+    };
+
+    Ok(Contract::try_from(record)?)
+}
+
+fn set<T>(slot: &mut Option<T>, value: T) -> bool {
+    slot.replace(value).is_none()
+}
+
+/// Cursor over the tokens inside one pair of parentheses
+struct Tokens<'a> {
+    trees: std::iter::Peekable<TokenStreamIter<'a>>,
+}
+
+impl<'a> Tokens<'a> {
+    fn of(item: &'a AttrItem) -> Result<Self, MarkerProblem> {
+        match &item.args {
+            AttrArgs::Delimited(args) if args.delim == Delimiter::Parenthesis => {
+                Ok(Self::new(&args.tokens))
+            }
+            _ => Err(MarkerProblem::Expected("arguments in parentheses")),
+        }
+    }
+
+    fn new(stream: &'a TokenStream) -> Self {
+        Self {
+            trees: stream.iter().peekable(),
+        }
+    }
+
+    fn next_field(&mut self) -> Result<Option<String>, MarkerProblem> {
+        match self.trees.next() {
+            None => Ok(None),
+            Some(TokenTree::Token(token, _)) => match token.ident() {
+                Some((ident, _)) => Ok(Some(ident.name.to_string())),
+                None => Err(MarkerProblem::Expected("a name")),
+            },
+            Some(TokenTree::Delimited(..)) => Err(MarkerProblem::Expected("a name")),
+        }
+    }
+
+    fn assigned<T>(
+        &mut self,
+        value: impl FnOnce(&mut Self) -> Result<T, MarkerProblem>,
+    ) -> Result<T, MarkerProblem> {
+        match self.trees.next() {
+            Some(TokenTree::Token(token, _)) if token.kind == TokenKind::Eq => value(self),
+            _ => Err(MarkerProblem::Expected("`=`")),
+        }
+    }
+
+    fn services(&mut self) -> Result<Vec<String>, MarkerProblem> {
+        let Some(TokenTree::Delimited(_, _, Delimiter::Parenthesis, stream)) = self.trees.next()
+        else {
+            return Err(MarkerProblem::Expected("a list of services in parentheses"));
+        };
+        let mut list = Tokens::new(stream);
+        let mut services = Vec::new();
+        while let Some(service) = list.next_field()? {
+            services.push(service);
+            list.separator()?;
+        }
+
+        Ok(services)
+    }
+
+    fn separator(&mut self) -> Result<(), MarkerProblem> {
+        match self.trees.next() {
+            None => Ok(()),
+            Some(TokenTree::Token(token, _)) if token.kind == TokenKind::Comma => Ok(()),
+            Some(_) => Err(MarkerProblem::Expected("`,`")),
+        }
+    }
+
+    fn literal(&mut self) -> Option<Lit> {
+        match self.trees.next()? {
+            TokenTree::Token(token, _) => match token.kind {
+                TokenKind::Literal(literal) => Some(literal),
+                _ => None,
+            },
+            // a literal that went through a macro can sit in an invisible group
+            TokenTree::Delimited(_, _, Delimiter::Invisible(_), stream) => {
+                let mut group = Tokens::new(stream);
+                let literal = group.literal()?;
+                group.end().is_ok().then_some(literal)
+            }
+            TokenTree::Delimited(..) => None,
+        }
+    }
+
+    fn integer(&mut self) -> Result<u64, MarkerProblem> {
+        const EXPECTED: MarkerProblem =
+            MarkerProblem::Expected("an unsuffixed decimal integer that fits in 64 bits");
+        let literal = self
+            .literal()
+            .filter(|literal| literal.kind == TokenLitKind::Integer && literal.suffix.is_none())
+            .ok_or(EXPECTED)?;
+        let digits = literal.symbol.as_str();
+        // `u64::from_str` accepts a sign, and other bases only fail there by accident
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(EXPECTED);
+        }
+
+        digits.parse().map_err(|_| EXPECTED)
+    }
+
+    fn string(&mut self) -> Result<String, MarkerProblem> {
+        const EXPECTED: MarkerProblem = MarkerProblem::Expected("a string");
+        let literal = self.literal().ok_or(EXPECTED)?;
+        match LitKind::from_token_lit(literal) {
+            Ok(LitKind::Str(value, _)) => Ok(value.to_string()),
+            _ => Err(EXPECTED),
+        }
+    }
+
+    fn end(&mut self) -> Result<(), MarkerProblem> {
+        match self.trees.next() {
+            None => Ok(()),
+            Some(_) => Err(MarkerProblem::Expected("the end of the arguments")),
+        }
+    }
+}
+
+/// Builds the path of an item from its definition, so re-exports and aliases have no influence
+///
+/// An impl has no name. Its methods use the name of the implementing type
+fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
+    let mut segments = Vec::new();
+    let mut current = def_id.to_def_id();
+    while let Some(parent) = tcx.opt_parent(current) {
+        let key = tcx.def_key(current).disambiguated_data;
+        match key.data {
+            DefPathData::Impl => {
+                let self_ty = tcx.type_of(current).skip_binder();
+                segments.push(match self_ty.kind() {
+                    ty::Adt(adt, _) => tcx.item_name(adt.did()).to_string(),
+                    _ => format!("impl_{}", key.disambiguator),
+                });
+            }
+            DefPathData::ForeignMod => {}
+            data => segments.push(match data.get_opt_name() {
+                Some(name) => name.to_string(),
+                None => format!("anonymous_{}", key.disambiguator),
+            }),
+        }
+        current = parent;
+    }
+    segments.push("crate".to_owned());
+    segments.reverse();
+
+    RootPath::try_from(segments.join("::"))
+}
+
+fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId) -> RootForm {
+    match unsupported_reason(tcx, def_id) {
+        Some(reason) => RootForm::Unsupported(reason),
+        None => RootForm::Supported,
+    }
+}
+
+fn unsupported_reason(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Option<&'static str> {
+    match tcx.def_kind(def_id) {
+        DefKind::Fn => {}
+        DefKind::AssocFn => return Some("associated function"),
+        _ => return Some("item that is not a function"),
+    }
+    if tcx.is_foreign_item(def_id) || tcx.hir_maybe_body_owned_by(def_id).is_none() {
+        return Some("function without a body");
+    }
+    if tcx.generics_of(def_id).requires_monomorphization(tcx) {
+        return Some("generic function");
+    }
+    if tcx.asyncness(def_id).is_async() || tcx.coroutine_kind(def_id).is_some() {
+        return Some("async function");
+    }
+    if tcx.constness(def_id) != Constness::NotConst {
+        return Some("const function");
+    }
+    let signature = tcx.fn_sig(def_id).skip_binder().skip_binder();
+    if !signature.safety().is_safe() {
+        return Some("unsafe function");
+    }
+    if signature.abi() != ExternAbi::Rust {
+        return Some("function with another ABI");
+    }
+
+    None
+}

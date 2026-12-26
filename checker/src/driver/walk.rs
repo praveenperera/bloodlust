@@ -1,0 +1,418 @@
+//! Expands every instance that a root can reach into one node of the graph
+
+use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
+
+use bloodlust_checker::{
+    graph::{
+        EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
+        NodeId, Observation, ReviewedLeaf, Root, SourceLocation, Unknown, UnknownReason,
+    },
+    policy::RuleId,
+    report::Assumption,
+};
+use rustc_attr_ir::lang_items::LangItem;
+use rustc_middle::{
+    mir::Body,
+    ty::{
+        self, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
+        print::{with_no_visible_paths, with_resolve_crate_name},
+    },
+};
+use rustc_span::{Span, def_id::DefId};
+
+use super::{
+    Analysis,
+    marker::{MarkedItem, RootForm},
+    rules::{Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
+    visit::BodyVisit,
+};
+
+/// Size at which a run stops expanding instances
+#[derive(Debug, Clone, Copy)]
+pub struct ExpansionLimits {
+    /// Largest number of instances to expand
+    pub instances: usize,
+    /// Largest number of edges to record
+    pub edges: usize,
+}
+
+impl ExpansionLimits {
+    /// Limits of a real check
+    pub const DEFAULT: Self = Self {
+        instances: MAX_INSTANCES,
+        edges: MAX_EDGES,
+    };
+}
+
+/// Builds one graph for all roots of a crate
+pub struct Walker<'tcx> {
+    /// Compiler context of the local crate
+    pub tcx: TyCtxt<'tcx>,
+    /// Rules bound to that crate
+    pub rules: RuleBook<'tcx>,
+    /// Boundaries that the graph relied on so far
+    pub assumptions: BTreeSet<Assumption>,
+    limits: ExpansionLimits,
+    builder: GraphBuilder,
+    nodes: HashMap<Instance<'tcx>, NodeId>,
+    queue: VecDeque<(Instance<'tcx>, NodeId)>,
+    edges: usize,
+}
+
+/// The run reached one of its [`ExpansionLimits`]
+pub struct CapReached;
+
+/// What a call operand or a destructor resolves to
+pub enum Callee<'tcx> {
+    /// Instance that gets its own node
+    Known(Instance<'tcx>),
+    /// Nothing runs
+    Nothing,
+    /// The code that runs is not known here
+    Unresolved(UnknownReason, String),
+}
+
+impl<'tcx> Walker<'tcx> {
+    /// Prepares a walk of the local crate
+    pub fn new(tcx: TyCtxt<'tcx>, limits: ExpansionLimits) -> Self {
+        Self {
+            tcx,
+            rules: RuleBook::new(tcx),
+            limits,
+            builder: GraphBuilder::new(),
+            nodes: HashMap::new(),
+            queue: VecDeque::new(),
+            edges: 0,
+            assumptions: BTreeSet::new(),
+        }
+    }
+
+    /// Describes everything that the marked items can reach
+    pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
+        for item in items {
+            let entry = match item.form {
+                RootForm::Supported => {
+                    let instance = Instance::mono(self.tcx, item.def_id.to_def_id());
+                    self.intern(instance)
+                }
+                RootForm::Unsupported(form) => self.unsupported_root(&item, form)?,
+            };
+            self.builder.add_root(Root {
+                path: item.path,
+                contract: item.contract,
+                entry,
+            });
+        }
+
+        let mut expanded = 0;
+        while let Some((instance, node)) = self.queue.pop_front() {
+            let body = if expanded >= self.limits.instances || self.edges >= self.limits.edges {
+                opaque(Vec::new(), UnknownReason::ExpansionCap)
+            } else {
+                self.expand(instance)
+            };
+            expanded += 1;
+            self.builder.describe(node, body)?;
+        }
+
+        Ok(Analysis {
+            graph: self.builder.finish()?,
+            assumptions: self.assumptions,
+        })
+    }
+
+    fn unsupported_root(
+        &mut self,
+        item: &MarkedItem,
+        form: &'static str,
+    ) -> Result<NodeId, GraphError> {
+        let label = format!("{} (contract on {form})", item.path);
+        let node = self.builder.intern(label);
+        self.builder
+            .describe(node, opaque(Vec::new(), UnknownReason::UnsupportedRoot))?;
+
+        Ok(node)
+    }
+
+    /// Returns the node of an instance and queues it when it is new
+    fn intern(&mut self, instance: Instance<'tcx>) -> NodeId {
+        match self.nodes.entry(instance) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let node = self.builder.intern(label(instance));
+                self.queue.push_back((instance, node));
+                *entry.insert(node)
+            }
+        }
+    }
+
+    /// Reserves one edge to an instance, unless the run would outgrow its limits
+    pub fn connect(&mut self, instance: Instance<'tcx>) -> Result<NodeId, CapReached> {
+        let is_new = !self.nodes.contains_key(&instance);
+        if self.edges >= self.limits.edges || (is_new && self.nodes.len() >= self.limits.instances)
+        {
+            return Err(CapReached);
+        }
+        self.edges += 1;
+
+        Ok(self.intern(instance))
+    }
+
+    fn expand(&mut self, instance: Instance<'tcx>) -> NodeBody {
+        let rule = self.rules.find(instance);
+        if let Some(rule) = &rule {
+            self.assumptions.extend(rule.assumption);
+            match rule.coverage {
+                Coverage::Complete | Coverage::ExceptArguments => {
+                    return NodeBody::Reviewed(ReviewedLeaf {
+                        rule: rule.id.clone(),
+                        services: rule.services,
+                        may_allocate: rule.may_allocate,
+                    });
+                }
+                Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
+                Coverage::Partial
+                | Coverage::PartialAddress
+                | Coverage::PartialThreadLocal
+                | Coverage::FormatArgument => {}
+            }
+        }
+
+        // a partial rule was already recorded at the call, but an opaque body must not lose it
+        let known = || {
+            rule.as_ref()
+                .map_or_else(Vec::new, |rule| facts(rule, None))
+        };
+        let body = match self.body_of(instance) {
+            Ok(body) => body,
+            Err(BodyGap::Inert) => {
+                return NodeBody::Analyzed {
+                    observations: Vec::new(),
+                    edges: Vec::new(),
+                };
+            }
+            Err(BodyGap::Selects(callee)) => {
+                let site = self.locate(self.tcx.def_span(instance.def_id()));
+                let mut visit = BodyVisit::new(self, instance);
+                return match visit.link(callee, EdgeKind::Call, EdgePath::Normal, site) {
+                    Ok(()) => visit.finish(),
+                    Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
+                };
+            }
+            Err(BodyGap::Missing(reason)) => return opaque(known(), reason),
+        };
+
+        let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
+        let mut visit = BodyVisit::new(self, instance);
+        visit.links_reified = is_argument;
+        match visit.run(body) {
+            Ok(()) => visit.finish(),
+            Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
+        }
+    }
+
+    /// Returns the MIR of an instance, or why there is none to visit
+    fn body_of(&self, instance: Instance<'tcx>) -> Result<&'tcx Body<'tcx>, BodyGap<'tcx>> {
+        let tcx = self.tcx;
+        match instance.def {
+            InstanceKind::Item(def_id) => {
+                // a constructor only stores its arguments
+                if tcx.is_constructor(def_id) {
+                    return Err(BodyGap::Inert);
+                }
+                if tcx.is_foreign_item(def_id) {
+                    return Err(BodyGap::Missing(UnknownReason::RawFfi));
+                }
+                if tcx.is_coroutine(def_id) {
+                    return Err(BodyGap::Missing(UnknownReason::Coroutine));
+                }
+                if !tcx.is_mir_available(def_id) {
+                    return Err(BodyGap::Missing(UnknownReason::OpaqueDependency));
+                }
+            }
+            InstanceKind::Intrinsic(def_id) => return Err(self.intrinsic_gap(def_id, instance)),
+            InstanceKind::LlvmIntrinsic(_) => {
+                return Err(BodyGap::Missing(UnknownReason::UnmodeledIntrinsic));
+            }
+            InstanceKind::Virtual(..) => {
+                return Err(BodyGap::Missing(UnknownReason::DynamicDispatch));
+            }
+            InstanceKind::Shim(shim) => match shim {
+                ShimKind::DropGlue(_, None) => return Err(BodyGap::Inert),
+                ShimKind::DropGlue(_, Some(ty)) if ty.is_coroutine() => {
+                    return Err(BodyGap::Missing(UnknownReason::Coroutine));
+                }
+                ShimKind::DropGlue(..)
+                | ShimKind::VTable(_)
+                | ShimKind::Reify(..)
+                | ShimKind::FnPtr(..)
+                | ShimKind::ClosureOnce { .. }
+                | ShimKind::Clone(..)
+                | ShimKind::FnPtrAsPtr(..)
+                | ShimKind::FnPtrFromPtr(..) => {}
+                ShimKind::ThreadLocal(_) => {
+                    return Err(BodyGap::Missing(UnknownReason::TlsInit));
+                }
+                ShimKind::ConstructCoroutineInClosure { .. }
+                | ShimKind::FutureDropPoll(..)
+                | ShimKind::AsyncDropGlueCtor(..)
+                | ShimKind::AsyncDropGlue(..) => {
+                    return Err(BodyGap::Missing(UnknownReason::UnsupportedShim));
+                }
+            },
+        }
+
+        Ok(tcx.instance_mir(instance.def))
+    }
+
+    fn intrinsic_gap(&self, def_id: DefId, instance: Instance<'tcx>) -> BodyGap<'tcx> {
+        let name = self.tcx.intrinsic(def_id).map(|intrinsic| intrinsic.name);
+        match name.as_ref().map(|name| name.as_str()) {
+            // compiled code always takes the third argument, the runtime function
+            Some("const_eval_select") => match instance.args.types().nth(2) {
+                Some(runtime) => BodyGap::Selects(self.resolve_type(runtime)),
+                None => BodyGap::Missing(UnknownReason::UnmodeledIntrinsic),
+            },
+            Some("catch_unwind") => BodyGap::Missing(UnknownReason::FunctionPointer),
+            _ => BodyGap::Missing(UnknownReason::UnmodeledIntrinsic),
+        }
+    }
+
+    /// Resolves a value in call position by its monomorphic type
+    pub fn resolve_type(&self, ty: Ty<'tcx>) -> Callee<'tcx> {
+        match ty.kind() {
+            ty::FnDef(def_id, args) => {
+                let Some(args) = args.no_bound_vars() else {
+                    return Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty));
+                };
+                self.resolve(*def_id, args)
+            }
+            ty::FnPtr(..) => Callee::Unresolved(
+                UnknownReason::FunctionPointer,
+                format!("call through {}", printed(ty)),
+            ),
+            _ => Callee::Unresolved(UnknownReason::UnsupportedOperation, printed(ty)),
+        }
+    }
+
+    fn resolve(&self, def_id: DefId, args: ty::GenericArgs<'tcx>) -> Callee<'tcx> {
+        let env = TypingEnv::fully_monomorphized();
+        match Instance::try_resolve(self.tcx, env, def_id, args) {
+            Ok(Some(instance)) => match instance.def {
+                InstanceKind::Virtual(..) => Callee::Unresolved(
+                    UnknownReason::DynamicDispatch,
+                    format!("dynamic call of {}", label(instance)),
+                ),
+                InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => self.resolve_glue(ty),
+                InstanceKind::Shim(ShimKind::DropGlue(_, None)) => Callee::Nothing,
+                _ => Callee::Known(instance),
+            },
+            Ok(None) | Err(_) => Callee::Unresolved(
+                UnknownReason::UnresolvedGeneric,
+                printed_path(self.tcx, def_id),
+            ),
+        }
+    }
+
+    /// Resolves the destructor of a monomorphic type
+    pub fn resolve_glue(&self, ty: Ty<'tcx>) -> Callee<'tcx> {
+        if matches!(ty.kind(), ty::Dynamic(..)) {
+            let operation = format!("dynamic drop of {}", printed(ty));
+            return Callee::Unresolved(UnknownReason::DynamicDispatch, operation);
+        }
+
+        let tcx = self.tcx;
+        let missing = || {
+            Callee::Unresolved(
+                UnknownReason::MissingDropGlue,
+                format!("drop of {}", printed(ty)),
+            )
+        };
+        let Some(glue) = tcx.lang_items().get(LangItem::DropGlue) else {
+            return missing();
+        };
+        let env = TypingEnv::fully_monomorphized();
+        match Instance::try_resolve(tcx, env, glue, tcx.mk_args(&[ty.into()])) {
+            Ok(Some(instance)) => match instance.def {
+                InstanceKind::Shim(ShimKind::DropGlue(_, None)) => Callee::Nothing,
+                InstanceKind::Shim(ShimKind::DropGlue(_, Some(_))) => Callee::Known(instance),
+                _ => missing(),
+            },
+            Ok(None) | Err(_) => missing(),
+        }
+    }
+
+    /// Converts a span to the position a user wrote, outside of any macro
+    pub fn locate(&self, span: Span) -> Option<SourceLocation> {
+        let span = span.source_callsite();
+        if span.is_dummy() {
+            return None;
+        }
+        let position = self.tcx.sess.source_map().lookup_char_pos(span.lo());
+
+        Some(SourceLocation {
+            file: position
+                .file
+                .name
+                .prefer_local_unconditionally()
+                .to_string(),
+            line: u32::try_from(position.line).ok()?.try_into().ok()?,
+            column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
+        })
+    }
+}
+
+/// Why an instance has no body to visit
+enum BodyGap<'tcx> {
+    /// It does nothing
+    Inert,
+    /// It only calls something else
+    Selects(Callee<'tcx>),
+    /// Its behavior is not visible
+    Missing(UnknownReason),
+}
+
+fn opaque(known: Vec<Observation>, reason: UnknownReason) -> NodeBody {
+    NodeBody::Opaque {
+        known,
+        missing: Unknown {
+            reason,
+            dimension: UNKNOWN_DIMENSION,
+        },
+    }
+}
+
+/// Turns the services and allocation of a rule into observations
+pub fn facts(rule: &RuleMatch, site: Option<SourceLocation>) -> Vec<Observation> {
+    let observe = |fact, id: &RuleId| Observation {
+        fact,
+        rule: Some(id.clone()),
+        operation: rule.operation.clone(),
+        site: site.clone(),
+    };
+
+    rule.services
+        .iter()
+        .map(Fact::Service)
+        .chain(rule.may_allocate.then_some(Fact::MayAllocate))
+        .map(|fact| observe(fact, &rule.id))
+        .collect()
+}
+
+/// Names an instance by its definition, so an import alias never shows up
+pub fn label(instance: Instance<'_>) -> String {
+    with_no_visible_paths!(with_resolve_crate_name!(match instance.def {
+        InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => format!("drop of {ty}"),
+        _ => instance.to_string(),
+    }))
+}
+
+/// Names a type like [`label`]
+pub fn printed(ty: Ty<'_>) -> String {
+    with_no_visible_paths!(with_resolve_crate_name!(ty.to_string()))
+}
+
+/// Names a definition like [`label`]
+pub fn printed_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    with_no_visible_paths!(with_resolve_crate_name!(tcx.def_path_str(def_id)))
+}

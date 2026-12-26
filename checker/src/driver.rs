@@ -1,19 +1,258 @@
 //! Compiler integration, the only module tree that may name compiler types
 //!
 //! The binary loads this file through `#[path]`, so a child module needs an explicit path such as
-//! `#[path = "driver/mir.rs"] mod mir;`
+//! `#[path = "driver/walk.rs"] mod walk;`
 
-use std::process::ExitCode;
+#[path = "driver/marker.rs"]
+mod marker;
+#[path = "driver/rules.rs"]
+mod rules;
+#[path = "driver/visit.rs"]
+mod visit;
+#[path = "driver/walk.rs"]
+mod walk;
+#[path = "driver/wrapper.rs"]
+mod wrapper;
 
-use bloodlust_checker::command::CheckStatus;
+#[cfg(test)]
+#[path = "driver/tests.rs"]
+mod tests;
+
+use std::{
+    collections::BTreeSet,
+    env,
+    fs::OpenOptions,
+    io::{self, Write},
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, ExitCode},
+};
+
+use bloodlust_checker::{
+    command::CheckStatus,
+    graph::{self, Graph, GraphError, NodeBody},
+    policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
+    report::{Assumption, BuildIdentity, DriverReport, DriverRequest, GraphSize, ReportError},
+};
+use rustc_driver::{Callbacks, Compilation};
+use rustc_interface::interface::Compiler;
+use rustc_middle::ty::TyCtxt;
+use rustc_session::EarlyDiagCtxt;
+use rustc_session::config::ErrorOutputType;
+use thiserror::Error;
+
+use self::{
+    marker::MarkerFailure,
+    walk::{ExpansionLimits, Walker},
+    wrapper::{Compile, Invocation, Unit, WrappedCompiler, WrapperError},
+};
+
+/// Failure that ends the driver with [`CheckStatus::ToolFailure`]
+#[derive(Debug, Error)]
+enum DriverError {
+    #[error(transparent)]
+    Wrapper(#[from] WrapperError),
+    #[error("cannot start the wrapped compiler")]
+    Start(#[source] io::Error),
+    #[error(transparent)]
+    Marker(#[from] MarkerFailure),
+    #[error("the driver built an invalid graph")]
+    Graph(#[from] GraphError),
+    #[error("the compiler reported an invalid feature")]
+    Feature(#[from] InvalidValue),
+    #[error("the compiler repeated a feature")]
+    DuplicateFeature(#[from] DuplicateFeature),
+    #[error("the driver is linked to `{linked}`, but Cargo selected commit {selected}")]
+    OtherCompiler {
+        linked: &'static str,
+        selected: CompilerCommit,
+    },
+    #[error("the driver built an invalid report")]
+    Report(#[from] ReportError),
+    #[error("cannot create the report `{path}`")]
+    CreateReport { path: String, source: io::Error },
+    #[error("cannot write the report")]
+    WriteReport(#[from] serde_json::Error),
+}
 
 /// Runs the driver
-///
-/// # M0 placeholder
-///
-/// Always fails without starting the compiler, so no build can look analyzed
 pub fn main() -> ExitCode {
-    eprintln!("error: bloodlust-driver is not implemented in the M0 baseline");
+    match run() {
+        Ok(status) => status,
+        Err(error) => fail(&error),
+    }
+}
+
+fn fail(error: &dyn std::error::Error) -> ExitCode {
+    let mut message = format!("error: bloodlust-driver: {error}");
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    eprintln!("{message}");
 
     ExitCode::from(CheckStatus::ToolFailure.code())
+}
+
+fn run() -> Result<ExitCode, DriverError> {
+    let (invocation, unit) = Invocation::from_process()?;
+    let Compile { flags, selected } = match unit {
+        Unit::Forward => return Err(forward(&invocation, &[])),
+        Unit::Target(compile) => compile,
+    };
+    let Some(request) = selected else {
+        return Err(forward(&invocation, &flags));
+    };
+
+    let compiler = WrappedCompiler::query(&invocation.rustc)?;
+    let mut args = invocation.utf8_args()?;
+    args.extend(flags);
+    let mut analysis = SelectedUnit {
+        request: *request,
+        compiler,
+        failure: None,
+    };
+
+    let early = EarlyDiagCtxt::new(ErrorOutputType::default());
+    rustc_driver::init_rustc_env_logger(&early);
+    rustc_driver::install_ice_hook(
+        "the bloodlust checker, not the Rust project",
+        |_diagnostics| (),
+    );
+    rustc_driver::install_ctrlc_handler();
+    let status = rustc_driver::catch_with_exit_code(|| {
+        rustc_driver::compiler_entrypoint(&args, &mut analysis);
+    });
+
+    match analysis.failure {
+        Some(error) => Err(error),
+        None => Ok(status),
+    }
+}
+
+/// Replaces this process with the wrapped compiler, so it only returns on failure
+fn forward(invocation: &Invocation, flags: &[String]) -> DriverError {
+    let error = Command::new(&invocation.rustc)
+        .args(&invocation.args)
+        .args(flags)
+        .exec();
+
+    DriverError::Start(error)
+}
+
+/// Compilation of the one unit that the request selects
+struct SelectedUnit {
+    request: DriverRequest,
+    compiler: WrappedCompiler,
+    failure: Option<DriverError>,
+}
+
+impl Callbacks for SelectedUnit {
+    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        // a broken crate has no meaningful graph, and rustc already explains why
+        if tcx.dcx().has_errors().is_some() {
+            return Compilation::Continue;
+        }
+
+        match self.report(tcx) {
+            Ok(()) => Compilation::Continue,
+            Err(error) => {
+                self.failure = Some(error);
+                Compilation::Stop
+            }
+        }
+    }
+}
+
+impl SelectedUnit {
+    fn report(&self, tcx: TyCtxt<'_>) -> Result<(), DriverError> {
+        self.compiler.require_linked(tcx.sess.cfg_version)?;
+        let analysis = build_graph(tcx, ExpansionLimits::DEFAULT)?;
+        let build = BuildIdentity {
+            run_id: self.request.run_id.clone(),
+            package: self.request.package.clone(),
+            target: self.request.target.clone(),
+            compiler_commit: self.compiler.commit.clone(),
+            host: self.request.host.clone(),
+            features: observed_features(tcx)?,
+            profile: self.request.profile,
+        };
+        let report = DriverReport::new(
+            build,
+            graph::analyze(&analysis.graph),
+            analysis.assumptions,
+            graph_size(&analysis.graph),
+        )?;
+
+        write_report(&self.request.report_path, &report)
+    }
+}
+
+/// Graph of every root in one crate, with the boundaries it relied on
+#[derive(Debug)]
+struct Analysis {
+    graph: Graph,
+    assumptions: BTreeSet<Assumption>,
+}
+
+/// Finds every contract in the local crate and walks everything it can reach
+fn build_graph(tcx: TyCtxt<'_>, limits: ExpansionLimits) -> Result<Analysis, DriverError> {
+    let contracts = marker::discover(tcx)?;
+
+    Ok(Walker::new(tcx, limits).walk(contracts)?)
+}
+
+fn graph_size(graph: &Graph) -> GraphSize {
+    let edges = graph
+        .nodes()
+        .iter()
+        .map(|node| match &node.body {
+            NodeBody::Analyzed { edges, .. } => edges.len() as u64,
+            NodeBody::Reviewed(_) | NodeBody::Opaque { .. } => 0,
+        })
+        .sum();
+
+    GraphSize {
+        instances: graph.nodes().len() as u64,
+        edges,
+    }
+}
+
+fn observed_features(tcx: TyCtxt<'_>) -> Result<FeatureSet, DriverError> {
+    let names = tcx
+        .sess
+        .config
+        .iter()
+        .filter(|(name, _)| name.as_str() == "feature")
+        .filter_map(|(_, value)| *value)
+        .map(|value| value.as_str().parse())
+        .collect::<Result<Vec<FeatureName>, _>>()?;
+
+    Ok(FeatureSet::try_from(names)?)
+}
+
+/// Creates the report, refusing to replace the one of another matching unit
+fn write_report(path: &Path, report: &DriverReport) -> Result<(), DriverError> {
+    let create_error = |source| DriverError::CreateReport {
+        path: path.display().to_string(),
+        source,
+    };
+    let text = serde_json::to_vec_pretty(report)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(create_error)?;
+
+    file.write_all(&text).map_err(create_error)
+}
+
+/// Reads an environment variable that must be UTF-8 when present
+fn utf8_env(name: &'static str) -> Result<Option<String>, WrapperError> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(WrapperError::NotUnicode(name.to_owned())),
+    }
 }
