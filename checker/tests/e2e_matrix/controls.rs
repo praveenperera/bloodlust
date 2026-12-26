@@ -1255,7 +1255,7 @@ impl Root {
 }
 
 impl Path {
-    /// Follows the first witness, which is a shortest one
+    /// Follows a shortest path through the first place
     fn assert_witness(&self, root: &str, witness: &Value, fixtures: &path::Path) {
         let steps = witness["steps"].as_array().unwrap();
         let mut callees = steps.iter().map(|step| text(&step["callee"]));

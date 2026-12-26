@@ -11,18 +11,21 @@ use serde_json::json;
 use crate::{
     Control,
     controls::{Area, DEMO_WITH_CLOCK, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED},
-    harness::{Consumer, Profile, TempDir, fixtures, refuse_fixture, stable_cargo},
+    harness::{
+        Consumer, Profile, Selection, Target, TempDir, fixtures, refuse_fixture, stable_cargo,
+    },
 };
 
 /// Runs one sequence and returns a control for each of its steps
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 4] = [
+pub const JOBS: [(&str, Sequence); 5] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
+    ("calls to change", calls_to_change),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -164,6 +167,85 @@ fn edited_example(profile: Profile) -> Vec<Control> {
         control(profile, "example with a clock in its helper"),
         control(profile, "example without its attribute"),
     ]
+}
+
+/// A shared rule, callback, generic instance or macro expansion must not hide another edit
+fn calls_to_change(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("places");
+    consumer.write(
+        "scratch-memory/src/lib.rs",
+        r#"use bloodlust::{Scratch, contract};
+use std::time::Instant;
+
+fn sample<T>(_: T) {
+    let _ = Instant::now();
+}
+fn worker() {}
+unsafe extern "C" { safe fn external(); }
+macro_rules! twice {
+    () => {{ let _ = Instant::now(); let _ = Instant::now(); }};
+}
+
+#[contract(effects(), no_alloc)]
+pub fn count_matches(space: &Scratch<'_>) {
+    let mut list = Vec::with_capacity_in(1, space);
+    list.push(1_u8);
+    list.extend_from_slice(&[2, 3]);
+    let _boxed = Box::new_in(4_u32, space);
+    sample(1u8);
+    sample(2u32);
+    let _ = Instant::now();
+    let _ = Instant::now();
+    twice!();
+    let _ = Some(1).map(|_| Instant::now());
+    let _a = Box::new(1_u8);
+    let _b = Box::new(2_u8);
+    external();
+    external();
+    std::mem::forget(std::thread::spawn(worker));
+    std::mem::forget(std::thread::spawn(worker));
+}
+"#,
+    );
+    let checked = consumer.check(
+        Selection {
+            package: "scratch-memory",
+            target: Target::Lib,
+            features: "",
+            expect: "scratch-memory/expect.json",
+        },
+        profile,
+    );
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let root = &checked.result["report"]["roots"][0];
+    let lines = |evidence: &serde_json::Value| {
+        let mut lines = evidence["witnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                let index = w["place"].as_u64().unwrap() as usize;
+                let step = w["steps"].as_array().unwrap().get(index).unwrap_or(w);
+                assert_eq!(
+                    step["site"]["file"], "scratch-memory/src/lib.rs",
+                    "{step:#}"
+                );
+                step["site"]["line"].as_u64().unwrap()
+            })
+            .collect::<Vec<_>>();
+        lines.sort_unstable();
+        assert_eq!(evidence["sources"], lines.len());
+        assert_eq!(evidence["omitted"], 0);
+        lines
+    };
+    let findings = root["findings"].as_array().unwrap();
+    let places = |code: &str| lines(findings.iter().find(|f| f["code"] == code).unwrap());
+    assert_eq!(places("BL101"), [5, 21, 22, 23, 23, 24]);
+    assert_eq!(places("BL102"), [25, 26, 29, 30]);
+    assert_eq!(places("BL201"), [27, 28]);
+    assert_eq!(places("BL202"), [29, 30]);
+    assert_eq!(lines(&root["exhaustion"]), [15, 16, 17, 18, 25, 26, 29, 30]);
+    vec![control(profile, "every call to a shared operation")]
 }
 
 /// Checks a limit on a library without its `budget` feature, which must say what is missing

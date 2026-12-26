@@ -196,14 +196,19 @@ Say `shade` starts reading the clock. Stable Rust still compiles the program, be
 ```text
 FAIL crate::draw
   BL101: can use the undeclared service `clock`, in 1 place
-    crate::draw
-      calls frame_demo::shade at frame-demo/src/main.rs:13:17
-      calls std::time::Instant::now at frame-demo/src/main.rs:20:20
-      reaches std::time::Instant::now in generated code [clock::instant-now]
+    calls std::time::Instant::now at frame-demo/src/main.rs:20:20
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
-Read the trace from the contract down to the operation. The last line pointing to your own code is where to fix it. Move the work up to the caller and pass the result in.
+The last line of the full result counts contracts, even if one contract has several findings.
+
+```text
+result: fail, 1 of 3 contracts violated, 0 could not be decided
+```
+
+`UNKNOWN` means the checker could not decide whether the contract holds. `FAIL` means it found a violation, even if other calls are unknown. Both give exit status 1.
+
+Each place names a call or operation in your crate. Move the work up to the caller and pass the result in. The [JSON report](docs/cli.md#reading-a-call-path) gives a shortest path through each listed place.
 
 - A clock read becomes a time or sample argument
 - A file read becomes bytes loaded upfront, as in [`frame-renderer`](fixtures/frame-renderer/src/main.rs)

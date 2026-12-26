@@ -41,7 +41,7 @@ const EXPECTED: [(Area, usize); 13] = [
     (Area::Incomplete, 10),
     (Area::Allocator, 17),
     (Area::Scratch, 7),
-    (Area::Integration, 12),
+    (Area::Integration, 13),
     (Area::Features, 11),
 ];
 

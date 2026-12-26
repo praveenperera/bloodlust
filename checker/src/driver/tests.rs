@@ -360,7 +360,10 @@ impl<'a> Reached<'a> {
             .iter()
             .filter(|edge| self.graph.nodes()[edge.callee.index()].label == to)
             .map(|edge| {
-                let line = edge.site.as_ref().map_or(0, |site| site.line.get());
+                let line = edge
+                    .site
+                    .as_ref()
+                    .map_or(0, |site| site.location.line.get());
                 (edge.kind, edge.path, line)
             })
             .collect()
@@ -626,7 +629,11 @@ fn shade() -> u32 {
         root.calls("sample::shade", "std::time::Instant::now"),
         [(EdgeKind::Call, EdgePath::Normal, 6)]
     );
-    let site = edges(root.node("sample::shade"))[0].site.clone().unwrap();
+    let site = edges(root.node("sample::shade"))[0]
+        .site
+        .clone()
+        .unwrap()
+        .location;
     assert!(site.file.ends_with("sample.rs"), "{}", site.file);
     assert_eq!(site.column.get(), 5);
     assert!(root.rules().contains("clock::instant-now"));

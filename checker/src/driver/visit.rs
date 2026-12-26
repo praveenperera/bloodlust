@@ -6,10 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
-    graph::{
-        Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, SourceLocation, Unknown,
-        UnknownReason,
-    },
+    graph::{Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, Site, Unknown, UnknownReason},
     report::Assumption,
 };
 use rustc_middle::{
@@ -297,7 +294,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         args: &[Spanned<Operand<'tcx>>],
         kind: EdgeKind,
         path: EdgePath,
-        site: Option<SourceLocation>,
+        site: Option<Site>,
     ) -> Result<(), CapReached> {
         let callee = self.callee(body, func);
         if let Callee::Known(instance) = callee
@@ -372,7 +369,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         callee: Callee<'tcx>,
         kind: EdgeKind,
         path: EdgePath,
-        site: Option<SourceLocation>,
+        site: Option<Site>,
     ) -> Result<(), CapReached> {
         let instance = match callee {
             Callee::Known(instance) => instance,
@@ -410,7 +407,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         Ok(())
     }
 
-    fn unknown(&mut self, reason: UnknownReason, operation: String, site: Option<SourceLocation>) {
+    fn unknown(&mut self, reason: UnknownReason, operation: String, site: Option<Site>) {
         self.observations.push(Observation {
             fact: Fact::Unknown(Unknown {
                 reason,

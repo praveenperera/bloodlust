@@ -11,7 +11,7 @@ use crate::{
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
-        Violation, Witness,
+        Violation,
     },
 };
 
@@ -33,7 +33,26 @@ pub(super) fn describe(report: &CheckReport) -> String {
 
 fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     write_header(out, report)?;
+    let mut violated = 0;
+    let mut undecided = 0;
     for root in report.roots() {
+        let label = match root.verdict() {
+            Verdict::Pass => "pass",
+            Verdict::Fail
+                if root
+                    .findings()
+                    .iter()
+                    .any(|f| !matches!(f.violation(), Violation::Unknown { .. })) =>
+            {
+                violated += 1;
+                "FAIL"
+            }
+            Verdict::Fail => {
+                undecided += 1;
+                "UNKNOWN"
+            }
+        };
+        writeln!(out, "{label} {}", root.path())?;
         write_root(out, root)?;
     }
 
@@ -47,16 +66,13 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     }
 
     let roots = report.roots().len();
-    let failed = report
-        .roots()
-        .iter()
-        .filter(|root| root.verdict() == Verdict::Fail)
-        .count();
+    let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
+        Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
         Verdict::Pass => writeln!(out, "result: pass, all {roots} contracts hold"),
         Verdict::Fail => writeln!(
             out,
-            "result: fail, {failed} of {roots} contracts do not hold"
+            "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
     }
 }
@@ -75,11 +91,6 @@ fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
 }
 
 fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
-    let verdict = match root.verdict() {
-        Verdict::Pass => "pass",
-        Verdict::Fail => "FAIL",
-    };
-    writeln!(out, "{verdict} {}", root.path())?;
     for finding in root.findings() {
         write_finding(out, root, finding)?;
     }
@@ -100,16 +111,14 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     Ok(())
 }
 
-/// Explains with the shortest path that a full allocator ends the program
+/// Names the calls that can end the program when storage runs out
 fn write_exhaustion(out: &mut String, root: &RootReport, exhaustion: &Evidence) -> fmt::Result {
     let sources = describe_sources(exhaustion);
     writeln!(
         out,
         "  note: aborts when an allocator has no storage left, in {sources}"
     )?;
-    for witness in exhaustion.witnesses().iter().take(1) {
-        write_witness(out, root, witness)?;
-    }
+    write_places(out, root, exhaustion)?;
 
     writeln!(
         out,
@@ -155,37 +164,69 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
     let code = finding.violation().code().as_str();
     let sources = describe_sources(finding.evidence());
     writeln!(out, "  {code}: {problem}, in {sources}")?;
-    for witness in finding.witnesses() {
-        write_witness(out, root, witness)?;
-    }
+    write_places(out, root, finding.evidence())?;
 
     writeln!(out, "    help: {advice}")
 }
 
-fn write_witness(out: &mut String, root: &RootReport, witness: &Witness) -> fmt::Result {
-    writeln!(out, "    {}", root.path())?;
-    for step in &witness.steps {
-        let kind = match step.kind {
-            EdgeKind::Call => "calls",
-            EdgeKind::TailCall => "tail-calls",
-            EdgeKind::Drop => "drops",
+/// Keep each edit on one line. The report carries the full path and concrete types
+fn write_places(out: &mut String, root: &RootReport, evidence: &Evidence) -> fmt::Result {
+    const TEXT_LIMIT: usize = 8;
+    let places = evidence.witnesses().iter().take(TEXT_LIMIT);
+    let omitted = evidence.sources().get() - places.len() as u64;
+    for witness in places {
+        let (name, site) = witness.at_place();
+        let step = witness.steps.get(witness.place);
+        let kind = match step.map(|step| step.kind) {
+            Some(EdgeKind::Call) => "calls ",
+            Some(EdgeKind::TailCall) => "tail-calls ",
+            Some(EdgeKind::Drop) => "drops ",
+            None => "",
         };
-        let path = match step.path {
-            EdgePath::Normal => "",
-            EdgePath::Cleanup => " while unwinding",
+        let cleanup = if step.is_some_and(|step| step.path == EdgePath::Cleanup) {
+            " while unwinding"
+        } else {
+            ""
         };
-        let site = describe_site(step.site.as_ref());
-        writeln!(out, "      {kind} {}{path}{site}", step.callee)?;
+        let name = if step.is_some_and(|step| step.kind == EdgeKind::Drop) {
+            name.strip_prefix("drop of ").unwrap_or(name)
+        } else {
+            name
+        };
+        let name = short_name(name);
+        write!(out, "    {kind}{name}{cleanup}{}", describe_site(site))?;
+        if site.is_none() {
+            let caller = witness
+                .steps
+                .get(..witness.place)
+                .and_then(|steps| steps.last())
+                .map_or(root.path().as_str(), |s| &s.callee);
+            write!(out, " ({caller})")?;
+        }
+        writeln!(out)?;
     }
+    if omitted != 0 {
+        let noun = if omitted == 1 { "place" } else { "places" };
+        writeln!(out, "    {omitted} more {noun} omitted")?;
+    }
+    Ok(())
+}
 
-    let rule = witness
-        .rule
-        .as_ref()
-        .map(|rule| format!(" [{rule}]"))
-        .unwrap_or_default();
-    let site = describe_site(witness.site.as_ref());
-
-    writeln!(out, "      reaches {}{site}{rule}", witness.operation)
+/// A collection method stays recognizable without its concrete allocator and element type
+fn short_name(name: &str) -> String {
+    if let Some((owner, rest)) = name.split_once("::<")
+        && !owner.contains(['<', '>', ' '])
+    {
+        if rest.ends_with('>') && !rest.contains(">::") {
+            return owner.to_owned();
+        }
+        if let Some((_, method)) = rest.rsplit_once(">::")
+            && !method.contains(['<', '>', ':'])
+        {
+            return format!("{owner}::{method}");
+        }
+    }
+    name.to_owned()
 }
 
 fn describe_site(site: Option<&SourceLocation>) -> String {

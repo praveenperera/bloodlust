@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 use bloodlust_checker::{
     graph::{
         EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
-        NodeId, Observation, ReviewedLeaf, Root, SourceLocation, Unknown, UnknownReason,
+        NodeId, Observation, Owner, ReviewedLeaf, Root, Site, SourceLocation, Unknown,
+        UnknownReason,
     },
     policy::RuleId,
     report::Assumption,
@@ -54,6 +55,7 @@ pub struct Walker<'tcx> {
     pub assumptions: BTreeSet<Assumption>,
     limits: ExpansionLimits,
     builder: GraphBuilder,
+    spans: HashMap<Span, usize>,
     nodes: HashMap<Instance<'tcx>, NodeId>,
     queue: VecDeque<(Instance<'tcx>, NodeId)>,
     edges: usize,
@@ -80,6 +82,7 @@ impl<'tcx> Walker<'tcx> {
             rules: RuleBook::new(tcx),
             limits,
             builder: GraphBuilder::new(),
+            spans: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
             edges: 0,
@@ -127,7 +130,7 @@ impl<'tcx> Walker<'tcx> {
         form: &'static str,
     ) -> Result<NodeId, GraphError> {
         let label = format!("{} (contract on {form})", item.path);
-        let node = self.builder.intern(label);
+        let node = self.builder.intern(label, Owner::Local);
         self.builder
             .describe(node, opaque(Vec::new(), UnknownReason::UnsupportedRoot))?;
 
@@ -139,7 +142,13 @@ impl<'tcx> Walker<'tcx> {
         match self.nodes.entry(instance) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                let node = self.builder.intern(label(instance));
+                let owner = match instance.def {
+                    InstanceKind::Item(id) if id.is_local() && !self.tcx.is_foreign_item(id) => {
+                        Owner::Local
+                    }
+                    _ => Owner::External,
+                };
+                let node = self.builder.intern(label(instance), owner);
                 self.queue.push_back((instance, node));
                 *entry.insert(node)
             }
@@ -344,21 +353,27 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Converts a span to the position a user wrote, outside of any macro
-    pub fn locate(&self, span: Span) -> Option<SourceLocation> {
-        let span = span.source_callsite();
+    pub fn locate(&mut self, original: Span) -> Option<Site> {
+        let span = original.source_callsite();
         if span.is_dummy() {
             return None;
         }
         let position = self.tcx.sess.source_map().lookup_char_pos(span.lo());
 
-        Some(SourceLocation {
-            file: position
-                .file
-                .name
-                .prefer_local_unconditionally()
-                .to_string(),
-            line: u32::try_from(position.line).ok()?.try_into().ok()?,
-            column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
+        // keep distinct calls inside one macro separate, even at the same displayed position
+        let next = self.spans.len();
+        let span = *self.spans.entry(original).or_insert(next);
+        Some(Site {
+            span,
+            location: SourceLocation {
+                file: position
+                    .file
+                    .name
+                    .prefer_local_unconditionally()
+                    .to_string(),
+                line: u32::try_from(position.line).ok()?.try_into().ok()?,
+                column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
+            },
         })
     }
 }
@@ -384,7 +399,7 @@ fn opaque(known: Vec<Observation>, reason: UnknownReason) -> NodeBody {
 }
 
 /// Turns everything that a rule states into observations
-pub fn facts(rule: &RuleMatch, site: Option<SourceLocation>) -> Vec<Observation> {
+pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
     let observe = |fact, id: &RuleId| Observation {
         fact,
         rule: Some(id.clone()),
