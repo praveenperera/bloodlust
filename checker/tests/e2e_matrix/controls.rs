@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     Control,
@@ -24,6 +24,8 @@ pub enum Area {
     ServiceFamily,
     /// Ways to reach an operation through a call
     CallForm,
+    /// Contracts on methods and on functions checked without concrete types
+    Generic,
     /// Ways to reach an operation through a destructor
     Destructor,
     /// Cycles
@@ -53,6 +55,19 @@ pub struct Root {
     findings: &'static [Finding],
     /// Whether the result says that the contract can abort without storage, where a control states it
     can_abort: Option<bool>,
+    caller: Option<&'static [Operation]>,
+}
+
+enum Operation {
+    Call(&'static str),
+    Drop(&'static str),
+}
+
+const fn generic(root: Root, operations: &'static [Operation]) -> Root {
+    Root {
+        caller: Some(operations),
+        ..root
+    }
 }
 
 /// Problem that must be reported, with its shortest path
@@ -92,6 +107,7 @@ const fn holds(path: &'static str, area: Area) -> Root {
         area,
         findings: &[],
         can_abort: None,
+        caller: None,
     }
 }
 
@@ -101,6 +117,7 @@ const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) ->
         area,
         findings,
         can_abort: None,
+        caller: None,
     }
 }
 
@@ -135,6 +152,13 @@ const SUPPORT: &str = "static-matrix/support/src/lib.rs";
 const LOOKALIKE: &str = "fixed-storage/src/main.rs";
 const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
+const DISPATCH: &str = "clock-control/src/dispatch.rs";
+const TICK: &[Operation] = &[Operation::Call("<C as Clock>::tick")];
+const DROP_TIMER: &[&str] = &[
+    "dispatch::discard",
+    "drop of clock_control::dispatch::Timer",
+    "Drop>::drop",
+];
 
 /// Clock read in the fixtures at the line with `text`
 const fn clock(via: &'static [&'static str], file: &'static str, text: &'static str) -> Finding {
@@ -302,6 +326,173 @@ pub const CASES: &[Case] = &[
         "",
         "clock-control/expect.json",
         &[
+            generic(holds("crate::sample<C>", Area::Generic), TICK),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#0 dispatch::Offset<C, N>}::tick",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#0 dispatch::Offset<C, N>}::new",
+                    Area::Generic,
+                ),
+                &[],
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#1 <dispatch::Offset<C, N> as Clock>}::tick",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds("crate::dispatch::borrowed<impl#0>", Area::Generic),
+                &[Operation::Call("<impl#0 as Clock>::tick")],
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::nested::borrowed<C, const N>",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds("crate::dispatch::invoke<F>", Area::Generic),
+                &[
+                    Operation::Call("<F as std::ops::FnOnce<()>>::call_once"),
+                    Operation::Drop("F"),
+                ],
+            ),
+            breaks(
+                "crate::dispatch::allocating",
+                Area::Generic,
+                &[finding(
+                    "BL102",
+                    "allocation",
+                    &["dispatch::invoke", "allocating::{closure"],
+                    "alloc::boxed::Box::new",
+                    (DISPATCH, "Box::new(7)"),
+                )],
+            ),
+            breaks(
+                "crate::dispatch::callback",
+                Area::Generic,
+                &[clock(
+                    &["dispatch::invoke", "callback::{closure"],
+                    DISPATCH,
+                    "Instant::now()",
+                )],
+            ),
+            generic(
+                holds("crate::dispatch::associated<P>", Area::Generic),
+                &[
+                    Operation::Call("<<P as dispatch::Provider>::Source as Clock>::tick"),
+                    Operation::Call("<P as dispatch::Provider>::clock"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::implicit<P>", Area::Generic),
+                &[
+                    Operation::Call("<<P as dispatch::Provider>::Source as Clock>::tick"),
+                    Operation::Call("<P as dispatch::Provider>::clock"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::elapsed<M>", Area::Generic),
+                &[
+                    Operation::Call("<<M as dispatch::Measure>::Reading as std::ops::Sub>::sub"),
+                    Operation::Call("<M as dispatch::Measure>::now"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::read<I>", Area::Generic),
+                &[
+                    Operation::Call("<I as dispatch::Input>::open"),
+                    Operation::Call("<impl std::io::Read as std::io::Read>::read"),
+                    Operation::Drop("impl std::io::Read"),
+                ],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::inherited<C>",
+                    Area::Generic,
+                    &[finding(
+                        "BL201",
+                        "unresolved-generic",
+                        &[],
+                        "clock_control::Clock::tick",
+                        (DISPATCH, "clock.tick()"),
+                    )],
+                ),
+                &[],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::default_method<T>",
+                    Area::Generic,
+                    &[clock(&["Stamp>::stamp"], DISPATCH, "Instant::now()")],
+                ),
+                &[],
+            ),
+            generic(
+                holds("crate::dispatch::discard<T>", Area::Generic),
+                &[Operation::Drop("T")],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::wrapped<T>",
+                    Area::Generic,
+                    &[clock(DROP_TIMER, DISPATCH, "Instant::now()")],
+                ),
+                &[Operation::Drop("T")],
+            ),
+            breaks(
+                "crate::dispatch::destroy",
+                Area::Generic,
+                &[clock(DROP_TIMER, DISPATCH, "Instant::now()")],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::bypass<C>",
+                    Area::Generic,
+                    &[clock(&[], DISPATCH, "clock.tick(), Instant::now()")],
+                ),
+                TICK,
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::indirect<C>",
+                    Area::Generic,
+                    &[clock(&["dispatch::hidden"], DISPATCH, "Instant::now()")],
+                ),
+                TICK,
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::order<T>",
+                    Area::Generic,
+                    &[
+                        finding(
+                            "BL201",
+                            "unresolved-generic",
+                            &["sort_unstable"],
+                            "core::slice::sort::shared::smallsort::UnstableSmallSortTypeImpl::",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                        finding(
+                            "BL201",
+                            "function-pointer",
+                            &["sort_unstable"],
+                            "call through",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                    ],
+                ),
+                &[],
+            ),
             holds("crate::fixed", Area::Downstream),
             holds("crate::permitted", Area::Downstream),
             breaks(
@@ -941,7 +1132,7 @@ const INCOMPLETE_ROOTS: &[Root] = &[
             code: "BL202",
             subject: "unsupported-root",
             via: &[],
-            operation: "crate::Scene::unsupported_root (contract on associated function)",
+            operation: "crate::Scene::unsupported_root (contract on trait declaration, put the contract on the implementation)",
             source: None,
         }],
     ),
@@ -1024,6 +1215,12 @@ impl Case {
                 .find(|report| report["path"] == root.path)
                 .unwrap();
             root.assert(report, fixtures);
+            if root.caller.is_some() && report["check_mode"] == "static-zero-and-runtime" {
+                assert!(
+                    stderr.contains("The run-time budget counts all work"),
+                    "{stderr}"
+                );
+            }
         }
     }
 }
@@ -1031,6 +1228,20 @@ impl Case {
 impl Root {
     fn assert(&self, report: &Value, fixtures: &Path) {
         let path = self.path;
+        let scope = match self.caller {
+            Some(operations) => {
+                let expected = operations
+                    .iter()
+                    .map(|operation| match operation {
+                        Operation::Call(name) => json!({"call": name}),
+                        Operation::Drop(name) => json!({"drop": name}),
+                    })
+                    .collect::<Vec<_>>();
+                json!({"kind": "generic", "through_caller": expected})
+            }
+            None => json!({"kind": "concrete"}),
+        };
+        assert_eq!(report["scope"], scope, "{path}");
         let found = report["findings"].as_array().unwrap();
         let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
         let actual = found.iter().map(describe).collect::<BTreeSet<_>>();

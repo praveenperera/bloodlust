@@ -29,11 +29,12 @@ mod harness;
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 11] = [
+const EXPECTED: [(Area, usize); 12] = [
     (Area::Downstream, 26),
     (Area::Positive, 9),
     (Area::ServiceFamily, 7),
     (Area::CallForm, 12),
+    (Area::Generic, 21),
     (Area::Destructor, 2),
     (Area::Recursion, 1),
     (Area::Composition, 2),
