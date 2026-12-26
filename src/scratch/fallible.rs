@@ -2,6 +2,7 @@
 
 use std::{
     alloc::{Allocator, Layout},
+    collections::TryReserveError,
     error::Error,
     fmt::{self, Debug, Display, Formatter},
 };
@@ -47,8 +48,11 @@ impl<T: Debug, R: Debug, P: Debug> Error for Rejected<T, R, P> {}
 
 /// Fallible additions to a standard vector backed by [`Scratch`]
 ///
-/// Each addition requests just enough space for one more element. For a known
-/// count, [`Vec::try_reserve_exact`] can reserve the entire block up front
+/// New vectors and vectors at the cursor grow by exactly the requested count.
+/// When growth requires a move, the vector tries to double its capacity to
+/// avoid leaving a hole for every addition. If doubling fails it retries with
+/// the exact count. Extend and collect first try to reserve the iterator's
+/// lower size hint. If it does not fit, they still accept values one at a time
 ///
 /// ```
 /// use bloodlust::{Scratch, ScratchVecExt};
@@ -75,9 +79,34 @@ pub trait ScratchVecExt<T> {
     ) -> Result<(), Rejected<T, I::IntoIter>>;
 }
 
+fn reserve<T, const SLOTS: usize>(
+    list: &mut Vec<T, &Scratch<'_, SLOTS>>,
+    additional: usize,
+) -> Result<(), TryReserveError> {
+    let capacity = list.capacity();
+    let spare = capacity - list.len();
+    if additional <= spare {
+        return Ok(());
+    }
+
+    if capacity != 0 && size_of::<T>() != 0 {
+        let scratch = list.allocator();
+        let cursor = scratch.base.addr().get() + scratch.blocks.get().end;
+        // a nonempty allocation ends at or before the cursor. Its capacity
+        // is at most isize::MAX, so capacity + spare fits in usize
+        if list.as_ptr().wrapping_add(capacity).addr() != cursor
+            && additional < capacity + spare
+            && list.try_reserve_exact(capacity + spare).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    list.try_reserve_exact(additional)
+}
+
 impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
     fn try_push(&mut self, value: T) -> Result<(), Rejected<T>> {
-        if self.try_reserve_exact(1).is_err() {
+        if reserve(self, 1).is_err() {
             return Err(Rejected::single(value));
         }
         let len = self.len();
@@ -93,6 +122,8 @@ impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
         input: I,
     ) -> Result<(), Rejected<T, I::IntoIter>> {
         let mut rest = input.into_iter();
+        // an iterator can allocate its items from the same scratch buffer
+        let _ = reserve(self, rest.size_hint().0);
         while let Some(value) = rest.next() {
             if let Err(Rejected { value, .. }) = self.try_push(value) {
                 return Err(Rejected {
