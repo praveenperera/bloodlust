@@ -168,7 +168,7 @@ _licenses-table:
             | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
     ' "${workspaces[@]/#./root}"
 
-# run the examples of the README, and check links and rule names of every page
+# run the examples of the README and the scratch memory guide, and check links and rule names of every page
 [script]
 _docs-check:
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
@@ -180,13 +180,15 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test README.md "${search[@]}" \
-        --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
-    echo "$output"
-    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<< "$output"; then
-        echo "error: README.md has no example that runs" >&2
-        exit 1
-    fi
+    for page in README.md docs/scratch-memory.md; do
+        output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
+            --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
+        echo "$output"
+        if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<< "$output"; then
+            echo "error: $page has no example that runs" >&2
+            exit 1
+        fi
+    done
 
     failed=0
     for page in README.md CHANGELOG.md docs/*.md {bloodlust-macros,checker,fixtures}/README.md; do

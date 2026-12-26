@@ -5,7 +5,13 @@ use std::{fs, path::Path, process::Command};
 #[test]
 fn a_word_cannot_outlive_its_workspace() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let client = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scratch-client");
+    // both profiles can run at the same time
+    let profile = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    let client = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("scratch-client-{profile}"));
     fs::create_dir_all(client.join("src")).unwrap();
     fs::write(
         client.join("Cargo.toml"),
