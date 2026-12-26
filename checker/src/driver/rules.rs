@@ -1156,6 +1156,10 @@ impl<'tcx> RuleBook<'tcx> {
     }
 
     fn find_intrinsic(&self, def_id: DefId) -> Option<RuleMatch> {
+        // an unstable crate can declare its own, with any fallback body
+        if self.origin(def_id.krate) != Origin::Standard {
+            return None;
+        }
         let name = self.tcx.intrinsic(def_id)?.name;
         let operation = format!("core::intrinsics::{name}");
         if name.as_str() == "abort_immediate" {

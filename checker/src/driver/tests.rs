@@ -1288,6 +1288,24 @@ fn a_known_owner_states_exactly_the_service_of_its_descriptor() {
 }
 
 #[test]
+fn only_intrinsics_of_the_library_are_reviewed() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(intrinsics, likely_unlikely)]
+        mod own {
+            #[rustc_intrinsic] pub fn cold_path() { std::time::Instant::now(); }
+        }
+        #[root] fn library(a: bool) -> bool { std::hint::likely(a) }
+        #[root] fn imitation() { own::cold_path() }
+        "#,
+    ));
+    checked.root("crate::library").assert(&[], false, &[]);
+    checked
+        .root("crate::imitation")
+        .assert(&[], false, &[UnknownReason::UnmodeledIntrinsic]);
+}
+
+#[test]
 fn recursion_terminates() {
     let checked = analyze(&marked(
         "fn even(n: u32) -> bool { n == 0 || odd(n - 1) }
