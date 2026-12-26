@@ -500,20 +500,7 @@ pub const CASES: &[Case] = &[
                     Operation::Drop("impl std::io::Read"),
                 ],
             ),
-            generic(
-                breaks(
-                    "crate::dispatch::inherited<C>",
-                    Area::Generic,
-                    &[finding(
-                        "BL201",
-                        "unresolved-generic",
-                        &[],
-                        "clock_control::Clock::tick",
-                        (DISPATCH, "clock.tick()"),
-                    )],
-                ),
-                &[],
-            ),
+            generic(holds("crate::dispatch::inherited<C>", Area::Generic), TICK),
             generic(
                 breaks(
                     "crate::dispatch::default_method<T>",

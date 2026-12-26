@@ -88,7 +88,7 @@ pub fn implicit<P: Provider>(provider: &P) -> u64 {
 /// Inherits the clock interface
 pub trait Alarm: Clock {}
 
-/// Uses an inherited bound that the signature does not name
+/// Inherits the clock operation from the caller's alarm
 #[contract(effects())]
 pub fn inherited<C: Alarm>(clock: &C) -> u64 {
     clock.tick()

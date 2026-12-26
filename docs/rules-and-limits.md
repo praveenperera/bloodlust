@@ -35,11 +35,11 @@ Put a contract on a function, an inherent method, an associated function or a me
 
 For a generic function, `effects()` says the function uses no service of its own. Static `no_alloc` says it makes no heap request of its own. These checks include helpers, closures and destructors. Work that depends on the caller appears under `through its caller`.
 
-- A call through a trait bound written on the function or its `impl`. The trait, receiver and trait arguments must match. For example, `C: Clock` covers `<C as Clock>::tick`. It cannot cover a call on another parameter. A bound on a helper alone does not count.
+- A call through a trait bound written on the function or its `impl`, including its supertraits. The trait, receiver and trait arguments must match. For example, `C: Clock` covers `<C as Clock>::tick`. It cannot cover a call on another parameter. A bound on a helper alone does not count.
 - A call through a bound on an associated type or on `impl Trait` returned by a trait method. The caller must supply the trait that owns the type, directly or through a supertrait. For example, with `C: Clock` and `type Instant: Sub` in `Clock`, subtraction on `C::Instant` uses the caller's implementation. If the type is known, the checker follows it.
 - Dropping a type parameter such as `T` or a type supplied by that parameter as above. Dropping `Wrapper<T>` still checks the wrapper's destructor and fields.
 
-For example, if `Alarm: Clock`, a function with only `C: Alarm` gets an unknown for an unresolved call to `Clock::tick` on `C` itself. Write `C: Alarm + Clock` to make that requirement explicit. A private specialization inside the standard library can also cause an unknown.
+For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type. A private specialization inside the standard library can still cause an unknown.
 
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 

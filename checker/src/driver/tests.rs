@@ -2006,7 +2006,7 @@ fn constant_function_pointers_are_resolved() {
 }
 
 #[test]
-fn generic_callers_cannot_lend_their_bounds_to_each_other() {
+fn generic_supertraits_and_nested_projections_are_caller_choices() {
     let checked = analyze(&marked(
         r#"
         trait Clock { fn tick(&self); }
@@ -2015,14 +2015,32 @@ fn generic_callers_cannot_lend_their_bounds_to_each_other() {
         #[root] fn written<T: Clock>(x: &T) { helper(x); }
         #[root] fn implied<T: Source>(x: &T) { helper(x); }
         #[root] fn repeated<T: Source + Clock>(x: &T) { helper(x); }
+        #[root] fn option<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
+        #[root] fn position<T: Ord>(items: &[T], key: &T) -> Option<usize> { items.iter().position(|x| x == key) }
+        trait A { type B: C; fn b(&self) -> Self::B; }
+        trait C { type D: Clone; fn d(&self) -> Self::D; }
+        #[root] fn nested<T: A>(t: &T) { let _ = t.b().d().clone(); }
         "#,
     ));
-    for path in ["crate::written<T>", "crate::repeated<T>"] {
+    for path in [
+        "crate::written<T>",
+        "crate::repeated<T>",
+        "crate::implied<T>",
+        "crate::option<F>",
+        "crate::position<T>",
+        "crate::nested<T>",
+    ] {
         checked.root(path).assert(&[], false, &[]);
     }
-    checked
-        .root("crate::implied<T>")
-        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    let reports = checked.0.reports();
+    let nested = reports
+        .iter()
+        .find(|report| report.path().as_str() == "crate::nested<T>")
+        .unwrap();
+    let CheckScope::Generic { through_caller } = nested.scope() else {
+        panic!()
+    };
+    assert!(through_caller.contains(&CallerOperation::Drop("<<T as A>::B as C>::D".to_owned())));
 }
 
 #[test]
@@ -2093,12 +2111,13 @@ fn generic_bounds_match_the_entire_trait_reference() {
         #[root] fn borrowed<T: for<'a> Read<&'a u8>>(item: &T) { item.read(&1); }
         "#,
     ));
-    for path in ["crate::key<T>", "crate::receiver<T, U>"] {
-        checked
-            .root(path)
-            .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    for path in [
+        "crate::key<T>",
+        "crate::receiver<T, U>",
+        "crate::borrowed<T>",
+    ] {
+        checked.root(path).assert(&[], false, &[]);
     }
-    checked.root("crate::borrowed<T>").assert(&[], false, &[]);
 }
 
 #[test]
@@ -2220,4 +2239,26 @@ fn generic_known_associated_type_is_checked_inside_the_root() {
             ])
         }
     );
+}
+
+#[test]
+fn generic_bound_on_a_different_key_or_receiver_cannot_cover_dispatch() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Read<A> { fn read(&self, key: A); }
+        impl<T> Read<bool> for T { default fn read(&self, _: bool) {} }
+        impl Read<bool> for u8 { fn read(&self, _: bool) { std::time::Instant::now(); } }
+        fn helper<T: Read<bool>>(item: &T) { item.read(true); }
+        #[root] fn wrong_key<T: Read<u8>>(item: &T) { helper(item); }
+        #[root] fn wrong_receiver<T, U: Read<bool>>(_: &U, item: &T) { helper(item); }
+        #[root] fn named<T: Read<bool>>(item: &T) { helper(item); }
+    "#,
+    ));
+    for path in ["crate::wrong_key<T>", "crate::wrong_receiver<T, U>"] {
+        checked
+            .root(path)
+            .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    }
+    checked.root("crate::named<T>").assert(&[], false, &[]);
 }

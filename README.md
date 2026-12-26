@@ -218,7 +218,7 @@ pass crate::sample<C>
   through its caller: <C as Clock>::tick
 ```
 
-The generic check lists calls through explicit bounds and drops of type parameters. A concrete contract calling `sample` checks the actual clock. The [clock example](fixtures/clock-control/src/lib.rs) passes with a fixed clock and needs `effects(clock)` with the host clock.
+The generic check lists calls through bounds and their supertraits, and drops of types the caller supplies. A concrete contract calling `sample` checks the actual clock. The [clock example](fixtures/clock-control/src/lib.rs) passes with a fixed clock and needs `effects(clock)` with the host clock.
 
 For a generic function, static `no_alloc` covers the function's own work. The run-time budget counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
 

@@ -221,9 +221,9 @@ After the compiler has checked the crate without errors, the driver does this.
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
 
-The caller boundary comes from the explicit clauses of the root and its enclosing implementation. The driver matches the complete trait reference after substitution, normalization and lifetime erasure. A selected body is followed even when it is a default method. An unresolved specialization cannot cross this boundary.
+The caller boundary comes from the explicit clauses of the root and its enclosing implementation, including supertraits of those clauses. The driver matches the complete trait reference after substitution, normalization and lifetime erasure. A selected body is followed even when it is a default method. An unresolved specialization cannot cross this boundary.
 
-For a projection such as `C::Instant`, the driver traces its owner to a written bound on a type parameter or one of its supertraits. The compiler must select that owner from the caller's bounds. The driver then matches the call against the bounds on the projected type. This includes the anonymous associated type of a method returning `impl Trait`. When the root repeats an associated type's own bound, the compiler can report two candidates. Both declarations must match in this case.
+At each step in a chain of projections such as `C::Instant`, the driver traces its owner to a written bound on a type parameter or one of its supertraits. The compiler must select that owner from the caller's bounds. The driver then matches the call against the bounds on the projected type. This includes the anonymous associated type of a method returning `impl Trait`. When the root repeats an associated type's own bound, the compiler can report two candidates. Both declarations must match in this case.
 
 For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
 
