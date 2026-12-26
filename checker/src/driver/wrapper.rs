@@ -97,12 +97,9 @@ impl Invocation {
     /// Builds the command that replaces this process
     ///
     /// Only the selected crate needs markers, so every forwarded compiler starts without them
-    pub fn command(&self, flags: &[&str]) -> Command {
+    pub fn command(&self) -> Command {
         let mut command = Command::new(&self.rustc);
-        command
-            .args(&self.args)
-            .args(flags)
-            .env_remove(EMIT_MARKERS_ENV);
+        command.args(&self.args).env_remove(EMIT_MARKERS_ENV);
         command
     }
 
@@ -145,13 +142,6 @@ impl Unit {
         Ok(Self::Dependency)
     }
 }
-
-/// Extra code generation options shared by every target unit
-pub const TARGET_FLAGS: [&str; 3] = [
-    "-Zalways-encode-mir",
-    "-Zmir-opt-level=0",
-    "-Zinline-mir=no",
-];
 
 /// The compiler options that separate probes, host units and target units
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -26,7 +26,7 @@ use rustc_middle::ty::TyCtxt;
 use super::{
     Analysis, DriverError, build_graph, marker, rules, runtime,
     walk::ExpansionLimits,
-    wrapper::{self, CargoUnit, Invocation, Unit, UnitOptions},
+    wrapper::{CargoUnit, Invocation, Unit, UnitOptions},
 };
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -51,6 +51,7 @@ struct Source<'a> {
 }
 
 struct Inspect<F, T> {
+    is_inlined: bool,
     unit: Unit,
     inspect: Option<F>,
     result: Option<T>,
@@ -62,6 +63,13 @@ where
     T: Send,
 {
     fn config(&mut self, config: &mut Config) {
+        super::configure_mir(config);
+        // synthetic controls also cover unstable operations that a stable user cannot write
+        config.opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
+        if self.is_inlined {
+            config.opts.unstable_opts.mir_opt_level = Some(3);
+            config.opts.unstable_opts.inline_mir = Some(true);
+        }
         if let Unit::Selected(request) = &self.unit {
             marker::namespace(&request.run_id);
             marker::register(config);
@@ -133,11 +141,6 @@ impl Workspace {
         for feature in features {
             args.push(format!("--cfg=feature=\"{feature}\""));
         }
-        args.extend(wrapper::TARGET_FLAGS.map(str::to_owned));
-        if source.is_inlined {
-            args.extend(["-Zmir-opt-level=3", "-Zinline-mir=yes"].map(str::to_owned));
-        }
-
         // only the selected unit enables the attribute namespace
         let cargo = CargoUnit {
             package: Some(source.package.to_owned()),
@@ -151,6 +154,7 @@ impl Workspace {
             UnitOptions::parse(&args[1..].iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
         let unit = Unit::classify(&options, &cargo, Some(selected)).unwrap();
         let mut callbacks = Inspect {
+            is_inlined: source.is_inlined,
             unit,
             inspect: Some(inspect),
             result: None,
@@ -1551,17 +1555,8 @@ fn forwarded_units_never_receive_markers_or_crate_attributes() {
         Some(value.map(ToOwned::to_owned))
     };
 
-    let target = invocation.command(&wrapper::TARGET_FLAGS);
-    assert!(target.get_args().eq([
-        "--crate-name=frame_demo",
-        "-Zalways-encode-mir",
-        "-Zmir-opt-level=0",
-        "-Zinline-mir=no"
-    ]));
-    assert_eq!(request(&target), Some(None));
-
     // the inherited value is removed, not merely left alone
-    let host = invocation.command(&[]);
+    let host = invocation.command();
     assert!(host.get_args().eq(["--crate-name=frame_demo"]));
     assert_eq!(request(&host), Some(None));
 }

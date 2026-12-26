@@ -49,7 +49,7 @@ use thiserror::Error;
 use self::{
     marker::MarkerFailure,
     walk::{ExpansionLimits, Walker},
-    wrapper::{Invocation, TARGET_FLAGS, Unit, WrappedCompiler, WrapperError},
+    wrapper::{Invocation, Unit, WrappedCompiler, WrapperError},
 };
 
 /// Failure that ends the driver with [`CheckStatus::ToolFailure`]
@@ -105,8 +105,12 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 fn run() -> Result<ExitCode, DriverError> {
     let (invocation, unit) = Invocation::from_process()?;
     let request = match unit {
-        Unit::Forward => return Err(replace(invocation.command(&[]))),
-        Unit::Dependency => return Err(replace(invocation.command(&TARGET_FLAGS))),
+        Unit::Forward => return Err(replace(invocation.command())),
+        Unit::Dependency => {
+            // SAFETY: rustc has not started any threads yet
+            unsafe { env::remove_var(EMIT_MARKERS_ENV) };
+            return compile(&invocation, &mut Dependency);
+        }
         Unit::Runtime(mut candidate) => {
             // SAFETY: rustc has not started any threads yet
             unsafe { env::remove_var(EMIT_MARKERS_ENV) };
@@ -142,8 +146,7 @@ fn compile(
     invocation: &Invocation,
     callbacks: &mut (dyn Callbacks + Send),
 ) -> Result<ExitCode, DriverError> {
-    let mut args = invocation.utf8_args()?;
-    args.extend(TARGET_FLAGS.map(str::to_owned));
+    let args = invocation.utf8_args()?;
     let early = EarlyDiagCtxt::new(ErrorOutputType::default());
     rustc_driver::init_rustc_env_logger(&early);
     rustc_driver::install_ice_hook(
@@ -170,6 +173,7 @@ struct SelectedUnit {
 
 impl Callbacks for SelectedUnit {
     fn config(&mut self, config: &mut Config) {
+        configure_mir(config);
         marker::register(config);
     }
 
@@ -278,5 +282,21 @@ fn utf8_env(name: &'static str) -> Result<Option<String>, WrapperError> {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(env::VarError::NotUnicode(_)) => Err(WrapperError::NotUnicode(name.to_owned())),
+    }
+}
+
+/// Preserve the bodies and calls needed for analysis without changing language feature gates
+fn configure_mir(config: &mut Config) {
+    let options = &mut config.opts.unstable_opts;
+    options.always_encode_mir = true;
+    options.mir_opt_level = Some(0);
+    options.inline_mir = Some(false);
+}
+
+struct Dependency;
+
+impl Callbacks for Dependency {
+    fn config(&mut self, config: &mut Config) {
+        configure_mir(config);
     }
 }

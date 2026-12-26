@@ -7,7 +7,7 @@ use std::{
 };
 
 use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::Compiler;
+use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::{
     config::{OutFileName, OutputType},
@@ -98,6 +98,10 @@ impl Pending {
 }
 
 impl Callbacks for Candidate {
+    fn config(&mut self, config: &mut Config) {
+        super::configure_mir(config);
+    }
+
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         if tcx.dcx().has_errors().is_none()
             && reviewed(tcx).is_some()

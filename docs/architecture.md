@@ -208,11 +208,11 @@ Cargo starts the driver instead of `rustc`. The driver treats an invocation in o
 | Invocation | Treatment |
 |---|---|
 | Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
-| Target dependency | Forwarded with the MIR flags and without markers |
-| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with the MIR flags, without markers, to identify the runtime |
-| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the MIR flags and a request for markers, then analyzed |
+| Target dependency | Compiled inside the driver with MIR settings and without markers |
+| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with MIR settings, without markers, to identify the runtime |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with MIR settings and a request for markers, then analyzed |
 
-The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions.
+The compiler callback asks rustc to encode MIR for all functions, sets the MIR optimization level to zero, and disables MIR inlining. These settings preserve calls across crate boundaries without enabling unstable syntax in the project.
 
 For a runtime dependency, the driver compares the source files read by the compiler with the reviewed SHA-256 hashes in [`runtime.rs`](../checker/src/driver/runtime.rs). The crate root must be the reviewed `lib.rs`. Each file read must match its relative path and hash. Disabled features can leave files out. This also checks local packages that declare the same name and version. The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
 
