@@ -14,8 +14,8 @@ use crate::json::Json;
 #[path = "ui/contract/json.rs"]
 mod json;
 
-const REJECTED_CASES: usize = 32;
-const ACCEPTED_CASES: usize = 3;
+const REJECTED_CASES: usize = 36;
+const ACCEPTED_CASES: usize = 4;
 const MARKER_CASES: usize = 10;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable

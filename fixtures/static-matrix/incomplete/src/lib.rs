@@ -4,6 +4,8 @@
 
 use std::{
     arch::asm,
+    fs::File,
+    os::fd::OwnedFd,
     pin::pin,
     task::{Context, Poll, Waker},
     thread::{self, JoinHandle},
@@ -55,6 +57,12 @@ pub fn opaque_dependency() {
     thread::yield_now();
 }
 
+/// Closes a descriptor whose type no longer says that it was a file
+#[contract(effects(fs))]
+pub fn bare_descriptor(file: File) {
+    drop(OwnedFd::from(file));
+}
+
 /// Hands work to another thread
 #[contract(effects())]
 pub fn task_spawn() -> JoinHandle<u32> {
@@ -98,9 +106,11 @@ pub fn forbidden_and_unknown(shade: fn(u32) -> u32) -> (Instant, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::{
-        Scene, Shade, dynamic_dispatch, foreign_function, function_pointer, inline_assembly,
-        polled_future, task_spawn,
+        Scene, Shade, bare_descriptor, dynamic_dispatch, foreign_function, function_pointer,
+        inline_assembly, polled_future, task_spawn,
     };
 
     struct Flat;
@@ -119,6 +129,7 @@ mod tests {
             [2, 8]
         );
         assert_eq!(foreign_function(-5), 5);
+        bare_descriptor(File::open(env!("CARGO_MANIFEST_DIR")).unwrap());
         assert_eq!(task_spawn().join().unwrap(), 7);
         inline_assembly();
         assert!(polled_future());

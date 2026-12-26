@@ -32,7 +32,10 @@ use bloodlust_checker::{
     command::CheckStatus,
     graph::{self, Graph, GraphError, NodeBody},
     policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
-    report::{Assumption, BuildIdentity, DriverReport, DriverRequest, GraphSize, ReportError},
+    report::{
+        Assumption, BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, GraphSize,
+        ReportError,
+    },
 };
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
@@ -97,13 +100,20 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 
 fn run() -> Result<ExitCode, DriverError> {
     let (invocation, unit) = Invocation::from_process()?;
-    let Compile { flags, selected } = match unit {
-        Unit::Forward => return Err(forward(&invocation, &[])),
+    let compile = match unit {
+        Unit::Forward => return Err(replace(invocation.command(None))),
         Unit::Target(compile) => compile,
     };
-    let Some(request) = selected else {
-        return Err(forward(&invocation, &flags));
+    let Compile {
+        flags,
+        selected: Some(request),
+    } = compile
+    else {
+        return Err(replace(invocation.command(Some(&compile))));
     };
+
+    // SAFETY: the compiler starts later, so this process still has only its first thread
+    unsafe { env::set_var(EMIT_MARKERS_ENV, "1") };
 
     let compiler = WrappedCompiler::query(&invocation.rustc)?;
     let mut args = invocation.utf8_args()?;
@@ -132,13 +142,8 @@ fn run() -> Result<ExitCode, DriverError> {
 }
 
 /// Replaces this process with the wrapped compiler, so it only returns on failure
-fn forward(invocation: &Invocation, flags: &[String]) -> DriverError {
-    let error = Command::new(&invocation.rustc)
-        .args(&invocation.args)
-        .args(flags)
-        .exec();
-
-    DriverError::Start(error)
+fn replace(mut command: Command) -> DriverError {
+    DriverError::Start(command.exec())
 }
 
 /// Compilation of the one unit that the request selects
