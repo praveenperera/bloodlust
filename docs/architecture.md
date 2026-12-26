@@ -196,7 +196,11 @@ Cargo starts the driver instead of `rustc`. The driver treats an invocation in o
 
 The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions.
 
-For a runtime dependency, the driver compares the source files read by the compiler with the reviewed SHA-256 hashes in [`runtime.rs`](../checker/src/driver/runtime.rs). This also checks local packages that declare the same name and version. The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
+For a runtime dependency, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all four source files against [`runtime.rs`](../checker/src/driver/runtime.rs). It excludes builds with injected crate attributes or `cfg(test)`, the only conditional code in these files.
+
+The same source can call different code if a dependency takes the name `std`. The driver requires exactly one explicit dependency, `bloodlust_macros`. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
+
+The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
 
 The meter rules apply only when every file that rustc loaded for the crate matches its record. A Cargo alias changes none of these files. A missing record, a replacement file or a different version makes the checker follow the code without the exemption. A record stays valid with the same artifact across runs.
 

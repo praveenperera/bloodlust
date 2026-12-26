@@ -107,6 +107,30 @@ fn stable_toolchain(profile: Profile) -> Vec<Control> {
     controls
 }
 
+#[test]
+fn renamed_runtime_keeps_its_meter_rules_with_release_lto() {
+    let consumer = Consumer::new("release-lto");
+    consumer.edit(
+        "Cargo.toml",
+        "[workspace]",
+        "[profile.release]\nlto = true\n\n[workspace]",
+    );
+    let checked = RENDERER.run_copy(&consumer, Profile::Release);
+    let roots = checked.result["report"]["roots"].as_array().unwrap();
+    let draw = roots
+        .iter()
+        .find(|root| root["path"] == "crate::draw")
+        .unwrap();
+    for rule in ["meter::enter-budget", "meter::budget-guard-drop"] {
+        assert!(
+            draw["rule_hits"][rule]
+                .as_u64()
+                .is_some_and(|hits| hits > 0),
+            "{draw}"
+        );
+    }
+}
+
 /// Checks a copy of the renderer before, during and after an edit of a dependency of a dependency
 fn edited_palette(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("palette");

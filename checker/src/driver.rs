@@ -44,7 +44,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::ErrorOutputType;
-use rustc_span::Symbol;
+use rustc_span::{Symbol, def_id::CrateNum};
 use thiserror::Error;
 
 use self::{
@@ -52,6 +52,17 @@ use self::{
     walk::{ExpansionLimits, Walker},
     wrapper::{Invocation, TARGET_FLAGS, Unit, WrappedCompiler, WrapperError},
 };
+
+/// Requires every artifact of a dependency to come from the pinned compiler
+fn from_sysroot(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
+    // an explicit --sysroot must not expand the set of trusted files
+    let Ok(lib) = tcx.sess.opts.sysroot.default.join("lib").canonicalize() else {
+        return false;
+    };
+    let mut files = tcx.used_crate_source(krate).paths().peekable();
+    files.peek().is_some()
+        && files.all(|file| file.canonicalize().is_ok_and(|path| path.starts_with(&lib)))
+}
 
 /// Failure that ends the driver with [`CheckStatus::ToolFailure`]
 #[derive(Debug, Error)]
