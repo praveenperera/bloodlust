@@ -29,6 +29,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 - `contract`
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
+- `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
 - `__private::{BudgetGuard, enter_budget}`, hidden and reserved for the macro
 
@@ -346,6 +347,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 | Part | Files |
 |---|---|
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
+| Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |
