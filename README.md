@@ -150,7 +150,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
   --json target/frame-demo-report.json
 ```
 
-After Cargo finishes building, it prints this and exits 0.
+After Cargo finishes checking, it prints this and exits 0.
 
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []

@@ -36,7 +36,7 @@ use bloodlust_checker::{
     policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
     report::{
         Assumption, BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, GraphSize,
-        ReportError,
+        REQUEST_ENV, ReportError,
     },
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -44,6 +44,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::ErrorOutputType;
+use rustc_span::Symbol;
 use thiserror::Error;
 
 use self::{
@@ -171,6 +172,14 @@ struct SelectedUnit {
 impl Callbacks for SelectedUnit {
     fn config(&mut self, config: &mut Config) {
         marker::register(config);
+        // only this unit depends on the unique request path. Cargo must always call us again
+        config.track_state = Some(Box::new(|session| {
+            let key = REQUEST_ENV;
+            session.env_depinfo.borrow_mut().insert((
+                Symbol::intern(key),
+                env::var(key).ok().as_deref().map(Symbol::intern),
+            ));
+        }));
     }
 
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {

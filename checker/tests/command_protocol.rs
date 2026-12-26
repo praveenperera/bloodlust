@@ -494,15 +494,20 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     let request = env("BLOODLUST_DRIVER_REQUEST");
     let run = request.strip_suffix("/request.json").unwrap();
     assert!(run.starts_with(setup.path("runs").to_str().unwrap()));
-    assert_eq!(env("CARGO_TARGET_DIR"), format!("{run}/target"));
-    assert_eq!(env("CARGO_BUILD_BUILD_DIR"), format!("{run}/build"));
+    let target = PathBuf::from(env("CARGO_TARGET_DIR"));
+    assert!(target.starts_with(setup.path("home/.cache/bloodlust")));
+    assert_eq!(target.file_name().unwrap(), "target");
+    assert_eq!(
+        PathBuf::from(env("CARGO_BUILD_BUILD_DIR")),
+        target.with_file_name("build")
+    );
 
     let calls = setup.calls();
     assert!(calls.contains(&format!(
         "cargo metadata --format-version 1 --locked --filter-platform {HOST} --manifest-path Cargo.toml\n"
     )));
     assert!(calls.contains(&format!(
-        "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
+        "cargo check -Zchecksum-freshness --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));

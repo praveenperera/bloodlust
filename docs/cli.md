@@ -168,11 +168,25 @@ Read it from top to bottom. The first line is the contract, each following line 
 
 1. Refuses conflicting environment variables, then verifies the compiler and starts the driver once.
 2. Runs `cargo metadata --locked` for the host to find the package and target. If the target depends directly on `bloodlust`, its version must match the checker.
-3. Runs `cargo check --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
+3. Runs `cargo check --locked` for the host with private target and build directories.
 4. Accepts the driver report only when the build succeeded, Cargo compiled the target in this run, and the run ID, package, target, features, profile, host, compiler and rule version all match.
-5. Compares the contracts with the expectation file, writes the result and removes the private directory.
+5. Compares the contracts with the expectation file, writes the result and removes the temporary reports.
 
-Nothing is reused between runs, so each check is a full build. The private directory needs the space of one. If the command itself is killed or interrupted, it cannot remove that directory. Look for `bloodlust-*` under `TMPDIR`.
+The request and reports for one run stay under `TMPDIR`. If interrupted, the command can leave a `bloodlust-*` directory there. It never reads that directory in another run.
+
+## Dependency cache
+
+The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. The command analyzes that target on every run. A second check of the same selection waits for the first. Both have their own report and timeout.
+
+The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.
+
+Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. For example, the renderer fixture uses about 37 MiB in the dev profile. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
+
+```sh
+rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
+```
+
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, the environment, workspace metadata and the contents of the build directory. Cargo checks path dependencies by content. A changed environment, an interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after a build script from outside crates.io runs. Such scripts can leave files outside the directory Cargo tracks.
 
 ## Environment and Cargo configuration
 

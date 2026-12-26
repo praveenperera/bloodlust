@@ -128,8 +128,8 @@ impl Pin {
 #[derive(Debug)]
 pub(super) struct Toolchain {
     pub(super) pin: Pin,
-    rustc: PathBuf,
-    cargo: PathBuf,
+    pub(super) rustc: PathBuf,
+    pub(super) cargo: PathBuf,
     sysroot: PathBuf,
     pub(super) driver: PathBuf,
 }

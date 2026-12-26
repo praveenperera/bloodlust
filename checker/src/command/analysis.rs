@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use super::{
     arguments::Selection,
+    cache::Build,
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
     selection::{FeatureListError, SelectedUnit, parse_features},
@@ -25,6 +26,9 @@ use crate::{
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AnalysisError {
+    /// The checker could not acquire or prepare a private dependency directory
+    #[error("cannot prepare the dependency cache. Check BLOODLUST_CACHE_DIR")]
+    Cache(#[source] io::Error),
     /// A file of the run could not be read or written
     #[error("cannot access `{}`", path.display())]
     File {
@@ -101,7 +105,12 @@ pub(super) fn analyze(
 
     let mut command = toolchain.cargo();
     command
-        .args(["check", "--locked", "--manifest-path"])
+        .args([
+            "check",
+            "-Zchecksum-freshness",
+            "--locked",
+            "--manifest-path",
+        ])
         .arg(&selection.manifest_path)
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
@@ -111,8 +120,6 @@ pub(super) fn analyze(
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
         .env("RUSTC_WORKSPACE_WRAPPER", "")
-        .env("CARGO_TARGET_DIR", run.path("target"))
-        .env("CARGO_BUILD_BUILD_DIR", run.path("build"))
         .env("CARGO_INCREMENTAL", "0")
         // the driver requests markers for the selected unit only, so build scripts must not inherit it
         .env_remove(EMIT_MARKERS_ENV)
@@ -122,10 +129,12 @@ pub(super) fn analyze(
     if selection.profile == Profile::Release {
         command.arg("--release");
     }
+    let cache =
+        Build::acquire(&mut command, toolchain, run, deadline).map_err(AnalysisError::Cache)?;
     process::run("cargo check", &mut command, &messages_path, deadline)
         .map_err(AnalysisError::Build)?;
 
-    let features = built_features(unit, &messages_path)?;
+    let (features, reusable) = built_features(unit, &messages_path)?;
 
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -146,20 +155,32 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
+    if reusable && let Err(error) = cache.publish() {
+        super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
+    }
 
     Ok(report)
 }
 
 /// Returns the features of the selected target after checking that this build compiled it
-fn built_features(unit: &SelectedUnit, messages: &Path) -> Result<FeatureSet, AnalysisError> {
+fn built_features(
+    unit: &SelectedUnit,
+    messages: &Path,
+) -> Result<(FeatureSet, bool), AnalysisError> {
     let file = File::open(messages).map_err(at(messages))?;
     let mut is_finished = false;
+    let mut reusable = true;
     let mut artifacts = Vec::new();
     for message in Message::parse_stream(BufReader::new(file)) {
         match message.map_err(at(messages))? {
             Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
                 artifacts.push(artifact);
             }
+            // a local script can write outside OUT_DIR, where Cargo cannot verify its output
+            Message::BuildScriptExecuted(script) => {
+                reusable &= unit.registry.contains(&script.package_id)
+            }
+            Message::TextLine(_) => reusable = false,
             Message::BuildFinished(finished) => is_finished = finished.success,
             _ => {}
         }
@@ -177,7 +198,7 @@ fn built_features(unit: &SelectedUnit, messages: &Path) -> Result<FeatureSet, An
         return Err(AnalysisError::ReusedArtifact);
     }
 
-    Ok(parse_features(artifact.features)?)
+    Ok((parse_features(artifact.features)?, reusable))
 }
 
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {

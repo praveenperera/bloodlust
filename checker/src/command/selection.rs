@@ -1,6 +1,6 @@
 //! Resolution of the selected package and target through Cargo metadata
 
-use std::{fs, io, process::Command};
+use std::{collections::HashSet, fs, io, process::Command};
 
 use cargo_metadata::{
     CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
@@ -108,6 +108,8 @@ pub(super) struct SelectedUnit {
     pub(super) cargo_target: cargo_metadata::Target,
     /// Upper bound of the features, because Cargo resolves the whole workspace at once here
     pub(super) resolved_features: FeatureSet,
+    /// Cargo can replay scripts from immutable registry releases under its build contract
+    pub(super) registry: HashSet<PackageId>,
 }
 
 impl SelectedUnit {
@@ -221,6 +223,16 @@ impl SelectedUnit {
             },
             cargo_target: cargo_target.clone(),
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
+            registry: metadata
+                .packages
+                .iter()
+                .filter(|p| {
+                    p.source
+                        .as_ref()
+                        .is_some_and(cargo_metadata::Source::is_crates_io)
+                })
+                .map(|p| p.id.clone())
+                .collect(),
         })
     }
 }

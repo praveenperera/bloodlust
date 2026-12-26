@@ -116,7 +116,7 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 ## Marker attribute, schema 1
 
-The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
+The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. The driver adds the request path to rustc’s tracked environment inputs of the selected unit. Each invocation has a different request, so Cargo checks that unit again. An ordinary build never contains a marker.
 
 The driver sets this variable only for the selected unit. It also sets `BLOODLUST_MARKER_TOOL` to `bloodlust_check_` followed by the run ID with each dash replaced by an underscore. The compiler adds this name to its set of attribute tools for that unit. A fresh name keeps the registration from interfering with a module or attribute macro in the project. The driver adds no crate attributes and enables no language features.
 
@@ -269,7 +269,7 @@ The command runs the pinned `cargo check`. Rustc writes dependency MIR to metada
 | `RUSTUP_AUTO_INSTALL` | `0` |
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
-| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
+| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
 | `CARGO_INCREMENTAL` | `0` |
 | `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
