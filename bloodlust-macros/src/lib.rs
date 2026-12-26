@@ -22,9 +22,13 @@ mod policy;
 /// is required even when it is empty. A budget needs one or both fields, written as unsuffixed
 /// decimal integers. Leave the budget out to make no claim about allocation
 ///
-/// The function must be a synchronous, safe, free function with the Rust ABI and a body. It can
-/// borrow with named lifetimes, but it cannot have type or const parameters or `impl Trait`
-/// arguments
+/// A contract needs a safe, synchronous function with a body and the Rust ABI. It can be a
+/// method or associated function in an `impl`. Type and const parameters, trait bounds and
+/// `impl Trait` arguments are supported. A `const fn` can declare effects only
+///
+/// For a generic function the static check excludes calls through explicit caller bounds
+/// and drops of type parameters. The run-time budget includes all work in the measured
+/// body, including work done by the caller’s types
 ///
 /// On stable Rust this checks the syntax and enforces the budget at run time. It never checks
 /// services. That needs the separate `cargo bloodlust` command

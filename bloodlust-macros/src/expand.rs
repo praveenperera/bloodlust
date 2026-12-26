@@ -127,6 +127,12 @@ fn instrument(
         body: Body { block, .. },
         ..
     } = function;
+    if let Some(token) = &signature.constness {
+        return Err(Error::new_spanned(
+            token,
+            "a `const fn` cannot run a budget guard, remove the budget or `const`",
+        ));
+    }
     let runtime = runtime_crate()?;
     let name = signature.ident.to_string();
     let annotation = match &signature.output {
@@ -377,14 +383,10 @@ mod tests {
             ("fn f();", "with a body"),
             ("fn f(x: u8, ...) {}", "variadic"),
             ("extern fn f() {}", "Rust ABI"),
-            ("fn f() -> Self { todo!() }", "associated function"),
-            ("fn f(self: Box<Self>) {}", "a method"),
-            ("fn f(x: Option<impl Copy>) {}", "`impl Trait` argument"),
-            ("fn f() where String: Clone {}", "trait bounds"),
-            ("const X: fn() = f;", "needs a free function"),
-            ("unsafe impl Send for X {}", "needs a free function"),
-            ("extern \"C\" { fn f(); }", "needs a free function"),
-            ("mod m { fn f() {} }", "needs a free function"),
+            ("const X: fn() = f;", "needs a function"),
+            ("unsafe impl Send for X {}", "needs a function"),
+            ("extern \"C\" { fn f(); }", "needs a function"),
+            ("mod m { fn f() {} }", "needs a function"),
             (
                 "#[bloodlust_check::v1(schema = 1)] fn f() {}",
                 "multiple contracts",
