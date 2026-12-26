@@ -30,7 +30,7 @@ mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
 const EXPECTED: [(Area, usize); 10] = [
-    (Area::Downstream, 26),
+    (Area::Downstream, 28),
     (Area::Positive, 9),
     (Area::ServiceFamily, 7),
     (Area::CallForm, 12),
@@ -39,7 +39,7 @@ const EXPECTED: [(Area, usize); 10] = [
     (Area::Composition, 2),
     (Area::Deception, 5),
     (Area::Incomplete, 10),
-    (Area::Integration, 12),
+    (Area::Integration, 13),
 ];
 
 /// Cargo builds that run at the same time

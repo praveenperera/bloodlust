@@ -10,18 +10,21 @@ use serde_json::json;
 
 use crate::{
     Control,
-    controls::{Area, DEMO_WITH_CLOCK, RENDERER, RENDERER_WITH_CLOCK},
-    harness::{Consumer, Profile, TempDir, fixtures, stable_cargo},
+    controls::{Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK},
+    harness::{
+        Consumer, Profile, TempDir, check_fixture, fixtures, plain_library_build, stable_cargo,
+    },
 };
 
 /// Runs one sequence and returns a control for each of its steps
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 3] = [
+pub const JOBS: [(&str, Sequence); 4] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
+    ("third-party dependencies", dependency_mix),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -176,4 +179,31 @@ fn text(bytes: &[u8]) -> String {
 
 fn path_text(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// Keeps the pinned baseline and the checked build free of warnings in both profiles
+fn dependency_mix(profile: Profile) -> Vec<Control> {
+    let selection = DEPENDENCY_MIX.selection;
+    let baseline = plain_library_build(selection.package, profile);
+    let checked = check_fixture(selection, profile);
+    for (build, stderr) in [("pinned", &baseline), ("checker", &checked.stderr)] {
+        assert!(
+            stderr.contains("Compiling thiserror v2.0.21"),
+            "{build}\n{stderr}"
+        );
+        for diagnostic in [
+            "warning:",
+            "warning[",
+            "future-incompat",
+            "future version of Rust",
+        ] {
+            assert!(!stderr.contains(diagnostic), "{build}\n{stderr}");
+        }
+    }
+    let mut controls = DEPENDENCY_MIX.controls(profile, &checked);
+    controls.push(control(
+        profile,
+        "dependency diagnostics match the clean compiler build",
+    ));
+    controls
 }

@@ -12,6 +12,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
 | `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `conditional-growth` | A contract that holds on one path only |
+| `dependency-mix` | A size check and an undeclared clock read alongside third-party dependencies, including `thiserror` 2.0.21. The matrix requires clean builds with and without the checker |
 | `stable-only-violation` | A broken contract that stable Rust builds and runs |
 | `static-matrix/clean` | Contracts that hold |
 | `static-matrix/effects` | Contracts that each reach one forbidden operation |
