@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "run_id": "golden-1",
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
@@ -7,7 +7,7 @@
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",
-  "rules_version": 1,
+  "rules_version": 2,
   "roots": [
     {
       "path": "crate::draw",
@@ -54,6 +54,7 @@
           ]
         }
       ],
+      "exhaustion": null,
       "verdict": "fail"
     },
     {
@@ -61,8 +62,26 @@
       "declared": {"effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}},
       "check_mode": "runtime-only",
       "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
-      "rule_hits": {"alloc::slice-to-vec": 1},
+      "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],
+      "exhaustion": {
+        "sources": 1,
+        "witnesses": [
+          {
+            "steps": [
+              {
+                "callee": "alloc::raw_vec::handle_error",
+                "kind": "call",
+                "path": "normal",
+                "site": null
+              }
+            ],
+            "operation": "alloc::raw_vec::handle_error",
+            "rule": "support::storage-exhaustion",
+            "site": null
+          }
+        ]
+      },
       "verdict": "pass"
     }
   ],

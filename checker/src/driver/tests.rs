@@ -291,6 +291,16 @@ impl<'a> Reached<'a> {
                 .any(|observation| observation.fact == Fact::MayAllocate)
     }
 
+    /// Returns whether an operation can end in the allocation error handler
+    fn may_exhaust(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| matches!(&node.body, NodeBody::Reviewed(leaf) if leaf.may_exhaust))
+            || self
+                .observed()
+                .any(|observation| observation.fact == Fact::MayExhaust)
+    }
+
     fn unknowns(&self) -> Vec<UnknownReason> {
         let bodies = self.nodes.iter().filter_map(|node| match &node.body {
             NodeBody::Opaque { missing, .. } => Some(*missing),
@@ -1370,4 +1380,445 @@ fn a_second_report_is_refused() {
     let error = super::write_report(&path, &report).unwrap_err();
     assert!(error.to_string().starts_with("cannot create the report"));
     assert_eq!(fs::read(&path).unwrap(), written);
+}
+
+/// Fixed storage behind a shared reference, which never asks anyone else for memory
+const FIXED: &str = r#"
+    use std::{alloc::{AllocError, Allocator, Global, Layout, System}, cell::{Cell, UnsafeCell}, mem::MaybeUninit, ptr::NonNull};
+    struct Fixed<const N: usize> { bytes: UnsafeCell<[MaybeUninit<u8>; N]>, used: Cell<usize> }
+    impl<const N: usize> Fixed<N> {
+        fn take(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+            let base = self.bytes.get().cast::<u8>();
+            let free = base as usize + self.used.get();
+            let start = free.checked_add(layout.align() - 1)? & !(layout.align() - 1);
+            let end = (start - base as usize).checked_add(layout.size())?;
+            if end > N { return None; }
+            self.used.set(end);
+            let start = NonNull::new(base.wrapping_add(end - layout.size()))?;
+            Some(NonNull::slice_from_raw_parts(start, layout.size()))
+        }
+    }
+    unsafe impl<const N: usize> Allocator for Fixed<N> {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { self.take(layout).ok_or(AllocError) }
+        unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+    }
+    type Bump<'a> = &'a Fixed<256>;
+"#;
+
+/// Allocators that look like [`FIXED`] until one of their methods runs
+///
+/// `leaky!` overrides a single method of an allocator that otherwise only uses fixed storage
+const LEAKY: &str = r#"
+    use std::time::Instant;
+    macro_rules! leaky {
+        ($name:ident, $($method:tt)*) => {
+            struct $name<'a>(Bump<'a>);
+            unsafe impl Allocator for $name<'_> {
+                fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> { self.0.allocate(l) }
+                unsafe fn deallocate(&self, p: NonNull<u8>, l: Layout) { unsafe { self.0.deallocate(p, l) } }
+                $($method)*
+            }
+        };
+    }
+    struct ToGlobal<'a>(Bump<'a>);
+    unsafe impl Allocator for ToGlobal<'_> {
+        fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> { self.0.allocate(l).or_else(|_| Global.allocate(l)) }
+        unsafe fn deallocate(&self, p: NonNull<u8>, l: Layout) { unsafe { Global.deallocate(p, l) } }
+    }
+    struct ToSystem<'a>(Bump<'a>);
+    unsafe impl Allocator for ToSystem<'_> {
+        fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> { self.0.allocate(l).or_else(|_| System.allocate(l)) }
+        unsafe fn deallocate(&self, p: NonNull<u8>, l: Layout) { unsafe { System.deallocate(p, l) } }
+    }
+    struct Timed<'a>(Bump<'a>);
+    unsafe impl Allocator for Timed<'_> {
+        fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> { Instant::now(); self.0.allocate(l) }
+        unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+    }
+    unsafe extern "C" { fn take(size: usize, align: usize) -> *mut u8; }
+    struct Foreign;
+    unsafe impl Allocator for Foreign {
+        fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let start = NonNull::new(unsafe { take(l.size(), l.align()) }).ok_or(AllocError)?;
+            Ok(NonNull::slice_from_raw_parts(start, l.size()))
+        }
+        unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+    }
+"#;
+
+/// Every operation of `Vec` and `Box` that a program on fixed storage uses
+///
+/// `ALLOC` is the allocator type. The operations in the first group can ask it for storage
+const OPERATIONS: &str = r#"
+    #[root] fn with_capacity_in(a: ALLOC) { let _v = Vec::<u32, _>::with_capacity_in(4, a); }
+    #[root] fn push(v: &mut Vec<u32, ALLOC>) { v.push(1) }
+    #[root] fn extend(v: &mut Vec<u32, ALLOC>, s: &[u32]) { v.extend(s.iter().map(|x| x + 1)) }
+    #[root] fn extend_filtered(v: &mut Vec<u32, ALLOC>, s: &[u32]) { v.extend(s.iter().filter(|x| **x > 1)) }
+    #[root] fn extend_from_slice(v: &mut Vec<u32, ALLOC>, s: &[u32]) { v.extend_from_slice(s) }
+    #[root] fn extend_from_within(v: &mut Vec<u32, ALLOC>) { v.extend_from_within(..1) }
+    #[root] fn append(v: &mut Vec<u32, ALLOC>, w: &mut Vec<u32, ALLOC>) { v.append(w) }
+    #[root] fn reserve(v: &mut Vec<u32, ALLOC>) { v.reserve(1) }
+    #[root] fn reserve_exact(v: &mut Vec<u32, ALLOC>) { v.reserve_exact(1) }
+    #[root] fn try_reserve(v: &mut Vec<u32, ALLOC>) -> bool { v.try_reserve(1).is_ok() }
+    #[root] fn try_reserve_exact(v: &mut Vec<u32, ALLOC>) -> bool { v.try_reserve_exact(1).is_ok() }
+    #[root] fn insert(v: &mut Vec<u32, ALLOC>) { v.insert(0, 1) }
+    #[root] fn resize(v: &mut Vec<u32, ALLOC>) { v.resize(4, 0) }
+    #[root] fn resize_with(v: &mut Vec<u32, ALLOC>) { v.resize_with(4, || 7) }
+    #[root] fn box_new_in(a: ALLOC) { let _b = Box::new_in(7_u32, a); }
+    #[root] fn write(v: &mut Vec<u8, ALLOC>, s: &[u8]) -> std::io::Result<usize> { std::io::Write::write(v, s) }
+"#;
+
+/// Operations of `Vec` and `Box` that never ask an allocator for more storage
+const SETTLED: &str = r#"
+    #[root] fn new_in(a: ALLOC) { let _v = Vec::<u32, _>::new_in(a); }
+    #[root] fn shrink(v: &mut Vec<u32, ALLOC>) { v.shrink_to_fit() }
+    #[root] fn into_boxed_slice(v: Vec<u32, ALLOC>) -> Box<[u32], ALLOC> { v.into_boxed_slice() }
+    #[root] fn into_vec(b: Box<[u32], ALLOC>) -> Vec<u32, ALLOC> { b.into_vec() }
+    #[root] fn pop(v: &mut Vec<u32, ALLOC>) -> Option<u32> { v.pop() }
+    #[root] fn truncate(v: &mut Vec<u32, ALLOC>) { v.truncate(1) }
+    #[root] fn clear(v: &mut Vec<u32, ALLOC>) { v.clear() }
+    #[root] fn remove(v: &mut Vec<u32, ALLOC>) -> u32 { v.remove(0) + v.swap_remove(0) }
+    #[root] fn retain(v: &mut Vec<u32, ALLOC>) { v.retain(|x| *x > 1) }
+    #[root] fn dedup(v: &mut Vec<u32, ALLOC>) { v.dedup() }
+    #[root] fn iterate(v: &mut Vec<u32, ALLOC>) -> u32 { for x in v.iter_mut() { *x += 1 } v.iter().sum() }
+    #[root] fn into_iter(v: Vec<u32, ALLOC>) -> u32 { v.into_iter().rev().sum() }
+    #[root] fn sort_unstable(v: &mut Vec<u32, ALLOC>) { v.sort_unstable() }
+    #[root] fn sort_unstable_by_key(v: &mut Vec<u32, ALLOC>) { v.sort_unstable_by_key(|x| !*x) }
+    #[root] fn search(v: &Vec<u32, ALLOC>) -> bool { v.binary_search(&3).is_ok() || v.contains(&4) }
+    #[root] fn compare(v: &Vec<u32, ALLOC>, w: &Vec<u32, ALLOC>) -> bool { v == w || v < w }
+    #[root] fn spare(v: &mut Vec<u32, ALLOC>) { if let [slot, ..] = v.spare_capacity_mut() { slot.write(7); let n = v.len(); unsafe { v.set_len(n + 1) } } }
+    #[root] fn drop_vec(_v: Vec<u32, ALLOC>) {}
+    #[root] fn drop_box(_b: Box<u32, ALLOC>) {}
+    #[root] fn drop_nested(_v: Vec<Box<u32, ALLOC>, ALLOC>) {}
+    #[root] fn unbox(b: Box<u32, ALLOC>) -> u32 { *b }
+"#;
+
+/// Operations that copy the allocator, or that need an unstable feature for any but the heap
+const COPIES: &str = r#"
+    #[root] fn clone(v: &Vec<u32, ALLOC>) -> Vec<u32, ALLOC> { v.clone() }
+    #[root] fn clone_box(b: &Box<u32, ALLOC>) -> Box<u32, ALLOC> { b.clone() }
+    #[root] fn split_off(v: &mut Vec<u32, ALLOC>) -> Vec<u32, ALLOC> { v.split_off(1) }
+    #[root] fn drain(v: &mut Vec<u32, ALLOC>) -> u32 { v.drain(..1).sum() }
+    #[root] fn array(a: ALLOC) { let mut v = Vec::new_in(a); v.extend([1, 2, 3]); }
+"#;
+
+/// Allocator without a size, whose storage is a static
+const HANDLE: &str = r#"
+    struct Storage(UnsafeCell<[MaybeUninit<u8>; 64]>);
+    unsafe impl Sync for Storage {}
+    static STORAGE: Storage = Storage(UnsafeCell::new([MaybeUninit::uninit(); 64]));
+    #[derive(Clone, Copy)] struct Handle;
+    unsafe impl Allocator for Handle {
+        fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            if l.size() > 64 || l.align() > 1 { return Err(AllocError); }
+            NonNull::new(STORAGE.0.get().cast()).map(|p| NonNull::slice_from_raw_parts(p, l.size())).ok_or(AllocError)
+        }
+        unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+    }
+    impl std::alloc::AllocatorNightly for Handle {}
+"#;
+
+/// Puts an allocator into every operation, with one lifetime that all of its values share
+fn on(operations: &str, allocator: &str) -> String {
+    let allocator = allocator.replace("'_", "'a").replace('&', "&'a ");
+    let mut text = String::new();
+    for line in operations.lines() {
+        let line = if line.contains("ALLOC") && allocator.contains("'a") {
+            line.replacen('(', "<'a>(", 1)
+        } else {
+            line.to_owned()
+        };
+        text.push_str(&line.replace("ALLOC", &allocator));
+        text.push('\n');
+    }
+
+    text
+}
+
+#[test]
+fn fixed_storage_is_no_heap_storage() {
+    for allocator in ["Bump<'_>", "Handle"] {
+        let operations = on(&[OPERATIONS, SETTLED].concat(), allocator);
+        let copies = on(COPIES, allocator);
+        let checked = analyze(&marked(&format!(
+            "#![feature(allocator_ext)]\n{FIXED}{HANDLE}{operations}{copies}"
+        )));
+        for path in checked.paths() {
+            checked.root(path).assert(&[], false, &[]);
+        }
+        assert_eq!(checked.paths().len(), 42);
+    }
+}
+
+#[test]
+fn hidden_sources_behind_an_allocator_are_found() {
+    let check = |allocator: &str| {
+        let text = marked(&format!("{FIXED}{LEAKY}{}", on(OPERATIONS, allocator)));
+        analyze(&text)
+    };
+    let assert_all = |allocator, services: &[Service], may_allocate, unknowns: &[_]| {
+        let checked = check(allocator);
+        for path in checked.paths() {
+            checked.root(path).assert(services, may_allocate, unknowns);
+        }
+        assert_eq!(checked.paths().len(), 16);
+    };
+
+    for allocator in ["ToGlobal<'_>", "ToSystem<'_>", "&ToGlobal<'_>", "&Global"] {
+        assert_all(allocator, &[], true, &[]);
+    }
+    assert_all("Timed<'_>", &[Service::Clock], false, &[]);
+    assert_all("&&Timed<'_>", &[Service::Clock], false, &[]);
+    assert_all(
+        "&dyn Allocator",
+        &[],
+        false,
+        &[UnknownReason::DynamicDispatch],
+    );
+    assert_all("Foreign", &[], false, &[UnknownReason::RawFfi]);
+}
+
+#[test]
+fn every_method_of_an_allocator_is_followed() {
+    let checked = analyze(&marked(&format!(
+        r#"{FIXED}{LEAKY}
+        leaky!(Grow, unsafe fn grow(&self, p: NonNull<u8>, o: Layout, n: Layout) -> Result<NonNull<[u8]>, AllocError> {{ Instant::now(); unsafe {{ self.0.grow(p, o, n) }} }});
+        leaky!(Shrink, unsafe fn shrink(&self, p: NonNull<u8>, o: Layout, n: Layout) -> Result<NonNull<[u8]>, AllocError> {{ Instant::now(); unsafe {{ self.0.shrink(p, o, n) }} }});
+        leaky!(Zeroed, fn allocate_zeroed(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> {{ Instant::now(); self.0.allocate_zeroed(l) }});
+        leaky!(Dropped,);
+        impl Drop for Dropped<'_> {{ fn drop(&mut self) {{ Instant::now(); }} }}
+        leaky!(Cloned,);
+        impl Clone for Cloned<'_> {{ fn clone(&self) -> Self {{ Instant::now(); Cloned(self.0) }} }}
+        struct Freed<'a>(Bump<'a>);
+        unsafe impl Allocator for Freed<'_> {{
+            fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> {{ self.0.allocate(l) }}
+            unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {{ Instant::now(); }}
+        }}
+        struct Sample; impl Drop for Sample {{ fn drop(&mut self) {{ Instant::now(); }} }}
+        #[root] fn grow(v: &mut Vec<u32, Grow<'_>>) {{ v.push(1) }}
+        #[root] fn shrink(v: &mut Vec<u32, Shrink<'_>>) {{ v.shrink_to_fit() }}
+        #[root] fn zeroed(a: &Zeroed<'_>) -> bool {{ a.allocate_zeroed(Layout::new::<u32>()).is_ok() }}
+        #[root] fn dropped(v: Vec<u32, Dropped<'_>>) {{}}
+        #[root] fn dropped_iterator(v: Vec<u32, Dropped<'_>>) -> u32 {{ v.into_iter().sum() }}
+        #[root] fn dropped_box(b: Box<u32, Dropped<'_>>) {{}}
+        #[root] fn cloned<'a>(v: &Vec<u32, Cloned<'a>>) -> Vec<u32, Cloned<'a>> {{ v.clone() }}
+        #[root] fn cloned_box<'a>(b: &Box<u32, Cloned<'a>>) -> Box<u32, Cloned<'a>> {{ b.clone() }}
+        #[root] fn freed(v: Vec<u32, Freed<'_>>) {{}}
+        #[root] fn freed_box(b: Box<u32, Freed<'_>>) {{}}
+        #[root] fn element(v: Vec<Sample, Bump<'_>>) {{}}
+        #[root] fn cleared(v: &mut Vec<Sample, Bump<'_>>) {{ v.clear() }}
+        #[root] fn boxed_element(b: Box<Sample, Bump<'_>>) {{}}
+        #[root] fn untouched(v: &mut Vec<u32, Shrink<'_>>) {{ v.push(1) }}
+        "#
+    )));
+    let (untouched, found) = checked
+        .paths()
+        .into_iter()
+        .partition::<Vec<_>, _>(|path| *path == "crate::untouched");
+    for path in &found {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    assert_eq!(found.len(), 13);
+    checked.root(untouched[0]).assert(&[], false, &[]);
+}
+
+#[test]
+fn a_name_does_not_make_an_allocator_the_heap() {
+    let checked = analyze(&marked(&format!(
+        r#"
+        mod alloc {{ pub mod alloc {{
+            pub trait Allocator {{}}
+            #[derive(Clone, Copy)] pub struct Global;
+            unsafe impl std::alloc::Allocator for Global {{
+                fn allocate(&self, _: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, std::alloc::AllocError> {{ Err(std::alloc::AllocError) }}
+                unsafe fn deallocate(&self, _: std::ptr::NonNull<u8>, _: std::alloc::Layout) {{}}
+            }}
+        }} }}
+        use std::alloc::Global as Fixed;
+        type Fake = crate::alloc::alloc::Global;
+        #[root] fn fake(v: &mut Vec<u32, Fake>) {{ v.push(1) }}
+        #[root] fn fake_box() {{ let _b = Box::new_in(1, crate::alloc::alloc::Global); }}
+        #[root] fn renamed(v: &mut Vec<u32, Fixed>) {{ v.push(1) }}
+        #[root] fn renamed_box() {{ let _b = Box::new_in(1, Fixed); }}
+        "#
+    )));
+    checked.root("crate::fake").assert(&[], false, &[]);
+    checked.root("crate::fake_box").assert(&[], false, &[]);
+    checked.root("crate::renamed").assert(&[], true, &[]);
+    checked.root("crate::renamed_box").assert(&[], true, &[]);
+}
+
+#[test]
+fn both_heaps_keep_the_names_of_their_operations() {
+    let checked = analyze(&marked(
+        r#"
+        use std::alloc::System;
+        #[root] fn global(v: &mut Vec<u32>) { v.push(1) }
+        #[root] fn system(v: &mut Vec<u32, System>) { v.push(1) }
+        #[root] fn system_box() { let _b = Box::new_in(1, System); }
+        #[root] fn system_shrink(v: &mut Vec<u32, System>) { v.shrink_to_fit() }
+        "#,
+    ));
+    for path in checked.paths() {
+        checked.root(path).assert(&[], true, &[]);
+    }
+    for path in ["crate::global", "crate::system"] {
+        let observation = &observations(checked.root(path).nodes[0])[0];
+        assert_eq!(observation.operation, "alloc::vec::Vec::push");
+        assert!(observation.site.is_some());
+    }
+}
+
+#[test]
+fn exhaustion_is_separate_from_heap_use() {
+    let checked = analyze(&marked(&format!(
+        r#"{FIXED}
+        #[root] fn push(v: &mut Vec<u32, Bump<'_>>) {{ v.push(1) }}
+        #[root] fn with_capacity(a: Bump<'_>) {{ let _v = Vec::<u32, _>::with_capacity_in(4, a); }}
+        #[root] fn boxed(a: Bump<'_>) {{ let _b = Box::new_in(1, a); }}
+        #[root] fn reserved_push(v: &mut Vec<u32, Bump<'_>>) {{ if v.try_reserve(1).is_ok() {{ v.push(1) }} }}
+        #[root] fn heap_push(v: &mut Vec<u32>) {{ v.push(1) }}
+        #[root] fn heap_box() -> Box<u32> {{ Box::new(1) }}
+        #[root] fn heap_text(n: u32) -> String {{ format!("{{n}}") }}
+        #[root] fn heap_shared() -> std::rc::Rc<u32> {{ std::rc::Rc::new(1) }}
+        #[root] fn explicit(l: Layout) {{ std::alloc::handle_alloc_error(l) }}
+        "#
+    )));
+    for path in checked.paths() {
+        let root = checked.root(path);
+        assert!(root.may_exhaust(), "{path}\n{}", root.dump());
+        assert_eq!(
+            root.may_allocate(),
+            path.starts_with("crate::heap_"),
+            "{path}"
+        );
+        assert_eq!(root.unknowns(), [], "{path}");
+    }
+    assert_eq!(checked.paths().len(), 9);
+
+    let checked = analyze(&marked(&format!(
+        r#"{FIXED}
+        fn try_push<T>(v: &mut Vec<T, Bump<'_>>, value: T) -> Result<(), T> {{
+            if v.try_reserve(1).is_err() {{ return Err(value); }}
+            let length = v.len();
+            match v.spare_capacity_mut() {{ [slot, ..] => {{ slot.write(value); }} [] => return Err(value) }}
+            unsafe {{ v.set_len(length + 1) }};
+            Ok(())
+        }}
+        #[root] fn fallible_push(v: &mut Vec<u32, Bump<'_>>) -> Result<(), u32> {{ try_push(v, 1) }}
+        #[root] fn try_reserve(v: &mut Vec<u32, Bump<'_>>) -> bool {{ v.try_reserve(1).is_ok() }}
+        #[root] fn settled(mut v: Vec<u32, Bump<'_>>) {{ v.pop(); v.truncate(1); v.clear(); }}
+        #[root] fn overflow(a: u32, b: u32) -> u32 {{ a.checked_add(b).unwrap() }}
+        #[root] fn heap_request(l: Layout) -> bool {{ Global.allocate(l).is_ok() }}
+        #[root] fn heap_reserve(v: &mut Vec<u32>) -> bool {{ v.try_reserve(1).is_ok() }}
+        "#
+    )));
+    for path in checked.paths() {
+        let root = checked.root(path);
+        assert!(!root.may_exhaust(), "{path}\n{}", root.dump());
+        assert_eq!(
+            root.may_allocate(),
+            path.starts_with("crate::heap_"),
+            "{path}"
+        );
+        assert_eq!(root.unknowns(), [], "{path}");
+    }
+    assert_eq!(checked.paths().len(), 6);
+}
+
+#[test]
+fn a_rule_with_an_allocator_only_states_heap_storage() {
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: "",
+        dependencies: &[],
+        is_inlined: false,
+    };
+    let rules = Workspace::new().compile(&source, rules::allocator_rules);
+
+    assert_eq!(
+        rules,
+        [
+            "alloc::raw_vec::RawVec::grow_one",
+            "alloc::raw_vec::RawVecInner::finish_grow",
+            "alloc::raw_vec::RawVecInner::grow_amortized",
+            "alloc::raw_vec::RawVecInner::grow_exact",
+            "alloc::raw_vec::RawVecInner::grow_one",
+            "alloc::raw_vec::RawVecInner::try_allocate_in",
+            "alloc::slice::[]::to_vec_in",
+            "alloc::vec::Vec::extend_from_slice",
+            "alloc::vec::Vec::push",
+            "alloc::vec::Vec::reserve",
+            "alloc::vec::Vec::reserve_exact",
+            "alloc::vec::Vec::resize",
+        ]
+    );
+}
+
+#[test]
+fn no_panic_of_alloc_hides_the_error_handler() {
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: "",
+        dependencies: &[],
+        is_inlined: false,
+    };
+    let panics = Workspace::new().compile(&source, rules::panics_of_alloc);
+
+    // none of these is reached from a failed request, the first two belong to the handler itself
+    assert_eq!(
+        panics,
+        [
+            "alloc::alloc::__alloc_error_handler::__rdl_alloc_error_handler",
+            "alloc::alloc::handle_alloc_error::ct_error",
+            "alloc::raw_vec::capacity_overflow",
+            "alloc::rcs::arc::panic_arc_overflow",
+            "alloc::vec::Vec::insert_mut::assert_failed",
+            "alloc::vec::Vec::remove::assert_failed",
+            "alloc::vec::Vec::split_off::assert_failed",
+            "alloc::vec::Vec::swap_remove::assert_failed",
+        ]
+    );
+}
+
+#[test]
+fn constant_function_pointers_are_resolved() {
+    let checked = analyze(&marked(
+        r#"
+        use std::time::Instant;
+        fn plain(a: u32) -> u32 { a + 1 }
+        fn timed(a: u32) -> u32 { Instant::now(); a }
+        const fn select<T>() -> fn(u32) -> u32 { if size_of::<T>() > 4 { timed } else { plain } }
+        fn call<T>(a: u32) -> u32 { (const { select::<T>() })(a) }
+        fn copied<T>(a: u32) -> u32 { let f = const { select::<T>() }; let g = f; g(a) }
+        const TABLE: [fn(u32) -> u32; 2] = [plain, timed];
+        #[root] fn small(a: u32) -> u32 { call::<u32>(a) + copied::<u32>(a) }
+        #[root] fn large(a: u32) -> u32 { call::<u64>(a) }
+        #[root] fn large_copied(a: u32) -> u32 { copied::<u64>(a) }
+        #[root] fn changed(a: u32) -> u32 { let mut f = const { select::<u32>() }; if a > 1 { f = timed } f(a) }
+        #[root] fn borrowed(a: u32, g: fn(&mut fn(u32) -> u32)) -> u32 { let mut f = const { select::<u32>() }; g(&mut f); f(a) }
+        #[root] fn table(a: u32) -> u32 { TABLE[a as usize](a) }
+        #[root] fn parameter(f: fn(u32) -> u32) -> u32 { f(1) }
+        #[root] fn sort(v: &mut [u32]) { v.sort_unstable() }
+        #[root] fn sort_timed(v: &mut [u32]) { v.sort_unstable_by(|a, b| { Instant::now(); a.cmp(b) }) }
+        "#,
+    ));
+    for path in ["crate::small", "crate::sort"] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+    for path in ["crate::large", "crate::large_copied", "crate::sort_timed"] {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    for path in [
+        "crate::changed",
+        "crate::borrowed",
+        "crate::table",
+        "crate::parameter",
+    ] {
+        let unknowns = checked.root(path).unknowns();
+        assert_eq!(unknowns, [UnknownReason::FunctionPointer], "{path}");
+    }
+    assert_eq!(checked.paths().len(), 9);
 }

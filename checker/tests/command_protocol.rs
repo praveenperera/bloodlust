@@ -345,6 +345,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Va
         "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
+        "exhaustion": null,
         "verdict": "pass",
     })
 }
@@ -354,7 +355,7 @@ fn passing_report() -> Value {
     let limited = json!({"kind": "limited", "allocations": 4, "bytes": 4096});
 
     json!({
-        "schema": 1,
+        "schema": 2,
         "run_id": "@RUN_ID@",
         "package": "frame-demo",
         "target": {"kind": "bin", "name": "frame-demo"},
@@ -362,7 +363,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 1,
+        "rules_version": 2,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
@@ -531,6 +532,53 @@ fn findings_are_a_complete_run_with_status_1() {
             );
         }
     }
+}
+
+#[test]
+fn only_a_zero_limit_explains_exhaustion() {
+    let mut setup = Setup::new("exhaustion");
+    let exhaustion = |callee: &str| {
+        json!({
+            "sources": 2,
+            "witnesses": [{
+                "steps": [{
+                    "callee": callee, "kind": "call", "path": "normal",
+                    "site": {"file": "src/main.rs", "line": 13, "column": 17},
+                }],
+                "operation": "alloc::raw_vec::handle_error",
+                "rule": "support::storage-exhaustion",
+                "site": null,
+            }],
+        })
+    };
+    setup.report["roots"][0]["exhaustion"] = exhaustion("scene::shade");
+    setup.report["roots"][2]["exhaustion"] = exhaustion("scene::copy");
+    let outcome = setup.check();
+
+    let report = outcome.complete(0);
+    assert_eq!(report.verdict(), Verdict::Pass);
+    let sources = |root: usize| report.roots()[root].exhaustion().map(|e| e.sources().get());
+    assert_eq!(
+        [sources(0), sources(1), sources(2)],
+        [Some(2), None, Some(2)]
+    );
+    assert!(
+        outcome.stderr.contains(
+            "pass crate::draw\n  \
+             note: aborts when an allocator has no storage left, in 2 places\n    \
+             crate::draw\n      \
+             calls scene::shade at src/main.rs:13:17\n      \
+             reaches alloc::raw_vec::handle_error in generated code [support::storage-exhaustion]\n    \
+             help: request storage with `try_reserve`"
+        ),
+        "{}",
+        outcome.stderr
+    );
+    assert!(
+        !outcome.stderr.contains("scene::copy"),
+        "{}",
+        outcome.stderr
+    );
 }
 
 // inventory
@@ -799,14 +847,14 @@ fn reports_of_another_build_are_refused() {
         (
             "schema",
             "/schema",
-            json!(2),
-            "report schema 2 is not supported",
+            json!(1),
+            "report schema 1 is not supported",
         ),
         (
             "rules",
             "/rules_version",
-            json!(2),
-            "rules version 2 does not match",
+            json!(1),
+            "rules version 1 does not match",
         ),
         ("verdict", "/verdict", json!("fail"), "derived field"),
         ("count", "/stats/roots", json!(4), "derived field"),

@@ -3,7 +3,7 @@
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
     graph::{
@@ -14,8 +14,8 @@ use bloodlust_checker::{
 };
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, Local, Operand, Rvalue, SourceInfo, SourceScope,
-        StatementKind, Terminator, TerminatorKind,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
+        SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
     },
     ty::{
         self, EarlyBinder, Instance, TyCtxt, TypeFoldable, TypingEnv, adjustment::PointerCoercion,
@@ -34,8 +34,8 @@ pub struct BodyVisit<'a, 'tcx> {
     instance: Instance<'tcx>,
     observations: Vec<Observation>,
     edges: Vec<Edge>,
-    /// Inlined scopes that were already reconstructed
-    scopes: HashSet<SourceScope>,
+    /// Scopes that were already reconstructed, and whether a complete rule accounts for each
+    scopes: HashMap<SourceScope, bool>,
     /// Whether a function turned into a pointer counts as called, as in a formatting argument
     pub links_reified: bool,
 }
@@ -48,7 +48,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             instance,
             observations: Vec::new(),
             edges: Vec::new(),
-            scopes: HashSet::new(),
+            scopes: HashMap::new(),
             links_reified: false,
         }
     }
@@ -78,12 +78,14 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 EdgePath::Normal
             };
             for statement in &data.statements {
-                self.scope(body, statement.source_info);
-                self.statement(body, &statement.kind, statement.source_info, path)?;
+                if !self.is_reviewed(body, statement.source_info.scope) {
+                    self.statement(body, &statement.kind, statement.source_info, path)?;
+                }
             }
             let terminator = data.terminator();
-            self.scope(body, terminator.source_info);
-            self.terminator(body, terminator, path)?;
+            if !self.is_reviewed(body, terminator.source_info.scope) {
+                self.terminator(body, terminator, path)?;
+            }
             for successor in terminator.successors() {
                 if seen.insert(successor) {
                     pending.push_back(successor);
@@ -104,34 +106,40 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     }
 
     /// Recovers rules of calls that were inlined before the standard library was shipped
-    fn scope(&mut self, body: &'tcx Body<'tcx>, info: SourceInfo) {
-        let mut scope = Some(info.scope);
-        while let Some(current) = scope {
-            if !self.scopes.insert(current) {
-                return;
-            }
-            let data = &body.source_scopes[current];
-            if let Some((callee, span)) = data.inlined {
-                self.inlined_call(callee, span);
-            }
-            scope = data.inlined_parent_scope.or(data.parent_scope);
+    ///
+    /// Returns whether one of them accounts for everything in the scope. Its code is then skipped,
+    /// just like the body behind an ordinary call of the same operation
+    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> bool {
+        if let Some(is_reviewed) = self.scopes.get(&scope) {
+            return *is_reviewed;
         }
+        let data = &body.source_scopes[scope];
+        let parent = data.inlined_parent_scope.or(data.parent_scope);
+        let is_reviewed = parent.is_some_and(|parent| self.is_reviewed(body, parent))
+            || data
+                .inlined
+                .is_some_and(|(callee, span)| self.inlined_call(callee, span));
+        self.scopes.insert(scope, is_reviewed);
+
+        is_reviewed
     }
 
-    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) {
+    /// Records the rule of an inlined call, and returns whether it is complete
+    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
         let site = self.walker.locate(span);
         let Some(callee) = self.monomorphize(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
-            return;
+            return false;
         };
         let Some(rule) = self.walker.rules.find(callee) else {
-            return;
+            return false;
         };
-        self.walker.assumptions.extend(rule.assumption);
+        self.walker.assumptions.extend(rule.assumptions);
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
-            Coverage::Complete | Coverage::Partial | Coverage::PartialAddress => {}
+            Coverage::Complete => return true,
+            Coverage::Partial | Coverage::PartialAddress => {}
             Coverage::PartialThreadLocal => {
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
             }
@@ -140,6 +148,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             }
             Coverage::Missing(reason) => self.unknown(reason, rule.operation, site),
         }
+
+        false
     }
 
     fn statement(
@@ -312,32 +322,47 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     /// Then every formatting function it holds was stored by a visited `Argument::new_*` call. One
     /// that came from elsewhere can hold any function
     fn has_visible_arguments(&self, body: &Body<'tcx>, operand: &Operand<'tcx>) -> bool {
-        let mut current = operand.place().and_then(|place| place.as_local());
-        let mut seen = HashSet::new();
-        while let Some(local) = current {
-            if !seen.insert(local) || local.as_usize() <= body.arg_count {
-                return false;
-            }
-            current = match definition(body, local) {
-                Some(Definition::Copy(source)) => Some(source),
-                Some(Definition::Call(func)) => {
-                    return match func.ty(&body.local_decls, self.walker.tcx).kind() {
-                        ty::FnDef(def_id, _) => self.walker.rules.builds_arguments(*def_id),
-                        _ => false,
-                    };
-                }
-                None => return false,
-            };
-        }
+        let Some(Definition::Call(func)) = trace(body, operand) else {
+            return false;
+        };
 
-        false
+        match func.ty(&body.local_decls, self.walker.tcx).kind() {
+            ty::FnDef(def_id, _) => self.walker.rules.builds_arguments(*def_id),
+            _ => false,
+        }
     }
 
     fn callee(&self, body: &Body<'tcx>, func: &Operand<'tcx>) -> Callee<'tcx> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
         match self.monomorphize(ty) {
+            Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func) {
+                Some(instance) => Callee::Known(instance),
+                None => self.walker.resolve_type(ty),
+            },
             Some(ty) => self.walker.resolve_type(ty),
             None => Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty)),
+        }
+    }
+
+    /// Returns the function behind a pointer that is a constant of this instance
+    ///
+    /// The compiler evaluates the constant exactly like it does for the finished program
+    fn constant_function(
+        &self,
+        body: &Body<'tcx>,
+        pointer: &Operand<'tcx>,
+    ) -> Option<Instance<'tcx>> {
+        let Some(Definition::Constant(constant)) = trace(body, pointer) else {
+            return None;
+        };
+        let tcx = self.walker.tcx;
+        let value = self
+            .monomorphize(constant.const_)?
+            .try_eval_scalar(tcx, TypingEnv::fully_monomorphized())?;
+        let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
+        match tcx.global_alloc(provenance?.alloc_id()) {
+            GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
+            _ => None,
         }
     }
 
@@ -416,7 +441,30 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 /// The only assignment of a local
 enum Definition<'a, 'tcx> {
     Copy(Local),
+    Constant(&'a ConstOperand<'tcx>),
     Call(&'a Operand<'tcx>),
+}
+
+/// Follows a value through copies to the constant or call that it comes from
+///
+/// Returns nothing when it is a parameter, or when any step has more than one origin
+fn trace<'a, 'tcx>(
+    body: &'a Body<'tcx>,
+    operand: &'a Operand<'tcx>,
+) -> Option<Definition<'a, 'tcx>> {
+    if let Operand::Constant(constant) = operand {
+        return Some(Definition::Constant(constant));
+    }
+    let mut local = operand.place()?.as_local()?;
+    let mut seen = HashSet::new();
+    while seen.insert(local) && local.as_usize() > body.arg_count {
+        match definition(body, local)? {
+            Definition::Copy(source) => local = source,
+            origin => return Some(origin),
+        }
+    }
+
+    None
 }
 
 /// Finds the single definition of a local
@@ -437,6 +485,9 @@ fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition
             }
             if target.local == local {
                 definitions.push(match value {
+                    Rvalue::Use(Operand::Constant(constant), _) if target.as_local().is_some() => {
+                        Definition::Constant(constant)
+                    }
                     Rvalue::Use(source, _) if target.as_local().is_some() => {
                         Definition::Copy(source.place()?.as_local()?)
                     }
