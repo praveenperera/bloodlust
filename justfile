@@ -317,9 +317,9 @@ _downstream profile: _stable-check
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# run the allocator adapter and the measured scopes under Miri
+# run the allocator adapter, the measured scopes and the obligations under Miri
 miri: _miri-check
-    cargo +{{ miri_channel }} miri test --test meter_miri --locked
+    cargo +{{ miri_channel }} miri test --test meter_miri --test linear_duty --locked
 
 [script]
 _miri-check:
