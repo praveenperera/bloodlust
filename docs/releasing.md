@@ -5,6 +5,7 @@
 ## Every release
 
 1. Set the version in `[workspace.package]` and in the `bloodlust-macros` dependency of [`Cargo.toml`](../Cargo.toml), and in [`checker/Cargo.toml`](../checker/Cargo.toml). When the minor version changes, also update the dependency in the [README](../README.md#install).
+   If the runtime sources changed, review the guard implementation and update the source hashes in [`runtime.rs`](../checker/src/driver/runtime.rs). Use `sha256sum src/*.rs src/meter/*.rs` on files with Unix line endings.
 2. Refresh the lockfiles.
 
    ```sh

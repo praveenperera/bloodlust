@@ -153,6 +153,17 @@ fn instrument(
 /// Describes the contract to the checker in marker schema 1
 fn marker(policy: &Policy) -> TokenStream {
     let span = Span::mixed_site();
+    let mut tool = match env::var("BLOODLUST_MARKER_TOOL") {
+        Ok(name) => match syn::parse_str::<Ident>(&name) {
+            Ok(tool) => tool,
+            Err(error) => return error.to_compile_error(),
+        },
+        Err(env::VarError::NotPresent) => Ident::new("bloodlust_check", span),
+        Err(env::VarError::NotUnicode(_)) => {
+            return Error::new(span, "invalid marker tool name").to_compile_error();
+        }
+    };
+    tool.set_span(span);
     let services = policy
         .services
         .iter()
@@ -172,7 +183,7 @@ fn marker(policy: &Policy) -> TokenStream {
     });
 
     quote_spanned! {span=>
-        #[bloodlust_check::v1(
+        #[#tool::v1(
             schema = 1,
             effects(#(#services),*),
             alloc = #kind #allocations #bytes

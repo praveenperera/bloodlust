@@ -21,7 +21,7 @@ use crate::{
 pub const REPORT_SCHEMA: u32 = 1;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 4;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";

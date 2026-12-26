@@ -114,7 +114,7 @@ pub(super) fn analyze(
         .env("CARGO_TARGET_DIR", run.path("target"))
         .env("CARGO_BUILD_BUILD_DIR", run.path("build"))
         .env("CARGO_INCREMENTAL", "0")
-        // the driver requests markers for target units only, so build scripts must not inherit it
+        // the driver requests markers for the selected unit only, so build scripts must not inherit it
         .env_remove(EMIT_MARKERS_ENV)
         .env(REQUEST_ENV, &request_path);
     selection.target.apply(&mut command);

@@ -1,7 +1,7 @@
 //! Reviewed classification of operations in the pinned standard library and the bloodlust runtime
 //!
 //! A rule names one definition by its crate and definition path. The crate must be `core`, `alloc`
-//! or `std` loaded from the compiler's own sysroot, or the package that the wrapper stamped as the
+//! or `std` loaded from the compiler's own sysroot, or a verified build of the reviewed
 //! runtime. A user function, module or crate with the same name never matches
 
 use std::{
@@ -20,7 +20,7 @@ use rustc_hir_id::definitions::DefPathData;
 use rustc_middle::ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
-use super::{marker::stamped_package, wrapper::RUNTIME_PACKAGE};
+use super::runtime;
 
 /// How much of an operation a rule accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,7 +970,7 @@ pub struct RuleBook<'tcx> {
 enum Origin {
     /// `core`, `alloc` or `std` from the sysroot of this compiler
     Standard,
-    /// Library compiled from the package named `bloodlust`
+    /// Verified dependency compiled from the reviewed runtime
     Runtime,
     /// Everything else, analyzed without any exemption
     Other,
@@ -1258,11 +1258,11 @@ impl<'tcx> RuleBook<'tcx> {
     fn trace_origin(&self, krate: CrateNum) -> Origin {
         let tcx = self.tcx;
         let name = tcx.crate_name(krate);
-        if name.as_str() == RUNTIME_PACKAGE {
-            let package = stamped_package(tcx, krate.as_def_id());
-            return match package.as_deref() {
-                Some(RUNTIME_PACKAGE) => Origin::Runtime,
-                _ => Origin::Other,
+        if krate != LOCAL_CRATE && name.as_str() == "bloodlust" {
+            return if runtime::verified(tcx.used_crate_source(krate).paths()) {
+                Origin::Runtime
+            } else {
+                Origin::Other
             };
         }
         if krate == LOCAL_CRATE || !matches!(name.as_str(), "core" | "alloc" | "std") {

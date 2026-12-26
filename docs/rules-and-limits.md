@@ -31,9 +31,9 @@ A frame that only allocates for some inputs passes at run time until such an inp
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 2, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 4, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
+Rules for the standard library apply only to definitions in `core`, `alloc` or `std` loaded from the pinned compiler’s sysroot. The meter rules require a verified build of `bloodlust` at the same version as the checker. A different version, an edited runtime or a missing record gets no exemption. The checker follows the body of an operation without a rule. If the body is unavailable, the result is unknown.
 
 - **Yes** under Allocation means that the operation can request heap storage, not that it always does
 - **Followed** means that the rule states what is known and the body is visited as well, because it can run your code, such as a path conversion, a clone or a destructor
@@ -198,7 +198,7 @@ These use no service and no heap storage, so they can appear in every contract.
 | `support::deallocate` | Returns storage and requests none |
 | `support::panic-machinery` | Starts a panic. See the assumption below |
 | `support::process-termination` | Ends the process. See the assumption below |
-| `meter::enter-budget`, `meter::budget-guard-drop` | The instrumentation that `#[contract]` adds, in the package `bloodlust` only |
+| `meter::enter-budget`, `meter::budget-guard-drop` | The instrumentation that `#[contract]` adds, in a [verified build of the matching runtime](architecture.md#driver) only |
 
 ## Trust assumptions
 
@@ -215,7 +215,7 @@ These hold for every result.
 
 - The pinned compiler gives correct bodies for the build that was checked. Your release compiler can be another one
 - The rules describe the pinned standard library correctly. A test fails when a rule names nothing in it
-- The Cargo package named `bloodlust` is this one. Do not replace it with another package of that name
+- Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
 - Unsafe code keeps its promises. Undefined behavior can do anything
 
 ## What a budget measures

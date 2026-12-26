@@ -14,10 +14,7 @@ use bloodlust_checker::{
 };
 use thiserror::Error;
 
-use super::{DriverError, utf8_env};
-
-/// Name of the package whose instrumentation is reviewed instead of analyzed
-pub const RUNTIME_PACKAGE: &str = "bloodlust";
+use super::{DriverError, runtime::Candidate, utf8_env};
 
 /// Invocation that does not follow the wrapper convention or the handshake
 #[derive(Debug, Error)]
@@ -56,17 +53,12 @@ pub struct Invocation {
 pub enum Unit {
     /// Probe or host unit, which the wrapped compiler gets unchanged and without markers
     Forward,
-    /// Real target unit
-    Target(Compile),
-}
-
-/// Compilation of a target unit
-#[derive(Debug)]
-pub struct Compile {
-    /// Flags to add after the arguments, so they win over earlier ones
-    pub flags: Vec<String>,
-    /// The request, only when this is the unit it selects
-    pub selected: Option<Box<DriverRequest>>,
+    /// Dependency that needs MIR but no markers
+    Dependency,
+    /// Library that may provide the reviewed instrumentation
+    Runtime(Candidate),
+    /// Unit whose contracts become roots
+    Selected(Box<DriverRequest>),
 }
 
 /// Facts that Cargo passes through the environment
@@ -74,6 +66,8 @@ pub struct Compile {
 pub struct CargoUnit {
     /// Value of `CARGO_PKG_NAME`
     pub package: Option<String>,
+    /// Value of `CARGO_PKG_VERSION`
+    pub version: Option<String>,
     /// Whether `CARGO_PRIMARY_PACKAGE` is set
     pub is_primary: bool,
 }
@@ -86,6 +80,7 @@ impl Invocation {
         let args = args.collect::<Vec<_>>();
         let cargo = CargoUnit {
             package: utf8_env("CARGO_PKG_NAME")?,
+            version: utf8_env("CARGO_PKG_VERSION")?,
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
         };
         let options = UnitOptions::parse(&args)?;
@@ -101,16 +96,13 @@ impl Invocation {
 
     /// Builds the command that replaces this process
     ///
-    /// A marker only compiles where the flags register its tool, so both are always set together.
-    /// A forwarded unit has neither, whatever the caller's environment asks for
-    pub fn command(&self, compile: Option<&Compile>) -> Command {
+    /// Only the selected crate needs markers, so every forwarded compiler starts without them
+    pub fn command(&self, flags: &[&str]) -> Command {
         let mut command = Command::new(&self.rustc);
-        command.args(&self.args);
-        match compile {
-            Some(compile) => command.args(&compile.flags).env(EMIT_MARKERS_ENV, "1"),
-            None => command.env_remove(EMIT_MARKERS_ENV),
-        };
-
+        command
+            .args(&self.args)
+            .args(flags)
+            .env_remove(EMIT_MARKERS_ENV);
         command
     }
 
@@ -139,36 +131,27 @@ impl Unit {
             return Ok(Self::Forward);
         }
 
-        let is_selected = options.selects(cargo, &request);
-        Ok(Self::Target(Compile {
-            flags: target_flags(cargo.package.as_deref()),
-            selected: is_selected.then(|| Box::new(request)),
-        }))
+        if options.selects(cargo, &request) {
+            return Ok(Self::Selected(Box::new(request)));
+        }
+        if cargo.package.as_deref() == Some("bloodlust")
+            && cargo.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+            && options.crate_name.as_deref() == Some("bloodlust")
+            && !options.is_test
+            && matches!(options.crate_types.as_slice(), [kind] if matches!(kind.as_str(), "lib" | "rlib"))
+        {
+            return Ok(Self::Runtime(Candidate::default()));
+        }
+        Ok(Self::Dependency)
     }
 }
 
-/// Returns the flags of every target unit
-///
-/// The package stamp travels in the crate metadata. It lets the analysis identify the runtime by
-/// the Cargo package that was compiled, which no crate or module name can imitate
-pub fn target_flags(package: Option<&str>) -> Vec<String> {
-    let mut flags = [
-        "-Zalways-encode-mir",
-        "-Zmir-opt-level=0",
-        "-Zinline-mir=no",
-        "-Zcrate-attr=feature(register_tool, custom_inner_attributes)",
-        "-Zcrate-attr=register_tool(bloodlust_check)",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    if let Some(package) = package {
-        flags.push(format!(
-            "-Zcrate-attr=bloodlust_check::package({package:?})"
-        ));
-    }
-
-    flags
-}
+/// Extra code generation options shared by every target unit
+pub const TARGET_FLAGS: [&str; 3] = [
+    "-Zalways-encode-mir",
+    "-Zmir-opt-level=0",
+    "-Zinline-mir=no",
+];
 
 /// The compiler options that separate probes, host units and target units
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
