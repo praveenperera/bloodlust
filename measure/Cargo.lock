@@ -66,11 +66,29 @@ name = "bloodlust-measure"
 version = "0.0.0"
 dependencies = [
  "bloodlust",
+ "bump-scope",
+ "cache-key",
  "color-eyre",
  "mimalloc",
  "rustix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bump-scope"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c766013aff0210d135b25d7ddabb7590f307ab9b09fee7db96eee2c55833d282"
+dependencies = [
+ "thread_local",
+]
+
+[[package]]
+name = "cache-key"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
 ]
 
 [[package]]

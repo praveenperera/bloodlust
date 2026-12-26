@@ -1,6 +1,6 @@
 //! Contracts of the fixtures with the exact judgment that each must get
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path};
 
 use serde_json::Value;
 
@@ -36,6 +36,8 @@ pub enum Area {
     Incomplete,
     /// Vectors and boxes on fixed storage, and allocators that only look like it
     Allocator,
+    /// A program that keeps its working data in `Scratch`, and the mistakes that undo it
+    Scratch,
     /// Sequences of builds and runs
     Integration,
     /// A library with only some of its features
@@ -53,8 +55,16 @@ pub struct Root {
     path: &'static str,
     area: Area,
     findings: &'static [Finding],
-    /// Whether the result says that the contract can abort without storage, where a control states it
-    can_abort: Option<bool>,
+    /// What the result says about running out of storage, where a control states it
+    shortage: Option<Shortage>,
+}
+
+/// Whether a contract can abort when its storage runs out
+enum Shortage {
+    Handled,
+    Aborts,
+    /// Aborts, with the shortest path to the call that does
+    AbortsAt(Path),
 }
 
 /// Problem that must be reported, with its shortest path
@@ -62,6 +72,11 @@ pub struct Finding {
     code: &'static str,
     /// Service, unknown reason or `allocation`
     subject: &'static str,
+    path: Path,
+}
+
+/// Shortest path to an operation
+pub struct Path {
     /// Parts of the called functions, in calling order
     via: &'static [&'static str],
     /// Start of the operation at the end of the path
@@ -93,7 +108,7 @@ const fn holds(path: &'static str, area: Area) -> Root {
         path,
         area,
         findings: &[],
-        can_abort: None,
+        shortage: None,
     }
 }
 
@@ -102,14 +117,35 @@ const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) ->
         path,
         area,
         findings,
-        can_abort: None,
+        shortage: None,
     }
 }
 
-/// States whether a contract of [`Area::Allocator`] can abort when its storage runs out
+/// States whether a contract can abort when its storage runs out
 const fn storage(root: Root, can_abort: bool) -> Root {
+    let shortage = if can_abort {
+        Shortage::Aborts
+    } else {
+        Shortage::Handled
+    };
     Root {
-        can_abort: Some(can_abort),
+        shortage: Some(shortage),
+        ..root
+    }
+}
+
+/// States which call of a contract is the first to abort when its storage runs out
+const fn aborts_at(
+    root: Root,
+    via: &'static [&'static str],
+    source: (&'static str, &'static str),
+) -> Root {
+    Root {
+        shortage: Some(Shortage::AbortsAt(Path {
+            via,
+            operation: "alloc::raw_vec::handle_error",
+            source: Some(source),
+        })),
         ..root
     }
 }
@@ -124,9 +160,11 @@ const fn finding(
     Finding {
         code,
         subject,
-        via,
-        operation,
-        source: Some(source),
+        path: Path {
+            via,
+            operation,
+            source: Some(source),
+        },
     }
 }
 
@@ -135,6 +173,7 @@ const PALETTE: &str = "palette/src/lib.rs";
 const EFFECTS: &str = "static-matrix/effects/src/lib.rs";
 const SUPPORT: &str = "static-matrix/support/src/lib.rs";
 const LOOKALIKE: &str = "fixed-storage/src/main.rs";
+const CACHE_KEY: &str = "cache-key/src/main.rs";
 const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
 const SELECTION: &str = "feature-selection/src/lib.rs";
@@ -442,6 +481,23 @@ pub const CASES: &[Case] = &[
         LOOKALIKE_ROOTS,
     ),
     case(
+        "cache-key",
+        Lib,
+        "",
+        "cache-key/expect.json",
+        &[
+            storage(holds("crate::cache_key", Area::Scratch), false),
+            storage(holds("crate::batch_keys", Area::Scratch), false),
+        ],
+    ),
+    case(
+        "cache-key",
+        Bin,
+        "",
+        "cache-key/expect-controls.json",
+        SCRATCH_ROOTS,
+    ),
+    case(
         "stable-only-violation",
         Bin,
         "",
@@ -625,6 +681,64 @@ const LOOKALIKE_ROOTS: &[Root] = &[
             "alloc::vec::Vec::with_capacity",
             (LOOKALIKE, "values.sort()"),
         )],
+    ),
+];
+
+/// Every operation is one inside of an element or behind a full buffer, never one of `Scratch`
+const SCRATCH_ROOTS: &[Root] = &[
+    breaks(
+        "crate::stores_a_clock",
+        Area::Scratch,
+        &[clock(
+            &["<cache_key::Dated<'_> as core::ops::drop::Drop>::drop"],
+            CACHE_KEY,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::stores_a_file",
+        Area::Scratch,
+        &[finding(
+            "BL101",
+            "fs",
+            &[],
+            "drop of std::fs::File",
+            // the box closes the file at the end of the function
+            (CACHE_KEY, "}"),
+        )],
+    ),
+    breaks(
+        "crate::spills_in_the_allocator",
+        Area::Scratch,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[
+                "extend_from_slice",
+                "<cache_key::Spill<'_> as core::alloc::Allocator>::allocate",
+            ],
+            "alloc::alloc::Global::alloc_impl",
+            (CACHE_KEY, "Global.allocate(layout)"),
+        )],
+    ),
+    storage(
+        breaks(
+            "crate::spills_in_the_program",
+            Area::Scratch,
+            &[finding(
+                "BL102",
+                "allocation",
+                &[],
+                "alloc::slice::[]::to_vec",
+                (CACHE_KEY, "host.as_bytes().to_vec()"),
+            )],
+        ),
+        true,
+    ),
+    aborts_at(
+        holds("crate::aborts_when_full", Area::Scratch),
+        &["with_capacity_in"],
+        (CACHE_KEY, "Vec::with_capacity_in(host.len(), space)"),
     ),
 ];
 
@@ -1008,9 +1122,11 @@ const INCOMPLETE_ROOTS: &[Root] = &[
         &[Finding {
             code: "BL202",
             subject: "unsupported-root",
-            via: &[],
-            operation: "crate::Scene::unsupported_root (contract on associated function)",
-            source: None,
+            path: Path {
+                via: &[],
+                operation: "crate::Scene::unsupported_root (contract on associated function)",
+                source: None,
+            },
         }],
     ),
     // a known violation never hides a missing fact, or the other way around
@@ -1059,7 +1175,7 @@ impl Case {
     }
 
     /// Compares a finished check, whose sources are in `fixtures`
-    fn assert(&self, checked: &Checked, fixtures: &Path) {
+    fn assert(&self, checked: &Checked, fixtures: &path::Path) {
         let Checked {
             status,
             result,
@@ -1097,7 +1213,7 @@ impl Case {
 }
 
 impl Root {
-    fn assert(&self, report: &Value, fixtures: &Path) {
+    fn assert(&self, report: &Value, fixtures: &path::Path) {
         let path = self.path;
         let found = report["findings"].as_array().unwrap();
         let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
@@ -1122,18 +1238,25 @@ impl Root {
                 .iter()
                 .find(|report| describe(report) == (finding.code.into(), finding.subject.into()))
                 .unwrap();
-            finding.assert_witness(path, &report["witnesses"][0], fixtures);
+            finding
+                .path
+                .assert_witness(path, &report["witnesses"][0], fixtures);
         }
-        if let Some(can_abort) = self.can_abort {
-            let exhaustion = &report["exhaustion"];
-            assert_eq!(!exhaustion.is_null(), can_abort, "{path}: {exhaustion:#}");
+        let exhaustion = &report["exhaustion"];
+        match &self.shortage {
+            None => {}
+            Some(Shortage::Handled) => assert!(exhaustion.is_null(), "{path}: {exhaustion:#}"),
+            Some(Shortage::Aborts) => assert!(!exhaustion.is_null(), "{path}"),
+            Some(Shortage::AbortsAt(abort)) => {
+                abort.assert_witness(path, &exhaustion["witnesses"][0], fixtures);
+            }
         }
     }
 }
 
-impl Finding {
+impl Path {
     /// Follows the first witness, which is a shortest one
-    fn assert_witness(&self, root: &str, witness: &Value, fixtures: &Path) {
+    fn assert_witness(&self, root: &str, witness: &Value, fixtures: &path::Path) {
         let steps = witness["steps"].as_array().unwrap();
         let mut callees = steps.iter().map(|step| text(&step["callee"]));
         for part in self.via {

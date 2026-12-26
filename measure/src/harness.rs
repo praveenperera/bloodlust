@@ -4,3 +4,4 @@ pub mod builds;
 pub mod host;
 pub mod report;
 pub mod runtime;
+pub mod storage;
