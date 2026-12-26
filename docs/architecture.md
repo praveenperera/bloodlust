@@ -36,10 +36,12 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 ### Guard and expansion
 
-A contract with a budget expands to this shape. A contract without one gets no guard.
+A contract with a budget expands to this shape. A contract without one gets the first statement and no guard.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
+    #[cfg(any())]
+    const _: &str = "bloodlust contract";
     let __bloodlust_guard = ::bloodlust::__private::enter_budget(
         ::bloodlust::Limits::NONE,
         ::core::concat!(::core::module_path!(), "::", "draw"),
@@ -57,8 +59,9 @@ fn draw(/* unchanged */) -> Output {
 | `budget(bytes = b)` | `Limits::bytes(b)` |
 | `budget(allocations = n, bytes = b)` | `Limits::both(n, b)` |
 
+- The first statement tells a second contract that the function already has one. Attributes are expanded one after the other, and a macro cannot resolve the name under which another one was imported. The compiler removes the statement before it resolves names, runs lints or generates code, and it declares no name.
 - Both names use mixed-site hygiene, so the body cannot see them. The guard has a real name, because `_` would drop it at once.
-- Inner attributes of the body, such as `#![allow(...)]`, move in front of the guard. The rest of the body is passed on without being parsed.
+- Inner attributes of the body, such as `#![allow(...)]`, move in front of these statements. The rest of the body is passed on without being parsed.
 - The body must be bound to a local. If the original statements simply follow the guard, a temporary in the tail expression of an edition 2021 function drops after the guard closes. With the binding it drops inside the window in both 2021 and 2024.
 - The binding has no type when the return type contains `impl Trait`, which is not allowed there, or a type macro, which can expand to it.
 - A body that never returns makes the generated tail unreachable. `#[allow(unreachable_code)]` covers that tail only, so the compiler does not blame the user for it. The body keeps its own warnings.
@@ -115,6 +118,8 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
 
+The driver sets the variable, together with the flags that register the `bloodlust_check` tool. It does so for target units only, and removes the variable from every other unit. So a contract in a crate that a build script or a procedural macro uses compiles without a marker, also when the same crate is a dependency of the target. The command removes the variable before it starts Cargo, so a value of the caller has no influence.
+
 One marker is added to the function. The instrumented body stays the same in both builds.
 
 ```text
@@ -143,7 +148,7 @@ The macro writes fields in this order and services in the order of the `service`
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-The driver registers the `bloodlust_check` tool for units that emit markers. Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
+Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
 
 ## Checker
 
@@ -182,9 +187,9 @@ Cargo starts the driver instead of `rustc`. The driver treats an invocation in o
 
 | Invocation | Treatment |
 |---|---|
-| Version and print probes, and host units such as build scripts and procedural macros | Forwarded unchanged |
-| Every other target unit | Forwarded with additional flags |
-| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags, then analyzed |
+| Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
+| Every other target unit | Forwarded with additional flags and the request for markers |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags and request, then analyzed |
 
 The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions. The driver also registers the `bloodlust_check` tool and stamps each crate with the name of its Cargo package. The stamp identifies the runtime. A crate or module that is merely called `bloodlust` gets no exemption.
 
@@ -259,7 +264,7 @@ The command runs the pinned Cargo once per check. It sets these variables, whate
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
 | `CARGO_INCREMENTAL` | `0` |
-| `BLOODLUST_EMIT_MARKERS` | `1` |
+| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it for each target unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
 It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.

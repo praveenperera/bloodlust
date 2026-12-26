@@ -389,8 +389,10 @@ pub const CASES: &[Case] = &[
             holds("crate::operator_and_conversion", Area::Positive),
             holds("crate::recursion_without_sink", Area::Positive),
             holds("crate::permitted_clock", Area::Positive),
+            holds("crate::closed_file", Area::Positive),
             holds("crate::harmless_names", Area::Positive),
             holds("crate::borrowed_parameter", Area::Positive),
+            holds("crate::shared_dependency", Area::Positive),
         ],
     ),
     case(
@@ -737,6 +739,17 @@ const INCOMPLETE_ROOTS: &[Root] = &[
             &[],
             "std::thread::functions::yield_now",
             (INCOMPLETE, "thread::yield_now()"),
+        )],
+    ),
+    breaks(
+        "crate::bare_descriptor",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "raw-ffi",
+            &["drop of std::os::fd::owned::OwnedFd"],
+            "<std::os::fd::owned::OwnedFd as core::ops::drop::Drop>::drop",
+            (INCOMPLETE, "drop(OwnedFd::from(file))"),
         )],
     ),
     breaks(

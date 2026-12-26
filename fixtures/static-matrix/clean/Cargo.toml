@@ -6,7 +6,12 @@ publish = false
 
 [dependencies]
 bl = { package = "bloodlust", path = "../../.." }
+clock-control = { path = "../../clock-control" }
 matrix-support = { path = "../support" }
+
+[build-dependencies]
+# also a normal dependency, so that one check builds its contracts for the host and for the target
+clock-control = { path = "../../clock-control" }
 
 [lints]
 workspace = true

@@ -127,6 +127,7 @@ name = "matrix-clean"
 version = "0.0.0"
 dependencies = [
  "bloodlust",
+ "clock-control",
  "matrix-support",
 ]
 

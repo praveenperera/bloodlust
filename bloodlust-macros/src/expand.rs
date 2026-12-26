@@ -74,14 +74,15 @@ pub fn contract(
     };
 
     let expansion = match (policy, Function::try_from(&parsed)) {
-        (Ok(policy), Ok(function)) => instrument(policy.allocation, item, function, runtime_crate)
-            .map(|function| {
+        (Ok(policy), Ok(function)) => {
+            instrument(policy.allocation, &function, runtime_crate).map(|function| {
                 let marker = match markers {
                     Markers::Emit => Some(marker(&policy)),
                     Markers::Omit => None,
                 };
                 quote!(#marker #function)
-            }),
+            })
+        }
         (Err(mut error), Err(other)) => {
             error.combine(other);
             Err(error)
@@ -99,17 +100,16 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
     quote!(#error #item)
 }
 
-/// Adds the budget guard, or returns the original item when it has no budget
+/// Adds the budget guard, or keeps the original statements when there is no budget
 fn instrument(
     allocation: Allocation,
-    item: TokenStream,
-    function: Function,
+    function: &Function,
     runtime_crate: impl FnOnce() -> Result<TokenStream>,
 ) -> Result<TokenStream> {
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
     let limits = match allocation {
-        Allocation::Unlimited => return Ok(item),
+        Allocation::Unlimited => return Ok(function.with_statements(&function.body.statements())),
         Allocation::None => quote_spanned!(span=> NONE),
         Allocation::Limited(budget) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
@@ -123,13 +123,9 @@ fn instrument(
     };
 
     let Function {
-        attributes,
-        visibility,
         signature,
-        body: Body {
-            inner_attributes,
-            block,
-        },
+        body: Body { block, .. },
+        ..
     } = function;
     let runtime = runtime_crate()?;
     let name = signature.ident.to_string();
@@ -142,19 +138,16 @@ fn instrument(
     // the binding drops temporaries of an edition 2021 tail expression inside the window, and the
     // lint would blame the user for the generated tail of a body that never returns
     let guarded = quote_spanned! {span=>
-        {
-            #(#inner_attributes)*
-            let __bloodlust_guard = #runtime::__private::enter_budget(
-                #runtime::Limits::#limits,
-                ::core::concat!(::core::module_path!(), "::", #name),
-            );
-            let __bloodlust_result #annotation = #block;
-            #[allow(unreachable_code)]
-            __bloodlust_result
-        }
+        let __bloodlust_guard = #runtime::__private::enter_budget(
+            #runtime::Limits::#limits,
+            ::core::concat!(::core::module_path!(), "::", #name),
+        );
+        let __bloodlust_result #annotation = #block;
+        #[allow(unreachable_code)]
+        __bloodlust_result
     };
 
-    Ok(quote!(#(#attributes)* #visibility #signature #guarded))
+    Ok(function.with_statements(&guarded))
 }
 
 /// Describes the contract to the checker in marker schema 1
@@ -199,6 +192,9 @@ mod tests {
     /// Contract arguments and the exact marker for each, shared with the end-to-end tests
     const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v1.golden");
 
+    /// What every accepted contract leaves at the start of the body
+    const NOTE: &str = "#[cfg(any())] const _: &str = \"bloodlust contract\";";
+
     /// Drops the spacing between tokens, which depends on how a stream was built
     fn compact(tokens: &TokenStream) -> String {
         tokens.to_string().split_whitespace().collect()
@@ -223,9 +219,47 @@ mod tests {
     }
 
     #[test]
-    fn effects_alone_leave_the_item_unchanged() {
-        let item = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8 { #![allow(unused)] x }";
-        assert_expansion("effects(clock, fs)", item, item);
+    fn effects_alone_only_add_the_note() {
+        let function = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8";
+        assert_expansion(
+            "effects(clock, fs)",
+            &format!("{function} {{ #![allow(unused)] x }}"),
+            &format!("{function} {{ #![allow(unused)] {NOTE} x }}"),
+        );
+    }
+
+    #[test]
+    fn a_second_contract_finds_the_first_wherever_its_body_went() {
+        let item = tokens("fn f() -> u8 { 1 }");
+        let first = contract(tokens("effects()"), item, Markers::Omit, || {
+            unreachable!("the contract has no budget")
+        });
+        let wrapped = [
+            first.to_string(),
+            format!("#[renamed(effects())] {first}"),
+            format!("fn f() -> u8 {{ let g = || {{ {first} f() }}; g() }}"),
+        ];
+        for item in wrapped {
+            let second = expand("effects(), no_alloc", &item, Markers::Emit);
+            assert_eq!(second.matches("compile_error").count(), 1, "{second}");
+            assert!(second.contains("multiplecontracts"), "{second}");
+            assert!(!second.contains("bloodlust_check"), "{second}");
+        }
+    }
+
+    #[test]
+    fn text_and_dead_code_of_the_user_are_no_contract() {
+        for body in [
+            "\"#[cfg(any())] const _: &str = \\\"bloodlust contract\\\";\"",
+            "#[cfg(any())] const _: &str = \"contract\"; 1",
+            "const _: &str = \"bloodlust contract\"; 1",
+        ] {
+            assert_expansion(
+                "effects()",
+                &format!("fn f() {{ {body} }}"),
+                &format!("fn f() {{ {NOTE} {body} }}"),
+            );
+        }
     }
 
     #[test]
@@ -249,6 +283,7 @@ mod tests {
                 &format!(
                     "/// Draws\n#[must_use] pub fn draw(x: u8) -> u8 {{
                         #![allow(unused)]
+                        {NOTE}
                         let __bloodlust_guard = ::renamed::__private::enter_budget(
                             ::renamed::Limits::{limits},
                             ::core::concat!(::core::module_path!(), \"::\", \"draw\"),
@@ -279,6 +314,7 @@ mod tests {
                 &format!("fn f() {output} {{ body() }}"),
                 &format!(
                     "fn f() {output} {{
+                        {NOTE}
                         let __bloodlust_guard = ::renamed::__private::enter_budget(
                             ::renamed::Limits::NONE,
                             ::core::concat!(::core::module_path!(), \"::\", \"f\"),
@@ -362,11 +398,15 @@ mod tests {
             assert!(expansion.contains(&expected), "`{item}` gave `{expansion}`");
         }
 
-        for item in [
-            "extern \"Rust\" fn f() {}",
-            "fn f<'a: 'b, 'b>(x: &'a u8, y: &'b u8) where 'a: 'b {}",
+        for function in [
+            "extern \"Rust\" fn f()",
+            "fn f<'a: 'b, 'b>(x: &'a u8, y: &'b u8) where 'a: 'b",
         ] {
-            assert_expansion("effects()", item, item);
+            assert_expansion(
+                "effects()",
+                &format!("{function} {{}}"),
+                &format!("{function} {{ {NOTE} }}"),
+            );
         }
     }
 }
