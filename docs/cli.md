@@ -147,8 +147,9 @@ A result from an earlier run is removed before a new check starts, so an interru
 FAIL crate::draw
   BL101: can use the undeclared service `clock`, in 1 place
     crate::draw
-      calls frame_demo::shade at src/main.rs:13:17
-      reaches std::time::Instant::now at src/main.rs:20:5 [clock::instant-now]
+      calls frame_demo::shade at frame-demo/src/main.rs:13:17
+      calls std::time::Instant::now at frame-demo/src/main.rs:20:20
+      reaches std::time::Instant::now in generated code [clock::instant-now]
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 

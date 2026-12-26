@@ -314,65 +314,73 @@ The packages of this repository have `publish = false`. No public license has be
 - `fixtures` holds the example consumers
 
 <!-- licenses:start -->
-| Crate | Version | License | `root` | `checker` | `fixtures` |
-|---|---|---|---|---|---|
-| `addr2line` | 0.27.1 | Apache-2.0 OR MIT |  | transitive |  |
-| `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |  | transitive |  |
-| `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive |  |
-| `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  |
-| `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |
-| `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |
-| `cargo_metadata` | 0.23.1 | MIT |  | direct |  |
-| `cc` | 1.16.0 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |  | transitive |  |
-| `color-eyre` | 0.6.5 | MIT OR Apache-2.0 |  | direct |  |
-| `color-spantrace` | 0.3.0 | MIT OR Apache-2.0 |  | transitive |  |
-| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive |  | transitive |
-| `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive |  |
-| `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  |
-| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive |  | transitive |
-| `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive |  |
-| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive |  | transitive |
-| `itoa` | 1.0.19 | MIT OR Apache-2.0 |  | transitive | transitive |
-| `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |  | transitive |  |
-| `libc` | 0.2.192 | MIT OR Apache-2.0 |  | transitive |  |
-| `libmimalloc-sys` | 0.1.49 | MIT | transitive | transitive | transitive |
-| `memchr` | 2.8.4 | Unlicense OR MIT | transitive | transitive | transitive |
-| `mimalloc` | 0.1.52 | MIT | direct | direct | direct |
-| `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  | transitive |  |
-| `object` | 0.40.0 | Apache-2.0 OR MIT |  | transitive |  |
-| `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive |  |
-| `owo-colors` | 4.4.2 | MIT |  | transitive |  |
-| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |  | transitive |  |
-| `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 | direct |  | direct |
-| `proc-macro2` | 1.0.109 | MIT OR Apache-2.0 | direct | transitive | direct |
-| `quote` | 1.0.47 | MIT OR Apache-2.0 | direct | transitive | direct |
-| `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | transitive |  |
-| `semver` | 1.0.28 | MIT OR Apache-2.0 |  | transitive |  |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 |  | direct | transitive |
-| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |  | direct | direct |
-| `sharded-slab` | 0.1.7 | MIT |  | transitive |  |
-| `shlex` | 2.0.1 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `syn` | 2.0.119 | MIT OR Apache-2.0 | direct |  | direct |
-| `syn` | 3.0.10 | MIT OR Apache-2.0 | transitive | transitive | transitive |
-| `thiserror` | 2.0.24 | MIT OR Apache-2.0 |  | direct |  |
-| `thiserror-impl` | 2.0.24 | MIT OR Apache-2.0 |  | transitive |  |
-| `thread_local` | 1.1.10 | MIT OR Apache-2.0 |  | transitive |  |
-| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive |
-| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive |
-| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive |
-| `tracing` | 0.1.45 | MIT |  | transitive |  |
-| `tracing-core` | 0.1.37 | MIT |  | transitive |  |
-| `tracing-error` | 0.2.1 | MIT |  | transitive |  |
-| `tracing-subscriber` | 0.3.24 | MIT |  | transitive |  |
-| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | transitive | transitive | transitive |
-| `valuable` | 0.1.1 | MIT |  | transitive |  |
-| `windows-link` | 0.2.1 | MIT OR Apache-2.0 |  | transitive |  |
-| `winnow` | 1.0.5 | MIT | transitive |  | transitive |
-| `zmij` | 1.0.23 | MIT |  | transitive | transitive |
+| Crate | Version | License | `root` | `checker` | `fixtures` | `measure` |
+|---|---|---|---|---|---|---|
+| `addr2line` | 0.27.1 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `bitflags` | 2.13.2 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `cargo_metadata` | 0.23.1 | MIT |  | direct |  |  |
+| `cc` | 1.16.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `color-eyre` | 0.6.5 | MIT OR Apache-2.0 |  | direct |  | direct |
+| `color-spantrace` | 0.3.0 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `errno` | 0.3.15 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
+| `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `itoa` | 1.0.19 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
+| `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `libmimalloc-sys` | 0.1.49 | MIT | transitive | transitive | transitive | transitive |
+| `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | transitive |
+| `memchr` | 2.8.4 | Unlicense OR MIT | transitive | transitive | transitive | transitive |
+| `mimalloc` | 0.1.52 | MIT | direct | direct | direct | direct |
+| `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  | transitive |  | transitive |
+| `object` | 0.40.0 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `owo-colors` | 4.4.2 | MIT |  | transitive |  | transitive |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 | direct |  | direct | direct |
+| `proc-macro2` | 1.0.109 | MIT OR Apache-2.0 | direct | transitive | direct |  |
+| `proc-macro2` | 1.0.112 | MIT OR Apache-2.0 |  |  |  | direct |
+| `quote` | 1.0.47 | MIT OR Apache-2.0 | direct | transitive | direct | direct |
+| `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | transitive |  | transitive |
+| `rustix` | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | direct |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |  | direct | transitive | direct |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |  | direct | direct | direct |
+| `sharded-slab` | 0.1.7 | MIT |  | transitive |  | transitive |
+| `shlex` | 2.0.1 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `syn` | 2.0.119 | MIT OR Apache-2.0 | direct |  | direct | direct |
+| `syn` | 3.0.10 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `thiserror` | 2.0.24 | MIT OR Apache-2.0 |  | direct |  |  |
+| `thiserror-impl` | 2.0.24 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `thread_local` | 1.1.10 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
+| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
+| `tracing` | 0.1.45 | MIT |  | transitive |  | transitive |
+| `tracing-core` | 0.1.37 | MIT |  | transitive |  | transitive |
+| `tracing-error` | 0.2.1 | MIT |  | transitive |  | transitive |
+| `tracing-subscriber` | 0.3.24 | MIT |  | transitive |  | transitive |
+| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | transitive | transitive | transitive | transitive |
+| `valuable` | 0.1.1 | MIT |  | transitive |  | transitive |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `windows-link` | 0.2.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `winnow` | 1.0.5 | MIT | transitive |  | transitive | transitive |
+| `zmij` | 1.0.23 | MIT |  | transitive | transitive | transitive |
 <!-- licenses:end -->
 
 The checker also links the compiler libraries of the pinned Rust toolchain. They are installed with the toolchain and are not part of this repository.
