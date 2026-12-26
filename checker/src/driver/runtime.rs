@@ -8,14 +8,54 @@ use std::{
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
+use rustc_metadata::creader::CStore;
 use rustc_middle::ty::TyCtxt;
 use rustc_session::{
     config::{OutFileName, OutputType},
     output::out_filename,
 };
-use rustc_span::{FileName, SourceFileHash, SourceFileHashAlgorithm::Sha256, def_id::LOCAL_CRATE};
+use rustc_span::{
+    FileName, SourceFileHash, SourceFileHashAlgorithm::Sha256, def_id::LOCAL_CRATE,
+    edition::Edition, sym,
+};
 
-// a path dependency can declare the same package name and version as the published library
+use super::from_sysroot;
+
+/// Checks both the extern prelude and what rustc actually loaded through it
+fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
+    const MACROS: &str = "bloodlust_macros";
+    // an extra --extern can replace a standard crate or go unused and never be loaded
+    let externs = &tcx.sess.opts.externs;
+    if !tcx.sess.config.iter().any(|(name, value)| {
+        *name == sym::feature && value.is_some_and(|s| s.as_str() == "contract")
+    }) {
+        return externs.iter().next().is_none()
+            && tcx.crates(()).iter().all(|k| from_sysroot(tcx, *k));
+    }
+    if externs.iter().len() != 1
+        || !externs
+            .get(MACROS)
+            .and_then(|entry| entry.files())
+            .is_some_and(|files| files.count() == 1)
+    {
+        return false;
+    }
+    let mut external = tcx
+        .crates(())
+        .iter()
+        .copied()
+        .filter(|&krate| !from_sysroot(tcx, krate));
+    let Some(macros) = external.next() else {
+        return false;
+    };
+    external.next().is_none()
+        && tcx.crate_name(macros).as_str() == MACROS
+        && CStore::from_tcx(tcx)
+            .all_proc_macro_def_ids(tcx)
+            .any(|id| id.krate == macros)
+}
+
+// a path dependency may declare the same package name and version as the published library
 const REVIEWED: &[(&str, &str)] = &[
     (
         "lib.rs",
@@ -50,7 +90,11 @@ const REVIEWED: &[(&str, &str)] = &[
 fn reviewed(tcx: TyCtxt<'_>) -> Option<()> {
     let root = tcx.sess.io.input.opt_path()?;
     let base = root.parent()?;
-    if root != base.join("lib.rs") {
+    if tcx.sess.edition() != Edition::Edition2024
+        || tcx.sess.config.contains(&(sym::test, None))
+        || !tcx.sess.opts.unstable_opts.crate_attr.is_empty()
+        || !root.ends_with("src/lib.rs")
+    {
         return None;
     }
     let mut found_root = false;
@@ -101,6 +145,7 @@ impl Callbacks for Candidate {
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         if tcx.dcx().has_errors().is_none()
             && reviewed(tcx).is_some()
+            && reviewed_dependencies(tcx)
             && let Err(error) = self.prepare(tcx)
         {
             tcx.dcx()
@@ -144,7 +189,10 @@ fn record_path(path: &Path) -> PathBuf {
 
 fn identity(path: &Path) -> io::Result<String> {
     let hash = SourceFileHash::new(Sha256, File::open(path)?)?;
-    Ok(format!("bloodlust {} {hash}", env!("CARGO_PKG_VERSION")))
+    Ok(format!(
+        "bloodlust {} inputs-v2 {hash}",
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 fn matches_record(path: &Path) -> io::Result<bool> {

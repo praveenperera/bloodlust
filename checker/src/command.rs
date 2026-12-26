@@ -11,6 +11,7 @@
 
 mod analysis;
 mod arguments;
+mod cache;
 mod environment;
 mod output;
 mod process;

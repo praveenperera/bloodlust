@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/praveenperera/bloodlust/master/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/praveenperera/bloodlust/master/assets/logo.svg" alt="Bloodlust logo: a bat shaped like a check mark" width="420">
+  </picture>
+</p>
+
 # Bloodlust
 
 Bloodlust checks contracts on Rust functions.
@@ -27,7 +34,9 @@ rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-
 cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 ```
 
-`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+`--all-features` builds the compiler driver, and the command won't run without it. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+
+To upgrade, keep the library and the checker on the same version. Allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then repeat the checker installation above.
 
 ### Features
 
@@ -177,7 +186,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
   --json target/frame-demo-report.json
 ```
 
-After Cargo finishes building, it prints this and exits 0.
+After Cargo finishes checking, it prints this and exits 0.
 
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []

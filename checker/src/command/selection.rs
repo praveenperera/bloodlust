@@ -1,8 +1,11 @@
 //! Resolution of the selected package and target through Cargo metadata
 
-use std::{fs, io, process::Command};
+use std::{collections::HashSet, fs, io, process::Command};
 
-use cargo_metadata::{CrateType, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind};
+use cargo_metadata::{
+    CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
+    semver::Version,
+};
 use thiserror::Error;
 
 use super::{
@@ -15,6 +18,8 @@ use crate::policy::{
     DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Target, TargetKind,
     TargetName,
 };
+
+const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Selection that Cargo cannot resolve to one supported target
 #[derive(Debug, Error)]
@@ -32,6 +37,18 @@ pub enum SelectionError {
     /// The output of Cargo has no resolved graph for the package
     #[error("cargo metadata did not resolve the features of `{0}`")]
     Unresolved(PackageName),
+    /// The selected target uses a library from another release
+    #[error(
+        "`{package}` uses bloodlust {library}, but bloodlust-checker is {CHECKER_VERSION}. \
+         Allow {CHECKER_VERSION} in Cargo.toml and run `cargo update -p bloodlust@{library} --precise {CHECKER_VERSION}`, \
+         or install checker {library} as described at https://crates.io/crates/bloodlust-checker/{library}"
+    )]
+    LibraryVersion {
+        /// Selected package
+        package: PackageName,
+        /// Version of the direct dependency
+        library: Version,
+    },
     /// No workspace member has this name
     #[error("the workspace has no package `{0}`")]
     MissingPackage(PackageName),
@@ -89,6 +106,9 @@ pub(super) struct SelectedUnit {
     pub(super) cargo_target: cargo_metadata::Target,
     /// Upper bound of the features, because Cargo resolves the whole workspace at once here
     pub(super) resolved_features: FeatureSet,
+    /// Cargo can replay scripts from immutable registry releases under its build contract
+    pub(super) registry: HashSet<PackageId>,
+    pub(super) workspace: std::path::PathBuf,
 }
 
 impl SelectedUnit {
@@ -102,6 +122,7 @@ impl SelectedUnit {
         let mut command = toolchain.cargo();
         command
             .args(["metadata", "--format-version", "1", "--locked"])
+            .args(["--filter-platform", toolchain.pin.host.as_str()])
             .arg("--manifest-path")
             .arg(&selection.manifest_path)
             // no code is compiled here, and a configured wrapper must not run
@@ -166,6 +187,27 @@ impl SelectedUnit {
             .find(|node| node.id == package.id)
             .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
 
+        // the edge name can be an alias, and other packages can use a different release
+        for library in metadata
+            .packages
+            .iter()
+            .filter(|p| p.name.as_str() == "bloodlust")
+        {
+            let direct = node.deps.iter().any(|dep| {
+                dep.pkg == library.id
+                    && dep
+                        .dep_kinds
+                        .iter()
+                        .any(|kind| kind.kind == DependencyKind::Normal)
+            });
+            if direct && library.version.to_string() != CHECKER_VERSION {
+                return Err(SelectionError::LibraryVersion {
+                    package: name.clone(),
+                    library: library.version.clone(),
+                });
+            }
+        }
+
         Ok(Self {
             package_id: package.id.clone(),
             package: name.clone(),
@@ -175,6 +217,17 @@ impl SelectedUnit {
             },
             cargo_target: cargo_target.clone(),
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
+            workspace: metadata.workspace_root.clone().into_std_path_buf(),
+            registry: metadata
+                .packages
+                .iter()
+                .filter(|p| {
+                    p.source
+                        .as_ref()
+                        .is_some_and(cargo_metadata::Source::is_crates_io)
+                })
+                .map(|p| p.id.clone())
+                .collect(),
         })
     }
 }

@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    fs,
     path::Path,
     process::{Command, Output},
 };
@@ -27,6 +28,7 @@ pub const JOBS: [(&str, Sequence); 5] = [
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
     ("third-party dependencies", dependency_mix),
+    ("generated source", generated_source),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -107,6 +109,30 @@ fn stable_toolchain(profile: Profile) -> Vec<Control> {
     controls
 }
 
+#[test]
+fn renamed_runtime_keeps_its_meter_rules_with_release_lto() {
+    let consumer = Consumer::new("release-lto");
+    consumer.edit(
+        "Cargo.toml",
+        "[workspace]",
+        "[profile.release]\nlto = true\n\n[workspace]",
+    );
+    let checked = RENDERER.run_copy(&consumer, Profile::Release);
+    let roots = checked.result["report"]["roots"].as_array().unwrap();
+    let draw = roots
+        .iter()
+        .find(|root| root["path"] == "crate::draw")
+        .unwrap();
+    for rule in ["meter::enter-budget", "meter::budget-guard-drop"] {
+        assert!(
+            draw["rule_hits"][rule]
+                .as_u64()
+                .is_some_and(|hits| hits > 0),
+            "{draw}"
+        );
+    }
+}
+
 /// Checks a copy of the renderer before, during and after an edit of a dependency of a dependency
 fn edited_palette(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("palette");
@@ -116,17 +142,53 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
         assert!(runs.insert(id), "a report was reused");
     };
 
-    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
-    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
-
-    let original = consumer.edit(
-        PALETTE,
-        "    sample ^ texel\n",
-        "    sample ^ texel ^ (std::time::Instant::now().elapsed().as_secs() / u64::MAX) as u8\n",
+    // preserve size and timestamp to defeat mtime-only dependency checks
+    let changed =
+        "    sample ^ texel ^ (std::time::Instant::now().elapsed().as_secs() / u64::MAX) as u8\n";
+    let plain = format!(
+        "{:<width$}\n",
+        "    sample ^ texel",
+        width = changed.len() - 1
     );
-    is_new_run(&RENDERER_WITH_CLOCK.run_copy(&consumer, profile).result);
+    consumer.edit(PALETTE, "    sample ^ texel\n", &plain);
+    let file = consumer.fixtures().join(PALETTE);
+    let modified = file.metadata().unwrap().modified().unwrap();
+    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
+    let warm = RENDERER.run_copy(&consumer, profile);
+    is_new_run(&warm.result);
+    let built = warm
+        .stderr
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            matches!(words.next(), Some("Compiling" | "Checking")).then(|| words.next().unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(built, ["frame-renderer"], "{}", warm.stderr);
 
+    let original = consumer.edit(PALETTE, &plain, changed);
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    is_new_run(&RENDERER_WITH_CLOCK.run_copy(&consumer, profile).result);
     consumer.write(PALETTE, &original);
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
+
+    let scene = "scene/src/lib.rs";
+    let original = consumer.edit(
+        scene,
+        "pixel[2] = sample;",
+        "pixel[2] = sample; let _ = std::time::Instant::now();",
+    );
+    let direct = consumer.check(RENDERER.selection, profile);
+    assert_eq!(direct.status, Some(1), "{}", direct.stderr);
+    assert!(direct.stderr.contains("BL101") && direct.stderr.contains("scene/src/lib.rs"));
+    consumer.write(scene, &original);
     is_new_run(&RENDERER.run_copy(&consumer, profile).result);
 
     [
@@ -134,6 +196,8 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
         "unchanged renderer again",
         "renderer with an edited palette",
         "renderer with a restored palette",
+        "renderer with an edited direct dependency",
+        "renderer with a restored direct dependency",
     ]
     .map(|name| control(profile, name))
     .into()
@@ -142,6 +206,12 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
 /// Makes the two edits that the plan describes for the public example, and restores it
 fn edited_example(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("example");
+    let check = || {
+        let clean = consumer.check(DEMO_WITH_CLOCK.selection, profile);
+        assert_eq!(clean.status, Some(0), "{}", clean.stderr);
+        assert_eq!(clean.result["report"]["stats"]["roots"], 3);
+    };
+    check();
 
     let original = consumer.edit(
         EXAMPLE,
@@ -151,6 +221,7 @@ fn edited_example(profile: Profile) -> Vec<Control> {
     DEMO_WITH_CLOCK.run_copy(&consumer, profile);
 
     consumer.write(EXAMPLE, &original);
+    check();
     consumer.edit(
         EXAMPLE,
         "#[contract(effects(), no_alloc)]\nfn draw(",
@@ -166,6 +237,7 @@ fn edited_example(profile: Profile) -> Vec<Control> {
 
     vec![
         control(profile, "example with a clock in its helper"),
+        control(profile, "example with its restored helper"),
         control(profile, "example without its attribute"),
     ]
 }
@@ -211,9 +283,12 @@ fn dependency_mix(profile: Profile) -> Vec<Control> {
     let selection = DEPENDENCY_MIX.selection;
     let baseline = plain_library_build(selection.package, profile);
     let checked = check_fixture(selection, profile);
-    for (build, stderr) in [("pinned", &baseline), ("checker", &checked.stderr)] {
+    for (build, stderr, action) in [
+        ("pinned", &baseline, "Compiling"),
+        ("checker", &checked.stderr, "Compiling"),
+    ] {
         assert!(
-            stderr.contains("Compiling thiserror v2.0.21"),
+            stderr.contains(&format!("{action} thiserror v2.0.21")),
             "{build}\n{stderr}"
         );
         for diagnostic in [
@@ -231,4 +306,49 @@ fn dependency_mix(profile: Profile) -> Vec<Control> {
         "dependency diagnostics match the clean compiler build",
     ));
     controls
+}
+
+/// A local script may produce source outside Cargo's build directory
+fn generated_source(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("generated");
+    consumer.write(
+        "scene/build.rs",
+        r#"
+        fn main() {
+            println!("cargo::rerun-if-changed=build.rs");
+            let source = std::env::var("GENERATED_PIXEL").unwrap_or_else(|_| "sample".into());
+            std::fs::write("src/generated.rs", source).unwrap();
+        }
+    "#,
+    );
+    consumer.edit(
+        "scene/src/lib.rs",
+        "pixel[2] = sample;",
+        "pixel[2] = include!(\"generated.rs\");",
+    );
+    RENDERER.run_copy(&consumer, profile);
+    // an old script result would consume the replacement instead of regenerating it
+    consumer.write(
+        "scene/src/generated.rs",
+        "compile_error!(\"foreign generated source\")",
+    );
+    RENDERER.run_copy(&consumer, profile);
+    assert_eq!(
+        fs::read_to_string(consumer.fixtures().join("scene/src/generated.rs")).unwrap(),
+        "sample"
+    );
+    let changed = consumer.check_with_env(
+        RENDERER.selection,
+        profile,
+        [(
+            "GENERATED_PIXEL",
+            "{ let _ = std::time::Instant::now(); sample }",
+        )],
+    );
+    assert_eq!(changed.status, Some(1), "{}", changed.stderr);
+    assert!(changed.stderr.contains("BL101") && changed.stderr.contains("clock"));
+    vec![
+        control(profile, "local script regenerates external output"),
+        control(profile, "script reads undeclared environment input"),
+    ]
 }

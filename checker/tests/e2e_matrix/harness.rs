@@ -157,6 +157,15 @@ impl Consumer {
     ///
     /// Only a directory with the two binaries is added to the path of the system
     pub fn check(&self, selection: Selection, profile: Profile) -> Checked {
+        self.check_with_env(selection, profile, [])
+    }
+
+    pub fn check_with_env<const N: usize>(
+        &self,
+        selection: Selection,
+        profile: Profile,
+        vars: [(&str, &str); N],
+    ) -> Checked {
         let tools = self.root.path("tools");
         let unrelated = self.root.path("unrelated");
         if !tools.exists() {
@@ -174,6 +183,7 @@ impl Consumer {
         command
             .arg("bloodlust")
             .current_dir(&unrelated)
+            .envs(vars)
             .env(MARKERS, "1")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
         let result = self.root.path("result.json");
@@ -266,6 +276,10 @@ fn start(
         expect,
     } = selection;
     command
+        .env(
+            "BLOODLUST_CACHE_DIR",
+            result.parent().unwrap().join("cache"),
+        )
         .args(["check", "--package", package])
         .arg("--manifest-path")
         .arg(fixtures.join("Cargo.toml"))
@@ -494,4 +508,173 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             }
         }
     }
+}
+
+#[test]
+fn a_bad_constant_reached_from_a_contract_is_a_build_error() {
+    let project = Consumer::new("instance");
+    project.edit(
+        "frame-renderer/src/main.rs",
+        "    scene::paint(sample, texture, pixels);",
+        "    fn require<const N: usize>() { const { assert!(N > 0) } }
+    require::<0>();
+    scene::paint(sample, texture, pixels);",
+    );
+    let result = project.root.path("failed.json");
+    let output = clean_command(Path::new(COMMAND))
+        .env("BLOODLUST_CACHE_DIR", project.root.path("cache"))
+        .args(["check", "--manifest-path"])
+        .arg(project.fixtures().join("Cargo.toml"))
+        .args([
+            "-p",
+            "frame-renderer",
+            "--bin",
+            "frame-renderer",
+            "--expect",
+        ])
+        .arg(project.fixtures().join("frame-renderer/expect.json"))
+        .arg("--json")
+        .arg(&result)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("E0080") && stderr.contains("N > 0"),
+        "{stderr}"
+    );
+    let result: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(result["result"], "tool-failure");
+}
+
+#[test]
+fn simultaneous_checks_share_dependencies_and_keep_their_own_reports() {
+    let project = Consumer::new("concurrent");
+    let barrier = std::sync::Barrier::new(2);
+    let run = |out: &str| {
+        barrier.wait();
+        check(
+            clean_command(Path::new(COMMAND)),
+            &project.fixtures(),
+            crate::controls::RENDERER.selection,
+            Profile::Dev,
+            &project.root.path(out),
+        )
+    };
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| run("first.json"));
+        let second = run("second.json");
+        [first.join().unwrap(), second]
+    });
+    for result in &results {
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(result.stderr.contains("Checking frame-renderer"));
+    }
+    assert_ne!(
+        results[0].result["report"]["run_id"],
+        results[1].result["report"]["run_id"]
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|run| run.stderr.contains("Checking palette"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn runtime_records_do_not_survive_manifest_or_dependency_edits() {
+    use std::os::unix::fs::MetadataExt;
+
+    fn record(dir: &Path) -> Option<fs::File> {
+        fs::read_dir(dir).unwrap().find_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                record(&path)
+            } else if path.extension().is_some_and(|ext| ext == "bloodlust") {
+                Some(fs::File::open(path).unwrap())
+            } else {
+                None
+            }
+        })
+    }
+
+    let project = Consumer::new("reviewed");
+    let check = || {
+        let result = project.check(crate::controls::RENDERER.selection, Profile::Dev);
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        record(&project.root.path("cache")).unwrap()
+    };
+    let first = check();
+    assert_eq!(
+        first.metadata().unwrap().ino(),
+        check().metadata().unwrap().ino()
+    );
+    for input in ["../Cargo.toml", "../bloodlust-macros/src/lib.rs"] {
+        let old = record(&project.root.path("cache")).unwrap();
+        let text = fs::read_to_string(project.fixtures().join(input)).unwrap();
+        project.write(input, &format!("{text}\n"));
+        let new = check();
+        assert_eq!(old.metadata().unwrap().nlink(), 0, "{input}");
+        assert_ne!(new.metadata().unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
+    let project = Consumer::new("terminal");
+    project.edit(
+        "scene/src/lib.rs",
+        "pixel[2] = sample;",
+        "let _ = env!(\"CI_JOB_ID\"); pixel[2] = sample;",
+    );
+    let run = |job: &str, new_session: bool| {
+        let mut command = clean_command(Path::new(COMMAND));
+        command
+            .current_dir(project.root.path("consumer"))
+            .env("CI_JOB_ID", job);
+        if new_session {
+            command.envs([
+                ("PATH", "/bin:/usr/bin"),
+                ("TERM", "xterm"),
+                ("LANG", "C"),
+                ("CLAUDE_CODE_SESSION_ID", "second"),
+                ("T3CODE_THREAD_ID", "other"),
+                ("INVOCATION_ID", "another"),
+                ("HOMEBASED_TASK_ID", "new-task"),
+            ]);
+        }
+        let result = check(
+            command,
+            &project.fixtures(),
+            crate::controls::RENDERER.selection,
+            Profile::Dev,
+            &project.root.path("result.json"),
+        );
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let mut built = result
+            .stderr
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                matches!(words.next(), Some("Checking" | "Compiling"))
+                    .then(|| words.next().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>();
+        built.sort();
+        built
+    };
+    assert!(run("123", false).contains(&"scene".to_owned()));
+    assert_eq!(run("123", true), ["frame-renderer"]);
+    assert_eq!(run("456", true), ["frame-renderer", "scene"]);
+    // ambient RUSTFLAGS is rejected, but Cargo configuration flags must invalidate a warm build
+    let config = project.root.path("consumer/.cargo");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[build]\nrustflags = ['--cfg', 'changed']\n",
+    )
+    .unwrap();
+    assert!(run("456", true).contains(&"scene".to_owned()));
 }

@@ -4,6 +4,8 @@
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
+A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
+
 ## Requirements
 
 | Part | Where the command looks, in this order |
@@ -167,12 +169,28 @@ A `note` below a contract is no problem and does not change the status. `aborts 
 ## What a run does
 
 1. Refuses conflicting environment variables, then verifies the compiler and starts the driver once.
-2. Runs `cargo metadata --locked` to find the package and target.
-3. Runs `cargo build --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
+2. Runs `cargo metadata --locked` for the host to find the package and target. If the target depends directly on `bloodlust`, its version must match the checker.
+3. Runs `cargo check --locked` for the host with private target and build directories.
 4. Accepts the driver report only when the build succeeded, Cargo compiled the target in this run, and the run ID, package, target, features, profile, host, compiler and rule version all match.
-5. Compares the contracts with the expectation file, writes the result and removes the private directory.
+5. Compares the contracts with the expectation file, writes the result and removes the temporary reports.
 
-Nothing is reused between runs, so each check is a full build. The private directory needs the space of one. If the command itself is killed or interrupted, it cannot remove that directory. Look for `bloodlust-*` under `TMPDIR`.
+The request and reports for one run stay under `TMPDIR`. If interrupted, the command can leave a `bloodlust-*` directory there. It never reads that directory in another run.
+
+## Dependency cache
+
+The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. The command analyzes that target on every run. A second check of the same selection waits for the first. Both have their own report and timeout.
+
+The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.
+
+Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. For example, the renderer fixture uses about 37 MiB in the dev profile. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
+
+```sh
+rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
+```
+
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When a source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build. An interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after any build script from outside crates.io runs, including the selected package’s own script. Such scripts can write to other crates outside the directory Cargo tracks.
+
+Changing terminal, editor or CI sessions does not by itself discard dependencies. The checker tracks Cargo build settings, compiler overrides and the host tools found on `PATH`. Cargo tracks profile settings, compiler flags and variables that a crate reads through `env!`, `option_env!` or `cargo::rerun-if-env-changed`. As with `cargo build`, a registry build script or macro that does not declare an input can leave a stale result when that input changes.
 
 ## Environment and Cargo configuration
 
