@@ -1167,9 +1167,9 @@ fn only_the_pinned_compiler_is_used() {
     let mut missing = Setup::new("pin-missing");
     let empty = missing.path("empty");
     missing.env("BLOODLUST_PIN_HOME", empty);
-    missing
-        .check()
-        .tool_failure("toolchain nightly-2026-11-10 was not found");
+    let outcome = missing.check();
+    outcome.tool_failure("toolchain nightly-2026-11-10 was not found");
+    outcome.tool_failure("https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md");
     assert_eq!(missing.calls(), "");
 
     let mut cargo_only = Setup::new("pin-cargo-only");
