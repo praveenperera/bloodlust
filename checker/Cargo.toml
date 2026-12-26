@@ -22,6 +22,7 @@ path = "src/bin/bloodlust-driver.rs"
 required-features = ["rustc-driver"]
 
 [dependencies]
+blake3 = "1"
 cargo_metadata = "0.23"
 color-eyre = "0.6"
 mimalloc = "0.1"

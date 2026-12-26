@@ -75,7 +75,7 @@ impl Deadline {
         }
     }
 
-    fn has_passed(self) -> bool {
+    pub(super) fn has_passed(self) -> bool {
         self.started.elapsed() >= self.limit
     }
 }
@@ -98,6 +98,8 @@ pub(super) fn run(
         .spawn()
         .map_err(|source| ProcessError::Start { program, source })?;
 
+    // fast version probes should not each cost a full polling interval
+    let mut interval = Duration::from_millis(1);
     let status = loop {
         if let Some(status) = child.try_wait().map_err(follow)? {
             break status;
@@ -109,7 +111,8 @@ pub(super) fn run(
                 limit: deadline.limit,
             });
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(interval);
+        interval = (interval * 2).min(POLL_INTERVAL);
     };
 
     if status.success() {

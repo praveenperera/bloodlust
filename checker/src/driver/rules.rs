@@ -4,10 +4,7 @@
 //! or `std` loaded from the compiler's own sysroot, or a verified build of the reviewed
 //! runtime. A user function, module or crate with the same name never matches
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-};
+use std::{cell::RefCell, collections::HashMap};
 
 use bloodlust_checker::{
     graph::{UnknownDimension, UnknownReason},
@@ -22,7 +19,7 @@ use rustc_middle::ty::CallerBoundsIterator;
 use rustc_middle::ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
-use super::runtime;
+use super::{from_sysroot, runtime};
 
 /// How much of an operation a rule accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -983,7 +980,6 @@ pub struct RuleBook<'tcx> {
     standard: HashMap<&'static str, &'static Rule>,
     runtime: HashMap<&'static str, &'static Rule>,
     origins: RefCell<HashMap<CrateNum, Origin>>,
-    sysroot: OnceCell<Option<std::path::PathBuf>>,
 }
 
 /// Verified provenance of a crate
@@ -1007,7 +1003,6 @@ impl<'tcx> RuleBook<'tcx> {
             standard: index(RULES),
             runtime: index(RUNTIME_RULES),
             origins: RefCell::default(),
-            sysroot: OnceCell::new(),
         }
     }
 
@@ -1335,17 +1330,7 @@ impl<'tcx> RuleBook<'tcx> {
             return Origin::Other;
         }
 
-        let sysroot = self
-            .sysroot
-            .get_or_init(|| tcx.sess.opts.sysroot.path().join("lib").canonicalize().ok());
-        let mut files = tcx.used_crate_source(krate).paths().peekable();
-        let is_ours = files.peek().is_some()
-            && files.all(|file| match (sysroot, file.canonicalize()) {
-                (Some(sysroot), Ok(file)) => file.starts_with(sysroot),
-                _ => false,
-            });
-
-        if is_ours {
+        if from_sysroot(tcx, krate) {
             Origin::Standard
         } else {
             Origin::Other

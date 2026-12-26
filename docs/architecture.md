@@ -134,7 +134,7 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 ## Marker attribute, schema 1
 
-The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
+The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. The driver adds the request path to rustc’s tracked environment inputs of the selected unit. Each invocation has a different request, so Cargo checks that unit again. An ordinary build never contains a marker.
 
 The driver sets this variable only for the selected unit. It also sets `BLOODLUST_MARKER_TOOL` to `bloodlust_check_` followed by the run ID with each dash replaced by an underscore. The compiler adds this name to its set of attribute tools for that unit. A fresh name keeps the registration from interfering with a module or attribute macro in the project. The driver adds no crate attributes and enables no language features.
 
@@ -214,7 +214,11 @@ Cargo starts the driver instead of `rustc`. The driver treats an invocation in o
 
 The compiler callback asks rustc to encode MIR for all functions, sets the MIR optimization level to zero, and disables MIR inlining. These settings preserve calls across crate boundaries without enabling unstable syntax in the project.
 
-For a runtime dependency, the driver compares the source files read by the compiler with the reviewed SHA-256 hashes in [`runtime.rs`](../checker/src/driver/runtime.rs). The crate root must be the reviewed `lib.rs`. Each file read must match its relative path and hash. Disabled features can leave files out. This also checks local packages that declare the same name and version. The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
+For a runtime dependency, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read by the compiler against [`runtime.rs`](../checker/src/driver/runtime.rs). It excludes builds with injected crate attributes or `cfg(test)`. Disabled features can leave files out.
+
+The same source can call different code if a dependency takes the name `std`. The driver permits only `bloodlust_macros` as an explicit dependency when `contract` is enabled. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
+
+The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
 
 The meter rules apply only when every file that rustc loaded for the crate matches its record. A Cargo alias changes none of these files. A missing record, a replacement file or a different version makes the checker follow the code without the exemption. A record stays valid with the same artifact across runs.
 
@@ -281,7 +285,7 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 ### Command and driver handshake
 
-The command runs the pinned Cargo once per check. It sets these variables, whatever the caller has in the environment.
+The command runs the pinned `cargo check`. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
 
 | Variable | Value |
 |---|---|
@@ -291,7 +295,7 @@ The command runs the pinned Cargo once per check. It sets these variables, whate
 | `RUSTUP_AUTO_INSTALL` | `0` |
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
-| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
+| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
 | `CARGO_INCREMENTAL` | `0` |
 | `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |

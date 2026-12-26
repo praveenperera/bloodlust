@@ -36,7 +36,7 @@ use bloodlust_checker::{
     policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
     report::{
         Assumption, BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, GraphSize,
-        ReportError,
+        REQUEST_ENV, ReportError,
     },
 };
 #[cfg(version("1.101"))]
@@ -48,6 +48,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::ErrorOutputType;
+use rustc_span::{Symbol, def_id::CrateNum};
 use thiserror::Error;
 
 use self::{
@@ -55,6 +56,17 @@ use self::{
     walk::{ExpansionLimits, Walker},
     wrapper::{Invocation, Unit, WrappedCompiler, WrapperError},
 };
+
+/// Requires every artifact of a dependency to come from the pinned compiler
+fn from_sysroot(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
+    // an explicit --sysroot must not expand the set of trusted files
+    let Ok(lib) = tcx.sess.opts.sysroot.default.join("lib").canonicalize() else {
+        return false;
+    };
+    let mut files = tcx.used_crate_source(krate).paths().peekable();
+    files.peek().is_some()
+        && files.all(|file| file.canonicalize().is_ok_and(|path| path.starts_with(&lib)))
+}
 
 /// Failure that ends the driver with [`CheckStatus::ToolFailure`]
 #[derive(Debug, Error)]
@@ -179,6 +191,14 @@ impl Callbacks for SelectedUnit {
     fn config(&mut self, config: &mut Config) {
         configure_mir(config);
         marker::register(config);
+        // only this unit depends on the unique request path. Cargo must always call us again
+        config.track_state = Some(Box::new(|session| {
+            let key = REQUEST_ENV;
+            session.env_depinfo.borrow_mut().insert((
+                Symbol::intern(key),
+                env::var(key).ok().as_deref().map(Symbol::intern),
+            ));
+        }));
     }
 
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {

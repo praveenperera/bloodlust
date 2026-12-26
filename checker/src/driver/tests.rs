@@ -108,21 +108,20 @@ impl Workspace {
         let file = self.0.join(format!("{}.rs", source.name));
         fs::write(&file, source.text).unwrap();
 
-        self.compile_file(&file, source, &[], inspect)
+        self.compile_file(&file, source, &["--edition=2024".into()], inspect)
     }
 
     fn compile_file<T: Send>(
         &self,
         file: &Path,
         source: &Source<'_>,
-        features: &[&str],
+        flags: &[String],
         inspect: impl FnOnce(TyCtxt<'_>) -> T + Send,
     ) -> T {
         let mut args = [
             "rustc",
             path_text(file),
             "--crate-type=lib",
-            "--edition=2024",
             "--emit=metadata",
             "--cap-lints=allow",
             "--target=x86_64-unknown-linux-gnu",
@@ -135,11 +134,9 @@ impl Workspace {
         ]
         .map(str::to_owned)
         .to_vec();
+        args.extend_from_slice(flags);
         for name in source.dependencies {
             args.push(format!("--extern={name}={}", self.metadata(name).display()));
-        }
-        for feature in features {
-            args.push(format!("--cfg=feature=\"{feature}\""));
         }
         // only the selected unit enables the attribute namespace
         let cargo = CargoUnit {
@@ -177,23 +174,56 @@ impl Workspace {
         self.compile(&source, |_| ());
     }
 
-    /// Compiles the real runtime crate, with an empty stand-in for its attribute
-    fn runtime(&self, features: &[&str]) {
-        self.dependency(
-            "bloodlust_macros",
-            "bloodlust-macros",
-            "pub fn contract() {}",
-        );
+    /// Builds a procedural attribute with the pinned compiler
+    fn attribute(&self) -> PathBuf {
+        let source = self.0.join("bloodlust_macros.rs");
+        fs::write(
+            &source,
+            r#"
+            extern crate proc_macro;
+            use proc_macro::TokenStream;
+            #[proc_macro_attribute]
+            pub fn contract(_: TokenStream, item: TokenStream) -> TokenStream { item }
+        "#,
+        )
+        .unwrap();
+        let args = [
+            "rustc",
+            path_text(&source),
+            "--crate-type=proc-macro",
+            "--edition=2024",
+            "--out-dir",
+            path_text(&self.0),
+        ]
+        .map(str::to_owned);
+        super::compiler_entrypoint(&args, &mut rustc_driver::TimePassesCallbacks::default());
+        self.0.join("libbloodlust_macros.so")
+    }
+
+    fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
+        let mut flags = flags.to_vec();
+        if !flags.iter().any(|flag|flag.starts_with("--cfg=feature=")) {
+            flags.extend(["--cfg=feature=\"contract\"".into(), "--cfg=feature=\"budget\"".into()]);
+        }
         let source = Source {
             name: "bloodlust",
             package: "bloodlust",
             text: "",
-            dependencies: &["bloodlust_macros"],
+            dependencies: &[],
             is_inlined: false,
         };
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib.rs");
+        self.compile_file(Path::new(root), &source, &flags, inspect);
+    }
+
+    fn runtime(&self, features: &[&str]) {
+        let mut flags = vec!["--edition=2024".into()];
+        if features.contains(&"contract") {
+            flags.push(format!("--extern=bloodlust_macros={}", self.attribute().display()));
+        }
+        flags.extend(features.iter().map(|feature| format!("--cfg=feature=\"{feature}\"")));
         let metadata = self.metadata("bloodlust");
-        self.compile_file(Path::new(root), &source, features, |_| {
+        self.compile_runtime(&flags, |_| {
             // a pipelined consumer must find the lock before rustc can announce metadata
             assert!(!metadata.exists());
             let record = fs::File::open(metadata.with_added_extension("bloodlust")).unwrap();
@@ -1226,6 +1256,93 @@ fn only_the_verified_runtime_artifact_is_reviewed() {
             .root("crate::plain")
             .assert(&[Service::Clock], false, &[]);
     }
+}
+
+#[test]
+fn substituted_dependencies_never_exempt_unchanged_runtime_sources() {
+    let workspace = Workspace::new();
+    let macros = format!(
+        "--extern=bloodlust_macros={}",
+        workspace.attribute().display()
+    );
+    workspace.dependency(
+        "replacement",
+        "replacement",
+        r#"
+        #![no_std]
+        extern crate std as real;
+        pub use real::*;
+        pub mod thread {
+            pub use real::thread::*;
+            pub fn panicking() -> bool {
+                let _ = real::fs::write("unexpected", "x");
+                real::thread::panicking()
+            }
+        }
+    "#,
+    );
+    let metadata = workspace.metadata("bloodlust");
+    for alias in ["std", "core", "alloc", "extra"] {
+        let flags = [
+            "--edition=2024".into(),
+            macros.clone(),
+            format!(
+                "--extern={alias}={}",
+                workspace.metadata("replacement").display()
+            ),
+        ];
+        workspace.compile_runtime(&flags, |_| ());
+        assert!(!runtime::verified([&metadata].into_iter()), "{alias}");
+        if alias == "std" {
+            let consumer = marked(
+                r#"
+                use bloodlust::{Limits, __private::enter_budget};
+                #[root] fn quiet() { let _guard = enter_budget(Limits::NONE, "quiet"); }
+            "#,
+            );
+            let checked = analyze_with(&workspace, &consumer, &["bloodlust"]);
+            let quiet = checked.root("crate::quiet");
+            assert!(quiet.services().contains(&Service::Fs), "{}", quiet.dump());
+            assert!(
+                !checked
+                    .0
+                    .assumptions
+                    .contains(&Assumption::MeterInstrumentation)
+            );
+        }
+    }
+}
+
+#[test]
+fn unchanged_runtime_requires_the_reviewed_edition_and_a_procedural_macro() {
+    let workspace = Workspace::new();
+    let macros = format!(
+        "--extern=bloodlust_macros={}",
+        workspace.attribute().display()
+    );
+    let metadata = workspace.metadata("bloodlust");
+    workspace.compile_runtime(&["--edition=2021".into(), macros.clone()], |_| ());
+    assert!(!runtime::verified([&metadata].into_iter()));
+    workspace.compile_runtime(
+        &["--edition=2024".into(), macros, "--cfg=test".into()],
+        |_| (),
+    );
+    assert!(!runtime::verified([&metadata].into_iter()));
+
+    workspace.dependency(
+        "bloodlust_macros",
+        "bloodlust-macros",
+        "pub fn contract() {}",
+    );
+    let library = workspace.metadata("bloodlust_macros");
+    workspace.compile_runtime(
+        &[
+            "--edition=2024".into(),
+            format!("--extern=bloodlust_macros={}", library.display()),
+        ],
+        |_| (),
+    );
+    assert!(!runtime::verified([&metadata].into_iter()));
 }
 
 #[test]

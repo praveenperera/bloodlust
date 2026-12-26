@@ -60,7 +60,7 @@ struct Setup {
     messages: Vec<Value>,
     /// Shell code of `cargo metadata`, before it prints
     on_metadata: String,
-    /// Shell code of `cargo build`, before it prints its messages
+    /// Shell code of `cargo check`, before it prints its messages
     on_build: String,
     /// Shell code of the driver for a compilation
     on_compile: String,
@@ -211,7 +211,7 @@ case "$1" in
 metadata)
 {on_metadata}
 cat "$ROOT/metadata.json" ;;
-build)
+check)
 env > "$ROOT/build-env"
 {on_build}
 cat "$ROOT/messages.jsonl" ;;
@@ -279,7 +279,7 @@ esac"#
         fs::read_to_string(self.path("calls")).unwrap_or_default()
     }
 
-    /// Value of a variable that `cargo build` received
+    /// Value of a variable that `cargo check` received
     fn build_env(&self, name: &str) -> Option<String> {
         fs::read_to_string(self.path("build-env"))
             .unwrap()
@@ -451,6 +451,7 @@ fn passing_run_is_complete() {
     assert_eq!(report.verdict(), Verdict::Pass);
     assert_eq!(report.roots().len(), 3);
     assert!(outcome.stderr.contains("pass crate::draw"));
+    assert!(outcome.stderr.contains("check code generation and linking"));
     assert!(outcome.stderr.contains("only checked when the code runs"));
     assert!(outcome.stderr.contains("assumes: panic-machinery"));
     assert!(
@@ -495,15 +496,20 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     let request = env("BLOODLUST_DRIVER_REQUEST");
     let run = request.strip_suffix("/request.json").unwrap();
     assert!(run.starts_with(setup.path("runs").to_str().unwrap()));
-    assert_eq!(env("CARGO_TARGET_DIR"), format!("{run}/target"));
-    assert_eq!(env("CARGO_BUILD_BUILD_DIR"), format!("{run}/build"));
+    let target = PathBuf::from(env("CARGO_TARGET_DIR"));
+    assert!(target.starts_with(setup.path("home/.cache/bloodlust")));
+    assert_eq!(target.file_name().unwrap(), "target");
+    assert_eq!(
+        PathBuf::from(env("CARGO_BUILD_BUILD_DIR")),
+        target.with_file_name("build")
+    );
 
     let calls = setup.calls();
     assert!(calls.contains(&format!(
         "cargo metadata --format-version 1 --locked --filter-platform {HOST} --manifest-path Cargo.toml\n"
     )));
     assert!(calls.contains(&format!(
-        "cargo build --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
+        "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));
@@ -798,7 +804,7 @@ fn an_expectation_file_for_another_build_is_refused() {
         let mut setup = Setup::new(name);
         edit(&mut setup.expect);
         setup.check().tool_failure(reason);
-        assert!(!setup.calls().contains("cargo build"), "{name}");
+        assert!(!setup.calls().contains("cargo check"), "{name}");
     }
 }
 
@@ -1045,7 +1051,7 @@ fn a_failed_build_never_counts_as_findings() {
     );
     setup.on_build = format!("{BUILD_ONCE}\necho 'error[E0308]: mismatched types' >&2\nexit 101");
     let outcome = setup.check();
-    outcome.tool_failure("the build failed, so no contract was judged: cargo build failed");
+    outcome.tool_failure("the build failed, so no contract was judged: cargo check failed");
     assert!(outcome.stderr.contains("error[E0308]: mismatched types"));
 
     // status 1 of a tool is not status 1 of the command
@@ -1074,7 +1080,7 @@ fn a_timeout_stops_the_whole_process_tree() {
             "timeout-build",
             |s, v| s.on_compile = v,
             sleep(),
-            "cargo build did not finish within 1 seconds",
+            "cargo check did not finish within 1 seconds",
         ),
         (
             "timeout-metadata",
@@ -1116,7 +1122,7 @@ fn both_commands_explain_a_library_mismatch_before_building() {
         );
         assert!(outcome.stdout.is_empty());
     }
-    assert!(!setup.calls().contains("cargo build"));
+    assert!(!setup.calls().contains("cargo check"));
 }
 
 #[test]
@@ -1126,7 +1132,7 @@ fn a_matching_indirect_version_cannot_hide_a_renamed_direct_dependency() {
     setup.dependency(&helper, "bloodlust", CHECKER_VERSION, "bloodlust", None);
     setup.dependency(PACKAGE_ID, "bloodlust", "0.0.9", "contracts", None);
     setup.check().tool_failure("uses bloodlust 0.0.9");
-    assert!(!setup.calls().contains("cargo build"));
+    assert!(!setup.calls().contains("cargo check"));
 }
 
 #[test]
@@ -1188,7 +1194,7 @@ fn unresolvable_selections_are_refused() {
         let mut setup = Setup::new(name);
         edit(&mut setup.metadata);
         setup.check().tool_failure(reason);
-        assert!(!setup.calls().contains("cargo build"), "{name}");
+        assert!(!setup.calls().contains("cargo check"), "{name}");
     }
 
     let mut unlocked = Setup::new("unlocked");
@@ -1752,4 +1758,142 @@ fn inventory_fails_without_contracts_or_evidence() {
     let outcome = Setup::new("inventory-json").run(&args);
     outcome.unrecorded_failure("unknown option `--json` for `inventory`");
     assert_eq!(outcome.result, "result of an earlier run");
+}
+
+/// The driver stand-in leaves a dependency behind, then records whether it was reused
+fn cached_setup(name: &str) -> Setup {
+    let mut setup = Setup::new(name);
+    setup.on_build = format!(
+        r#"set -e
+mkdir -p "$CARGO_BUILD_BUILD_DIR"
+file="$CARGO_BUILD_BUILD_DIR/dependency"
+if test -f "$file"; then cat "$file" > "$ROOT/reused"; else echo cold > "$ROOT/reused"; fi
+echo warm > "$file"
+if test -e "$ROOT/interrupt"; then echo broken > "$file"; kill -9 $$; fi
+{BUILD_ONCE}"#
+    );
+    setup.install();
+    setup
+}
+
+fn assert_cache(setup: &Setup, expected: &str) -> PathBuf {
+    setup.run_raw(Path::new(COMMAND), &CHECK).complete(0);
+    assert_eq!(
+        fs::read_to_string(setup.path("reused")).unwrap().trim(),
+        expected
+    );
+    PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap())
+}
+
+#[test]
+fn an_interrupted_or_replaced_generation_is_never_reused() {
+    let setup = cached_setup("interrupted");
+    let first = assert_cache(&setup, "cold");
+    assert_eq!(assert_cache(&setup, "warm"), first);
+    let file = first.join("dependency");
+    let modified = file.metadata().unwrap().modified().unwrap();
+    fs::write(&file, "fake\n").unwrap();
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let next = assert_cache(&setup, "cold");
+    assert_ne!(next, first);
+
+    fs::write(setup.path("interrupt"), "").unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &CHECK)
+        .tool_failure("signal: 9");
+    fs::remove_file(setup.path("interrupt")).unwrap();
+    // even a byte-for-byte restoration must not let a surviving writer share the directory
+    fs::write(next.join("dependency"), "warm\n").unwrap();
+    assert_ne!(assert_cache(&setup, "cold"), next);
+}
+
+#[test]
+fn a_compiler_driver_or_build_environment_change_starts_clean() {
+    let mut setup = cached_setup("environment");
+    assert_cache(&setup, "cold");
+    assert_cache(&setup, "warm");
+    for (key, value) in [
+        ("SHLVL", "2"),
+        ("_", "/usr/bin/cargo"),
+        ("OLDPWD", "/tmp"),
+        ("TMUX_PANE", "%42"),
+        ("SSH_TTY", "/dev/pts/3"),
+        ("HOMEBASED_TASK_ID", "second"),
+        ("CI_JOB_ID", "123"),
+    ] {
+        setup.env(key, value);
+    }
+    assert_cache(&setup, "warm");
+    setup.env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "ld.lld");
+    assert_cache(&setup, "cold");
+    assert_cache(&setup, "warm");
+    for tool in [
+        setup.sysroot().join("bin/rustc"),
+        setup.sysroot().join("bin/cargo"),
+        setup.path("driver/bloodlust-driver"),
+    ] {
+        let mut text = fs::read_to_string(&tool).unwrap();
+        text.push_str("\n# replacement binary\n");
+        let _guard = lock_executables();
+        fs::write(&tool, text).unwrap();
+        drop(_guard);
+        assert_cache(&setup, "cold");
+        assert_cache(&setup, "warm");
+    }
+}
+
+#[test]
+fn a_second_writer_waits_within_its_deadline() {
+    let setup = cached_setup("locked");
+    let build = assert_cache(&setup, "cold");
+    let slot = fs::File::open(build.parent().unwrap().parent().unwrap()).unwrap();
+    slot.lock().unwrap();
+    let mut args = CHECK.to_vec();
+    args.extend(["--timeout", "1"]);
+    setup
+        .run_raw(Path::new(COMMAND), &args)
+        .tool_failure("waiting for another check");
+    drop(slot);
+    assert_eq!(assert_cache(&setup, "warm"), build);
+}
+
+#[test]
+fn cargo_options_do_not_share_a_build_directory() {
+    let mut setup = cached_setup("options");
+    let original = assert_cache(&setup, "cold");
+    let mut args = CHECK.to_vec();
+    args.push("--no-default-features");
+    setup.run_raw(Path::new(COMMAND), &args).complete(0);
+    let other = PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap());
+    assert_ne!(original, other);
+    assert_eq!(assert_cache(&setup, "warm"), original);
+
+    setup.report["profile"] = json!("dev");
+    setup.install();
+    let dev = CHECK
+        .into_iter()
+        .filter(|arg| *arg != "--release")
+        .collect::<Vec<_>>();
+    setup.run_raw(Path::new(COMMAND), &dev).complete(0);
+    let dev = PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap());
+    assert_ne!(dev, original);
+    assert_ne!(dev, other);
+
+    setup.report["profile"] = json!("release");
+    let target = json!({"kind":"bin","name":"other"});
+    setup.report["target"] = target.clone();
+    setup.expect["target"] = target;
+    setup.metadata["packages"][0]["targets"][0]["name"] = json!("other");
+    setup.messages[0]["target"]["name"] = json!("other");
+    setup.install();
+    let mut other_target = CHECK;
+    other_target[7] = "other";
+    setup.run_raw(Path::new(COMMAND), &other_target).complete(0);
+    assert_ne!(
+        PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap()),
+        original
+    );
 }
