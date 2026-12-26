@@ -114,9 +114,14 @@ instruction count. A recursive call still needs stack space.
 
 ## Cost in a parser
 
-The [work budget comparison](performance.md#work-budgets) runs the same
-word scan with a tick per byte, a tick per word and no tick. Charging per
-word leaves the length of a single word outside the work limit.
+In the [word scan](performance.md#work-budgets), one tick per byte added
+**0.132 ns per byte** in an ordinary release build. The 95% interval was
+0.084 to 0.192 ns. The input was 16,383 ASCII letters and a space. The
+machine was too busy to measure the cost of one tick per word reliably.
+
+Charge per byte to limit the work that one long word can cause. One tick
+per word limits the number of words but leaves their length unrestricted.
+Run the comparison with `cargo run --manifest-path measure/Cargo.toml --release --locked -- --only steps --out target/steps`.
 
 ## Verify the accounting
 

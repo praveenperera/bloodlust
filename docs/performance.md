@@ -7,6 +7,7 @@ What contracts, work budgets and fixed storage cost at run time, and what a cont
 - **The `Counting` wrapper costs about 1.7 ns per allocation when nothing is measured,** and about 3 ns with four threads. On a program that does little except allocate, that is 14% and 25%. On the frame workload it is not measurable.
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
+- **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as new lists on the heap.** This holds for the ordinary methods in a real program. `try_push` and `try_extend` take a third longer there, and 8 to 18 times as long when a program only fills one list. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Vectors that are cleared and used again are faster than `Scratch`** in every comparison.
 - **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
@@ -215,10 +216,37 @@ space. One operation returns the word before the space. The same worker runs
 the plain scan, a scan with one [step](steps.md) per byte including the
 space, and a scan that charges one step before the whole word.
 
-Each pass scans the same warm input 256 times. Each process checks every
-returned word against the input with the final space removed. The exact
-charges per pass are 0, 4,194,304 and 256. The worker also checks that the
-comparison rejects a word with the space attached and a count off by one.
+Each pass scans the same warm input 256 times. Before measurement, each
+process checks all 256 words against the input with the final space removed.
+It also checks the exact charge for the pass (0, 4,194,304 or 256). Timed
+processes repeat both checks on the last pass. The worker also checks that
+the comparison rejects a word with the space attached and a count off by one.
+
+One worker ran ten pairs per row. Each pair used the same core. The table
+shows CPU nanoseconds per word in the fastest of 192 chunks. We computed
+the time difference and percentage increase within each pair, then took
+the median of each. The intervals resample whole pairs.
+
+| Function placement | Charge | Plain, ns | With charge, ns | Added ns [95% CI] | Overhead [95% CI] |
+|---|---|---|---|---|---|
+| Aligned | Plain against itself | 3,404 | 3,473 | +66 [−52, +480] | +1.60% [−1.54, +14.43] |
+| Aligned | Per byte | 3,565 | 6,519 | +2,971 [+2,148, +3,628] | +86.98% [+52.52, +104.76] |
+| Aligned | Per word | 3,550 | 4,916 | +700 [−131, +1,423] | +15.45% [−3.38, +40.09] |
+| Default | Plain against itself | 4,359 | 4,295 | +2 [−64, +689] | +0.06% [−1.46, +15.01] |
+| Default | Per byte | 4,515 | 6,635 | +2,159 [+1,369, +3,144] | +47.56% [+30.08, +92.41] |
+| Default | Per word | 3,513 | 4,773 | +351 [+3, +1,537] | +7.80% [+0.07, +45.07] |
+
+Dividing the paired cost of 16,384 ticks by the byte count gives **0.181 ns
+per byte** [0.131, 0.221] with aligned functions and **0.132 ns** [0.084,
+0.192] with default placement. The one-minute load average ranged from
+30.94 to 37.23 on 32 hardware threads. In both builds the interval for a
+single tick per word overlaps the plain control. This run cannot resolve
+that cost or establish which placement is faster.
+
+Callgrind counted 131,095 instructions per word for the aligned plain scan,
+213,019 with one tick per byte and 131,101 with one tick per word. These
+are medians of three counts. Each count subtracts a one-pass process from
+a three-pass process to remove startup and verification costs.
 
 Run just this part with the following command.
 
@@ -454,6 +482,7 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 | Flags | Release profile. `-Cllvm-args=-align-all-functions=6` except where a table says otherwise |
 | Source | `381e8c90205d30da45eaa8e86a85615413d4284a`, nothing uncommitted |
 | Source of the storage part | `7d49a60cdd812ede376d6def8b6b1ccf04b36c66`, and `bc73857e5a2e62f3076f87be2af4e571eb32eb5d` for its first run. Only documents were uncommitted |
+| Source of the steps part | `89ba7cee906665ec35b225ea3f90b5ceaddd45dc`, nothing uncommitted, load average 36.03 at the start |
 | Arena | `bump-scope` 3.0.4 |
 | Instruction counts | `valgrind` 3.26.0 |
 
@@ -464,7 +493,8 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 | `fixtures/Cargo.lock` | `057c8bee6111b50fd0ef1c21d6cc6cba0e1955bfca40f486cd6bb9e14435ff30` |
 | `measure/Cargo.lock` | `3829a625300e5577b71b4ed819305febf0595d1bbc2df811292dd781f78a67da` |
 | `fixtures/Cargo.lock`, storage part | `399e6cbcfac61d2abf60635206527ab4ab885ad4d6667b855dc87b277115f598` |
-| `measure/Cargo.lock`, storage part | `785257e0cf2e5e850c8a9b1d015bbb35e37ed6473831c0e56b2936fd9e825f4f` |
+| `fixtures/Cargo.lock`, steps part | `1f628bdc565f5004b9a513c1195a70fec1fadc185a00c48d391cd0bee84fd9a1` |
+| `measure/Cargo.lock`, storage and steps parts | `785257e0cf2e5e850c8a9b1d015bbb35e37ed6473831c0e56b2936fd9e825f4f` |
 
 ## Limits
 
