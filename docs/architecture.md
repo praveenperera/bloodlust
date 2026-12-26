@@ -201,7 +201,9 @@ After the compiler has checked the crate without errors, the driver does this.
 4. It resolves calls, trait methods, closures and destructors. What does not resolve becomes an unknown with a reason.
 5. It asks the [rules](rules-and-limits.md#rules) before it enters a body. A complete rule ends the walk there. A partial rule adds its facts, and the body is visited as well.
 
-Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body.
+Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
+
+A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph
 
@@ -213,7 +215,7 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | `Reviewed` | A rule is complete for services **and** allocation |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
-- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. A call that is effectful and opaque has both facts.
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. A function pointer that is a compile-time constant is resolved. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
@@ -222,6 +224,8 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 `GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
 
 The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from the root gives a shortest path to each of the nearest sources. The number of sources is exact, although at most three paths are stored.
+
+`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
@@ -284,7 +288,7 @@ The request file is a `DriverRequest`.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -305,17 +309,18 @@ Cargo passes `--target <host>` explicitly, so units without `--target` are host 
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
 
-### Driver report, schema 1
+### Driver report, schema 2
 
-[`checker/tests/golden/driver-report-v1.json`](../checker/tests/golden/driver-report-v1.json) is the reference.
+[`checker/tests/golden/driver-report-v2.json`](../checker/tests/golden/driver-report-v2.json) is the reference.
 
 | Field | Content |
 |---|---|
 | `schema`, `rules_version` | Versions that must equal those of the command |
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
-| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `verdict` |
+| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
 | `roots[].findings[]` | `code`, `violation`, exact number of `sources`, and one to three shortest `witnesses` |
+| `roots[].exhaustion` | `null`, or the `sources` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |

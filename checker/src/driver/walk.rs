@@ -161,13 +161,14 @@ impl<'tcx> Walker<'tcx> {
     fn expand(&mut self, instance: Instance<'tcx>) -> NodeBody {
         let rule = self.rules.find(instance);
         if let Some(rule) = &rule {
-            self.assumptions.extend(rule.assumption);
+            self.assumptions.extend(rule.assumptions);
             match rule.coverage {
                 Coverage::Complete | Coverage::ExceptArguments => {
                     return NodeBody::Reviewed(ReviewedLeaf {
                         rule: rule.id.clone(),
                         services: rule.services,
                         may_allocate: rule.may_allocate,
+                        may_exhaust: rule.may_exhaust,
                     });
                 }
                 Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
@@ -382,7 +383,7 @@ fn opaque(known: Vec<Observation>, reason: UnknownReason) -> NodeBody {
     }
 }
 
-/// Turns the services and allocation of a rule into observations
+/// Turns everything that a rule states into observations
 pub fn facts(rule: &RuleMatch, site: Option<SourceLocation>) -> Vec<Observation> {
     let observe = |fact, id: &RuleId| Observation {
         fact,
@@ -395,6 +396,7 @@ pub fn facts(rule: &RuleMatch, site: Option<SourceLocation>) -> Vec<Observation>
         .iter()
         .map(Fact::Service)
         .chain(rule.may_allocate.then_some(Fact::MayAllocate))
+        .chain(rule.may_exhaust.then_some(Fact::MayExhaust))
         .map(|fact| observe(fact, &rule.id))
         .collect()
 }

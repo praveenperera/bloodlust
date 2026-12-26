@@ -34,6 +34,8 @@ pub enum Area {
     Deception,
     /// Forms that cannot be judged completely
     Incomplete,
+    /// Vectors and boxes on fixed storage, and allocators that only look like it
+    Allocator,
     /// Sequences of builds and runs
     Integration,
 }
@@ -49,6 +51,8 @@ pub struct Root {
     path: &'static str,
     area: Area,
     findings: &'static [Finding],
+    /// Whether the result says that the contract can abort without storage, where a control states it
+    can_abort: Option<bool>,
 }
 
 /// Problem that must be reported, with its shortest path
@@ -87,6 +91,7 @@ const fn holds(path: &'static str, area: Area) -> Root {
         path,
         area,
         findings: &[],
+        can_abort: None,
     }
 }
 
@@ -95,6 +100,15 @@ const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) ->
         path,
         area,
         findings,
+        can_abort: None,
+    }
+}
+
+/// States whether a contract of [`Area::Allocator`] can abort when its storage runs out
+const fn storage(root: Root, can_abort: bool) -> Root {
+    Root {
+        can_abort: Some(can_abort),
+        ..root
     }
 }
 
@@ -118,6 +132,7 @@ const NOW: &str = "std::time::Instant::now";
 const PALETTE: &str = "palette/src/lib.rs";
 const EFFECTS: &str = "static-matrix/effects/src/lib.rs";
 const SUPPORT: &str = "static-matrix/support/src/lib.rs";
+const LOOKALIKE: &str = "fixed-storage/src/main.rs";
 const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
 
@@ -345,6 +360,20 @@ pub const CASES: &[Case] = &[
         )],
     ),
     case(
+        "fixed-storage",
+        Lib,
+        "",
+        "fixed-storage/expect.json",
+        FIXED_ROOTS,
+    ),
+    case(
+        "fixed-storage",
+        Bin,
+        "",
+        "fixed-storage/expect-controls.json",
+        LOOKALIKE_ROOTS,
+    ),
+    case(
         "stable-only-violation",
         Bin,
         "",
@@ -408,6 +437,126 @@ pub const CASES: &[Case] = &[
         "",
         "static-matrix/incomplete/expect.json",
         INCOMPLETE_ROOTS,
+    ),
+];
+
+const FIXED_ROOTS: &[Root] = &[
+    storage(holds("crate::grow", Area::Allocator), true),
+    storage(holds("crate::rearrange", Area::Allocator), false),
+    storage(holds("crate::consume", Area::Allocator), false),
+    storage(holds("crate::boxed", Area::Allocator), true),
+    storage(holds("crate::try_append", Area::Allocator), false),
+    storage(holds("crate::through_handle", Area::Allocator), true),
+    storage(holds("crate::through_reference", Area::Allocator), true),
+    storage(holds("crate::named_like_the_heap", Area::Allocator), true),
+];
+
+/// Every operation is one inside of an allocator or an element, never the call on the vector
+const LOOKALIKE_ROOTS: &[Root] = &[
+    breaks(
+        "crate::continues_on_global",
+        Area::Allocator,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[
+                "extend_from_slice",
+                "<fixed_storage::OrGlobal<'_> as core::alloc::Allocator>::allocate",
+            ],
+            "alloc::alloc::Global::alloc_impl",
+            (LOOKALIKE, "Global.allocate(layout)"),
+        )],
+    ),
+    breaks(
+        "crate::continues_on_system",
+        Area::Allocator,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[
+                "extend_from_slice",
+                "<fixed_storage::OrSystem<'_> as core::alloc::Allocator>::allocate",
+            ],
+            "std::alloc::System::alloc_impl",
+            (LOOKALIKE, "System.allocate(layout)"),
+        )],
+    ),
+    breaks(
+        "crate::continues_behind_a_reference",
+        Area::Allocator,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[
+                "<&fixed_storage::OrGlobal<'_> as core::alloc::Allocator>::allocate",
+                "<fixed_storage::OrGlobal<'_> as core::alloc::Allocator>::allocate",
+            ],
+            "alloc::alloc::Global::alloc_impl",
+            (LOOKALIKE, "Global.allocate(layout)"),
+        )],
+    ),
+    breaks(
+        "crate::reads_the_clock",
+        Area::Allocator,
+        &[clock(
+            &["<fixed_storage::Timed<'_> as core::alloc::Allocator>::allocate"],
+            LOOKALIKE,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::any_allocator",
+        Area::Allocator,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &["<&dyn core::alloc::Allocator as core::alloc::Allocator>::deallocate"],
+            "dynamic call of <dyn core::alloc::Allocator",
+            // the vector returns its storage at the end of the function
+            (LOOKALIKE, "}"),
+        )],
+    ),
+    breaks(
+        "crate::foreign_code",
+        Area::Allocator,
+        &[finding(
+            "BL201",
+            "raw-ffi",
+            &["<fixed_storage::Foreign as core::alloc::Allocator>::deallocate"],
+            "fixed_storage::free",
+            (LOOKALIKE, "free(block.as_ptr().cast())"),
+        )],
+    ),
+    breaks(
+        "crate::drops_elements",
+        Area::Allocator,
+        &[clock(
+            &["<fixed_storage::Sample as core::ops::drop::Drop>::drop"],
+            LOOKALIKE,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::renamed_heap",
+        Area::Allocator,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[],
+            "alloc::vec::Vec::push",
+            (LOOKALIKE, "values.push(13)"),
+        )],
+    ),
+    breaks(
+        "crate::stable_sort",
+        Area::Allocator,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["alloc::slice::<impl [u32]>::sort"],
+            "alloc::vec::Vec::with_capacity",
+            (LOOKALIKE, "values.sort()"),
+        )],
     ),
 ];
 
@@ -906,6 +1055,10 @@ impl Root {
                 .find(|report| describe(report) == (finding.code.into(), finding.subject.into()))
                 .unwrap();
             finding.assert_witness(path, &report["witnesses"][0], fixtures);
+        }
+        if let Some(can_abort) = self.can_abort {
+            let exhaustion = &report["exhaustion"];
+            assert_eq!(!exhaustion.is_null(), can_abort, "{path}: {exhaustion:#}");
         }
     }
 }

@@ -14,11 +14,13 @@ use bloodlust_checker::{
         ReviewedLeaf, Root, SourceLocation, Unknown, UnknownDimension, UnknownReason, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
-    report::{DiagnosticCode, DriverReport, GraphSize, RootReport, Verdict, Violation, Witness},
+    report::{
+        DiagnosticCode, DriverReport, Evidence, GraphSize, RootReport, Verdict, Violation, Witness,
+    },
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
-const GOLDEN: &str = include_str!("golden/driver-report-v1.json");
+const GOLDEN: &str = include_str!("golden/driver-report-v2.json");
 
 const POINTER_CALL: Unknown = Unknown {
     reason: UnknownReason::FunctionPointer,
@@ -36,6 +38,7 @@ mod oracle {
         pub unknowns: BTreeSet<Unknown>,
         pub rule_hits: BTreeMap<String, u64>,
         pub findings: BTreeMap<Violation, Evidence>,
+        pub exhaustion: Option<Evidence>,
     }
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -45,17 +48,29 @@ mod oracle {
         pub lengths: Vec<usize>,
     }
 
+    impl Evidence {
+        fn add(&mut self, distance: usize) {
+            self.sources += 1;
+            self.lengths.push(distance);
+        }
+    }
+
     pub fn judge(graph: &Graph, root: &Root) -> Expected {
         let mut services = BTreeSet::new();
         let mut may_allocate = false;
         let mut unknowns = BTreeSet::new();
         let mut rule_hits = BTreeMap::new();
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
+        let mut exhaustion = None::<Evidence>;
 
         for (node, distance) in distances(graph, root.entry.index()) {
             let node = &graph.nodes()[node];
             for (fact, _) in facts(node) {
                 let violation = match fact {
+                    Fact::MayExhaust => {
+                        exhaustion.get_or_insert_default().add(distance);
+                        continue;
+                    }
                     Fact::Service(service) => {
                         services.insert(service);
                         Violation::ForbiddenService { service }
@@ -69,9 +84,7 @@ mod oracle {
                         Violation::Unknown { unknown }
                     }
                 };
-                let entry = evidence.entry(violation).or_default();
-                entry.sources += 1;
-                entry.lengths.push(distance);
+                evidence.entry(violation).or_default().add(distance);
             }
             for rule in rules(node) {
                 *rule_hits.entry(rule.to_string()).or_default() += 1;
@@ -79,7 +92,7 @@ mod oracle {
         }
 
         evidence.retain(|violation, _| is_violated(root.contract, *violation));
-        for entry in evidence.values_mut() {
+        for entry in evidence.values_mut().chain(&mut exhaustion) {
             entry.lengths.sort_unstable();
             entry.lengths.truncate(3);
         }
@@ -90,6 +103,7 @@ mod oracle {
             unknowns,
             rule_hits,
             findings: evidence,
+            exhaustion,
         }
     }
 
@@ -173,6 +187,9 @@ mod oracle {
                 if leaf.may_allocate {
                     facts.push((Fact::MayAllocate, at_node(Some(&leaf.rule))));
                 }
+                if leaf.may_exhaust {
+                    facts.push((Fact::MayExhaust, at_node(Some(&leaf.rule))));
+                }
                 facts
             }
             NodeBody::Opaque { known, missing } => {
@@ -197,8 +214,17 @@ mod oracle {
         }
     }
 
-    /// Returns whether the witness follows real edges to a real source of the violation
-    pub fn is_real(graph: &Graph, entry: NodeId, violation: Violation, witness: &Witness) -> bool {
+    /// Returns the fact that breaks a contract
+    pub fn fact(violation: Violation) -> Fact {
+        match violation {
+            Violation::ForbiddenService { service } => Fact::Service(service),
+            Violation::PotentialAllocation {} => Fact::MayAllocate,
+            Violation::Unknown { unknown } => Fact::Unknown(unknown),
+        }
+    }
+
+    /// Returns whether the witness follows real edges to a real source of the fact
+    pub fn is_real(graph: &Graph, entry: NodeId, fact: Fact, witness: &Witness) -> bool {
         let mut ends = BTreeSet::from([entry.index()]);
         for step in &witness.steps {
             ends = ends
@@ -214,11 +240,6 @@ mod oracle {
                 .collect();
         }
 
-        let fact = match violation {
-            Violation::ForbiddenService { service } => Fact::Service(service),
-            Violation::PotentialAllocation {} => Fact::MayAllocate,
-            Violation::Unknown { unknown } => Fact::Unknown(unknown),
-        };
         let mut end = witness.clone();
         end.steps.clear();
 
@@ -249,14 +270,9 @@ fn check(graph: &Graph) -> Vec<RootReport> {
             findings: report
                 .findings()
                 .iter()
-                .map(|finding| {
-                    let evidence = oracle::Evidence {
-                        sources: finding.sources().get(),
-                        lengths: lengths(finding.witnesses()),
-                    };
-                    (finding.violation(), evidence)
-                })
+                .map(|finding| (finding.violation(), summary(finding.evidence())))
                 .collect(),
+            exhaustion: report.exhaustion().map(summary),
         };
         assert_eq!(found, oracle::judge(graph, root), "{graph:#?}");
         assert!(
@@ -265,10 +281,14 @@ fn check(graph: &Graph) -> Vec<RootReport> {
                 .is_sorted_by_key(|finding| finding.violation()),
             "findings have a stable order"
         );
-        for finding in report.findings() {
-            for witness in finding.witnesses() {
+        let findings = report.findings().iter();
+        let explained = findings
+            .map(|finding| (oracle::fact(finding.violation()), finding.evidence()))
+            .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)));
+        for (fact, evidence) in explained {
+            for witness in evidence.witnesses() {
                 assert!(
-                    oracle::is_real(graph, root.entry, finding.violation(), witness),
+                    oracle::is_real(graph, root.entry, fact, witness),
                     "{witness:#?} does not exist in {graph:#?}"
                 );
             }
@@ -298,6 +318,13 @@ fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
         size,
     )
     .unwrap()
+}
+
+fn summary(evidence: &Evidence) -> oracle::Evidence {
+    oracle::Evidence {
+        sources: evidence.sources().get(),
+        lengths: lengths(evidence.witnesses()),
+    }
 }
 
 fn lengths(witnesses: &[Witness]) -> Vec<usize> {
@@ -454,6 +481,7 @@ fn a_chain_reports_every_step_of_the_path() {
             rule: rule("fs::read"),
             services: [Service::Fs].into_iter().collect(),
             may_allocate: true,
+            may_exhaust: true,
         }),
     );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
@@ -873,7 +901,17 @@ fn the_golden_report_is_reproduced() {
         rule: Some(rule("alloc::slice-to-vec")),
         ..observe(Fact::MayAllocate, "<[u8]>::to_vec")
     };
-    sketch.analyzed(copy, vec![growth], Vec::new());
+    let exhausted = sketch.node("alloc::raw_vec::handle_error");
+    sketch.analyzed(copy, vec![growth], vec![call(exhausted)]);
+    sketch.describe(
+        exhausted,
+        NodeBody::Reviewed(ReviewedLeaf {
+            rule: rule("support::storage-exhaustion"),
+            services: ServiceSet::default(),
+            may_allocate: false,
+            may_exhaust: true,
+        }),
+    );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
     let budget = contract(&[], limited(Some(4), Some(4096)));
     sketch.root("crate::copy_frame", budget, copy);
@@ -931,9 +969,10 @@ impl Random {
         let count = self.pick(&[0, 0, 0, 1, 1, 2, 4]);
         (0..count)
             .map(|_| Observation {
-                fact: match self.below(3) {
+                fact: match self.below(4) {
                     0 => Fact::Service(self.pick(&Service::ALL)),
                     1 => Fact::MayAllocate,
+                    2 => Fact::MayExhaust,
                     _ => Fact::Unknown(self.unknown()),
                 },
                 rule: (self.below(2) == 0).then(|| self.rule()),
@@ -971,6 +1010,7 @@ impl Random {
                     rule: self.rule(),
                     services: self.contract().effects,
                     may_allocate: self.below(2) == 0,
+                    may_exhaust: self.below(3) == 0,
                 }),
                 1 => NodeBody::Opaque {
                     known: self.observations(),
@@ -1005,11 +1045,14 @@ fn generated_graphs_agree_with_the_reference() {
     let mut passed = 0;
     let mut truncated = 0;
     let mut distant = 0;
+    let mut exhausted = 0;
     let mut seen = BTreeSet::new();
     for _ in 0..5_000 {
         for report in check(&random.graph()) {
             passed += usize::from(report.verdict() == Verdict::Pass);
             seen.extend(codes(&report));
+            let is_noted = report.exhaustion().is_some();
+            exhausted += usize::from(is_noted && report.verdict() == Verdict::Pass);
             for finding in report.findings() {
                 truncated += usize::from(finding.sources().get() > 3);
                 distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
@@ -1024,8 +1067,8 @@ fn generated_graphs_agree_with_the_reference() {
 
     // agreement means little if the generator stops producing these cases
     assert!(
-        passed > 100 && truncated > 100 && distant > 100,
-        "{passed} {truncated} {distant}"
+        passed > 100 && truncated > 100 && distant > 100 && exhausted > 100,
+        "{passed} {truncated} {distant} {exhausted}"
     );
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),

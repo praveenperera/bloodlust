@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::{
     policy::{Contract, RootPath, RuleId, Service, ServiceSet},
     report::{
-        DiagnosticCode, Finding, Inferred, MAX_WITNESSES, RootReport, Violation, Witness,
+        DiagnosticCode, Evidence, Finding, Inferred, MAX_WITNESSES, RootReport, Violation, Witness,
         WitnessStep,
     },
 };
@@ -129,6 +129,10 @@ pub enum Fact {
     Service(Service),
     /// The operation can request heap storage
     MayAllocate,
+    /// The operation ends in the allocation error handler when an allocator has no storage left
+    ///
+    /// It holds for every allocator, so it says nothing about the heap
+    MayExhaust,
     /// The operation can do something that was not established
     Unknown(Unknown),
 }
@@ -192,6 +196,8 @@ pub struct ReviewedLeaf {
     pub services: ServiceSet,
     /// Whether the operation can request heap storage
     pub may_allocate: bool,
+    /// Whether the operation can end in the allocation error handler
+    pub may_exhaust: bool,
 }
 
 /// How the behavior of an instance is known
@@ -269,13 +275,17 @@ impl Node {
         let reviewed = reviewed.into_iter().flat_map(|leaf| {
             let services = leaf.services.iter().map(Fact::Service);
             let allocation = leaf.may_allocate.then_some(Fact::MayAllocate);
+            let exhaustion = leaf.may_exhaust.then_some(Fact::MayExhaust);
 
-            services.chain(allocation).map(|fact| Source {
-                fact,
-                rule: Some(&leaf.rule),
-                operation: &self.label,
-                site: None,
-            })
+            services
+                .chain(allocation)
+                .chain(exhaustion)
+                .map(|fact| Source {
+                    fact,
+                    rule: Some(&leaf.rule),
+                    operation: &self.label,
+                    site: None,
+                })
         });
         let missing = missing.map(|unknown| Source {
             fact: Fact::Unknown(unknown),
@@ -500,6 +510,8 @@ fn local_facts(node: &Node) -> Inferred {
                 facts.effects.insert(service);
             }
             Fact::MayAllocate => facts.may_allocate = true,
+            // no contract depends on it, so `judge` looks for it from each root instead
+            Fact::MayExhaust => {}
             Fact::Unknown(unknown) => {
                 facts.unknowns.insert(unknown);
             }
@@ -537,6 +549,7 @@ fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
         inferred.clone(),
         reach.rule_hits(),
         findings,
+        reach.evidence(Fact::MayExhaust),
     )
     .expect("there is one finding for each violation of the same facts")
 }
@@ -595,14 +608,21 @@ impl<'a> Reach<'a> {
         hits
     }
 
-    /// Counts every source of a violation and describes the nearest ones
     fn finding(&self, violation: Violation) -> Finding {
         let fact = match violation {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         };
+        let evidence = self
+            .evidence(fact)
+            .expect("a propagated fact has a reachable source");
 
+        Finding::new(violation, evidence)
+    }
+
+    /// Counts every source of a fact and describes the nearest ones
+    fn evidence(&self, fact: Fact) -> Option<Evidence> {
         let mut count = 0;
         let mut witnesses = Vec::new();
         for (position, visit) in self.visits.iter().enumerate() {
@@ -615,9 +635,9 @@ impl<'a> Reach<'a> {
             }
         }
 
-        NonZeroU64::new(count)
-            .and_then(|count| Finding::new(violation, count, witnesses).ok())
-            .expect("a propagated fact has a reachable source")
+        NonZeroU64::new(count).map(|count| {
+            Evidence::new(count, witnesses).expect("the nearest sources are among all of them")
+        })
     }
 
     fn witness(&self, position: usize, source: &Source<'_>) -> Witness {

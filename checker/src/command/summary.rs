@@ -10,8 +10,8 @@ use crate::{
     graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
-        CheckReport, DriverReport, Finding, InventoryMismatch, RootReport, Verdict, Violation,
-        Witness,
+        CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
+        Violation, Witness,
     },
 };
 
@@ -90,8 +90,38 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             "  note: the allocation budget is only checked when the code runs"
         )?;
     }
+    // elsewhere running out of memory is the ordinary risk of any heap
+    if root.declared().allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime
+        && let Some(exhaustion) = root.exhaustion()
+    {
+        write_exhaustion(out, root, exhaustion)?;
+    }
 
     Ok(())
+}
+
+/// Explains with the shortest path that a full allocator ends the program
+fn write_exhaustion(out: &mut String, root: &RootReport, exhaustion: &Evidence) -> fmt::Result {
+    let sources = describe_sources(exhaustion);
+    writeln!(
+        out,
+        "  note: aborts when an allocator has no storage left, in {sources}"
+    )?;
+    for witness in exhaustion.witnesses().iter().take(1) {
+        write_witness(out, root, witness)?;
+    }
+
+    writeln!(
+        out,
+        "    help: request storage with `try_reserve` or another fallible call, and handle the error"
+    )
+}
+
+fn describe_sources(evidence: &Evidence) -> String {
+    match evidence.sources().get() {
+        1 => "1 place".to_owned(),
+        sources => format!("{sources} places"),
+    }
 }
 
 fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt::Result {
@@ -123,13 +153,8 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
     };
 
     let code = finding.violation().code().as_str();
-    let sources = finding.sources();
-    let noun = if sources.get() == 1 {
-        "place"
-    } else {
-        "places"
-    };
-    writeln!(out, "  {code}: {problem}, in {sources} {noun}")?;
+    let sources = describe_sources(finding.evidence());
+    writeln!(out, "  {code}: {problem}, in {sources}")?;
     for witness in finding.witnesses() {
         write_witness(out, root, witness)?;
     }

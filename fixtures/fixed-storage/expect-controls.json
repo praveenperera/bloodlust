@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "package": "fixed-storage",
+  "target": {"kind": "bin", "name": "fixed-storage"},
+  "features": [],
+  "roots": [
+    {"path": "crate::continues_on_global", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::continues_on_system", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::continues_behind_a_reference", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::reads_the_clock", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::any_allocator", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::foreign_code", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::drops_elements", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::renamed_heap", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::stable_sort", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

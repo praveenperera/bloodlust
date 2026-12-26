@@ -18,10 +18,10 @@ use crate::{
 };
 
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
-pub const REPORT_SCHEMA: u32 = 1;
+pub const REPORT_SCHEMA: u32 = 2;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -170,41 +170,27 @@ pub struct Witness {
     pub site: Option<SourceLocation>,
 }
 
-/// Violation with its evidence
+/// Proof that a root can reach a fact
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "FindingWire", into = "FindingWire")]
-pub struct Finding {
-    violation: Violation,
+#[serde(try_from = "EvidenceWire", into = "EvidenceWire")]
+pub struct Evidence {
     sources: NonZeroU64,
     witnesses: Vec<Witness>,
 }
 
-impl Finding {
-    /// Builds a finding from the exact number of sources and some example paths
+impl Evidence {
+    /// Combines the exact number of sources with some example paths
     ///
     /// # Errors
     ///
     /// Fails without a witness, or with more than [`MAX_WITNESSES`] or `sources` of them
-    pub fn new(
-        violation: Violation,
-        sources: NonZeroU64,
-        witnesses: Vec<Witness>,
-    ) -> Result<Self, ReportError> {
+    pub fn new(sources: NonZeroU64, witnesses: Vec<Witness>) -> Result<Self, ReportError> {
         let count = witnesses.len();
         if count == 0 || count > MAX_WITNESSES || count as u64 > sources.get() {
             return Err(ReportError::WitnessCount { count, sources });
         }
 
-        Ok(Self {
-            violation,
-            sources,
-            witnesses,
-        })
-    }
-
-    /// Returns what is wrong
-    pub const fn violation(&self) -> Violation {
-        self.violation
+        Ok(Self { sources, witnesses })
     }
 
     /// Returns the exact number of reachable sources
@@ -215,6 +201,68 @@ impl Finding {
     /// Returns between one and [`MAX_WITNESSES`] example paths
     pub fn witnesses(&self) -> &[Witness] {
         &self.witnesses
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceWire {
+    sources: NonZeroU64,
+    witnesses: Vec<Witness>,
+}
+
+impl From<Evidence> for EvidenceWire {
+    fn from(evidence: Evidence) -> Self {
+        Self {
+            sources: evidence.sources,
+            witnesses: evidence.witnesses,
+        }
+    }
+}
+
+impl TryFrom<EvidenceWire> for Evidence {
+    type Error = ReportError;
+
+    fn try_from(wire: EvidenceWire) -> Result<Self, Self::Error> {
+        Self::new(wire.sources, wire.witnesses)
+    }
+}
+
+/// Violation with its evidence
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "FindingWire", into = "FindingWire")]
+pub struct Finding {
+    violation: Violation,
+    evidence: Evidence,
+}
+
+impl Finding {
+    /// Combines what is wrong with where it happens
+    pub const fn new(violation: Violation, evidence: Evidence) -> Self {
+        Self {
+            violation,
+            evidence,
+        }
+    }
+
+    /// Returns what is wrong
+    pub const fn violation(&self) -> Violation {
+        self.violation
+    }
+
+    /// Returns where it happens
+    pub const fn evidence(&self) -> &Evidence {
+        &self.evidence
+    }
+
+    /// Returns the exact number of reachable sources
+    pub const fn sources(&self) -> NonZeroU64 {
+        self.evidence.sources()
+    }
+
+    /// Returns between one and [`MAX_WITNESSES`] example paths
+    pub fn witnesses(&self) -> &[Witness] {
+        self.evidence.witnesses()
     }
 }
 
@@ -232,8 +280,8 @@ impl From<Finding> for FindingWire {
         Self {
             code: finding.violation.code(),
             violation: finding.violation,
-            sources: finding.sources,
-            witnesses: finding.witnesses,
+            sources: finding.evidence.sources,
+            witnesses: finding.evidence.witnesses,
         }
     }
 }
@@ -246,7 +294,10 @@ impl TryFrom<FindingWire> for Finding {
             return Err(ReportError::WrongCode(wire.code.as_str()));
         }
 
-        Self::new(wire.violation, wire.sources, wire.witnesses)
+        Ok(Self::new(
+            wire.violation,
+            Evidence::new(wire.sources, wire.witnesses)?,
+        ))
     }
 }
 
@@ -269,6 +320,7 @@ pub struct RootReport {
     inferred: Inferred,
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
     findings: Vec<Finding>,
+    exhaustion: Option<Evidence>,
 }
 
 impl RootReport {
@@ -283,6 +335,7 @@ impl RootReport {
         inferred: Inferred,
         rule_hits: BTreeMap<RuleId, NonZeroU64>,
         findings: Vec<Finding>,
+        exhaustion: Option<Evidence>,
     ) -> Result<Self, ReportError> {
         let explained = findings
             .iter()
@@ -298,6 +351,7 @@ impl RootReport {
             inferred,
             rule_hits,
             findings,
+            exhaustion,
         })
     }
 
@@ -326,6 +380,14 @@ impl RootReport {
         &self.findings
     }
 
+    /// Returns where the root can end in the allocation error handler, which normally aborts
+    ///
+    /// It is no violation, and it holds for every allocator. Without an unknown in
+    /// [`Self::inferred`], nothing means that a missing block always comes back as an error
+    pub const fn exhaustion(&self) -> Option<&Evidence> {
+        self.exhaustion.as_ref()
+    }
+
     /// Returns whether the root satisfies its contract
     pub const fn verdict(&self) -> Verdict {
         if self.findings.is_empty() {
@@ -345,6 +407,9 @@ struct RootReportWire {
     inferred: Inferred,
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
     findings: Vec<Finding>,
+    // without this attribute a missing field would read as a promise
+    #[serde(deserialize_with = "Option::deserialize")]
+    exhaustion: Option<Evidence>,
     verdict: Verdict,
 }
 
@@ -358,6 +423,7 @@ impl From<RootReport> for RootReportWire {
             inferred: report.inferred,
             rule_hits: report.rule_hits,
             findings: report.findings,
+            exhaustion: report.exhaustion,
         }
     }
 }
@@ -374,6 +440,7 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.inferred,
             wire.rule_hits,
             wire.findings,
+            wire.exhaustion,
         )?;
         if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
             return Err(ReportError::DerivedFieldMismatch);
@@ -840,7 +907,7 @@ mod tests {
 
     use super::{CheckReport, DiagnosticCode, DriverReport, DriverRequest, Verdict};
 
-    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v1.json");
+    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v2.json");
 
     fn rejected(edit: fn(&mut Value), message: &str) {
         let mut value: Value = from_str(GOLDEN).unwrap();
@@ -867,13 +934,17 @@ mod tests {
             ]
         );
         assert_eq!(report.roots()[1].verdict(), Verdict::Pass);
+        assert_eq!(report.roots()[0].exhaustion(), None);
+        let exhaustion = report.roots()[1].exhaustion().unwrap();
+        assert_eq!(exhaustion.sources().get(), 1);
         assert_eq!(report.verdict(), Verdict::Fail);
         assert_eq!(to_value(&report).unwrap(), original);
     }
 
     #[test]
     fn contradictory_reports_are_rejected() {
-        rejected(|v| v["schema"] = json!(2), "schema 2");
+        rejected(|v| v["schema"] = json!(1), "schema 1");
+        rejected(|v| v["rules_version"] = json!(2), "rules version 2");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");
@@ -890,6 +961,20 @@ mod tests {
             "cannot have 0 witnesses",
         );
         rejected(
+            |v| v["roots"][1]["exhaustion"]["sources"] = json!(0),
+            "nonzero",
+        );
+        rejected(
+            |v| v["roots"][1]["exhaustion"]["witnesses"] = json!([]),
+            "cannot have 0 witnesses",
+        );
+        rejected(
+            |v| {
+                v["roots"][1].as_object_mut().unwrap().remove("exhaustion");
+            },
+            "missing field `exhaustion`",
+        );
+        rejected(
             |v| v["roots"][1]["path"] = json!("crate::draw"),
             "reported more than once",
         );
@@ -901,7 +986,7 @@ mod tests {
         let report: Value = from_str(GOLDEN).unwrap();
         let mismatch = json!({
             "result": "inventory-mismatch",
-            "schema": 1,
+            "schema": 2,
             "mismatches": [{"code": "BL301", "path": "crate::draw"}],
             "report": report,
         });
@@ -914,15 +999,15 @@ mod tests {
         assert!(error.contains("at least one difference"), "{error}");
 
         let mut other = mismatch;
-        other["schema"] = json!(2);
+        other["schema"] = json!(1);
         let error = from_value::<CheckReport>(other).unwrap_err().to_string();
-        assert!(error.contains("schema 2"), "{error}");
+        assert!(error.contains("schema 1"), "{error}");
     }
 
     #[test]
     fn requests_need_an_absolute_report_path() {
         let request = json!({
-            "schema": 1,
+            "schema": 2,
             "run_id": "0193-a",
             "report_path": "/tmp/run/report.json",
             "package": "frame-demo",

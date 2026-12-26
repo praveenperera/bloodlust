@@ -17,7 +17,7 @@ use bloodlust_checker::{
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_hir::def::DefKind;
 use rustc_hir_id::definitions::DefPathData;
-use rustc_middle::ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
+use rustc_middle::ty::{self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
 use super::{marker::stamped_package, wrapper::RUNTIME_PACKAGE};
@@ -41,13 +41,28 @@ pub enum Coverage {
     Missing(UnknownReason),
 }
 
+/// What happens when an operation finds no storage left
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortage {
+    /// A visited body shows it, and unvisited library code that allocates is taken to give up
+    Derived,
+    /// The caller gets the failure
+    Returned,
+    /// The operation is the allocation error handler, or always ends in it
+    Fatal,
+}
+
 /// Classification of one definition
+///
+/// `may_allocate` always means the heap. It never holds for a definition with an allocator of its
+/// own choice, see [`RuleBook::storage_of`]
 #[derive(Debug, Clone, Copy)]
 struct Rule {
     path: &'static str,
     id: &'static str,
     services: &'static [Service],
     may_allocate: bool,
+    shortage: Shortage,
     coverage: Coverage,
 }
 
@@ -62,10 +77,23 @@ pub struct RuleMatch {
     pub services: ServiceSet,
     /// Whether the operation can request heap storage
     pub may_allocate: bool,
+    /// Whether the operation can end in the allocation error handler
+    pub may_exhaust: bool,
     /// What the rule accounts for
     pub coverage: Coverage,
-    /// Boundary that the rule relies on
-    pub assumption: Option<Assumption>,
+    /// Boundaries that the rule relies on
+    pub assumptions: &'static [Assumption],
+}
+
+/// Who supplies the storage that an operation can ask for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    /// The operation has no allocator parameter, so its rule holds for every use
+    Fixed,
+    /// Every allocator parameter is `Global` or `System` itself
+    Heap,
+    /// At least one allocator is any other type, whose own code decides
+    Other,
 }
 
 /// Dimension of a missing fact, which nothing narrows in the first inventory
@@ -94,6 +122,7 @@ const fn rule(
         id,
         services,
         may_allocate,
+        shortage: Shortage::Derived,
         coverage,
     }
 }
@@ -117,7 +146,25 @@ const fn address(path: &'static str, id: &'static str) -> Rule {
     rule(path, id, NET, true, Coverage::PartialAddress)
 }
 
-/// Allocating container operation, whose element and allocator types can run caller code
+/// Entry point of the heap, which hands a failed request back to its caller
+const fn requests(path: &'static str, id: &'static str) -> Rule {
+    Rule {
+        shortage: Shortage::Returned,
+        ..complete(path, id, NONE, true)
+    }
+}
+
+/// Function that never returns because storage ran out
+const fn exhausted(path: &'static str) -> Rule {
+    Rule {
+        shortage: Shortage::Fatal,
+        ..inert(path, EXHAUSTION_RULE)
+    }
+}
+
+/// Allocating container operation, whose element type can run caller code
+///
+/// When the definition has an allocator parameter, the rule only holds for the heap
 const fn allocates(path: &'static str, id: &'static str) -> Rule {
     rule(path, id, NONE, true, Coverage::Partial)
 }
@@ -360,92 +407,37 @@ const RULES: &[Rule] = &[
         true,
     ),
     // allocator entry points
-    complete(
-        "alloc::alloc::__rust_alloc",
-        "alloc::global-alloc",
-        NONE,
-        true,
-    ),
-    complete(
+    requests("alloc::alloc::__rust_alloc", "alloc::global-alloc"),
+    requests(
         "alloc::alloc::__rust_alloc_zeroed",
         "alloc::global-alloc-zeroed",
-        NONE,
-        true,
     ),
-    complete(
-        "alloc::alloc::__rust_realloc",
-        "alloc::global-realloc",
-        NONE,
-        true,
-    ),
-    complete(
-        "alloc::alloc::Global::alloc_impl",
-        "alloc::global-alloc",
-        NONE,
-        true,
-    ),
-    complete(
+    requests("alloc::alloc::__rust_realloc", "alloc::global-realloc"),
+    requests("alloc::alloc::Global::alloc_impl", "alloc::global-alloc"),
+    requests(
         "alloc::alloc::Global::alloc_impl_runtime",
         "alloc::global-alloc",
-        NONE,
-        true,
     ),
-    complete(
-        "alloc::alloc::Global::grow_impl",
-        "alloc::global-grow",
-        NONE,
-        true,
-    ),
-    complete(
+    requests("alloc::alloc::Global::grow_impl", "alloc::global-grow"),
+    requests(
         "alloc::alloc::Global::grow_impl_runtime",
         "alloc::global-grow",
-        NONE,
-        true,
     ),
-    complete(
-        "alloc::alloc::Global::shrink_impl",
-        "alloc::global-shrink",
-        NONE,
-        true,
-    ),
-    complete(
+    requests("alloc::alloc::Global::shrink_impl", "alloc::global-shrink"),
+    requests(
         "alloc::alloc::Global::shrink_impl_runtime",
         "alloc::global-shrink",
-        NONE,
-        true,
     ),
     complete("alloc::boxed::box_new_uninit", "alloc::box-new", NONE, true),
     // `System` gets `GlobalAlloc` from a blanket impl that ends in these functions
-    complete(
-        "std::alloc::System::alloc_impl",
-        "alloc::system-alloc",
-        NONE,
-        true,
-    ),
-    complete(
-        "std::alloc::System::grow_impl",
-        "alloc::system-grow",
-        NONE,
-        true,
-    ),
-    complete(
-        "std::sys::alloc::unix::alloc",
-        "alloc::system-alloc",
-        NONE,
-        true,
-    ),
-    complete(
+    requests("std::alloc::System::alloc_impl", "alloc::system-alloc"),
+    requests("std::alloc::System::grow_impl", "alloc::system-grow"),
+    requests("std::sys::alloc::unix::alloc", "alloc::system-alloc"),
+    requests(
         "std::sys::alloc::unix::alloc_zeroed",
         "alloc::system-alloc-zeroed",
-        NONE,
-        true,
     ),
-    complete(
-        "std::sys::alloc::unix::realloc",
-        "alloc::system-realloc",
-        NONE,
-        true,
-    ),
+    requests("std::sys::alloc::unix::realloc", "alloc::system-realloc"),
     // allocating containers
     allocates("alloc::boxed::Box::new", "alloc::box-new"),
     allocates("alloc::vec::Vec::with_capacity", "alloc::vec-with-capacity"),
@@ -492,6 +484,12 @@ const RULES: &[Rule] = &[
         Coverage::ExceptArguments,
     ),
     complete("std::path::Path::_join", "alloc::path-join", NONE, true),
+    // the end of every operation that cannot report a missing block
+    exhausted("alloc::alloc::handle_alloc_error"),
+    exhausted("alloc::alloc::handle_alloc_error::rt_error"),
+    exhausted("alloc::alloc::__rust_alloc_error_handler"),
+    // also panics when a capacity overflows, which takes the same way out
+    exhausted("alloc::raw_vec::handle_error"),
     // returning storage requests nothing
     inert("alloc::alloc::__rust_dealloc", "support::deallocate"),
     inert(
@@ -603,6 +601,7 @@ const RULES: &[Rule] = &[
 ];
 
 const PANIC_RULE: &str = "support::panic-machinery";
+const EXHAUSTION_RULE: &str = "support::storage-exhaustion";
 const EXIT_RULE: &str = "support::process-termination";
 const INTRINSIC_RULE: &str = "support::memory-intrinsic";
 const FORMAT_RULE: &str = "format::argument";
@@ -641,6 +640,12 @@ const HANDLES: &[(&str, Service)] = &[
     ("std::process::ChildStderr", Service::Process),
     ("std::process::Child", Service::Process),
 ];
+
+/// Trait whose bound makes a type parameter supply storage
+const ALLOCATOR: &str = "core::alloc::Allocator";
+
+/// Allocators whose storage is the heap
+const HEAPS: &[&str] = &["alloc::alloc::Global", "std::alloc::System"];
 
 /// Stream methods that only move bytes between a handle and memory, and whether they can allocate
 const STREAM_METHODS: &[(&str, bool, Coverage)] = &[
@@ -1019,13 +1024,17 @@ impl<'tcx> RuleBook<'tcx> {
             Origin::Runtime => {
                 let key = self.definition_key(def_id);
                 let rule = self.runtime.get(key.as_str())?;
-                return Some(matched(rule, key, Some(Assumption::MeterInstrumentation)));
+                return Some(matched(rule, key, &[Assumption::MeterInstrumentation]));
             }
             Origin::Other => return None,
         }
 
         let key = self.definition_key(def_id);
         if let Some(rule) = self.standard.get(key.as_str()) {
+            // the code of any other allocator says what it does, so nothing is stated for it
+            if self.storage_of(def_id, instance) == Storage::Other {
+                return None;
+            }
             let parameter = instance.args.types().next();
             let is_complete = match rule.coverage {
                 Coverage::FormatArgument => self.is_builtin_format(parameter?),
@@ -1038,20 +1047,69 @@ impl<'tcx> RuleBook<'tcx> {
                 rule.coverage
             };
             let rule = &Rule { coverage, ..**rule };
-            let assumption = match rule.id {
-                PANIC_RULE => Some(Assumption::PanicMachinery),
-                EXIT_RULE => Some(Assumption::ProcessTermination),
+            let assumptions: &[Assumption] = match rule.id {
+                PANIC_RULE => &[Assumption::PanicMachinery],
+                EXIT_RULE => &[Assumption::ProcessTermination],
+                EXHAUSTION_RULE => &[Assumption::PanicMachinery, Assumption::ProcessTermination],
                 id if id.starts_with("alloc::") || id == "support::deallocate" => {
-                    Some(Assumption::AllocatorInternals)
+                    &[Assumption::AllocatorInternals]
                 }
-                _ => None,
+                _ => &[],
             };
-            return Some(matched(rule, key, assumption));
+            return Some(matched(rule, key, assumptions));
         }
 
         self.find_adoption(def_id)
             .or_else(|| self.find_stream(def_id, instance))
             .or_else(|| self.find_panic(def_id, key))
+    }
+
+    /// Finds out who supplies the storage of an operation, from the bounds of its definition
+    ///
+    /// A rule cannot leave this out, because no entry of the inventory says it
+    fn storage_of(&self, def_id: DefId, instance: Instance<'tcx>) -> Storage {
+        let mut allocators = self
+            .allocator_parameters(def_id)
+            .map(|index| instance.args.type_at(index))
+            .peekable();
+
+        if allocators.peek().is_none() {
+            Storage::Fixed
+        } else if allocators.all(|allocator| self.is_heap(allocator)) {
+            Storage::Heap
+        } else {
+            Storage::Other
+        }
+    }
+
+    /// Lists the type parameters of a definition and its parents that are bound by `Allocator`
+    fn allocator_parameters(&self, def_id: DefId) -> impl Iterator<Item = usize> {
+        self.tcx
+            .param_env(def_id)
+            .caller_bounds()
+            .all_clauses(self.tcx)
+            .iter()
+            .filter_map(|bound| {
+                let bound = bound.as_trait_clause()?.skip_binder();
+                let ty::Param(parameter) = bound.self_ty().kind() else {
+                    return None;
+                };
+                self.is_definition(bound.def_id(), ALLOCATOR)
+                    .then_some(parameter.index as usize)
+            })
+    }
+
+    /// Returns whether an allocator is one of the two that stand for the heap
+    ///
+    /// A reference to one is not, because the walk reaches the heap through it anyway
+    fn is_heap(&self, ty: Ty<'tcx>) -> bool {
+        ty.ty_adt_def()
+            .is_some_and(|adt| HEAPS.iter().any(|heap| self.is_definition(adt.did(), heap)))
+    }
+
+    /// Returns whether a definition of the standard library has a path
+    fn is_definition(&self, def_id: DefId, path: &str) -> bool {
+        self.origin(def_id.krate) == Origin::Standard && self.definition_key(def_id) == path
     }
 
     /// Matches the conversion of a bare descriptor into a handle
@@ -1075,7 +1133,7 @@ impl<'tcx> RuleBook<'tcx> {
         );
         let operation = format!("<{} as {method}>", self.type_key(handle));
 
-        Some(matched(&rule, operation, None))
+        Some(matched(&rule, operation, &[]))
     }
 
     /// Matches a stream method by its trait definition and receiver type
@@ -1104,11 +1162,7 @@ impl<'tcx> RuleBook<'tcx> {
                 Coverage::ExceptArguments,
             );
             let operation = format!("<alloc::string::String as {STRING_WRITE}>");
-            return Some(matched(
-                &rule,
-                operation,
-                Some(Assumption::AllocatorInternals),
-            ));
+            return Some(matched(&rule, operation, &[Assumption::AllocatorInternals]));
         }
         let (name, may_allocate, coverage) =
             STREAM_METHODS.iter().find(|(name, ..)| *name == method)?;
@@ -1125,8 +1179,9 @@ impl<'tcx> RuleBook<'tcx> {
             operation,
             services: ServiceSet::from_iter([service]),
             may_allocate: *may_allocate,
+            may_exhaust: *may_allocate,
             coverage: *coverage,
-            assumption: None,
+            assumptions: &[],
         })
     }
 
@@ -1146,13 +1201,9 @@ impl<'tcx> RuleBook<'tcx> {
         }
         let output = tcx.fn_sig(def_id).skip_binder().output().skip_binder();
 
-        output.is_never().then(|| {
-            matched(
-                &inert("", PANIC_RULE),
-                key,
-                Some(Assumption::PanicMachinery),
-            )
-        })
+        output
+            .is_never()
+            .then(|| matched(&inert("", PANIC_RULE), key, &[Assumption::PanicMachinery]))
     }
 
     fn find_intrinsic(&self, def_id: DefId) -> Option<RuleMatch> {
@@ -1163,13 +1214,13 @@ impl<'tcx> RuleBook<'tcx> {
         let name = self.tcx.intrinsic(def_id)?.name;
         let operation = format!("core::intrinsics::{name}");
         if name.as_str() == "abort_immediate" {
-            let assumption = Some(Assumption::ProcessTermination);
-            return Some(matched(&inert("", EXIT_RULE), operation, assumption));
+            let assumptions = &[Assumption::ProcessTermination];
+            return Some(matched(&inert("", EXIT_RULE), operation, assumptions));
         }
 
         INTRINSICS
             .contains(&name.as_str())
-            .then(|| matched(&inert("", INTRINSIC_RULE), operation, None))
+            .then(|| matched(&inert("", INTRINSIC_RULE), operation, &[]))
     }
 
     /// States the service of closing a handle
@@ -1189,8 +1240,9 @@ impl<'tcx> RuleBook<'tcx> {
             operation: format!("drop of {}", self.type_key(ty)),
             services: ServiceSet::from_iter([service]),
             may_allocate: false,
+            may_exhaust: false,
             coverage: Coverage::Complete,
-            assumption: None,
+            assumptions: &[],
         })
     }
 
@@ -1329,14 +1381,31 @@ impl<'tcx> RuleBook<'tcx> {
     }
 }
 
-fn matched(rule: &Rule, operation: String, assumption: Option<Assumption>) -> RuleMatch {
+fn matched(rule: &Rule, operation: String, assumptions: &'static [Assumption]) -> RuleMatch {
+    let may_exhaust = match (rule.shortage, rule.coverage) {
+        (Shortage::Returned, _) => false,
+        (Shortage::Fatal, _) => true,
+        (
+            Shortage::Derived,
+            Coverage::Complete | Coverage::ExceptArguments | Coverage::Missing(_),
+        ) => rule.may_allocate,
+        (
+            Shortage::Derived,
+            Coverage::Partial
+            | Coverage::PartialAddress
+            | Coverage::PartialThreadLocal
+            | Coverage::FormatArgument,
+        ) => false,
+    };
+
     RuleMatch {
         id: rule_id(rule.id),
         operation,
         services: rule.services.iter().copied().collect(),
         may_allocate: rule.may_allocate,
+        may_exhaust,
         coverage: rule.coverage,
-        assumption,
+        assumptions,
     }
 }
 
@@ -1344,28 +1413,37 @@ fn rule_id(id: &'static str) -> RuleId {
     id.parse().expect("the inventory only has valid rule IDs")
 }
 
+/// Lists what a rule can name in the standard library
+#[cfg(test)]
+fn definitions(book: &RuleBook<'_>) -> impl Iterator<Item = (DefId, String)> {
+    use rustc_span::def_id::DefIndex;
+
+    let tcx = book.tcx;
+    tcx.crates(())
+        .iter()
+        .filter(|krate| book.origin(**krate) == Origin::Standard)
+        .flat_map(move |krate| {
+            (0..tcx.num_extern_def_ids(*krate)).map(|index| DefId {
+                krate: *krate,
+                index: DefIndex::from_usize(index),
+            })
+        })
+        .filter(move |def_id| {
+            matches!(
+                tcx.def_kind(*def_id),
+                DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Trait
+            )
+        })
+        .map(|def_id| (def_id, book.definition_key(def_id)))
+}
+
 /// Returns the paths named by the inventory that no definition of the sysroot has
 #[cfg(test)]
 pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
-    use rustc_span::def_id::DefIndex;
-
     let book = RuleBook::new(tcx);
-    let mut keys = std::collections::HashSet::new();
-    for krate in tcx.crates(()) {
-        if book.origin(*krate) != Origin::Standard {
-            continue;
-        }
-        for index in 0..tcx.num_extern_def_ids(*krate) {
-            let def_id = DefId {
-                krate: *krate,
-                index: DefIndex::from_usize(index),
-            };
-            let kind = tcx.def_kind(def_id);
-            if matches!(kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct) {
-                keys.insert(book.definition_key(def_id));
-            }
-        }
-    }
+    let keys = definitions(&book)
+        .map(|(_, key)| key)
+        .collect::<std::collections::HashSet<_>>();
     let methods = STREAM_METHODS
         .iter()
         .map(|(path, ..)| *path)
@@ -1378,6 +1456,47 @@ pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
         .map(|rule| rule.path)
         .chain(methods)
         .chain(handles)
+        .chain(HEAPS.iter().copied())
+        .chain([ALLOCATOR])
         .filter(|path| !keys.contains(*path))
         .collect()
+}
+
+/// Returns the rules whose definition has an allocator parameter
+///
+/// # Panics
+///
+/// Panics when such a rule states more than heap storage, because it is dropped for other allocators
+#[cfg(test)]
+pub fn allocator_rules(tcx: TyCtxt<'_>) -> Vec<&'static str> {
+    let book = RuleBook::new(tcx);
+    let mut paths = definitions(&book)
+        .filter(|(def_id, _)| book.allocator_parameters(*def_id).next().is_some())
+        .filter_map(|(_, key)| book.standard.get(key.as_str()))
+        .map(|rule| {
+            assert!(rule.services.is_empty(), "{rule:?}");
+            assert_eq!(rule.coverage, Coverage::Partial, "{rule:?}");
+            rule.path
+        })
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+
+    paths
+}
+
+/// Returns every function of `alloc` that [`RuleBook::find_panic`] takes for a panic
+#[cfg(test)]
+pub fn panics_of_alloc(tcx: TyCtxt<'_>) -> Vec<String> {
+    let book = RuleBook::new(tcx);
+    let mut paths = definitions(&book)
+        .filter(|(def_id, key)| {
+            tcx.crate_name(def_id.krate).as_str() == "alloc"
+                && !book.standard.contains_key(key.as_str())
+        })
+        .filter_map(|(def_id, key)| book.find_panic(def_id, key))
+        .map(|rule| rule.operation)
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+
+    paths
 }

@@ -122,13 +122,13 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 1,
+  "schema": 2,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-1). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 
@@ -161,6 +161,8 @@ FAIL crate::draw
 ```
 
 Read it from top to bottom. The first line is the contract, each following line is one call, and the last one is the operation. The name in brackets is the rule that recognized it. `drops` marks a destructor, and `while unwinding` marks a path that only runs during a panic. At most three shortest paths are shown for each problem.
+
+A `note` below a contract is no problem and does not change the status. `aborts when an allocator has no storage left` is described in [When storage runs out](rules-and-limits.md#when-storage-runs-out).
 
 ## What a run does
 
