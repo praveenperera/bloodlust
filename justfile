@@ -78,6 +78,7 @@ _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} run --locked --example scoped_encoder
     cargo +{{ stable }} run --locked --example frame_budget
     cargo +{{ stable }} run --locked --example system_allocator
+    cargo +{{ stable }} run --locked --example scratch_intersection
     RUSTDOCFLAGS="-D warnings" cargo +{{ stable }} doc --workspace --no-deps --locked
 
 _stable-release: _stable-check
@@ -318,9 +319,9 @@ _downstream profile: _stable-check
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# run the allocator adapter and the measured scopes under Miri
+# check the meter and scratch with Miri, including its default leak checks
 miri: _miri-check
-    cargo +{{ miri_channel }} miri test --test meter_miri --locked
+    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --locked
 
 [script]
 _miri-check:

@@ -3,12 +3,19 @@
 //! - [`contract`] declares which host services a function may use and what it may allocate
 //! - [`check`] measures the global allocation requests of one call on the current thread
 //! - [`linear`] requires a scoped resource to be finished or aborted before a normal return
+//! - [`Scratch`] lends fixed storage to standard vectors and boxes
 //!
 //! Stable Rust checks contract syntax, runtime budgets and the scoped resource types. Service
 //! declarations are only checked by the separate `cargo bloodlust` command
 
+// the pinned Miri compiler predates stabilization of the scratch allocator API
+#![cfg_attr(miri, feature(allocator_api))]
+
 pub mod linear;
 mod meter;
+mod scratch;
+
+pub use crate::scratch::{CollectResult, Rejected, Scratch, ScratchFull, ScratchVecExt};
 
 pub use bloodlust_macros::contract;
 
