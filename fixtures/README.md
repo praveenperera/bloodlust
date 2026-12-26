@@ -10,6 +10,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `clock-control` | One generic helper with a fixed clock and with a private host clock |
 | `exporter` | A file that appears only after finish, and disappears after abort |
 | `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
+| `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `conditional-growth` | A contract that holds on one path only |
 | `stable-only-violation` | A broken contract that stable Rust builds and runs |
 | `static-matrix/clean` | Contracts that hold |

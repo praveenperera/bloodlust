@@ -178,7 +178,7 @@ Read it from the contract down to the operation. The last line with a file of yo
 
 - A clock read becomes a time or sample argument
 - A file read becomes bytes that were loaded earlier, as in [`frame-renderer`](fixtures/frame-renderer/src/main.rs)
-- An allocation becomes a buffer that the caller reuses
+- An allocation becomes a buffer that the caller reuses, as in [Scratch memory](docs/scratch-memory.md)
 
 Declare the service only when the function is really meant to use it.
 
@@ -228,6 +228,7 @@ Bloodlust does not show that a function is deterministic, free of panics, free o
 - Examples: [`frame_budget`](examples/frame_budget.rs), [`system_allocator`](examples/system_allocator.rs) and [`scoped_encoder`](examples/scoped_encoder.rs). Run one with `cargo run --example frame_budget`
 - [Command reference](docs/cli.md): options, exit status, files and setup errors
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting and licenses
+- [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler

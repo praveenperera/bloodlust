@@ -169,7 +169,7 @@ _licenses-table:
             | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
     ' "${workspaces[@]/#./root}"
 
-# run the examples of the README, and check links and rule names of every page
+# run the examples of the README and the scratch memory guide, and check links and rule names of every page
 [script]
 _docs-check:
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
@@ -181,13 +181,15 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test README.md "${search[@]}" \
-        --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
-    echo "$output"
-    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<< "$output"; then
-        echo "error: README.md has no example that runs" >&2
-        exit 1
-    fi
+    for page in README.md docs/scratch-memory.md; do
+        output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
+            --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
+        echo "$output"
+        if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<< "$output"; then
+            echo "error: $page has no example that runs" >&2
+            exit 1
+        fi
+    done
 
     failed=0
     for page in README.md CHANGELOG.md docs/*.md {bloodlust-macros,checker,fixtures}/README.md; do
@@ -254,7 +256,7 @@ _checker-matrix:
     fi
 
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "matrix-clean" "--lib" "static-matrix/clean")
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
 # require a pass with exactly the reviewed contracts and nothing unknown
 [script]
@@ -310,6 +312,7 @@ _downstream profile: _stable-check
         expect "$frames" -p frame-renderer --features "$fault"
     done
     expect "copied 16 bytes" -p bounded-transform
+    expect "2 matches, 0 requests, 0 bytes" -p scratch-memory
     expect "appended 0 bytes" -p conditional-growth
     expect "5 bytes" -p stable-only-violation -- fixtures/stable-only-violation/tests/five-bytes.txt
     expect "exported 2 records" -p exporter -- "$output/records" one two
