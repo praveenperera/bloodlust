@@ -1789,7 +1789,7 @@ fn a_compiler_driver_or_build_environment_change_starts_clean() {
         setup.env(key, value);
     }
     assert_cache(&setup, "warm");
-    setup.env("CODEGEN_MODE", "clock");
+    setup.env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "ld.lld");
     assert_cache(&setup, "cold");
     assert_cache(&setup, "warm");
     for tool in [

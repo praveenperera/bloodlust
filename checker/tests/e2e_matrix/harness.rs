@@ -588,15 +588,28 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
         "pixel[2] = sample;",
         "let _ = env!(\"CI_JOB_ID\"); pixel[2] = sample;",
     );
-    let run = |pane, job, task| {
-        let result = project.check_with_env(
+    let run = |job: &str, new_session: bool| {
+        let mut command = clean_command(Path::new(COMMAND));
+        command
+            .current_dir(project.root.path("consumer"))
+            .env("CI_JOB_ID", job);
+        if new_session {
+            command.envs([
+                ("PATH", "/bin:/usr/bin"),
+                ("TERM", "xterm"),
+                ("LANG", "C"),
+                ("CLAUDE_CODE_SESSION_ID", "second"),
+                ("T3CODE_THREAD_ID", "other"),
+                ("INVOCATION_ID", "another"),
+                ("HOMEBASED_TASK_ID", "new-task"),
+            ]);
+        }
+        let result = check(
+            command,
+            &project.fixtures(),
             crate::controls::RENDERER.selection,
             Profile::Dev,
-            [
-                ("TMUX_PANE", pane),
-                ("CI_JOB_ID", job),
-                ("HOMEBASED_TASK_ID", task),
-            ],
+            &project.root.path("result.json"),
         );
         assert_eq!(result.status, Some(0), "{}", result.stderr);
         let mut built = result
@@ -611,7 +624,16 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
         built.sort();
         built
     };
-    assert!(run("%1", "123", "a").contains(&"scene".to_owned()));
-    assert_eq!(run("%2", "123", "b"), ["frame-renderer"]);
-    assert_eq!(run("%2", "456", "b"), ["frame-renderer", "scene"]);
+    assert!(run("123", false).contains(&"scene".to_owned()));
+    assert_eq!(run("123", true), ["frame-renderer"]);
+    assert_eq!(run("456", true), ["frame-renderer", "scene"]);
+    // ambient RUSTFLAGS is rejected, but Cargo configuration flags must invalidate a warm build
+    let config = project.root.path("consumer/.cargo");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[build]\nrustflags = ['--cfg', 'changed']\n",
+    )
+    .unwrap();
+    assert!(run("456", true).contains(&"scene".to_owned()));
 }
