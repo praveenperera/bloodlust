@@ -4,6 +4,17 @@
 
 #![feature(rustc_private)]
 
+extern crate rustc_abi;
+extern crate rustc_ast;
+extern crate rustc_attr_ir;
+extern crate rustc_driver;
+extern crate rustc_hir;
+extern crate rustc_hir_id;
+extern crate rustc_interface;
+extern crate rustc_middle;
+extern crate rustc_session;
+extern crate rustc_span;
+
 use std::process::ExitCode;
 
 // the library must not declare this module, or it would need the compiler crates too
