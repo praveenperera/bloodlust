@@ -3,14 +3,21 @@
 //! The driver interns one node per resolved function instance, then describes it exactly once. A
 //! node without a description cannot reach the analysis
 
-use std::{collections::BTreeSet, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    mem,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
     policy::{Contract, RootPath, RuleId, Service, ServiceSet},
-    report::{DiagnosticCode, RootReport},
+    report::{
+        DiagnosticCode, Finding, Inferred, MAX_WITNESSES, RootReport, Violation, Witness,
+        WitnessStep,
+    },
 };
 
 /// Largest number of instances the driver expands in one run
@@ -228,6 +235,82 @@ pub struct Node {
     pub body: NodeBody,
 }
 
+impl Node {
+    fn edges(&self) -> &[Edge] {
+        match &self.body {
+            NodeBody::Analyzed { edges, .. } => edges,
+            NodeBody::Reviewed(_) | NodeBody::Opaque { .. } => &[],
+        }
+    }
+
+    fn observations(&self) -> &[Observation] {
+        match &self.body {
+            NodeBody::Analyzed { observations, .. } => observations,
+            NodeBody::Opaque { known, .. } => known,
+            NodeBody::Reviewed(_) => &[],
+        }
+    }
+
+    /// Lists every fact that the node itself establishes, in a stable order
+    fn sources(&self) -> impl Iterator<Item = Source<'_>> {
+        let (reviewed, missing) = match &self.body {
+            NodeBody::Analyzed { .. } => (None, None),
+            NodeBody::Reviewed(leaf) => (Some(leaf), None),
+            NodeBody::Opaque { missing, .. } => (None, Some(*missing)),
+        };
+
+        let observed = self.observations().iter().map(|observation| Source {
+            fact: observation.fact,
+            rule: observation.rule.as_ref(),
+            operation: &observation.operation,
+            site: observation.site.as_ref(),
+        });
+        // the node is the operation here, and its call site is already the last step of a witness
+        let reviewed = reviewed.into_iter().flat_map(|leaf| {
+            let services = leaf.services.iter().map(Fact::Service);
+            let allocation = leaf.may_allocate.then_some(Fact::MayAllocate);
+
+            services.chain(allocation).map(|fact| Source {
+                fact,
+                rule: Some(&leaf.rule),
+                operation: &self.label,
+                site: None,
+            })
+        });
+        let missing = missing.map(|unknown| Source {
+            fact: Fact::Unknown(unknown),
+            rule: None,
+            operation: &self.label,
+            site: None,
+        });
+
+        observed.chain(reviewed).chain(missing)
+    }
+
+    /// Lists the rule of every observation, or of the review
+    ///
+    /// A review counts once however many facts it holds, including none
+    fn rules(&self) -> impl Iterator<Item = &RuleId> {
+        let review = match &self.body {
+            NodeBody::Reviewed(leaf) => Some(&leaf.rule),
+            NodeBody::Analyzed { .. } | NodeBody::Opaque { .. } => None,
+        };
+
+        self.observations()
+            .iter()
+            .filter_map(|observation| observation.rule.as_ref())
+            .chain(review)
+    }
+}
+
+/// Fact that a node establishes itself, borrowed with its evidence
+struct Source<'a> {
+    fact: Fact,
+    rule: Option<&'a RuleId>,
+    operation: &'a str,
+    site: Option<&'a SourceLocation>,
+}
+
 /// Contract function where a check starts
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
@@ -341,11 +424,9 @@ impl GraphBuilder {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let callees = nodes.iter().flat_map(|node| match &node.body {
-            NodeBody::Analyzed { edges, .. } => edges.as_slice(),
-            NodeBody::Reviewed(_) | NodeBody::Opaque { .. } => &[],
-        });
-        let handles = callees
+        let handles = nodes
+            .iter()
+            .flat_map(Node::edges)
             .map(|edge| edge.callee)
             .chain(self.roots.iter().map(|root| root.entry));
         for NodeId(index) in handles {
@@ -370,13 +451,196 @@ impl GraphBuilder {
 
 /// Propagates facts to every root and judges each one against its contract
 ///
-/// Reports follow the order of [`Graph::roots`]
+/// Reports follow the order of [`Graph::roots`], and the same graph always gives the same reports.
+/// The number of sources of a finding counts operations, not calls or paths that lead to them
+pub fn analyze(graph: &Graph) -> Vec<RootReport> {
+    let summaries = propagate(&graph.nodes);
+
+    graph
+        .roots
+        .iter()
+        .map(|root| judge(&graph.nodes, root, &summaries[root.entry.0]))
+        .collect()
+}
+
+/// Computes everything that each node can do, itself or through its callees
 ///
-/// # M0 placeholder
-///
-/// Always panics, so a missing analysis can never look like a pass
-pub fn analyze(_graph: &Graph) -> Vec<RootReport> {
-    unimplemented!("graph analysis is not part of the M0 baseline")
+/// A node is an instance with concrete types, so its summary does not depend on the caller and
+/// every root can share it. Facts are only ever added, which ends the loop on a cycle too
+fn propagate(nodes: &[Node]) -> Vec<Inferred> {
+    let mut callers = vec![Vec::new(); nodes.len()];
+    for (caller, node) in nodes.iter().enumerate() {
+        for edge in node.edges() {
+            callers[edge.callee.0].push(caller);
+        }
+    }
+
+    let mut summaries = nodes.iter().map(local_facts).collect::<Vec<_>>();
+    let mut queue = (0..nodes.len()).collect::<VecDeque<_>>();
+    let mut is_queued = vec![true; nodes.len()];
+    while let Some(callee) = queue.pop_front() {
+        is_queued[callee] = false;
+        let summary = summaries[callee].clone();
+        for &caller in &callers[callee] {
+            let has_grown = absorb(&mut summaries[caller], &summary);
+            if has_grown && !mem::replace(&mut is_queued[caller], true) {
+                queue.push_back(caller);
+            }
+        }
+    }
+
+    summaries
+}
+
+fn local_facts(node: &Node) -> Inferred {
+    let mut facts = Inferred::default();
+    for source in node.sources() {
+        match source.fact {
+            Fact::Service(service) => {
+                facts.effects.insert(service);
+            }
+            Fact::MayAllocate => facts.may_allocate = true,
+            Fact::Unknown(unknown) => {
+                facts.unknowns.insert(unknown);
+            }
+        }
+    }
+
+    facts
+}
+
+/// Adds the facts of a callee to its caller and returns whether any was new
+fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
+    let effects = caller.effects.union(callee.effects);
+    let may_allocate = caller.may_allocate || callee.may_allocate;
+    let unknowns = caller.unknowns.len();
+
+    let mut has_grown = effects != caller.effects || may_allocate != caller.may_allocate;
+    caller.effects = effects;
+    caller.may_allocate = may_allocate;
+    caller.unknowns.extend(&callee.unknowns);
+    has_grown |= caller.unknowns.len() != unknowns;
+
+    has_grown
+}
+
+fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
+    let reach = Reach::from_entry(nodes, root.entry);
+    let findings = Violation::all(root.contract, inferred)
+        .into_iter()
+        .map(|violation| reach.finding(violation))
+        .collect();
+
+    RootReport::new(
+        root.path.clone(),
+        root.contract,
+        inferred.clone(),
+        reach.rule_hits(),
+        findings,
+    )
+    .expect("there is one finding for each violation of the same facts")
+}
+
+/// Everything one root reaches, in breadth-first order
+struct Reach<'a> {
+    nodes: &'a [Node],
+    visits: Vec<Visit<'a>>,
+}
+
+/// First arrival at a node, which is on a shortest path
+struct Visit<'a> {
+    node: usize,
+    /// Position of the caller in [`Reach::visits`] and the edge taken, or `None` at the entry
+    arrival: Option<(usize, &'a Edge)>,
+}
+
+impl<'a> Reach<'a> {
+    /// Visits each reachable node once, taking edges in the order the driver recorded them
+    fn from_entry(nodes: &'a [Node], entry: NodeId) -> Self {
+        let mut is_seen = vec![false; nodes.len()];
+        is_seen[entry.0] = true;
+        let mut visits = vec![Visit {
+            node: entry.0,
+            arrival: None,
+        }];
+
+        let mut position = 0;
+        while let Some(visit) = visits.get(position) {
+            for edge in nodes[visit.node].edges() {
+                if !mem::replace(&mut is_seen[edge.callee.0], true) {
+                    visits.push(Visit {
+                        node: edge.callee.0,
+                        arrival: Some((position, edge)),
+                    });
+                }
+            }
+            position += 1;
+        }
+
+        Self { nodes, visits }
+    }
+
+    fn rule_hits(&self) -> BTreeMap<RuleId, NonZeroU64> {
+        let mut hits = BTreeMap::new();
+        for rule in self
+            .visits
+            .iter()
+            .flat_map(|visit| self.nodes[visit.node].rules())
+        {
+            hits.entry(rule.clone())
+                .and_modify(|count: &mut NonZeroU64| *count = count.saturating_add(1))
+                .or_insert(NonZeroU64::MIN);
+        }
+
+        hits
+    }
+
+    /// Counts every source of a violation and describes the nearest ones
+    fn finding(&self, violation: Violation) -> Finding {
+        let fact = match violation {
+            Violation::ForbiddenService { service } => Fact::Service(service),
+            Violation::PotentialAllocation {} => Fact::MayAllocate,
+            Violation::Unknown { unknown } => Fact::Unknown(unknown),
+        };
+
+        let mut count = 0;
+        let mut witnesses = Vec::new();
+        for (position, visit) in self.visits.iter().enumerate() {
+            let sources = self.nodes[visit.node].sources();
+            for source in sources.filter(|source| source.fact == fact) {
+                count += 1;
+                if witnesses.len() < MAX_WITNESSES {
+                    witnesses.push(self.witness(position, &source));
+                }
+            }
+        }
+
+        NonZeroU64::new(count)
+            .and_then(|count| Finding::new(violation, count, witnesses).ok())
+            .expect("a propagated fact has a reachable source")
+    }
+
+    fn witness(&self, position: usize, source: &Source<'_>) -> Witness {
+        let mut steps = Vec::new();
+        let mut visit = &self.visits[position];
+        while let Some((caller, edge)) = visit.arrival {
+            steps.push(WitnessStep {
+                callee: self.nodes[visit.node].label.clone(),
+                kind: edge.kind,
+                path: edge.path,
+                site: edge.site.clone(),
+            });
+            visit = &self.visits[caller];
+        }
+        steps.reverse();
+
+        Witness {
+            steps,
+            operation: source.operation.to_owned(),
+            rule: source.rule.cloned(),
+            site: source.site.cloned(),
+        }
+    }
 }
 
 #[cfg(test)]

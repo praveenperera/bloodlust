@@ -1,0 +1,1039 @@
+//! Verdicts and witnesses of the graph analysis, compared with an independent reference
+//!
+//! [`check`] judges every graph of this file twice. The reference in [`oracle`] never propagates
+//! anything. It walks from one root at a time and reads its rules from the documentation
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
+
+use bloodlust_checker::{
+    graph::{
+        Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
+        ReviewedLeaf, Root, SourceLocation, Unknown, UnknownDimension, UnknownReason, analyze,
+    },
+    policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
+    report::{DiagnosticCode, DriverReport, GraphSize, RootReport, Verdict, Violation, Witness},
+};
+use serde_json::{Value, from_str, from_value, to_value};
+
+const GOLDEN: &str = include_str!("golden/driver-report-v1.json");
+
+const POINTER_CALL: Unknown = Unknown {
+    reason: UnknownReason::FunctionPointer,
+    dimension: UnknownDimension::Both,
+};
+
+/// Slow but obvious second implementation of the analysis
+mod oracle {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Expected {
+        pub services: BTreeSet<Service>,
+        pub may_allocate: bool,
+        pub unknowns: BTreeSet<Unknown>,
+        pub rule_hits: BTreeMap<String, u64>,
+        pub findings: BTreeMap<Violation, Evidence>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    pub struct Evidence {
+        pub sources: u64,
+        /// Lengths of the shortest paths to the nearest three sources, in ascending order
+        pub lengths: Vec<usize>,
+    }
+
+    pub fn judge(graph: &Graph, root: &Root) -> Expected {
+        let mut services = BTreeSet::new();
+        let mut may_allocate = false;
+        let mut unknowns = BTreeSet::new();
+        let mut rule_hits = BTreeMap::new();
+        let mut evidence = BTreeMap::<Violation, Evidence>::new();
+
+        for (node, distance) in distances(graph, root.entry.index()) {
+            let node = &graph.nodes()[node];
+            for (fact, _) in facts(node) {
+                let violation = match fact {
+                    Fact::Service(service) => {
+                        services.insert(service);
+                        Violation::ForbiddenService { service }
+                    }
+                    Fact::MayAllocate => {
+                        may_allocate = true;
+                        Violation::PotentialAllocation {}
+                    }
+                    Fact::Unknown(unknown) => {
+                        unknowns.insert(unknown);
+                        Violation::Unknown { unknown }
+                    }
+                };
+                let entry = evidence.entry(violation).or_default();
+                entry.sources += 1;
+                entry.lengths.push(distance);
+            }
+            for rule in rules(node) {
+                *rule_hits.entry(rule.to_string()).or_default() += 1;
+            }
+        }
+
+        evidence.retain(|violation, _| is_violated(root.contract, *violation));
+        for entry in evidence.values_mut() {
+            entry.lengths.sort_unstable();
+            entry.lengths.truncate(3);
+        }
+
+        Expected {
+            services,
+            may_allocate,
+            unknowns,
+            rule_hits,
+            findings: evidence,
+        }
+    }
+
+    /// Finds reachable nodes by depth-first search and lowers distances until none improves
+    fn distances(graph: &Graph, entry: usize) -> BTreeMap<usize, usize> {
+        let mut distances = BTreeMap::from([(entry, 0)]);
+        let mut stack = vec![entry];
+        while let Some(node) = stack.pop() {
+            let next = distances[&node] + 1;
+            for edge in edges(&graph.nodes()[node]) {
+                let callee = edge.callee.index();
+                if distances.get(&callee).is_none_or(|known| next < *known) {
+                    distances.insert(callee, next);
+                    stack.push(callee);
+                }
+            }
+        }
+
+        distances
+    }
+
+    fn is_violated(contract: Contract, violation: Violation) -> bool {
+        let is_zero = match contract.allocation {
+            AllocationPolicy::Unlimited => false,
+            AllocationPolicy::None => true,
+            AllocationPolicy::Limited(limits) => {
+                limits.allocations() == Some(0) || limits.bytes() == Some(0)
+            }
+        };
+
+        match violation {
+            Violation::ForbiddenService { service } => !contract.effects.contains(service),
+            Violation::PotentialAllocation {} => is_zero,
+            Violation::Unknown { unknown } => match unknown.dimension {
+                UnknownDimension::Effects | UnknownDimension::Both => true,
+                UnknownDimension::Allocation => is_zero,
+            },
+        }
+    }
+
+    pub fn edges(node: &Node) -> &[Edge] {
+        if let NodeBody::Analyzed { edges, .. } = &node.body {
+            edges
+        } else {
+            &[]
+        }
+    }
+
+    /// Lists the facts of a node with the rest of a witness that ends there
+    pub fn facts(node: &Node) -> Vec<(Fact, Witness)> {
+        let at_node = |rule: Option<&RuleId>| Witness {
+            steps: Vec::new(),
+            operation: node.label.clone(),
+            rule: rule.cloned(),
+            site: None,
+        };
+        let observed = |observations: &[Observation]| {
+            observations
+                .iter()
+                .map(|observation| {
+                    let end = Witness {
+                        steps: Vec::new(),
+                        operation: observation.operation.clone(),
+                        rule: observation.rule.clone(),
+                        site: observation.site.clone(),
+                    };
+                    (observation.fact, end)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        match &node.body {
+            NodeBody::Analyzed { observations, .. } => observed(observations),
+            NodeBody::Reviewed(leaf) => {
+                let mut facts = Vec::new();
+                for service in Service::ALL {
+                    if leaf.services.contains(service) {
+                        facts.push((Fact::Service(service), at_node(Some(&leaf.rule))));
+                    }
+                }
+                if leaf.may_allocate {
+                    facts.push((Fact::MayAllocate, at_node(Some(&leaf.rule))));
+                }
+                facts
+            }
+            NodeBody::Opaque { known, missing } => {
+                let mut facts = observed(known);
+                facts.push((Fact::Unknown(*missing), at_node(None)));
+                facts
+            }
+        }
+    }
+
+    fn rules(node: &Node) -> Vec<&RuleId> {
+        match &node.body {
+            NodeBody::Analyzed { observations, .. }
+            | NodeBody::Opaque {
+                known: observations,
+                ..
+            } => observations
+                .iter()
+                .filter_map(|observation| observation.rule.as_ref())
+                .collect(),
+            NodeBody::Reviewed(leaf) => vec![&leaf.rule],
+        }
+    }
+
+    /// Returns whether the witness follows real edges to a real source of the violation
+    pub fn is_real(graph: &Graph, entry: NodeId, violation: Violation, witness: &Witness) -> bool {
+        let mut ends = BTreeSet::from([entry.index()]);
+        for step in &witness.steps {
+            ends = ends
+                .into_iter()
+                .flat_map(|node| edges(&graph.nodes()[node]))
+                .filter(|edge| {
+                    graph.nodes()[edge.callee.index()].label == step.callee
+                        && edge.kind == step.kind
+                        && edge.path == step.path
+                        && edge.site == step.site
+                })
+                .map(|edge| edge.callee.index())
+                .collect();
+        }
+
+        let fact = match violation {
+            Violation::ForbiddenService { service } => Fact::Service(service),
+            Violation::PotentialAllocation {} => Fact::MayAllocate,
+            Violation::Unknown { unknown } => Fact::Unknown(unknown),
+        };
+        let mut end = witness.clone();
+        end.steps.clear();
+
+        ends.into_iter()
+            .any(|node| facts(&graph.nodes()[node]).contains(&(fact, end.clone())))
+    }
+}
+
+/// Judges a graph and fails unless the reference agrees and the report survives serialization
+fn check(graph: &Graph) -> Vec<RootReport> {
+    let reports = analyze(graph);
+    assert_eq!(reports.len(), graph.roots().len(), "one report per root");
+    assert_eq!(reports, analyze(graph), "the result is deterministic");
+
+    for (root, report) in graph.roots().iter().zip(&reports) {
+        assert_eq!(report.path(), &root.path);
+        assert_eq!(report.declared(), root.contract);
+
+        let found = oracle::Expected {
+            services: report.inferred().effects.iter().collect(),
+            may_allocate: report.inferred().may_allocate,
+            unknowns: report.inferred().unknowns.clone(),
+            rule_hits: report
+                .rule_hits()
+                .iter()
+                .map(|(rule, hits)| (rule.to_string(), hits.get()))
+                .collect(),
+            findings: report
+                .findings()
+                .iter()
+                .map(|finding| {
+                    let evidence = oracle::Evidence {
+                        sources: finding.sources().get(),
+                        lengths: lengths(finding.witnesses()),
+                    };
+                    (finding.violation(), evidence)
+                })
+                .collect(),
+        };
+        assert_eq!(found, oracle::judge(graph, root), "{graph:#?}");
+        assert!(
+            report
+                .findings()
+                .is_sorted_by_key(|finding| finding.violation()),
+            "findings have a stable order"
+        );
+        for finding in report.findings() {
+            for witness in finding.witnesses() {
+                assert!(
+                    oracle::is_real(graph, root.entry, finding.violation(), witness),
+                    "{witness:#?} does not exist in {graph:#?}"
+                );
+            }
+        }
+    }
+
+    let edges = graph.nodes().iter().map(|node| oracle::edges(node).len());
+    let size = GraphSize {
+        instances: graph.nodes().len() as u64,
+        edges: edges.sum::<usize>() as u64,
+    };
+    let driver = driver_report(reports.clone(), size);
+    let text = serde_json::to_string(&driver).unwrap();
+    assert_eq!(from_str::<DriverReport>(&text).unwrap(), driver);
+
+    reports
+}
+
+/// Wraps judged roots in the build identity of the golden report
+fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
+    let golden: DriverReport = from_str(GOLDEN).unwrap();
+
+    DriverReport::new(
+        golden.build().clone(),
+        roots,
+        golden.assumptions().clone(),
+        size,
+    )
+    .unwrap()
+}
+
+fn lengths(witnesses: &[Witness]) -> Vec<usize> {
+    witnesses
+        .iter()
+        .map(|witness| witness.steps.len())
+        .collect()
+}
+
+fn codes(report: &RootReport) -> Vec<DiagnosticCode> {
+    report
+        .findings()
+        .iter()
+        .map(|finding| finding.violation().code())
+        .collect()
+}
+
+fn callees(witness: &Witness) -> Vec<&str> {
+    witness
+        .steps
+        .iter()
+        .map(|step| step.callee.as_str())
+        .collect()
+}
+
+fn operations(witnesses: &[Witness]) -> Vec<&str> {
+    witnesses
+        .iter()
+        .map(|witness| witness.operation.as_str())
+        .collect()
+}
+
+fn site(line: u32, column: u32) -> SourceLocation {
+    SourceLocation {
+        file: "src/main.rs".to_owned(),
+        line: NonZeroU32::new(line).unwrap(),
+        column: NonZeroU32::new(column).unwrap(),
+    }
+}
+
+fn rule(name: &str) -> RuleId {
+    name.parse().unwrap()
+}
+
+fn call(callee: NodeId) -> Edge {
+    Edge {
+        callee,
+        kind: EdgeKind::Call,
+        path: EdgePath::Normal,
+        site: None,
+    }
+}
+
+fn observe(fact: Fact, operation: &str) -> Observation {
+    Observation {
+        fact,
+        rule: None,
+        operation: operation.to_owned(),
+        site: None,
+    }
+}
+
+fn clock(operation: &str) -> Observation {
+    Observation {
+        rule: Some(rule("clock::instant-now")),
+        ..observe(Fact::Service(Service::Clock), operation)
+    }
+}
+
+fn unknown(reason: UnknownReason, dimension: UnknownDimension) -> Unknown {
+    Unknown { reason, dimension }
+}
+
+fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
+    Contract {
+        effects: effects.iter().copied().collect(),
+        allocation,
+    }
+}
+
+fn limited(allocations: Option<u64>, bytes: Option<u64>) -> AllocationPolicy {
+    AllocationPolicy::Limited(AllocationLimits::new(allocations, bytes).unwrap())
+}
+
+/// Collects nodes and roots without the error handling that these graphs never need
+#[derive(Default)]
+struct Sketch(GraphBuilder);
+
+impl Sketch {
+    fn node(&mut self, label: &str) -> NodeId {
+        self.0.intern(label)
+    }
+
+    fn describe(&mut self, node: NodeId, body: NodeBody) {
+        self.0.describe(node, body).unwrap();
+    }
+
+    fn analyzed(&mut self, node: NodeId, observations: Vec<Observation>, edges: Vec<Edge>) {
+        self.describe(
+            node,
+            NodeBody::Analyzed {
+                observations,
+                edges,
+            },
+        );
+    }
+
+    fn calls(&mut self, node: NodeId, callees: &[NodeId]) {
+        self.analyzed(
+            node,
+            Vec::new(),
+            callees.iter().copied().map(call).collect(),
+        );
+    }
+
+    fn root(&mut self, path: &str, contract: Contract, entry: NodeId) {
+        self.0.add_root(Root {
+            path: path.parse().unwrap(),
+            contract,
+            entry,
+        });
+    }
+
+    fn check(self) -> Vec<RootReport> {
+        check(&self.0.finish().unwrap())
+    }
+}
+
+#[test]
+fn a_chain_reports_every_step_of_the_path() {
+    let mut sketch = Sketch::default();
+    let [draw, shade, load, read] =
+        ["draw", "lighting::shade", "settings::load", "std::fs::read"].map(|l| sketch.node(l));
+    let steps = [
+        (EdgeKind::Call, EdgePath::Normal, Some(site(3, 5))),
+        (EdgeKind::TailCall, EdgePath::Normal, None),
+        (EdgeKind::Drop, EdgePath::Cleanup, Some(site(9, 1))),
+    ];
+    for ((caller, callee), (kind, path, site)) in [(draw, shade), (shade, load), (load, read)]
+        .into_iter()
+        .zip(steps.clone())
+    {
+        let edge = Edge {
+            callee,
+            kind,
+            path,
+            site,
+        };
+        sketch.analyzed(caller, Vec::new(), vec![edge]);
+    }
+    sketch.describe(
+        read,
+        NodeBody::Reviewed(ReviewedLeaf {
+            rule: rule("fs::read"),
+            services: [Service::Fs].into_iter().collect(),
+            may_allocate: true,
+        }),
+    );
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    assert_eq!(reports[0].verdict(), Verdict::Fail);
+    assert_eq!(
+        codes(&reports[0]),
+        [
+            DiagnosticCode::ForbiddenService,
+            DiagnosticCode::PotentialAllocation
+        ]
+    );
+    // two facts of one review are one use of its rule
+    assert_eq!(reports[0].rule_hits()[&rule("fs::read")].get(), 1);
+    for finding in reports[0].findings() {
+        assert_eq!(finding.sources().get(), 1);
+        let [witness] = finding.witnesses() else {
+            panic!("expected one witness");
+        };
+        assert_eq!(
+            callees(witness),
+            ["lighting::shade", "settings::load", "std::fs::read"]
+        );
+        let found = witness
+            .steps
+            .iter()
+            .map(|step| (step.kind, step.path, step.site.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(found, steps);
+        assert_eq!(witness.operation, "std::fs::read");
+        assert_eq!(witness.rule, Some(rule("fs::read")));
+        assert_eq!(witness.site, None);
+    }
+}
+
+#[test]
+fn a_fact_in_the_root_body_has_an_empty_path() {
+    let mut sketch = Sketch::default();
+    let draw = sketch.node("draw");
+    let reads = vec![clock("first read"), clock("second read")];
+    sketch.analyzed(draw, reads, Vec::new());
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    let [finding] = reports[0].findings() else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.sources().get(), 2);
+    assert_eq!(lengths(finding.witnesses()), [0, 0]);
+    assert_eq!(
+        operations(finding.witnesses()),
+        ["first read", "second read"]
+    );
+}
+
+#[test]
+fn cycles_end_with_and_without_a_sink() {
+    for has_sink in [false, true] {
+        let mut sketch = Sketch::default();
+        let [draw, even, odd, own] = ["draw", "even", "odd", "own"].map(|l| sketch.node(l));
+        sketch.calls(draw, &[draw, even]);
+        sketch.calls(even, &[odd]);
+        sketch.calls(odd, &[even, own]);
+        let sink = has_sink.then(|| clock("now"));
+        sketch.analyzed(own, sink.into_iter().collect(), vec![call(own), call(draw)]);
+        for (path, entry) in [("crate::draw", draw), ("crate::odd", odd)] {
+            sketch.root(path, contract(&[], AllocationPolicy::None), entry);
+        }
+
+        let reports = sketch.check();
+        if has_sink {
+            let paths = reports
+                .iter()
+                .map(|report| callees(&report.findings()[0].witnesses()[0]))
+                .collect::<Vec<_>>();
+            assert_eq!(paths, [vec!["even", "odd", "own"], vec!["own"]]);
+            assert_eq!(reports[0].findings()[0].sources().get(), 1);
+        } else {
+            for report in &reports {
+                assert_eq!(report.verdict(), Verdict::Pass);
+                assert_eq!(report.inferred().effects, ServiceSet::EMPTY);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_diamond_counts_a_source_once_and_takes_the_shortest_path() {
+    let mut sketch = Sketch::default();
+    let [draw, long, middle, left, right, sink] =
+        ["draw", "long", "middle", "left", "right", "sink"].map(|l| sketch.node(l));
+    // the long way comes first, so taking the first path found would be wrong
+    sketch.calls(draw, &[long, left, right]);
+    sketch.calls(long, &[middle]);
+    sketch.calls(middle, &[sink]);
+    sketch.calls(left, &[sink, sink]);
+    sketch.calls(right, &[sink]);
+    sketch.analyzed(sink, vec![clock("now")], Vec::new());
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    let [finding] = reports[0].findings() else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.sources().get(), 1);
+    assert_eq!(finding.witnesses().len(), 1);
+    assert_eq!(callees(&finding.witnesses()[0]), ["left", "sink"]);
+    assert_eq!(reports[0].rule_hits()[&rule("clock::instant-now")].get(), 1);
+}
+
+#[test]
+fn many_sources_keep_the_exact_count_and_the_nearest_examples() {
+    let mut sketch = Sketch::default();
+    let draw = sketch.node("draw");
+    let far = sketch.node("far");
+    let farther = sketch.node("farther");
+    let near = [0, 1].map(|n| sketch.node(&format!("near{n}")));
+    sketch.calls(draw, &[far, near[0], near[1]]);
+    sketch.calls(far, &[farther]);
+    let reads = (0..5).map(|n| clock(&format!("far read {n}"))).collect();
+    sketch.analyzed(farther, reads, Vec::new());
+    for (n, node) in near.into_iter().enumerate() {
+        sketch.analyzed(node, vec![clock(&format!("near read {n}"))], Vec::new());
+    }
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    let finding = &reports[0].findings()[0];
+    assert_eq!(finding.sources().get(), 7);
+    assert_eq!(lengths(finding.witnesses()), [1, 1, 2]);
+    assert_eq!(
+        operations(finding.witnesses()),
+        ["near read 0", "near read 1", "far read 0"]
+    );
+    assert_eq!(reports[0].rule_hits()[&rule("clock::instant-now")].get(), 7);
+}
+
+#[test]
+fn unreachable_sinks_do_not_affect_a_root() {
+    let mut sketch = Sketch::default();
+    let [draw, shade, caller, sink] = ["draw", "shade", "caller", "sink"].map(|l| sketch.node(l));
+    sketch.calls(draw, &[shade]);
+    sketch.calls(shade, &[]);
+    // this caller reaches the helper of the root, which must not lead facts back down
+    sketch.calls(caller, &[shade, sink]);
+    sketch.describe(
+        sink,
+        NodeBody::Opaque {
+            known: vec![clock("now"), observe(Fact::MayAllocate, "grow")],
+            missing: POINTER_CALL,
+        },
+    );
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    assert_eq!(reports[0].verdict(), Verdict::Pass);
+    assert_eq!(reports[0].inferred(), &Default::default());
+    assert!(reports[0].rule_hits().is_empty());
+}
+
+#[test]
+fn roots_with_a_shared_helper_are_judged_separately() {
+    let mut sketch = Sketch::default();
+    let helper = sketch.node("helper");
+    let extra = sketch.node("extra");
+    let facts = vec![clock("now"), observe(Fact::MayAllocate, "grow")];
+    sketch.analyzed(helper, facts, Vec::new());
+    let file = observe(Fact::Service(Service::Fs), "read");
+    sketch.analyzed(extra, vec![file], Vec::new());
+
+    let policies = [
+        (
+            contract(&[], AllocationPolicy::None),
+            vec!["BL101", "BL102"],
+        ),
+        (
+            contract(&[Service::Clock], AllocationPolicy::None),
+            vec!["BL102"],
+        ),
+        (
+            contract(&[Service::Clock], limited(Some(4), Some(4096))),
+            vec![],
+        ),
+        (
+            contract(&[Service::Clock], limited(Some(4), Some(0))),
+            vec!["BL102"],
+        ),
+        (
+            contract(&[Service::Clock], AllocationPolicy::Unlimited),
+            vec![],
+        ),
+        (
+            contract(&[Service::Fs], AllocationPolicy::Unlimited),
+            vec!["BL101"],
+        ),
+    ];
+    for (n, (contract, _)) in policies.iter().enumerate() {
+        let entry = sketch.node("entry");
+        sketch.calls(entry, &[helper]);
+        sketch.root(&format!("crate::root{n}"), *contract, entry);
+    }
+    let both = sketch.node("entry");
+    sketch.calls(both, &[helper, extra]);
+    let policy = contract(&[Service::Clock], AllocationPolicy::Unlimited);
+    sketch.root("crate::both", policy, both);
+
+    let reports = sketch.check();
+    let (last, others) = reports.split_last().unwrap();
+    for (report, (_, expected)) in others.iter().zip(&policies) {
+        let found = codes(report)
+            .into_iter()
+            .map(DiagnosticCode::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(&found, expected, "{}", report.path());
+        assert!(report.inferred().may_allocate);
+        assert!(!report.inferred().effects.contains(Service::Fs));
+    }
+    assert_eq!(
+        last.findings()[0].violation(),
+        Violation::ForbiddenService {
+            service: Service::Fs
+        }
+    );
+}
+
+#[test]
+fn nodes_with_the_same_label_stay_distinct() {
+    let mut sketch = Sketch::default();
+    // two instances of one generic, where only the second reads the clock
+    let [clean, dirty] = [(); 2].map(|()| sketch.node("sample"));
+    let [first, second] = [(); 2].map(|()| sketch.node("draw"));
+    sketch.calls(clean, &[]);
+    sketch.analyzed(dirty, vec![clock("now")], Vec::new());
+    sketch.calls(first, &[clean]);
+    sketch.calls(second, &[clean, dirty]);
+    let policy = contract(&[], AllocationPolicy::None);
+    sketch.root("crate::first", policy, first);
+    sketch.root("crate::second", policy, second);
+
+    let reports = sketch.check();
+    assert_eq!(reports[0].verdict(), Verdict::Pass);
+    assert_eq!(codes(&reports[1]), [DiagnosticCode::ForbiddenService]);
+    assert_eq!(
+        callees(&reports[1].findings()[0].witnesses()[0]),
+        ["sample"]
+    );
+}
+
+#[test]
+fn known_violations_and_missing_facts_are_all_reported() {
+    let mut sketch = Sketch::default();
+    let [draw, foreign] = ["draw", "read_file"].map(|l| sketch.node(l));
+    let assembly = unknown(UnknownReason::InlineAssembly, UnknownDimension::Effects);
+    let body = vec![
+        observe(Fact::Unknown(assembly), "asm!"),
+        observe(Fact::Unknown(POINTER_CALL), "call through fn()"),
+        observe(Fact::MayAllocate, "grow"),
+        clock("now"),
+    ];
+    sketch.analyzed(draw, body, vec![call(foreign)]);
+    let raw = unknown(UnknownReason::RawFfi, UnknownDimension::Both);
+    sketch.describe(
+        foreign,
+        NodeBody::Opaque {
+            known: vec![observe(Fact::Service(Service::Fs), "read_file")],
+            missing: raw,
+        },
+    );
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+
+    let reports = sketch.check();
+    let violations = reports[0]
+        .findings()
+        .iter()
+        .map(|finding| finding.violation())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        violations,
+        [
+            Violation::ForbiddenService {
+                service: Service::Fs
+            },
+            Violation::ForbiddenService {
+                service: Service::Clock
+            },
+            Violation::PotentialAllocation {},
+            Violation::Unknown {
+                unknown: POINTER_CALL
+            },
+            Violation::Unknown { unknown: raw },
+            Violation::Unknown { unknown: assembly },
+        ]
+    );
+    assert_eq!(
+        codes(&reports[0])[3..],
+        [
+            DiagnosticCode::UnresolvedCall,
+            DiagnosticCode::UnresolvedCall,
+            DiagnosticCode::UnsupportedForm
+        ]
+    );
+}
+
+#[test]
+fn a_missing_allocation_fact_only_matters_under_a_zero_limit() {
+    let missing = unknown(
+        UnknownReason::UnmodeledIntrinsic,
+        UnknownDimension::Allocation,
+    );
+    let cases = [
+        (AllocationPolicy::Unlimited, Verdict::Pass),
+        (limited(Some(1), None), Verdict::Pass),
+        (limited(None, Some(64)), Verdict::Pass),
+        (limited(Some(1), Some(64)), Verdict::Pass),
+        (limited(Some(0), None), Verdict::Fail),
+        (limited(None, Some(0)), Verdict::Fail),
+        (limited(Some(1), Some(0)), Verdict::Fail),
+        (AllocationPolicy::None, Verdict::Fail),
+    ];
+
+    let mut sketch = Sketch::default();
+    let draw = sketch.node("draw");
+    let gap = observe(Fact::Unknown(missing), "intrinsic");
+    sketch.analyzed(draw, vec![gap], Vec::new());
+    for (n, (allocation, _)) in cases.into_iter().enumerate() {
+        sketch.root(&format!("crate::root{n}"), contract(&[], allocation), draw);
+    }
+
+    let reports = sketch.check();
+    for (report, (allocation, verdict)) in reports.iter().zip(cases) {
+        assert_eq!(report.verdict(), verdict, "{allocation:?}");
+        assert_eq!(report.inferred().unknowns, BTreeSet::from([missing]));
+    }
+}
+
+#[test]
+fn unexpanded_and_unsupported_nodes_fail_without_any_limit() {
+    let mut sketch = Sketch::default();
+    let [draw, capped, stream] = ["draw", "capped", "stream"].map(|l| sketch.node(l));
+    let cap = unknown(UnknownReason::ExpansionCap, UnknownDimension::Both);
+    let unsupported = unknown(UnknownReason::UnsupportedRoot, UnknownDimension::Both);
+    sketch.calls(draw, &[capped]);
+    for (node, missing) in [(capped, cap), (stream, unsupported)] {
+        let known = Vec::new();
+        sketch.describe(node, NodeBody::Opaque { known, missing });
+    }
+    let everything = contract(&Service::ALL, AllocationPolicy::Unlimited);
+    sketch.root("crate::draw", everything, draw);
+    sketch.root("crate::stream", everything, stream);
+
+    let reports = sketch.check();
+    assert_eq!(codes(&reports[0]), [DiagnosticCode::UnresolvedCall]);
+    assert_eq!(codes(&reports[1]), [DiagnosticCode::UnsupportedForm]);
+    let witness = |report: usize| &reports[report].findings()[0].witnesses()[0];
+    assert_eq!(callees(witness(0)), ["capped"]);
+    assert_eq!(witness(0).operation, "capped");
+    assert!(witness(1).steps.is_empty());
+    assert_eq!(witness(1).operation, "stream");
+}
+
+#[test]
+fn a_graph_without_roots_has_no_reports() {
+    assert_eq!(Sketch::default().check(), []);
+
+    let mut sketch = Sketch::default();
+    let sink = sketch.node("sink");
+    sketch.analyzed(sink, vec![clock("now")], Vec::new());
+    assert_eq!(sketch.check(), []);
+}
+
+#[test]
+fn a_cycle_through_every_instance_needs_no_deep_stack() {
+    let mut sketch = Sketch::default();
+    let nodes = (0..50_000).map(|_| sketch.node("step")).collect::<Vec<_>>();
+    for pair in nodes.windows(2) {
+        sketch.calls(pair[0], &[pair[1]]);
+    }
+    let last = *nodes.last().unwrap();
+    sketch.analyzed(last, vec![clock("now")], vec![call(nodes[0])]);
+    let policy = contract(&[], AllocationPolicy::None);
+    sketch.root("crate::first", policy, nodes[0]);
+    sketch.root("crate::last", policy, last);
+
+    let reports = sketch.check();
+    let found = reports
+        .iter()
+        .map(|report| lengths(report.findings()[0].witnesses()))
+        .collect::<Vec<_>>();
+    assert_eq!(found, [[49_999], [0]]);
+}
+
+#[test]
+fn the_golden_report_is_reproduced() {
+    let mut sketch = Sketch::default();
+    let [draw, shade, copy] = [
+        "frame_demo::draw",
+        "frame_demo::shade",
+        "frame_demo::copy_frame",
+    ]
+    .map(|l| sketch.node(l));
+    let pointer = Observation {
+        site: Some(site(14, 17)),
+        ..observe(Fact::Unknown(POINTER_CALL), "call through fn(u8) -> u8")
+    };
+    let shading = Edge {
+        site: Some(site(13, 17)),
+        ..call(shade)
+    };
+    sketch.analyzed(draw, vec![pointer], vec![shading]);
+    let now = Observation {
+        site: Some(site(20, 5)),
+        ..clock("std::time::Instant::now")
+    };
+    sketch.analyzed(shade, vec![now], Vec::new());
+    let growth = Observation {
+        rule: Some(rule("alloc::slice-to-vec")),
+        ..observe(Fact::MayAllocate, "<[u8]>::to_vec")
+    };
+    sketch.analyzed(copy, vec![growth], Vec::new());
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    let budget = contract(&[], limited(Some(4), Some(4096)));
+    sketch.root("crate::copy_frame", budget, copy);
+
+    let original: Value = from_str(GOLDEN).unwrap();
+    // the size is a claim about the driver run, which this sketch does not repeat
+    let size = from_value::<DriverReport>(original.clone()).unwrap().size();
+    let report = driver_report(sketch.check(), size);
+    assert_eq!(to_value(report).unwrap(), original);
+}
+
+/// Small deterministic generator (SplitMix64), so a failure always repeats
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^= value >> 31;
+
+        (value % limit as u64) as usize
+    }
+
+    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+        values[self.below(values.len())]
+    }
+
+    fn site(&mut self) -> Option<SourceLocation> {
+        (self.below(3) > 0).then(|| site(self.below(90) as u32 + 1, self.below(9) as u32 + 1))
+    }
+
+    fn unknown(&mut self) -> Unknown {
+        unknown(
+            self.pick(&[
+                UnknownReason::FunctionPointer,
+                UnknownReason::ExpansionCap,
+                UnknownReason::InlineAssembly,
+            ]),
+            self.pick(&[
+                UnknownDimension::Effects,
+                UnknownDimension::Allocation,
+                UnknownDimension::Both,
+            ]),
+        )
+    }
+
+    fn rule(&mut self) -> RuleId {
+        rule(self.pick(&["clock::instant-now", "fs::read", "alloc::box-new"]))
+    }
+
+    fn observations(&mut self) -> Vec<Observation> {
+        // most nodes stay clean so that passing roots remain common
+        let count = self.pick(&[0, 0, 0, 1, 1, 2, 4]);
+        (0..count)
+            .map(|_| Observation {
+                fact: match self.below(3) {
+                    0 => Fact::Service(self.pick(&Service::ALL)),
+                    1 => Fact::MayAllocate,
+                    _ => Fact::Unknown(self.unknown()),
+                },
+                rule: (self.below(2) == 0).then(|| self.rule()),
+                // practically unique, which lets the test notice a source that is shown twice
+                operation: format!("operation {}", self.below(usize::MAX)),
+                site: self.site(),
+            })
+            .collect()
+    }
+
+    fn contract(&mut self) -> Contract {
+        let services = Service::ALL.into_iter().filter(|_| self.below(3) > 0);
+        let effects = services.collect();
+        let allocation = self.pick(&[
+            AllocationPolicy::Unlimited,
+            AllocationPolicy::None,
+            limited(Some(2), None),
+            limited(Some(0), Some(8)),
+        ]);
+
+        Contract {
+            effects,
+            allocation,
+        }
+    }
+
+    fn graph(&mut self) -> Graph {
+        let mut sketch = Sketch::default();
+        let nodes = (0..=self.below(9))
+            .map(|_| sketch.node(self.pick(&["draw", "shade", "load"])))
+            .collect::<Vec<_>>();
+        for node in &nodes {
+            let body = match self.below(8) {
+                0 => NodeBody::Reviewed(ReviewedLeaf {
+                    rule: self.rule(),
+                    services: self.contract().effects,
+                    may_allocate: self.below(2) == 0,
+                }),
+                1 => NodeBody::Opaque {
+                    known: self.observations(),
+                    missing: self.unknown(),
+                },
+                _ => NodeBody::Analyzed {
+                    observations: self.observations(),
+                    edges: (0..self.below(4))
+                        .map(|_| Edge {
+                            callee: self.pick(&nodes),
+                            kind: self.pick(&[EdgeKind::Call, EdgeKind::TailCall, EdgeKind::Drop]),
+                            path: self.pick(&[EdgePath::Normal, EdgePath::Cleanup]),
+                            site: self.site(),
+                        })
+                        .collect(),
+                },
+            };
+            sketch.describe(*node, body);
+        }
+        for n in 0..=self.below(3) {
+            let (contract, entry) = (self.contract(), self.pick(&nodes));
+            sketch.root(&format!("crate::root{n}"), contract, entry);
+        }
+
+        sketch.0.finish().unwrap()
+    }
+}
+
+#[test]
+fn generated_graphs_agree_with_the_reference() {
+    let mut random = Random(2026);
+    let mut passed = 0;
+    let mut truncated = 0;
+    let mut distant = 0;
+    let mut seen = BTreeSet::new();
+    for _ in 0..5_000 {
+        for report in check(&random.graph()) {
+            passed += usize::from(report.verdict() == Verdict::Pass);
+            seen.extend(codes(&report));
+            for finding in report.findings() {
+                truncated += usize::from(finding.sources().get() > 3);
+                distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
+
+                let mut shown = operations(finding.witnesses());
+                shown.retain(|operation| operation.starts_with("operation "));
+                let distinct = shown.iter().collect::<BTreeSet<_>>().len();
+                assert_eq!(distinct, shown.len(), "{finding:#?}");
+            }
+        }
+    }
+
+    // agreement means little if the generator stops producing these cases
+    assert!(
+        passed > 100 && truncated > 100 && distant > 100,
+        "{passed} {truncated} {distant}"
+    );
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [
+            DiagnosticCode::ForbiddenService,
+            DiagnosticCode::PotentialAllocation,
+            DiagnosticCode::UnresolvedCall,
+            DiagnosticCode::UnsupportedForm
+        ]
+    );
+}
