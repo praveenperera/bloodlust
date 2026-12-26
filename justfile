@@ -170,7 +170,7 @@ _licenses-table:
             | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
     ' "${workspaces[@]/#./root}"
 
-# run the examples of the README and the scratch memory guide, and check links and rule names of every page
+# run the guide examples and check links and rule names on every page
 [script]
 _docs-check:
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
@@ -182,7 +182,7 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    for page in README.md docs/scratch-memory.md; do
+    for page in README.md docs/scratch-memory.md docs/steps.md; do
         output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
             --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
         echo "$output"
@@ -332,6 +332,49 @@ _miri-check:
         exit 1
     fi
     cargo "+{{ miri_channel }}" miri --version
+
+# prove all step transitions and require a counterexample for each injected fault
+[script]
+prove-steps:
+    command -v kani >/dev/null || { echo "error: install Kani to prove Steps" >&2; exit 1; }
+    echo "Steps: one transition from any valid u64 balance, including every loan size and spend"
+    echo "Assumes Rust's borrowing and drop rules. Unwinding is tested separately with Miri."
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir "$tmp/steps"
+    cp src/steps/proofs.rs "$tmp/steps/"
+    cp src/steps.rs "$tmp/"
+    prove() {
+        kani "$tmp/steps/proofs.rs" --output-format terse "$@"
+    }
+    prove | tee "$tmp/log"
+    for name in steps_new steps_tick steps_batch steps_loan; do
+        grep -Fxq "Checking harness $name..." "$tmp/log"
+    done
+    grep -Fxq 'Complete - 4 successfully verified harnesses, 0 failures, 4 total.' "$tmp/log"
+    awk '/cover properties satisfied/ { if ($2 != $4) exit 1; n += $2 }
+         END { if (n != 9) exit 1 }' "$tmp/log"
+
+    # a compiler error or a different failed check does not count
+    reject() {
+        local name=$1 change=$2 check=$3
+        sed "$change" src/steps.rs > "$tmp/steps.rs"
+        if prove --harness "$name" --exact > "$tmp/log" 2>&1 ||
+            ! grep -Fxq "Verification failed for - $name" "$tmp/log" ||
+            ! grep -F 'Failed Checks:' "$tmp/log" | grep -Fq "$check"; then
+            cat "$tmp/log" >&2
+            echo "error: expected $name to reject $change for $check" >&2
+            exit 1
+        fi
+        echo "$name rejected $change ($check)"
+    }
+    reject steps_new 's/remaining: limit,/remaining: 0,/' 'exact charge'
+    reject steps_new 's/^        self.remaining$/        0/' 'conservation'
+    reject steps_tick 's/self.tick_n(1)/self.tick_n(0)/' 'single tick outcome'
+    reject steps_batch 's/ok_or(StepsExhausted)/ok_or_else(|| { self.remaining = 0; StepsExhausted })/' 'exact charge'
+    reject steps_batch 's/self.remaining = self.remaining.checked_sub(amount).ok_or(StepsExhausted)?;/self.remaining -= amount;/' 'overflow'
+    reject steps_loan 's/cap.min(self.remaining)/cap/' 'loan capped by parent and request'
+    reject steps_loan 's/self.part.used()/self.part.limit/' 'exact charge'
 
 # measure overhead on a quiet, fixed host, which is never part of CI
 [script]
