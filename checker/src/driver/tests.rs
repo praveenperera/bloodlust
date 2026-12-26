@@ -1,4 +1,6 @@
 //! Compiles real crates with the pinned compiler and inspects the graphs built from their MIR
+#[path = "oracle.rs"]
+mod oracle;
 
 use std::{
     collections::{BTreeSet, VecDeque},
