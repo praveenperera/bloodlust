@@ -1,0 +1,12 @@
+property: no contradiction
+fails in: propagate
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -851,4 +851,6 @@
+         proof::lemma_fixed_is_exact(nodes@, summaries@);
+     }
++    #[cfg(verus_only)]
++        proof! { assert(false); }
+ 
+     summaries

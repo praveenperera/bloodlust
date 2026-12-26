@@ -1,0 +1,14 @@
+property: soundness
+fails in: callers
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -875,5 +875,7 @@
+             #[cfg(verus_only)]
+             proof_decl! { let ghost before = callers@; }
+-            callers[edge.callee.0].push(caller);
++            if let EdgeKind::Call | EdgeKind::TailCall = edge.kind {
++                callers[edge.callee.0].push(caller);
++            }
+             #[cfg(verus_only)]
+             proof! {
