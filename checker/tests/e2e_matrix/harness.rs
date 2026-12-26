@@ -18,10 +18,12 @@ const PIN: &str = include_str!("../../toolchain-pin.json");
 const MARKERS: &str = "BLOODLUST_EMIT_MARKERS";
 
 /// Everything a consumer of the published crates needs, and nothing of the checker
-const CONSUMER_PARTS: [&str; 5] = [
+const CONSUMER_PARTS: [&str; 6] = [
     "Cargo.toml",
     "Cargo.lock",
     "src",
+    // the manifest names each example with the features that it needs
+    "examples",
     "bloodlust-macros",
     "fixtures",
 ];

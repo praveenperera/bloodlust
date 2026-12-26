@@ -26,6 +26,9 @@ mod policy;
 /// borrow with named lifetimes, but it cannot have type or const parameters or `impl Trait`
 /// arguments
 ///
+/// `no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`, which is on by default.
+/// Without it they are a compile error, so no limit is ever accepted and then not enforced
+///
 /// On stable Rust this checks the syntax and enforces the budget at run time. It never checks
 /// services. That needs the separate `cargo bloodlust` command
 ///

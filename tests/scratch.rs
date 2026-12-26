@@ -1,5 +1,6 @@
 //! Runs the same allocator, collections and scope tests on stable and under Miri
 
+#![cfg(all(feature = "budget", feature = "scratch"))]
 #![cfg_attr(miri, feature(allocator_api))]
 
 use std::{

@@ -12,7 +12,7 @@ use syn::{Error, Result, ReturnType};
 
 use crate::{
     function::{Body, Function, Item, fits_binding},
-    policy::{Allocation, Budget, Policy},
+    policy::{Allocation, AllocationClause, Budget, Policy},
 };
 
 /// Whether the checker asked for marker attributes
@@ -40,10 +40,8 @@ impl From<Option<OsString>> for Markers {
     }
 }
 
-/// Finds the name that the calling crate gave to `bloodlust`
-pub fn runtime_crate() -> Result<TokenStream> {
-    // hygiene of the definition site keeps the path global even in an edition 2015 crate
-    let span = Span::mixed_site();
+/// Finds the name that the calling crate gave to `bloodlust`, and writes its path at `span`
+pub fn runtime_crate(span: Span) -> Result<TokenStream> {
     let name = match crate_name("bloodlust") {
         // integration tests and examples get this answer too, and they need the extern name
         Ok(FoundCrate::Itself) => "bloodlust".to_owned(),
@@ -65,7 +63,7 @@ pub fn contract(
     args: TokenStream,
     item: TokenStream,
     markers: Markers,
-    runtime_crate: impl FnOnce() -> Result<TokenStream>,
+    runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> TokenStream {
     let policy = syn::parse2::<Policy>(args);
     let parsed = match syn::parse2::<Item>(item.clone()) {
@@ -101,15 +99,22 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 }
 
 /// Adds the budget guard, or keeps the original statements when there is no budget
+///
+/// This crate has no features and cannot tell which ones the runtime has. It asks the runtime for
+/// a guard in any case, and a runtime without the `budget` feature answers with an error
 fn instrument(
-    allocation: Allocation,
+    clause: Option<AllocationClause>,
     function: &Function,
-    runtime_crate: impl FnOnce() -> Result<TokenStream>,
+    runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
+    let Some(clause) = clause else {
+        return Ok(function.with_statements(&function.body.statements()));
+    };
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
-    let limits = match allocation {
-        Allocation::Unlimited => return Ok(function.with_statements(&function.body.statements())),
+    // hygiene of the definition site keeps the path global even in an edition 2015 crate
+    let at_clause = span.located_at(clause.span);
+    let limits = match clause.allocation {
         Allocation::None => quote_spanned!(span=> NONE),
         Allocation::Limited(budget) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
@@ -127,7 +132,7 @@ fn instrument(
         body: Body { block, .. },
         ..
     } = function;
-    let runtime = runtime_crate()?;
+    let runtime = runtime_crate(at_clause)?;
     let name = signature.ident.to_string();
     let annotation = match &signature.output {
         ReturnType::Default => quote_spanned!(span=> : ()),
@@ -135,13 +140,17 @@ fn instrument(
         ReturnType::Type(..) => TokenStream::new(),
     };
 
+    let guard = quote_spanned! {at_clause=>
+        #runtime::__private::guard!(
+            #limits,
+            ::core::concat!(::core::module_path!(), "::", #name)
+        )
+    };
+
     // the binding drops temporaries of an edition 2021 tail expression inside the window, and the
     // lint would blame the user for the generated tail of a body that never returns
     let guarded = quote_spanned! {span=>
-        let __bloodlust_guard = #runtime::__private::enter_budget(
-            #runtime::Limits::#limits,
-            ::core::concat!(::core::module_path!(), "::", #name),
-        );
+        let __bloodlust_guard = #guard;
         let __bloodlust_result #annotation = #block;
         #[allow(unreachable_code)]
         __bloodlust_result
@@ -157,10 +166,10 @@ fn marker(policy: &Policy) -> TokenStream {
         .services
         .iter()
         .map(|service| Ident::new(service.name(), span));
-    let (kind, budget) = match policy.allocation {
-        Allocation::Unlimited => ("unlimited", None),
-        Allocation::None => ("none", None),
-        Allocation::Limited(budget) => ("limited", Some(budget)),
+    let (kind, budget) = match policy.allocation.map(|clause| clause.allocation) {
+        None => ("unlimited", None),
+        Some(Allocation::None) => ("none", None),
+        Some(Allocation::Limited(budget)) => ("limited", Some(budget)),
     };
     let allocations = budget.and_then(Budget::allocations).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
@@ -205,7 +214,7 @@ mod tests {
     }
 
     fn expand(args: &str, item: &str, markers: Markers) -> String {
-        compact(&contract(tokens(args), tokens(item), markers, || {
+        compact(&contract(tokens(args), tokens(item), markers, |_| {
             Ok(quote!(::renamed))
         }))
     }
@@ -231,7 +240,7 @@ mod tests {
     #[test]
     fn a_second_contract_finds_the_first_wherever_its_body_went() {
         let item = tokens("fn f() -> u8 { 1 }");
-        let first = contract(tokens("effects()"), item, Markers::Omit, || {
+        let first = contract(tokens("effects()"), item, Markers::Omit, |_| {
             unreachable!("the contract has no budget")
         });
         let wrapped = [
@@ -284,9 +293,9 @@ mod tests {
                     "/// Draws\n#[must_use] pub fn draw(x: u8) -> u8 {{
                         #![allow(unused)]
                         {NOTE}
-                        let __bloodlust_guard = ::renamed::__private::enter_budget(
-                            ::renamed::Limits::{limits},
-                            ::core::concat!(::core::module_path!(), \"::\", \"draw\"),
+                        let __bloodlust_guard = ::renamed::__private::guard!(
+                            {limits},
+                            ::core::concat!(::core::module_path!(), \"::\", \"draw\")
                         );
                         let __bloodlust_result: u8 = {{ return x; }};
                         #[allow(unreachable_code)]
@@ -315,9 +324,9 @@ mod tests {
                 &format!(
                     "fn f() {output} {{
                         {NOTE}
-                        let __bloodlust_guard = ::renamed::__private::enter_budget(
-                            ::renamed::Limits::NONE,
-                            ::core::concat!(::core::module_path!(), \"::\", \"f\"),
+                        let __bloodlust_guard = ::renamed::__private::guard!(
+                            NONE,
+                            ::core::concat!(::core::module_path!(), \"::\", \"f\")
                         );
                         let __bloodlust_result {annotation} = {{ body() }};
                         #[allow(unreachable_code)]

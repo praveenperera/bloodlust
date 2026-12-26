@@ -1,5 +1,7 @@
 //! Checks that a doubled wrapper, which would count every request twice, is refused
 
+#![cfg(feature = "budget")]
+
 use std::alloc::System;
 
 use bloodlust::{Counting, Limits, SetupError, check, prepare_thread};
