@@ -1,12 +1,18 @@
 [package]
 name = "bloodlust"
 description = "Checked service declarations, allocation budgets and scoped resource consumption for Rust"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-publish = false
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["contracts", "effects", "allocation", "budget", "linear-types"]
+categories = ["development-tools", "memory-management", "rust-patterns"]
+include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [dependencies]
-bloodlust-macros = { path = "bloodlust-macros", version = "0.1.0" }
+# the expansion calls hidden items of this exact version of the library
+bloodlust-macros = { path = "bloodlust-macros", version = "=0.1.0" }
 
 [dev-dependencies]
 mimalloc = "0.1"
@@ -21,7 +27,10 @@ members = ["bloodlust-macros"]
 exclude = ["checker", "fixtures", "measure"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/praveenperera/bloodlust"
 
 [workspace.lints.rust]
 missing_docs = "warn"

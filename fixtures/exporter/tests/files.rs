@@ -16,7 +16,14 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(name: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("exporter-{name}"));
+        // both profiles can run at the same time
+        let profile = if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        };
+        let path =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("exporter-{profile}-{name}"));
         if path.exists() {
             fs::remove_dir_all(&path).unwrap();
         }

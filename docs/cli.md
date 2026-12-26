@@ -14,18 +14,25 @@ A pass covers what the compiler can follow statically. A positive allocation bud
 
 The exact compiler is recorded in [`toolchain-pin.json`](../checker/toolchain-pin.json) and built into the command. Before Cargo starts, `rustc -Vv` must report the same commit and host. The command never installs a toolchain and never lets rustup install one.
 
-To keep the pin apart from your own toolchains, install it into a separate rustup home. Run this from the repository root.
+Install the compiler and the command with rustup and Cargo. Your default toolchain stays as it is.
 
 ```sh
-export BLOODLUST_PIN_HOME="$PWD/_scratch/rustup-pin"
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" rustup toolchain install nightly-2026-11-10 \
-  --profile minimal \
-  --component rustc-dev,llvm-tools,rust-src,cargo,rust-std,clippy,rustfmt
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 build \
-  --manifest-path checker/Cargo.toml --release --all-features --locked
+rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
+cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 ```
 
-Put both binaries, `cargo-bloodlust` and `bloodlust-driver`, into one directory on `PATH`.
+This puts `cargo-bloodlust` and `bloodlust-driver` into Cargo's `bin` directory. Without `--all-features`, the driver is missing.
+
+To keep the pin apart from your own toolchains, install it into a separate rustup home. Set `BLOODLUST_PIN_HOME` whenever you run the command.
+
+```sh
+export BLOODLUST_PIN_HOME="$HOME/.local/share/bloodlust/rustup"
+RUSTUP_HOME="$BLOODLUST_PIN_HOME" rustup toolchain install nightly-2026-11-10 \
+  --profile minimal --component rustc-dev,llvm-tools
+RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+```
+
+To build from a clone of the repository, replace `bloodlust-checker` with `--path checker`.
 
 ## `check`
 
@@ -183,13 +190,13 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 |---|---|
 | `the pinned toolchain ... was not found` | Install it as shown in [Requirements](#requirements) and set `BLOODLUST_PIN_HOME` |
 | `is not the pinned compiler` | The `rustc` that was found has another commit or host. Point `BLOODLUST_PIN_HOME` at the right one |
-| `bloodlust-driver was not found` | Put it next to `cargo-bloodlust`, or set `BLOODLUST_DRIVER` |
+| `bloodlust-driver was not found` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
 | `bloodlust-driver failed with exit status: 127` | The driver cannot load its compiler library. Build it with the pinned toolchain |
 | `wrapper conflict` or `flag conflict` | Unset the variable for this command, for example `env -u RUSTC_WRAPPER cargo bloodlust ...` |
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
 | `the expectation file is for another build` | Select the package, target and features that the file names, or use the file for this build |
 | `the build failed` | Fix the compiler error above it. The pinned compiler can reject code that your own accepts |
-| `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same revision |
+| `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |

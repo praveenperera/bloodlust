@@ -1,0 +1,98 @@
+name: Release
+
+# docs/releasing.md describes what has to exist on GitHub and crates.io before this can publish
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # two runs must not publish at the same time, and none is stopped halfway
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: tag names the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: just release-check
+        env:
+          TAG: ${{ github.ref_name }}
+        run: just release-check "$TAG"
+
+  # a local reusable workflow comes from the tagged commit and checks out the same commit
+  acceptance:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: publish to crates.io
+    needs: [version, acceptance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      # crates.io trades this identity for a token that expires after minutes
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      # asked again in every attempt, so that a rerun continues after the last published crate
+      - name: Find the crates that are not published yet
+        id: missing
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          missing=()
+          # each crate comes after the ones it depends on
+          for crate in bloodlust-macros bloodlust bloodlust-checker; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 --max-time 30 -A bloodlust-release \
+              "https://crates.io/api/v1/crates/$crate/${TAG#v}") || true
+            case "$status" in
+              200) echo "$crate ${TAG#v} is already on crates.io" ;;
+              404) missing+=("$crate") ;;
+              *) echo "::error::crates.io answered $status for $crate ${TAG#v}"; exit 1 ;;
+            esac
+          done
+          echo "to publish: ${missing[*]:-nothing}"
+          echo "crates=${missing[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Get a short-lived crates.io token
+        if: steps.missing.outputs.crates != ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish
+        if: steps.missing.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.missing.outputs.crates }}
+        run: |
+          for crate in $CRATES; do
+            manifest=Cargo.toml
+            if [[ "$crate" == bloodlust-checker ]]; then
+              manifest=checker/Cargo.toml
+            fi
+            # the acceptance job built the packages, so no dependency has to run code next to the token
+            cargo +stable publish --manifest-path "$manifest" -p "$crate" --locked --no-verify
+          done
