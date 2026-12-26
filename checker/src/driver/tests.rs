@@ -1210,6 +1210,84 @@ fn caller_code_inside_library_calls_is_followed() {
 }
 
 #[test]
+fn a_descriptor_without_a_known_owner_is_unknown() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{PipeReader, PipeWriter}, net::TcpStream, os::fd::{IntoRawFd, OwnedFd}, process::Stdio};
+        #[root] fn descriptor(_a: OwnedFd) {}
+        #[root] fn nested(_a: Vec<Option<OwnedFd>>) {}
+        #[root] fn former_file(a: File) { drop(OwnedFd::from(a)) }
+        #[root] fn former_socket(a: TcpStream) { let _a: OwnedFd = a.into(); }
+        #[root] fn reader(_a: PipeReader) {}
+        #[root] fn writer(_a: PipeWriter) {}
+        #[root] fn redirection(_a: Stdio) {}
+        #[root] fn kept(a: OwnedFd) -> OwnedFd { a }
+        #[root] fn released(a: File) -> i32 { OwnedFd::from(a).into_raw_fd() }
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 9);
+    for path in checked.paths() {
+        let expected: &[UnknownReason] = match path {
+            "crate::kept" | "crate::released" => &[],
+            _ => &[UnknownReason::RawFfi],
+        };
+        checked.root(path).assert(&[], false, expected);
+    }
+}
+
+#[test]
+fn a_new_owner_does_not_decide_the_service_of_a_descriptor() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{self, Write}, net::{TcpStream, UdpSocket}, process::ChildStdin,
+            os::{fd::{FromRawFd, IntoRawFd, OwnedFd}, unix::net::UnixStream}};
+        #[root] fn fs_from_socket(a: TcpStream) -> File { OwnedFd::from(a).into() }
+        #[root] fn fs_closed(a: OwnedFd) { drop(File::from(a)) }
+        #[root] fn fs_written(a: TcpStream, b: &[u8]) -> io::Result<()> { File::from(OwnedFd::from(a)).write_all(b) }
+        #[root] fn fs_raw(a: TcpStream) -> File { unsafe { File::from_raw_fd(a.into_raw_fd()) } }
+        #[root] fn net_stream(a: OwnedFd) -> TcpStream { a.into() }
+        #[root] fn net_socket(a: OwnedFd) -> UdpSocket { a.into() }
+        #[root] fn net_unix(a: OwnedFd) -> UnixStream { a.into() }
+        #[root] fn process_pipe(a: OwnedFd) -> ChildStdin { a.into() }
+        #[root] fn kept(a: File) -> File { File::from(a) }
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 9);
+    for path in checked.paths() {
+        let expected: &[UnknownReason] = match path {
+            "crate::kept" => &[],
+            _ => &[UnknownReason::RawFfi],
+        };
+        let root = checked.root(path);
+        assert_eq!(root.unknowns(), expected, "{path}\n{}", root.dump());
+    }
+}
+
+#[test]
+fn a_known_owner_states_exactly_the_service_of_its_descriptor() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{BufReader, StdoutLock}, net::*, os::unix::net::{UnixDatagram, UnixListener, UnixStream},
+            process::{Child, ChildStderr, ChildStdin, ChildStdout}, sync::Arc};
+        #[root] fn fs_file(_a: File) {}
+        #[root] fn fs_nested(_a: Vec<Option<File>>, _b: Arc<File>, _c: BufReader<File>) {}
+        #[root] fn net_tcp(_a: TcpStream, _b: TcpListener) {}
+        #[root] fn net_udp(_a: UdpSocket) {}
+        #[root] fn net_unix(_a: UnixStream, _b: UnixListener, _c: UnixDatagram) {}
+        #[root] fn stdio_lock(_a: StdoutLock<'_>) {}
+        #[root] fn process_pipes(_a: ChildStdin, _b: ChildStdout, _c: ChildStderr) {}
+        #[root] fn process_child(_a: Child) {}
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 8);
+    for path in checked.paths() {
+        let name = path.strip_prefix("crate::").unwrap();
+        let service = name.split('_').next().unwrap().parse::<Service>().unwrap();
+        checked.root(path).assert(&[service], false, &[]);
+    }
+}
+
+#[test]
 fn recursion_terminates() {
     let checked = analyze(&marked(
         "fn even(n: u32) -> bool { n == 0 || odd(n - 1) }

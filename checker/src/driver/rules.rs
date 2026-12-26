@@ -71,6 +71,9 @@ pub struct RuleMatch {
 /// Dimension of a missing fact, which nothing narrows in the first inventory
 pub const UNKNOWN_DIMENSION: UnknownDimension = UnknownDimension::Both;
 
+/// Coverage of an operation on a descriptor that no type assigns to a service
+const UNKNOWN_DESCRIPTOR: Coverage = Coverage::Missing(UnknownReason::RawFfi);
+
 const FS: &[Service] = &[Service::Fs];
 const NET: &[Service] = &[Service::Net];
 const STDIO: &[Service] = &[Service::Stdio];
@@ -524,10 +527,13 @@ const RULES: &[Rule] = &[
         false,
         Coverage::PartialThreadLocal,
     ),
-    // the service of a descriptor is stated where its owner is dropped, see `HANDLES`
-    inert(
+    // a bare descriptor can belong to any service, only a type in `HANDLES` tells which one
+    rule(
         "<std::os::fd::owned::OwnedFd as core::ops::drop::Drop>::drop",
         "support::close-descriptor",
+        NONE,
+        false,
+        UNKNOWN_DESCRIPTOR,
     ),
     // lock transitions touch the lock word and can park the thread, nothing else
     inert(
@@ -633,6 +639,7 @@ const HANDLES: &[(&str, Service)] = &[
     ("std::process::ChildStdin", Service::Process),
     ("std::process::ChildStdout", Service::Process),
     ("std::process::ChildStderr", Service::Process),
+    ("std::process::Child", Service::Process),
 ];
 
 /// Stream methods that only move bytes between a handle and memory, and whether they can allocate
@@ -697,6 +704,12 @@ const STREAM_METHODS: &[(&str, bool, Coverage)] = &[
     ),
     ("core::io::write::Write::flush", false, Coverage::Complete),
     ("core::io::seek::Seek::seek", false, Coverage::Complete),
+];
+
+/// Conversions that turn any descriptor into a handle, whatever it was opened as
+const ADOPTIONS: [&str; 2] = [
+    "core::convert::From::from",
+    "std::os::fd::raw::FromRawFd::from_raw_fd",
 ];
 
 /// Formatting into a `String`, which can only grow it
@@ -1036,8 +1049,33 @@ impl<'tcx> RuleBook<'tcx> {
             return Some(matched(rule, key, assumption));
         }
 
-        self.find_stream(def_id, instance)
+        self.find_adoption(def_id)
+            .or_else(|| self.find_stream(def_id, instance))
             .or_else(|| self.find_panic(def_id, key))
+    }
+
+    /// Matches the conversion of a bare descriptor into a handle
+    ///
+    /// The type of the new handle would otherwise state a service that the descriptor never had
+    fn find_adoption(&self, def_id: DefId) -> Option<RuleMatch> {
+        let tcx = self.tcx;
+        let impl_id = tcx.trait_impl_of_assoc(def_id)?;
+        let handle = tcx.type_of(impl_id).skip_binder();
+        self.handle_service(handle)?;
+        let method = self.definition_key(tcx.trait_item_of(def_id)?);
+        if !ADOPTIONS.contains(&method.as_str()) {
+            return None;
+        }
+        let rule = rule(
+            "",
+            "support::adopt-descriptor",
+            NONE,
+            false,
+            UNKNOWN_DESCRIPTOR,
+        );
+        let operation = format!("<{} as {method}>", self.type_key(handle));
+
+        Some(matched(&rule, operation, None))
     }
 
     /// Matches a stream method by its trait definition and receiver type
@@ -1130,7 +1168,10 @@ impl<'tcx> RuleBook<'tcx> {
             .then(|| matched(&inert("", INTRINSIC_RULE), operation, None))
     }
 
-    /// States the service of closing a handle, while its fields are still visited
+    /// States the service of closing a handle
+    ///
+    /// The rule is complete, because a handle owns nothing but descriptors or lock guards of its
+    /// service. Its fields must not be visited, since a bare descriptor no longer has one
     fn find_drop(&self, ty: Ty<'tcx>) -> Option<RuleMatch> {
         let service = self.handle_service(ty)?;
 
@@ -1144,7 +1185,7 @@ impl<'tcx> RuleBook<'tcx> {
             operation: format!("drop of {}", self.type_key(ty)),
             services: ServiceSet::from_iter([service]),
             may_allocate: false,
-            coverage: Coverage::Partial,
+            coverage: Coverage::Complete,
             assumption: None,
         })
     }
@@ -1324,7 +1365,8 @@ pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
     let methods = STREAM_METHODS
         .iter()
         .map(|(path, ..)| *path)
-        .chain([STRING_WRITE]);
+        .chain([STRING_WRITE])
+        .chain(ADOPTIONS);
     let handles = HANDLES.iter().map(|(path, _)| *path);
 
     RULES

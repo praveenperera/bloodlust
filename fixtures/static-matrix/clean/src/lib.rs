@@ -1,6 +1,6 @@
 //! Contracts that hold, each next to a broken neighbor in `matrix-effects`
 
-use std::{ops::Add, time::Instant};
+use std::{fs::File, ops::Add, time::Instant};
 
 use bl::contract;
 use matrix_support::Animate;
@@ -85,6 +85,12 @@ fn is_odd(value: u32) -> bool {
 #[contract(effects(clock))]
 pub fn permitted_clock() -> Instant {
     Instant::now()
+}
+
+/// Declares the service of the file that it closes
+#[contract(effects(fs), no_alloc)]
+pub fn closed_file(file: File) {
+    drop(file);
 }
 
 /// Calls functions that only sound like host operations

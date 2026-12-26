@@ -66,7 +66,7 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 | `fs::rename` | `fs::rename` | `fs` | yes | yes |
 | `fs::copy` | `fs::copy` | `fs` | yes | yes |
 | `fs::handle-io` | [Stream methods](#stream-methods) of `File` and `Dir` | `fs` | by method | no |
-| `fs::handle-drop` | Dropping a `File` or `Dir` | `fs` | no | yes |
+| `fs::handle-drop` | Dropping a `File` or `Dir` | `fs` | no | no |
 
 ### Network
 
@@ -80,9 +80,9 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 | `net::udp-send` | `UdpSocket::send`, `UdpSocket::send_to` | `net` | yes | own address types |
 | `net::udp-receive` | `UdpSocket::recv`, `UdpSocket::recv_from` | `net` | yes | no |
 | `net::handle-io` | [Stream methods](#stream-methods) of TCP, UDP and Unix sockets | `net` | by method | no |
-| `net::handle-drop` | Dropping a TCP, UDP or Unix socket | `net` | no | yes |
+| `net::handle-drop` | Dropping a TCP, UDP or Unix socket | `net` | no | no |
 
-Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of them count as standard addresses. Any other address type is followed, because resolving it runs its own code.
+The C library resolves a host name, and the files and requests that this needs count as `net`. Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of them count as standard addresses. Any other address type is followed, because resolving it runs its own code.
 
 ### Standard streams
 
@@ -96,7 +96,7 @@ Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of
 | `stdio::print` | `print!`, `println!` | `stdio` | yes | formatted values |
 | `stdio::eprint` | `eprint!`, `eprintln!` | `stdio` | yes | formatted values |
 | `stdio::handle-io` | [Stream methods](#stream-methods) of the streams and their locks | `stdio` | by method | no |
-| `stdio::handle-drop` | Dropping a stream or its lock | `stdio` | no | yes |
+| `stdio::handle-drop` | Dropping a stream or its lock | `stdio` | no | no |
 
 ### Environment and processes
 
@@ -114,9 +114,9 @@ Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of
 | `process::status` | `Command::status` | `process` | yes | no |
 | `process::describe` | `Command::new`, `Command::arg` | none | yes | generic forms |
 | `process::pipe-io` | [Stream methods](#stream-methods) of `ChildStdin`, `ChildStdout` and `ChildStderr` | `process` | by method | no |
-| `process::pipe-drop` | Dropping one of these pipes | `process` | no | yes |
+| `process::pipe-drop` | Dropping one of these pipes, or a `Child` | `process` | no | no |
 
-A `pre_exec` closure runs in the child process. It belongs to the `process` service and is not visited.
+A `pre_exec` closure runs in the child process. It belongs to the `process` service and is not visited. Passing on the environment and searching `PATH` for the program belong to `process` too, not to `env`.
 
 ### Stream methods
 
@@ -161,6 +161,17 @@ Freeing storage is not a request. See `support::deallocate`.
 | `task::thread-scope` | `thread::scope` | Can allocate, and `task-spawn` is unsupported |
 | `tls::local-key` | `LocalKey::with`, `LocalKey::try_with` | `tls-init` is unsupported, because the first use can run any initializer |
 
+### Bare descriptors
+
+A service belongs to a type such as `File` or `TcpStream`. An `OwnedFd` does not say what it was opened as, so its service is unknown.
+
+| Rule | Operations | Result |
+|---|---|---|
+| `support::close-descriptor` | Dropping an `OwnedFd`, also inside a type without a rule such as `PipeReader` or `Stdio` | Unknown, `raw-ffi` |
+| `support::adopt-descriptor` | `From<OwnedFd>` and `FromRawFd` of a file, socket or pipe of a child | Unknown, `raw-ffi` |
+
+Converting a handle into an `OwnedFd` and returning it is fine. A caller without a contract can turn a socket into a `File` and pass it on. A contract that uses it sees a file, and reports `fs`.
+
 ### Formatting and errors
 
 | Rule | Operations | Result |
@@ -185,7 +196,6 @@ These use no service and no heap storage, so they can appear in every contract.
 | `support::error-kind` | Reads the kind of an `io::Error` |
 | `support::lock` | Changes a lock word, and can park or wake a thread |
 | `support::deallocate` | Returns storage and requests none |
-| `support::close-descriptor` | Closes a descriptor. The service is stated where the file, socket or pipe that owns it is dropped |
 | `support::panic-machinery` | Starts a panic. See the assumption below |
 | `support::process-termination` | Ends the process. See the assumption below |
 | `meter::enter-budget`, `meter::budget-guard-drop` | The instrumentation that `#[contract]` adds, in the package `bloodlust` only |
@@ -251,7 +261,7 @@ Put a small concrete function around the code that you want to check. It can cal
 |---|---|---|---|
 | `dynamic-dispatch` | `BL201` | A call or drop through `dyn Trait` | Use a generic helper and a concrete type |
 | `function-pointer` | `BL201` | A call through `fn(...)`, or `catch_unwind` | Pass a closure to a generic helper |
-| `raw-ffi` | `BL201` | A foreign function | Call it outside of the contract |
+| `raw-ffi` | `BL201` | A foreign function, or a [bare descriptor](#bare-descriptors) | Call it outside of the contract. Pass and drop a `File` or socket instead of an `OwnedFd` |
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
 | `unresolved-generic` | `BL201` | A type that is not concrete at the call | Call the helper with a concrete type |
