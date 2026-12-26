@@ -1,0 +1,20 @@
+//! Stands in for the `bloodlust_check` tool, so that stable Rust can read an emitted marker
+
+use proc_macro::{TokenStream, TokenTree};
+
+/// Keeps the item and adds a constant named after the function with the marker arguments
+#[proc_macro_attribute]
+pub fn v1(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut tokens = item.clone().into_iter();
+    tokens
+        .find(|token| matches!(token, TokenTree::Ident(ident) if ident.to_string() == "fn"))
+        .expect("a marker belongs to a function");
+    let name = tokens.next().expect("a function name").to_string();
+    let args = args.to_string();
+
+    let constant = format!("const {}: &str = {args:?};", name.to_uppercase());
+    let mut output: TokenStream = constant.parse().expect("a valid constant");
+    output.extend(item);
+
+    output
+}

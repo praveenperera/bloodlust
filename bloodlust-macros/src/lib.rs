@@ -3,8 +3,12 @@
 //! Depend on `bloodlust` and use its `contract` re-export instead of naming this crate
 
 use proc_macro::TokenStream;
-use quote::ToTokens;
-use syn::{ItemFn, parse_macro_input};
+
+use crate::expand::{Markers, runtime_crate};
+
+mod expand;
+mod function;
+mod policy;
 
 /// Declares the host services and allocation budget of a function
 ///
@@ -14,18 +18,28 @@ use syn::{ItemFn, parse_macro_input};
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>))]
 /// ```
 ///
-/// Services are `fs`, `net`, `stdio`, `clock`, `env` and `process`. `effects(...)` is required
-/// even when it is empty. A budget needs one or both fields
+/// Services are `fs`, `net`, `stdio`, `clock`, `env` and `process`, in any order. `effects(...)`
+/// is required even when it is empty. A budget needs one or both fields, written as unsuffixed
+/// decimal integers. Leave the budget out to make no claim about allocation
 ///
-/// On stable Rust this never checks services. That needs the separate `cargo bloodlust` command
+/// The function must be a synchronous, safe, free function with the Rust ABI and a body. It can
+/// borrow with named lifetimes, but it cannot have type or const parameters or `impl Trait`
+/// arguments
 ///
-/// # M0 placeholder
+/// On stable Rust this checks the syntax and enforces the budget at run time. It never checks
+/// services. That needs the separate `cargo bloodlust` command
 ///
-/// The item must be a function with a body. It is emitted unchanged, the arguments are not
-/// validated, and no budget is enforced yet
+/// # Panics
+///
+/// A function with `no_alloc` or `budget(...)` panics before its body when the thread is not
+/// prepared, and after its body when the budget was exceeded or could not be measured
 #[proc_macro_attribute]
-pub fn contract(_args: TokenStream, item: TokenStream) -> TokenStream {
-    let function = parse_macro_input!(item as ItemFn);
-
-    function.into_token_stream().into()
+pub fn contract(args: TokenStream, item: TokenStream) -> TokenStream {
+    expand::contract(
+        args.into(),
+        item.into(),
+        Markers::from_environment(),
+        runtime_crate,
+    )
+    .into()
 }

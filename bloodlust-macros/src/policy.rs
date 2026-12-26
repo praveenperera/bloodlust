@@ -1,0 +1,443 @@
+//! The arguments of a contract, parsed once into a policy that cannot contradict itself
+
+use std::collections::BTreeSet;
+
+use proc_macro2::{Span, TokenTree};
+use quote::quote;
+use syn::{
+    Error, Ident, Lit, Result, Token,
+    ext::IdentExt,
+    parenthesized,
+    parse::{Parse, ParseBuffer, ParseStream},
+    token::Paren,
+};
+
+/// Host service that a function may use, ordered as the marker schema writes them
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Service {
+    Fs,
+    Net,
+    Stdio,
+    Clock,
+    Env,
+    Process,
+}
+
+impl Service {
+    const ALL: [Self; 6] = [
+        Self::Fs,
+        Self::Net,
+        Self::Stdio,
+        Self::Clock,
+        Self::Env,
+        Self::Process,
+    ];
+
+    /// Name shared by the contract syntax and the marker schema
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fs => "fs",
+            Self::Net => "net",
+            Self::Stdio => "stdio",
+            Self::Clock => "clock",
+            Self::Env => "env",
+            Self::Process => "process",
+        }
+    }
+}
+
+impl TryFrom<&Ident> for Service {
+    type Error = Error;
+
+    fn try_from(ident: &Ident) -> Result<Self> {
+        let name = ident.to_string();
+        if let Some(service) = Self::ALL.into_iter().find(|service| service.name() == name) {
+            return Ok(service);
+        }
+
+        let suggestion = Self::ALL
+            .into_iter()
+            .map(|service| (edit_distance(&name, service.name()), service.name()))
+            .filter(|(distance, candidate)| *distance <= candidate.len() / 2)
+            .min()
+            .map(|(_, candidate)| format!("did you mean `{candidate}`? "))
+            .unwrap_or_default();
+        let supported = Self::ALL.map(|service| format!("`{}`", service.name()));
+
+        Err(Error::new(
+            ident.span(),
+            format!(
+                "unknown service `{name}`, {suggestion}supported services are {}",
+                supported.join(", ")
+            ),
+        ))
+    }
+}
+
+/// Limits of `budget(...)`, which always has at least one
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Budget {
+    Allocations(u64),
+    Bytes(u64),
+    Both { allocations: u64, bytes: u64 },
+}
+
+impl Budget {
+    /// Returns the request limit, or `None` when requests are unlimited
+    pub const fn allocations(self) -> Option<u64> {
+        match self {
+            Self::Allocations(allocations) | Self::Both { allocations, .. } => Some(allocations),
+            Self::Bytes(_) => None,
+        }
+    }
+
+    /// Returns the byte limit, or `None` when bytes are unlimited
+    pub const fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) | Self::Both { bytes, .. } => Some(bytes),
+            Self::Allocations(_) => None,
+        }
+    }
+}
+
+/// What a contract says about allocation
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Allocation {
+    /// No allocation clause
+    Unlimited,
+    /// `no_alloc`
+    None,
+    /// `budget(...)`, which stays distinct from `no_alloc` even when every limit is zero
+    Limited(Budget),
+}
+
+/// A complete contract
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Policy {
+    /// Upper bound on the services the function may use
+    pub services: BTreeSet<Service>,
+    /// Allocation clause
+    pub allocation: Allocation,
+}
+
+impl Parse for Policy {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        let mut services = None;
+        let mut allocation = None;
+
+        comma_separated(input, |input| {
+            let clause = Ident::parse_any(input)?;
+
+            match clause.to_string().as_str() {
+                "effects" => {
+                    let arguments = arguments(input, &clause, "`effects()` or `effects(clock)`")?;
+                    if services.is_some() {
+                        return Err(Error::new(
+                            clause.span(),
+                            "duplicate `effects(...)`, list every service in one clause",
+                        ));
+                    }
+                    services = Some(parse_services(&arguments)?);
+                }
+                "no_alloc" => set_allocation(&mut allocation, &clause, Allocation::None)?,
+                "budget" => {
+                    let arguments = arguments(input, &clause, "`budget(allocations = 4)`")?;
+                    let budget = parse_budget(&arguments, clause.span())?;
+                    set_allocation(&mut allocation, &clause, Allocation::Limited(budget))?;
+                }
+                name => {
+                    return Err(Error::new(
+                        clause.span(),
+                        format!(
+                            "unknown contract option `{name}`, supported options are \
+                             `effects(...)`, `no_alloc` and `budget(...)`"
+                        ),
+                    ));
+                }
+            }
+
+            Ok(())
+        })?;
+
+        let services = services.ok_or_else(|| {
+            Error::new(
+                Span::call_site(),
+                "missing `effects(...)`, write `effects()` when the function uses no service",
+            )
+        })?;
+
+        Ok(Self {
+            services,
+            allocation: allocation.unwrap_or(Allocation::Unlimited),
+        })
+    }
+}
+
+fn set_allocation(
+    current: &mut Option<Allocation>,
+    clause: &Ident,
+    allocation: Allocation,
+) -> Result<()> {
+    let message = match (current.replace(allocation), allocation) {
+        (None, _) => return Ok(()),
+        (Some(Allocation::None), Allocation::None) => "duplicate `no_alloc`, remove the repetition",
+        (Some(Allocation::Limited(_)), Allocation::Limited(_)) => {
+            "duplicate `budget(...)`, put both limits in one clause"
+        }
+        (Some(_), _) => "conflicting allocation clauses, keep either `no_alloc` or `budget(...)`",
+    };
+
+    Err(Error::new(clause.span(), message))
+}
+
+fn parse_services(input: ParseStream<'_>) -> Result<BTreeSet<Service>> {
+    let mut services = BTreeSet::new();
+
+    comma_separated(input, |input| {
+        let ident = Ident::parse_any(input)?;
+        let service = Service::try_from(&ident)?;
+        if !services.insert(service) {
+            return Err(Error::new(
+                ident.span(),
+                format!("duplicate service `{ident}`, remove the repetition"),
+            ));
+        }
+
+        Ok(())
+    })?;
+
+    Ok(services)
+}
+
+fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Budget> {
+    let mut allocations = None;
+    let mut bytes = None;
+
+    comma_separated(input, |input| {
+        let field = Ident::parse_any(input)?;
+        let limit = match field.to_string().as_str() {
+            "allocations" => &mut allocations,
+            "bytes" => &mut bytes,
+            name => {
+                return Err(Error::new(
+                    field.span(),
+                    format!(
+                        "unknown budget field `{name}`, supported fields are `allocations` and \
+                         `bytes`"
+                    ),
+                ));
+            }
+        };
+        input.parse::<Token![=]>()?;
+        if limit.replace(parse_limit(input)?).is_some() {
+            return Err(Error::new(
+                field.span(),
+                format!("duplicate budget field `{field}`, keep one limit"),
+            ));
+        }
+
+        Ok(())
+    })?;
+
+    match (allocations, bytes) {
+        (Some(allocations), Some(bytes)) => Ok(Budget::Both { allocations, bytes }),
+        (Some(allocations), None) => Ok(Budget::Allocations(allocations)),
+        (None, Some(bytes)) => Ok(Budget::Bytes(bytes)),
+        (None, None) => Err(Error::new(
+            clause,
+            "empty `budget()`, set `allocations`, `bytes` or both, or remove the clause to leave \
+             allocation unlimited",
+        )),
+    }
+}
+
+fn parse_limit(input: ParseStream<'_>) -> Result<u64> {
+    // syn would fold the sign into the literal and report it as an overflow
+    if input.peek(Token![-]) {
+        let sign: Token![-] = input.parse()?;
+        let value: Option<TokenTree> = input.parse()?;
+
+        return Err(Error::new_spanned(
+            quote!(#sign #value),
+            format!(
+                "negative budget limit, write a decimal integer from 0 to {}",
+                u64::MAX
+            ),
+        ));
+    }
+
+    let expected = "expected a decimal integer literal such as `4096`";
+    let literal: Lit = input
+        .parse()
+        .map_err(|error| Error::new(error.span(), expected))?;
+    let Lit::Int(literal) = literal else {
+        return Err(Error::new(literal.span(), expected));
+    };
+
+    let digits = literal.base10_digits();
+    let source = literal.to_string();
+    if !literal.suffix().is_empty() {
+        return Err(Error::new(
+            literal.span(),
+            format!("suffixed budget limit `{source}`, write `{digits}`"),
+        ));
+    }
+    if ["0x", "0o", "0b"]
+        .iter()
+        .any(|prefix| source.starts_with(prefix))
+    {
+        return Err(Error::new(
+            literal.span(),
+            format!("budget limit `{source}` is not decimal, write `{digits}`"),
+        ));
+    }
+
+    // only the range can still be wrong
+    digits.parse().map_err(|_| {
+        Error::new(
+            literal.span(),
+            format!(
+                "budget limit `{source}` is too large, the maximum is {}",
+                u64::MAX
+            ),
+        )
+    })
+}
+
+fn arguments<'a>(input: ParseStream<'a>, clause: &Ident, example: &str) -> Result<ParseBuffer<'a>> {
+    if !input.peek(Paren) {
+        return Err(Error::new(
+            clause.span(),
+            format!("`{clause}` needs parentheses, for example {example}"),
+        ));
+    }
+
+    let arguments;
+    parenthesized!(arguments in input);
+
+    Ok(arguments)
+}
+
+fn comma_separated(
+    input: ParseStream<'_>,
+    mut element: impl FnMut(ParseStream<'_>) -> Result<()>,
+) -> Result<()> {
+    while !input.is_empty() {
+        element(input)?;
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Counts the single character edits between two names
+fn edit_distance(left: &str, right: &str) -> usize {
+    let mut row: Vec<usize> = (0..=right.chars().count()).collect();
+
+    for (i, a) in left.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.chars().enumerate() {
+            let substitution = diagonal + usize::from(a != b);
+            diagonal = row[j + 1];
+            row[j + 1] = substitution.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+
+    row[right.chars().count()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Allocation, Budget, Policy, Service};
+
+    fn parse(source: &str) -> Result<Policy, String> {
+        syn::parse_str(source).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn accepts_every_clause_in_any_order() {
+        let policy = parse("budget(bytes = 4_096, allocations = 4,), effects(process, fs, clock),");
+        assert_eq!(
+            policy,
+            Ok(Policy {
+                services: [Service::Fs, Service::Clock, Service::Process].into(),
+                allocation: Allocation::Limited(Budget::Both {
+                    allocations: 4,
+                    bytes: 4096,
+                }),
+            })
+        );
+
+        let maximum = parse("effects(), budget(bytes = 18446744073709551615)");
+        assert_eq!(
+            maximum.map(|policy| policy.allocation),
+            Ok(Allocation::Limited(Budget::Bytes(u64::MAX)))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_arguments() {
+        let cases = [
+            ("", "missing `effects(...)`"),
+            ("effects", "`effects` needs parentheses"),
+            ("effects[]", "`effects` needs parentheses"),
+            ("effects(\"fs\")", "expected ident"),
+            ("effects(fs clock)", "expected `,`"),
+            ("effects(static)", "unknown service `static`, supported"),
+            (
+                "effects(Clock)",
+                "unknown service `Clock`, did you mean `clock`?",
+            ),
+            (
+                "effects(clocks)",
+                "unknown service `clocks`, did you mean `clock`?",
+            ),
+            ("effects() no_alloc", "expected `,`"),
+            ("effects(), no_alloc, no_alloc", "duplicate `no_alloc`"),
+            ("effects(), no_alloc()", "expected `,`"),
+            ("effects(), budget", "`budget` needs parentheses"),
+            ("effects(), budget(bytes)", "expected `=`"),
+            (
+                "effects(), budget(bytes = )",
+                "expected a decimal integer literal",
+            ),
+            (
+                "effects(), budget(bytes = MAX)",
+                "expected a decimal integer literal",
+            ),
+            (
+                "effects(), budget(bytes = 1.0)",
+                "expected a decimal integer literal",
+            ),
+            (
+                "effects(), budget(bytes = \"1\")",
+                "expected a decimal integer literal",
+            ),
+            (
+                "effects(), budget(bytes = 0x10)",
+                "`0x10` is not decimal, write `16`",
+            ),
+            (
+                "effects(), budget(bytes = 0b11)",
+                "`0b11` is not decimal, write `3`",
+            ),
+            ("effects(), budget(bytes = 4 * 2)", "expected `,`"),
+            (
+                "effects(), budget(bytes = 1), budget(allocations = 1)",
+                "duplicate `budget(...)`",
+            ),
+            (
+                "effects(), budget(bytes = 1), no_alloc",
+                "conflicting allocation clauses",
+            ),
+        ];
+
+        for (source, expected) in cases {
+            let error = parse(source).expect_err(source);
+            assert!(error.contains(expected), "`{source}` reported `{error}`");
+        }
+    }
+}
