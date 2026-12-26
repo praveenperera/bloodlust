@@ -37,8 +37,9 @@ cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 | `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
 | `linear` | `linear::run` and its types | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
+| `steps` | [`Steps`](docs/steps.md), a work budget with a recoverable error | nothing |
 
-All four are on by default.
+All features are on by default.
 
 ```toml
 [dependencies]
@@ -238,7 +239,8 @@ just features     # library with single features
 just checker      # command, and the static check of all example consumers
 just downstream   # example consumers at run time
 just package      # packages as crates.io gets them, installed and used
-just accept       # everything, including format, lint and Miri
+just accept       # all of the above, plus format, lint and Miri
+just prove-steps  # separate accounting proofs with Kani and CBMC
 ```
 
 ## What a result means

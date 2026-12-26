@@ -4,6 +4,7 @@
 //! - [`check`] measures the global allocation requests of one call on the current thread
 //! - [`linear`] requires a scoped resource to be finished or aborted before a normal return
 //! - [`Scratch`] lends fixed storage to standard vectors and boxes
+//! - [`Steps`] limits work in units chosen by the caller
 //!
 //! Stable Rust checks contract syntax, runtime budgets and the scoped resource types. Service
 //! declarations are only checked by the separate `cargo bloodlust` command
@@ -18,6 +19,7 @@
 //! | `budget` | [`Counting`], [`prepare_thread`], [`check`] and [`Limits`], and the limits of a contract | nothing |
 //! | `linear` | The [`linear`] module | nothing |
 //! | `scratch` | [`Scratch`] and [`ScratchVecExt`] | nothing |
+//! | `steps` | [`Steps`] and [`StepsExhausted`] | nothing |
 //!
 //! To pick single features, turn the default off
 //!
@@ -42,7 +44,8 @@
         feature = "contract",
         feature = "budget",
         feature = "linear",
-        feature = "scratch"
+        feature = "scratch",
+        feature = "steps"
     )),
     allow(rustdoc::broken_intra_doc_links)
 )]
@@ -53,9 +56,13 @@ pub mod linear;
 mod meter;
 #[cfg(feature = "scratch")]
 mod scratch;
+#[cfg(feature = "steps")]
+mod steps;
 
 #[cfg(feature = "scratch")]
 pub use crate::scratch::{CollectResult, Rejected, Scratch, ScratchFull, ScratchVecExt};
+#[cfg(feature = "steps")]
+pub use crate::steps::{Steps, StepsExhausted};
 
 #[cfg(feature = "contract")]
 pub use bloodlust_macros::contract;
