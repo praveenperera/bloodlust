@@ -18,6 +18,8 @@ mimalloc = "0.1"
 
 A current stable Rust is all that the library needs. `mimalloc` is only for the example below, and [any other allocator](#allocators-and-threads) works too.
 
+Everything is on by default. To take only a part, see [Features](#features).
+
 The command is optional and runs on `x86_64-unknown-linux-gnu`. Install its nightly compiler first. Your default toolchain stays as it is.
 
 ```sh
@@ -26,6 +28,33 @@ cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 ```
 
 `--all-features` builds the compiler driver, and the command does not work without it. Use the same version of the checker and the library. The [command reference](docs/cli.md#requirements) shows how to keep the nightly compiler in a directory of its own.
+
+### Features
+
+| Feature | Gives you | Also builds |
+|---|---|---|
+| `contract` | `#[contract(effects(...))]` | `bloodlust-macros` and its dependencies, such as `syn` |
+| `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
+| `linear` | `linear::run` and its types | nothing |
+| `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
+
+All four are on by default.
+
+```toml
+[dependencies]
+bloodlust = "0.2"
+```
+
+Turn the default off to pick single ones. This takes scoped resources alone, without any dependency.
+
+```toml
+[dependencies]
+bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
+```
+
+No feature turns another one on. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it does not compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
+
+Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
 ## Five-minute example
 
@@ -238,6 +267,7 @@ The recipes need [just](https://github.com/casey/just) and `jq`. [`ci.yml`](.git
 
 ```sh
 just stable       # library, examples and documentation
+just features     # library with single features
 just checker      # command, and the static check of all example consumers
 just downstream   # example consumers at run time
 just package      # packages as crates.io gets them, installed and used
@@ -263,6 +293,7 @@ Bloodlust does not show that a function is deterministic, free of panics, free o
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
+- [Roadmap](docs/roadmap.md): what is planned
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler
 - [Releasing](docs/releasing.md): publishing a new version

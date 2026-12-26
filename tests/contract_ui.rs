@@ -1,5 +1,8 @@
 //! Compiles generated consumers of `#[contract]` and checks their JSON diagnostics and behavior
 
+// its consumers use the default features, whatever this package is tested with
+#![cfg(feature = "default")]
+
 use std::{
     collections::BTreeMap,
     env,

@@ -202,6 +202,7 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
 | `the expectation file is for another build` | Select the package, target and features that the file names, or use the file for this build |
 | `the build failed` | Fix the compiler error above it. The pinned compiler can reject code that your own accepts |
+| ``need the `budget` feature of `bloodlust` `` | A contract has a limit, but the library was selected without the code that enforces it. Add `budget` to the features of `bloodlust` |
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |

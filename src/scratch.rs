@@ -7,7 +7,7 @@ use std::{
     alloc::{AllocError, Allocator, Layout},
     cell::Cell,
     error::Error,
-    fmt::{self, Display, Formatter},
+    fmt::{self, Debug, Display, Formatter},
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::NonNull,
@@ -79,6 +79,16 @@ pub struct Scratch<'buf, const SLOTS: usize = 4> {
     parent: Option<&'buf Scratch<'buf, SLOTS>>,
     used: Cell<usize>,
     peak: Cell<usize>,
+}
+
+impl<const SLOTS: usize> Debug for Scratch<'_, SLOTS> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scratch")
+            .field("capacity", &self.capacity())
+            .field("used", &self.used())
+            .field("peak", &self.peak())
+            .finish()
+    }
 }
 
 #[derive(Default, Clone, Copy)]

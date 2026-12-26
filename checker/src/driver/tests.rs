@@ -92,13 +92,14 @@ impl Workspace {
         let file = self.0.join(format!("{}.rs", source.name));
         fs::write(&file, source.text).unwrap();
 
-        self.compile_file(&file, source, inspect)
+        self.compile_file(&file, source, &[], inspect)
     }
 
     fn compile_file<T: Send>(
         &self,
         file: &Path,
         source: &Source<'_>,
+        features: &[&str],
         inspect: impl FnOnce(TyCtxt<'_>) -> T + Send,
     ) -> T {
         let mut args = [
@@ -120,6 +121,9 @@ impl Workspace {
         .to_vec();
         for name in source.dependencies {
             args.push(format!("--extern={name}={}", self.metadata(name).display()));
+        }
+        for feature in features {
+            args.push(format!("--cfg=feature=\"{feature}\""));
         }
         args.extend(wrapper::target_flags(Some(source.package)));
         if source.is_inlined {
@@ -147,7 +151,7 @@ impl Workspace {
     }
 
     /// Compiles the real runtime crate, with an empty stand-in for its attribute
-    fn runtime(&self) {
+    fn runtime(&self, features: &[&str]) {
         self.dependency(
             "bloodlust_macros",
             "bloodlust-macros",
@@ -161,7 +165,7 @@ impl Workspace {
             is_inlined: false,
         };
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib.rs");
-        self.compile_file(Path::new(root), &source, |_| ());
+        self.compile_file(Path::new(root), &source, features, |_| ());
     }
 }
 
@@ -1126,22 +1130,28 @@ fn only_the_stamped_runtime_package_is_reviewed() {
         "#,
     );
 
-    let workspace = Workspace::new();
-    workspace.runtime();
-    let checked = analyze_with(&workspace, &consumer, &["bloodlust"]);
-    let plain = checked.root("crate::plain");
-    plain.assert(&[], false, &[]);
-    assert_eq!(
-        plain.rules(),
-        BTreeSet::from(["meter::enter-budget", "meter::budget-guard-drop"])
-    );
-    assert!(
-        checked
-            .0
-            .assumptions
-            .contains(&Assumption::MeterInstrumentation)
-    );
-    assert_eq!(checked.root("crate::destructor").services(), [Service::Env]);
+    // a missing feature removes other parts, never the reviewed ones
+    for features in [
+        &["budget"][..],
+        &["contract", "budget", "linear", "scratch"],
+    ] {
+        let workspace = Workspace::new();
+        workspace.runtime(features);
+        let checked = analyze_with(&workspace, &consumer, &["bloodlust"]);
+        let plain = checked.root("crate::plain");
+        plain.assert(&[], false, &[]);
+        assert_eq!(
+            plain.rules(),
+            BTreeSet::from(["meter::enter-budget", "meter::budget-guard-drop"])
+        );
+        assert!(
+            checked
+                .0
+                .assumptions
+                .contains(&Assumption::MeterInstrumentation)
+        );
+        assert_eq!(checked.root("crate::destructor").services(), [Service::Env]);
+    }
 
     for (package, text) in [("impostor", fake), ("impostor", &forged)] {
         let workspace = Workspace::new();

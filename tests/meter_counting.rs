@@ -1,5 +1,7 @@
 //! Runs the adapter and scope cases on the system allocator
 
+#![cfg(feature = "budget")]
+
 use std::alloc::System;
 
 use bloodlust::Counting;

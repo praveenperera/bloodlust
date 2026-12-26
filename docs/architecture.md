@@ -15,7 +15,7 @@ The formats below are contracts between the parts. A change to one has to reach 
 
 ## From source to verdict
 
-1. `#[contract]` checks its own syntax. It adds a budget guard when there is a budget, and a marker when the checker asks for one.
+1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
 2. `cargo bloodlust check` verifies the pinned compiler and builds the selected target with the driver as compiler wrapper.
 3. The driver passes MIR flags to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
 4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result.
@@ -29,10 +29,26 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 - `contract`
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
+- `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
-- `__private::{BudgetGuard, enter_budget}`, hidden and reserved for the macro
+- `__private::{BudgetGuard, enter_budget, guard}`, hidden and reserved for the macro
 
 `Limits` cannot be empty. `Limits::NONE` means zero requests and zero bytes, not an absent limit. `SetupError` and `IncompleteReason` can gain variants. `Run` and `Excess` cannot.
+
+### Features
+
+| Feature | Modules and names |
+|---|---|
+| `contract` | `contract`, and the dependency on `bloodlust-macros` |
+| `budget` | `meter` with everything it exports, and the guard of a contract |
+| `linear` | `linear` |
+| `scratch` | `scratch` with everything it exports |
+
+A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
+
+A limit must never be accepted without its guard, whatever features the crates of a build turn on. Therefore only the library decides. `bloodlust-macros` has no features and always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+
+[`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
 ### Guard and expansion
 
@@ -42,15 +58,17 @@ A contract with a budget expands to this shape. A contract without one gets the 
 fn draw(/* unchanged */) -> Output {
     #[cfg(any())]
     const _: &str = "bloodlust contract";
-    let __bloodlust_guard = ::bloodlust::__private::enter_budget(
-        ::bloodlust::Limits::NONE,
-        ::core::concat!(::core::module_path!(), "::", "draw"),
+    let __bloodlust_guard = ::bloodlust::__private::guard!(
+        NONE,
+        ::core::concat!(::core::module_path!(), "::", "draw")
     );
     let __bloodlust_result: Output = { /* original statements and tail */ };
     #[allow(unreachable_code)]
     __bloodlust_result
 }
 ```
+
+`guard!` calls `enter_budget` with the constructor of `Limits` that it was given.
 
 | Clause | `Limits` |
 |---|---|
@@ -355,6 +373,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 | Part | Files |
 |---|---|
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
+| Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |

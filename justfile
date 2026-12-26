@@ -87,6 +87,69 @@ _stable-release: _stable-check
 _stable-consumers: _stable-check
     cargo +{{ stable }} build --manifest-path fixtures/Cargo.toml --workspace --locked
 
+# lint, test and document the library with every selection of features that `stable` leaves out
+[parallel]
+features: _features-selected _features-docs
+
+# each feature alone, none, and the two pairs that work together
+feature_sets := "none contract budget linear scratch contract,budget budget,scratch"
+
+[script]
+_features-selected: _stable-check _features-manifest
+    for set in {{ feature_sets }}; do
+        selection=(--no-default-features --features "${set/#none/}" --locked)
+        echo "features: $set"
+        cargo +{{ stable }} clippy "${selection[@]}" --all-targets -- -D warnings
+        cargo +{{ stable }} test --quiet "${selection[@]}"
+    done
+
+# the default has to be everything, and the macro crate must leave every decision to the library
+[script]
+_features-manifest: _stable-check
+    cargo +{{ stable }} metadata --locked --no-deps --format-version 1 | jq -e '
+        (.packages | map({key: .name, value: .features}) | from_entries) as $features
+        | if ($features.bloodlust | (keys - ["default"]) != (.default | sort)) then
+            error("the default features of bloodlust are not all of them")
+          elif $features["bloodlust-macros"] != {} then
+            error("bloodlust-macros has features, which could disagree with those of the library")
+          else true end' > /dev/null
+    for set in none budget,linear,scratch; do
+        tree=$(cargo +{{ stable }} tree --locked --no-default-features --features "${set/#none/}" --edges normal,build --prefix none)
+        if [[ $(wc -l <<< "$tree") != 1 ]]; then
+            echo "error: without \`contract\`, the features $set still build: $tree" >&2
+            exit 1
+        fi
+    done
+
+# build the documentation like docs.rs, and require that each item names its feature and none is left without one
+[script]
+_features-docs: _pin-check
+    document() {
+        RUSTDOCFLAGS="-D warnings $1" {{ pinned }} doc -p bloodlust --no-deps --locked --target-dir target/docsrs "${@:2}"
+    }
+    pages=target/docsrs/doc/bloodlust
+    rm -rf "$pages"
+    document "--cfg docsrs" --all-features
+    while read -r feature page; do
+        if ! grep -q "Available on <strong>crate feature <code>$feature</code></strong> only" "$pages/$page"; then
+            echo "error: $page does not say that it needs the feature $feature" >&2
+            exit 1
+        fi
+    done <<'PAGES'
+    contract attr.contract.html
+    budget struct.Counting.html
+    budget fn.check.html
+    linear linear/index.html
+    scratch struct.Scratch.html
+    PAGES
+
+    rm -rf "$pages"
+    document "-Z unstable-options --document-hidden-items" --no-default-features
+    if items=$(find "$pages" -name '*.html' ! -name index.html ! -name all.html | grep .); then
+        echo "error: without features, the library still has" $items >&2
+        exit 1
+    fi
+
 # fail when `+stable` is another channel, or when nightly features are unlocked on it
 [script]
 _stable-check:
@@ -415,5 +478,5 @@ _ci-check:
     fi
 
 # run every acceptance gate
-accept: fmt-check clippy stable checker downstream miri package
+accept: fmt-check clippy stable features checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi

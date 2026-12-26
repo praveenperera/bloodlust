@@ -9,6 +9,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `frame-renderer`, `scene`, `palette` | A frame drawn through two crates without allocation. The `inject-*` features hide a file read, a clock read or an allocation behind a branch that ordinary samples never take |
 | `clock-control` | Generic functions and methods with fixed and host clocks, caller bounds, callbacks, destructors and private dispatch |
 | `exporter` | A file that appears only after finish, and disappears after abort |
+| `feature-selection` | The library with only some of its features, and a limit without the feature that guards it |
 | `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
 | `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `conditional-growth` | A contract that holds on one path only |
