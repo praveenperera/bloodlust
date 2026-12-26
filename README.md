@@ -10,21 +10,22 @@ Budgets and resources work on stable Rust. Services are only checked by a separa
 
 ## Install
 
-Bloodlust is not on crates.io. Clone this repository next to your project and use it by path.
-
 ```toml
 [dependencies]
-bloodlust = { path = "../bloodlust" }
+bloodlust = "0.1"
 mimalloc = "0.1"
 ```
 
-A current stable Rust is all that the library needs. The command is optional and runs on `x86_64-unknown-linux-gnu`. It also needs [just](https://github.com/casey/just) and `jq` for the setup below. Run this in the Bloodlust repository. It keeps the nightly compiler in a private directory, apart from your own toolchains.
+A current stable Rust is all that the library needs. `mimalloc` is only for the example below, and [any other allocator](#allocators-and-threads) works too.
+
+The command is optional and runs on `x86_64-unknown-linux-gnu`. Install its nightly compiler first. Your default toolchain stays as it is.
 
 ```sh
-export BLOODLUST_PIN_HOME="$PWD/_scratch/rustup-pin"
-just pin-install
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 install --path checker --all-features --locked
+rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
+cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 ```
+
+`--all-features` builds the compiler driver, and the command does not work without it. Use the same version of the checker and the library. The [command reference](docs/cli.md#requirements) shows how to keep the nightly compiler in a directory of its own.
 
 ## Five-minute example
 
@@ -139,7 +140,7 @@ The command compares the contracts in the source with a reviewed list, so nobody
 cargo bloodlust inventory --manifest-path Cargo.toml -p my-app --bin my-app --out expect.json
 ```
 
-This repository has a complete example. Run this in its root.
+This repository has a complete example. Clone it and run this in its root.
 
 ```sh
 cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
@@ -196,12 +197,17 @@ Every thread that enters a budget calls `prepare_thread()` first, including each
 
 Run `cargo bloodlust check` for every target and feature set that has contracts, with its own expectation file. Treat every status except 0 as a failure. Status 1 is a finding, status 2 means that nothing was judged.
 
-[`ci.yml`](.github/workflows/ci.yml) shows how to install the compiler and run the checks. It calls the same recipes as local work.
+The two commands under [Install](#install) also set up a CI runner.
+
+## Work on Bloodlust
+
+The recipes need [just](https://github.com/casey/just) and `jq`. [`ci.yml`](.github/workflows/ci.yml) calls the same ones. `just pin-install` installs the nightly compiler into a private directory of the repository.
 
 ```sh
 just stable       # library, examples and documentation
 just checker      # command, and the static check of all example consumers
 just downstream   # example consumers at run time
+just package      # packages as crates.io gets them, installed and used
 just accept       # everything, including format, lint and Miri
 ```
 
@@ -225,3 +231,9 @@ Bloodlust does not show that a function is deterministic, free of panics, free o
 - [Architecture](docs/architecture.md): how the parts work together
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler
+- [Releasing](docs/releasing.md): publishing a new version
+- [Changelog](CHANGELOG.md)
+
+## License
+
+[Apache-2.0](LICENSE)
