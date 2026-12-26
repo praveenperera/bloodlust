@@ -41,15 +41,13 @@ pub enum SelectionError {
     #[error(
         "`{package}` uses bloodlust {library}, but bloodlust-checker is {CHECKER_VERSION}. \
          Allow {CHECKER_VERSION} in Cargo.toml and run `cargo update -p bloodlust@{library} --precise {CHECKER_VERSION}`, \
-         or install the matching checker with `cargo +{channel} install bloodlust-checker --version {library} --all-features --locked`"
+         or install checker {library} as described at https://crates.io/crates/bloodlust-checker/{library}"
     )]
     LibraryVersion {
         /// Selected package
         package: PackageName,
         /// Version of the direct dependency
         library: Version,
-        /// Pinned compiler channel for the installation command
-        channel: String,
     },
     /// No workspace member has this name
     #[error("the workspace has no package `{0}`")]
@@ -137,14 +135,10 @@ impl SelectedUnit {
             .map_err(SelectionError::Metadata)?;
         let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
 
-        Self::find(selection, &metadata, &toolchain.pin.channel)
+        Self::find(selection, &metadata)
     }
 
-    fn find(
-        selection: &Selection,
-        metadata: &Metadata,
-        channel: &str,
-    ) -> Result<Self, SelectionError> {
+    fn find(selection: &Selection, metadata: &Metadata) -> Result<Self, SelectionError> {
         let name = &selection.package;
         let packages = metadata
             .workspace_packages()
@@ -210,7 +204,6 @@ impl SelectedUnit {
                 return Err(SelectionError::LibraryVersion {
                     package: name.clone(),
                     library: library.version.clone(),
-                    channel: channel.to_owned(),
                 });
             }
         }

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">Bloodlust</title>
+  <rect width="512" height="512" rx="112" fill="#B3132D"/>
+  <!-- a bat whose outline is also a check mark -->
+  <path fill="#FFF1E6" d="M40 224Q80 212 100 172Q128 224 130 296L154 312 162 204 208 256 254 204 262 312 286 296Q316 144 460 60Q420 144 436 232Q364 224 348 320Q256 352 208 460Q160 344 40 224Z"/>
+</svg>

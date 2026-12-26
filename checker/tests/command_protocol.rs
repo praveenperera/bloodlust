@@ -1067,8 +1067,9 @@ fn both_commands_explain_a_library_mismatch_before_building() {
         assert!(outcome.stderr.contains(&format!(
             "cargo update -p bloodlust@0.1.0 --precise {CHECKER_VERSION}"
         )));
+        // the other release can need another compiler, so only its own page has the command
         assert!(outcome.stderr.contains(
-            "cargo +nightly-2026-11-10 install bloodlust-checker --version 0.1.0 --all-features --locked"
+            "install checker 0.1.0 as described at https://crates.io/crates/bloodlust-checker/0.1.0"
         ));
         assert!(outcome.stdout.is_empty());
     }
