@@ -186,7 +186,7 @@ Each selection keeps one build. Changing the working directory, package, target,
 rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
 ```
 
-Before reuse, the checker verifies the compiler, Cargo, both checker binaries, the environment, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When these change, Cargo rebuilds that dependency and the crates that use it. A changed environment, an interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after a build script from outside crates.io runs. Such scripts can leave files outside the directory Cargo tracks.
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, the environment, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When a source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build. A changed environment, an interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after a build script from outside crates.io runs. Such scripts can leave files outside the directory Cargo tracks.
 
 ## Environment and Cargo configuration
 

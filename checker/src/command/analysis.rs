@@ -174,7 +174,8 @@ fn built_features(
                 artifacts.push(artifact);
             }
             Message::CompilerArtifact(artifact)
-                if !unit.registry.contains(&artifact.package_id) =>
+                if artifact.target.name == "bloodlust"
+                    || !unit.registry.contains(&artifact.package_id) =>
             {
                 if let Some(deps) = &mut reusable {
                     deps.push(artifact);

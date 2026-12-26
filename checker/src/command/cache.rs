@@ -21,6 +21,7 @@ use super::{
 use crate::policy::RunId;
 
 const DIRECTORY: &str = "BLOODLUST_CACHE_DIR";
+
 /// Inputs that rustc actually read, including modules and files outside the package
 #[derive(Serialize, Deserialize)]
 struct Dependency {
@@ -51,7 +52,7 @@ impl Dependency {
         let name = stem.strip_prefix("lib").ok_or_else(invalid)?;
         let info = fs::read_to_string(output.with_file_name(format!("{name}.d")))?;
         // rustc emits an empty Make target for each input and escapes spaces only
-        let inputs = info
+        let mut inputs = info
             .lines()
             .filter_map(|line| line.strip_suffix(':'))
             .map(|file| workspace.join(file.replace("\\ ", " ")))
@@ -62,6 +63,8 @@ impl Dependency {
         {
             return Err(invalid());
         }
+        // Cargo metadata describes the resolved graph but omits some manifest settings
+        inputs.push(artifact.manifest_path.clone().into_std_path_buf());
         let digest = Self::hash(&inputs)?;
         Ok(Self {
             inputs,
@@ -82,18 +85,37 @@ impl Dependency {
 
     fn refresh(root: &Path) -> io::Result<()> {
         let deps: Vec<Self> = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
+        let mut changed = Vec::new();
+        let mut records = Vec::new();
         for dep in deps {
-            if Self::hash(&dep.inputs)? != dep.digest {
-                // missing outputs make Cargo rebuild the unit and its dependents even if
-                // a source edit preserved both timestamp and length
-                for path in dep.outputs {
-                    if !path.starts_with(root)
-                        || path.components().any(|c| c == path::Component::ParentDir)
-                    {
-                        return Err(io::Error::other("invalid dependency output"));
-                    }
-                    fs::remove_file(path)?;
+            let stale = Self::hash(&dep.inputs)? != dep.digest;
+            for path in dep.outputs {
+                if !path.starts_with(root)
+                    || path.components().any(|c| c == path::Component::ParentDir)
+                {
+                    return Err(io::Error::other("invalid dependency output"));
                 }
+                let record = path.with_added_extension("bloodlust");
+                if record.try_exists()? {
+                    records.push((record, path.clone()));
+                }
+                if stale {
+                    changed.push(path);
+                }
+            }
+        }
+        if !changed.is_empty() {
+            // a changed crate may itself supply code to the reviewed runtime. Its previous
+            // record must be gone before Cargo can start a new consumer of the metadata
+            for (record, path) in records {
+                fs::remove_file(record)?;
+                changed.push(path);
+            }
+            // missing outputs invalidate downstream units even with a restored timestamp
+            changed.sort_unstable();
+            changed.dedup();
+            for path in changed {
+                fs::remove_file(path)?;
             }
         }
         Ok(())

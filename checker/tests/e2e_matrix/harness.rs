@@ -541,3 +541,41 @@ fn simultaneous_checks_share_dependencies_and_keep_their_own_reports() {
         1
     );
 }
+
+#[test]
+fn runtime_records_do_not_survive_manifest_or_dependency_edits() {
+    use std::os::unix::fs::MetadataExt;
+
+    fn record(dir: &Path) -> Option<fs::File> {
+        fs::read_dir(dir).unwrap().find_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                record(&path)
+            } else if path.extension().is_some_and(|ext| ext == "bloodlust") {
+                Some(fs::File::open(path).unwrap())
+            } else {
+                None
+            }
+        })
+    }
+
+    let project = Consumer::new("reviewed");
+    let check = || {
+        let result = project.check(crate::controls::RENDERER.selection, Profile::Dev);
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        record(&project.root.path("cache")).unwrap()
+    };
+    let first = check();
+    assert_eq!(
+        first.metadata().unwrap().ino(),
+        check().metadata().unwrap().ino()
+    );
+    for input in ["../Cargo.toml", "../bloodlust-macros/src/lib.rs"] {
+        let old = record(&project.root.path("cache")).unwrap();
+        let text = fs::read_to_string(project.fixtures().join(input)).unwrap();
+        project.write(input, &format!("{text}\n"));
+        let new = check();
+        assert_eq!(old.metadata().unwrap().nlink(), 0, "{input}");
+        assert_ne!(new.metadata().unwrap().len(), 0);
+    }
+}
