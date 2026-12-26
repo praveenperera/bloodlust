@@ -30,6 +30,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 - `contract`
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
 - `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
+- `Steps`, `StepsExhausted`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
 - `__private::{BudgetGuard, enter_budget, guard}`, hidden and reserved for the macro
 
@@ -43,6 +44,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 | `budget` | `meter` with everything it exports, and the guard of a contract |
 | `linear` | `linear` |
 | `scratch` | `scratch` with everything it exports |
+| `steps` | `steps` with `Steps` and `StepsExhausted` |
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
@@ -365,6 +367,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 |---|---|
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
 | Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
+| [Steps](steps.md) | `src/steps.rs`, `src/steps/proofs.rs`, `tests/steps*`, `tests/ui/steps.rs`, `examples/steps.rs` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |

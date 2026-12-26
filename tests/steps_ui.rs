@@ -1,5 +1,7 @@
 //! Require each invalid operation to fail on its marked line after its sibling compiles
 
+#![cfg(feature = "steps")]
+
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -18,7 +20,7 @@ fn loans_cannot_be_duplicated_refilled_or_retained() {
         format!(
             "[package]\nname = \"steps-ui\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\
              [features]\nbroken = []\n\
-             [dependencies]\nbloodlust = {{ path = {root:?} }}\n[workspace]\n"
+             [dependencies]\nbloodlust = {{ path = {root:?}, default-features = false, features = [\"steps\"] }}\n[workspace]\n"
         ),
     ).unwrap();
     fs::copy(root.join("Cargo.lock"), client.join("Cargo.lock")).unwrap();

@@ -19,6 +19,7 @@
 //! | `budget` | [`Counting`], [`prepare_thread`], [`check`] and [`Limits`], and the limits of a contract | nothing |
 //! | `linear` | The [`linear`] module | nothing |
 //! | `scratch` | [`Scratch`] and [`ScratchVecExt`] | nothing |
+//! | `steps` | [`Steps`] and [`StepsExhausted`] | nothing |
 //!
 //! To pick single features, turn the default off
 //!
@@ -43,7 +44,8 @@
         feature = "contract",
         feature = "budget",
         feature = "linear",
-        feature = "scratch"
+        feature = "scratch",
+        feature = "steps"
     )),
     allow(rustdoc::broken_intra_doc_links)
 )]
@@ -54,10 +56,12 @@ pub mod linear;
 mod meter;
 #[cfg(feature = "scratch")]
 mod scratch;
+#[cfg(feature = "steps")]
 mod steps;
 
 #[cfg(feature = "scratch")]
 pub use crate::scratch::{CollectResult, Rejected, Scratch, ScratchFull, ScratchVecExt};
+#[cfg(feature = "steps")]
 pub use crate::steps::{Steps, StepsExhausted};
 
 #[cfg(feature = "contract")]

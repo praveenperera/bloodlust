@@ -37,8 +37,9 @@ cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 | `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
 | `linear` | `linear::run` and its types | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
+| `steps` | [`Steps`](docs/steps.md), a work budget with a recoverable error | nothing |
 
-All four are on by default.
+All features are on by default.
 
 ```toml
 [dependencies]

@@ -1,5 +1,6 @@
 //! Storage and work have independent limits and recovery paths
 
+#![cfg(all(feature = "steps", feature = "scratch"))]
 #![cfg_attr(miri, feature(allocator_api))]
 
 use std::mem::MaybeUninit;

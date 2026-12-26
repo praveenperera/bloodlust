@@ -92,8 +92,8 @@ _stable-consumers: _stable-check
 [parallel]
 features: _features-selected _features-docs
 
-# each feature alone, none, and the two pairs that work together
-feature_sets := "none contract budget linear scratch contract,budget budget,scratch"
+# each feature alone, none, and the pairs that work together
+feature_sets := "none contract budget linear scratch steps contract,budget budget,scratch steps,scratch"
 
 [script]
 _features-selected: _stable-check _features-manifest
@@ -114,7 +114,7 @@ _features-manifest: _stable-check
           elif $features["bloodlust-macros"] != {} then
             error("bloodlust-macros has features, which could disagree with those of the library")
           else true end' > /dev/null
-    for set in none budget,linear,scratch; do
+    for set in none budget,linear,scratch,steps; do
         tree=$(cargo +{{ stable }} tree --locked --no-default-features --features "${set/#none/}" --edges normal,build --prefix none)
         if [[ $(wc -l <<< "$tree") != 1 ]]; then
             echo "error: without \`contract\`, the features $set still build: $tree" >&2
@@ -142,6 +142,8 @@ _features-docs: _pin-check
     budget fn.check.html
     linear linear/index.html
     scratch struct.Scratch.html
+    steps struct.Steps.html
+    steps struct.StepsExhausted.html
     PAGES
 
     rm -rf "$pages"

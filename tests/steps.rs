@@ -1,5 +1,7 @@
 //! Exercises charging, failure, nesting and unwinding with the public API
 
+#![cfg(feature = "steps")]
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use bloodlust::{Steps, StepsExhausted};
