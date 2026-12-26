@@ -127,6 +127,7 @@ name = "matrix-clean"
 version = "0.0.0"
 dependencies = [
  "bloodlust",
+ "clock-control",
  "matrix-support",
 ]
 
@@ -201,6 +202,13 @@ name = "scene"
 version = "0.0.0"
 dependencies = [
  "palette",
+]
+
+[[package]]
+name = "scratch-memory"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
 ]
 
 [[package]]

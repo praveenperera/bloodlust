@@ -7,7 +7,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process,
+    process::{self, Command},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -26,7 +26,7 @@ use rustc_middle::ty::TyCtxt;
 use super::{
     Analysis, DriverError, build_graph, rules,
     walk::ExpansionLimits,
-    wrapper::{self, CargoUnit, Unit, UnitOptions},
+    wrapper::{self, CargoUnit, Compile, Invocation, Unit, UnitOptions},
 };
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -1220,6 +1220,102 @@ fn caller_code_inside_library_calls_is_followed() {
 }
 
 #[test]
+fn a_descriptor_without_a_known_owner_is_unknown() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{PipeReader, PipeWriter}, net::TcpStream, os::fd::{IntoRawFd, OwnedFd}, process::Stdio};
+        #[root] fn descriptor(_a: OwnedFd) {}
+        #[root] fn nested(_a: Vec<Option<OwnedFd>>) {}
+        #[root] fn former_file(a: File) { drop(OwnedFd::from(a)) }
+        #[root] fn former_socket(a: TcpStream) { let _a: OwnedFd = a.into(); }
+        #[root] fn reader(_a: PipeReader) {}
+        #[root] fn writer(_a: PipeWriter) {}
+        #[root] fn redirection(_a: Stdio) {}
+        #[root] fn kept(a: OwnedFd) -> OwnedFd { a }
+        #[root] fn released(a: File) -> i32 { OwnedFd::from(a).into_raw_fd() }
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 9);
+    for path in checked.paths() {
+        let expected: &[UnknownReason] = match path {
+            "crate::kept" | "crate::released" => &[],
+            _ => &[UnknownReason::RawFfi],
+        };
+        checked.root(path).assert(&[], false, expected);
+    }
+}
+
+#[test]
+fn a_new_owner_does_not_decide_the_service_of_a_descriptor() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{self, Write}, net::{TcpStream, UdpSocket}, process::ChildStdin,
+            os::{fd::{FromRawFd, IntoRawFd, OwnedFd}, unix::net::UnixStream}};
+        #[root] fn fs_from_socket(a: TcpStream) -> File { OwnedFd::from(a).into() }
+        #[root] fn fs_closed(a: OwnedFd) { drop(File::from(a)) }
+        #[root] fn fs_written(a: TcpStream, b: &[u8]) -> io::Result<()> { File::from(OwnedFd::from(a)).write_all(b) }
+        #[root] fn fs_raw(a: TcpStream) -> File { unsafe { File::from_raw_fd(a.into_raw_fd()) } }
+        #[root] fn net_stream(a: OwnedFd) -> TcpStream { a.into() }
+        #[root] fn net_socket(a: OwnedFd) -> UdpSocket { a.into() }
+        #[root] fn net_unix(a: OwnedFd) -> UnixStream { a.into() }
+        #[root] fn process_pipe(a: OwnedFd) -> ChildStdin { a.into() }
+        #[root] fn kept(a: File) -> File { File::from(a) }
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 9);
+    for path in checked.paths() {
+        let expected: &[UnknownReason] = match path {
+            "crate::kept" => &[],
+            _ => &[UnknownReason::RawFfi],
+        };
+        let root = checked.root(path);
+        assert_eq!(root.unknowns(), expected, "{path}\n{}", root.dump());
+    }
+}
+
+#[test]
+fn a_known_owner_states_exactly_the_service_of_its_descriptor() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{fs::File, io::{BufReader, StdoutLock}, net::*, os::unix::net::{UnixDatagram, UnixListener, UnixStream},
+            process::{Child, ChildStderr, ChildStdin, ChildStdout}, sync::Arc};
+        #[root] fn fs_file(_a: File) {}
+        #[root] fn fs_nested(_a: Vec<Option<File>>, _b: Arc<File>, _c: BufReader<File>) {}
+        #[root] fn net_tcp(_a: TcpStream, _b: TcpListener) {}
+        #[root] fn net_udp(_a: UdpSocket) {}
+        #[root] fn net_unix(_a: UnixStream, _b: UnixListener, _c: UnixDatagram) {}
+        #[root] fn stdio_lock(_a: StdoutLock<'_>) {}
+        #[root] fn process_pipes(_a: ChildStdin, _b: ChildStdout, _c: ChildStderr) {}
+        #[root] fn process_child(_a: Child) {}
+        "#,
+    ));
+    assert_eq!(checked.paths().len(), 8);
+    for path in checked.paths() {
+        let name = path.strip_prefix("crate::").unwrap();
+        let service = name.split('_').next().unwrap().parse::<Service>().unwrap();
+        checked.root(path).assert(&[service], false, &[]);
+    }
+}
+
+#[test]
+fn only_intrinsics_of_the_library_are_reviewed() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(intrinsics, likely_unlikely)]
+        mod own {
+            #[rustc_intrinsic] pub fn cold_path() { std::time::Instant::now(); }
+        }
+        #[root] fn library(a: bool) -> bool { std::hint::likely(a) }
+        #[root] fn imitation() { own::cold_path() }
+        "#,
+    ));
+    checked.root("crate::library").assert(&[], false, &[]);
+    checked
+        .root("crate::imitation")
+        .assert(&[], false, &[UnknownReason::UnmodeledIntrinsic]);
+}
+
+#[test]
 fn recursion_terminates() {
     let checked = analyze(&marked(
         "fn even(n: u32) -> bool { n == 0 || odd(n - 1) }
@@ -1352,6 +1448,37 @@ fn only_the_requested_unit_is_selected() {
 
     let options = UnitOptions::parse(&[OsString::from(HOST)]).unwrap();
     assert!(Unit::classify(&options, &CargoUnit::default(), None).is_err());
+}
+
+#[test]
+fn markers_are_requested_together_with_the_flags_that_accept_them() {
+    let invocation = Invocation {
+        rustc: OsString::from("/pin/rustc"),
+        args: vec![OsString::from("--crate-name=frame_demo")],
+    };
+    let compile = Compile {
+        flags: wrapper::target_flags(Some("frame-demo")),
+        selected: None,
+    };
+    let registers_tool = |command: &Command| {
+        command
+            .get_args()
+            .any(|arg| arg == "-Zcrate-attr=register_tool(bloodlust_check)")
+    };
+    let request = |command: &Command| {
+        let mut envs = command.get_envs();
+        let (_, value) = envs.find(|(name, _)| *name == "BLOODLUST_EMIT_MARKERS")?;
+        Some(value.map(ToOwned::to_owned))
+    };
+
+    let target = invocation.command(Some(&compile));
+    assert!(registers_tool(&target));
+    assert_eq!(request(&target), Some(Some(OsString::from("1"))));
+
+    // the inherited value is removed, not merely left alone
+    let host = invocation.command(None);
+    assert!(host.get_args().eq(["--crate-name=frame_demo"]));
+    assert_eq!(request(&host), Some(None));
 }
 
 #[test]

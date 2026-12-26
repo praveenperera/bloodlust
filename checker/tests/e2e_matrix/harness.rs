@@ -14,6 +14,9 @@ const COMMAND: &str = env!("CARGO_BIN_EXE_cargo-bloodlust");
 const DRIVER: &str = env!("CARGO_BIN_EXE_bloodlust-driver");
 const PIN: &str = include_str!("../../toolchain-pin.json");
 
+/// Request for markers, which only the driver may decide, whatever a caller has set
+const MARKERS: &str = "BLOODLUST_EMIT_MARKERS";
+
 /// Everything a consumer of the published crates needs, and nothing of the checker
 const CONSUMER_PARTS: [&str; 5] = [
     "Cargo.toml",
@@ -161,6 +164,7 @@ impl Consumer {
         command
             .arg("bloodlust")
             .current_dir(&unrelated)
+            .env(MARKERS, "1")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
         let result = self.root.path("result.json");
         let checked = check(command, &self.fixtures(), selection, profile, &result);
@@ -177,7 +181,8 @@ impl Consumer {
 /// Checks a fixture in place with the built binaries
 pub fn check_fixture(selection: Selection, profile: Profile) -> Checked {
     let root = TempDir::new(selection.package);
-    let command = clean_command(Path::new(COMMAND));
+    let mut command = clean_command(Path::new(COMMAND));
+    command.env(MARKERS, "0");
 
     check(
         command,

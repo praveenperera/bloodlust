@@ -1,12 +1,15 @@
 //! The annotated item, restricted to functions that a contract can cover
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, Error, FnArg, GenericParam, LitStr, Path, Result, Signature, Token, Type,
     Visibility, WherePredicate,
     parse::{Parse, ParseStream, Parser},
 };
+
+const MULTIPLE_CONTRACTS: &str =
+    "multiple contracts on one function, merge them into one `#[contract(...)]`";
 
 /// Any item, split only as far as needed to find other contracts on it
 pub struct Item {
@@ -46,6 +49,27 @@ pub struct Function {
     pub body: Body,
 }
 
+impl Function {
+    /// Rebuilds the function around new statements, with a note that it has its contract
+    pub fn with_statements(&self, statements: &TokenStream) -> TokenStream {
+        let Self {
+            attributes,
+            visibility,
+            signature,
+            body,
+        } = self;
+        let inner_attributes = &body.inner_attributes;
+        let note = note();
+        let mut block = Group::new(
+            Delimiter::Brace,
+            quote!(#(#inner_attributes)* #note #statements),
+        );
+        block.set_span(body.block.span());
+
+        quote!(#(#attributes)* #visibility #signature #block)
+    }
+}
+
 /// Body of a function
 pub struct Body {
     /// Attributes such as `#![allow(...)]`, which are only valid at the start of the function
@@ -64,10 +88,9 @@ impl TryFrom<&Item> for Function {
             .iter()
             .find(|attribute| is_contract(attribute.path()))
         {
-            errors.push(Error::new_spanned(
-                other,
-                "multiple contracts on one function, merge them into one `#[contract(...)]`",
-            ));
+            errors.push(Error::new_spanned(other, MULTIPLE_CONTRACTS));
+        } else if has_note(item.rest.clone()) {
+            errors.push(Error::new(Span::call_site(), MULTIPLE_CONTRACTS));
         }
 
         let parse = |input: ParseStream<'_>| {
@@ -106,9 +129,19 @@ impl TryFrom<&Item> for Function {
     }
 }
 
+impl Body {
+    /// Returns what the block contains, or anything else unchanged for the compiler to reject
+    pub fn statements(&self) -> TokenStream {
+        match &self.block {
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => group.stream(),
+            block => block.to_token_stream(),
+        }
+    }
+}
+
 impl Parse for Body {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let block: TokenTree = input.parse()?;
+        let block = unwrap_block(input.parse()?);
         let TokenTree::Group(group) = &block else {
             return Err(Error::new(block.span(), "expected a function body"));
         };
@@ -143,6 +176,18 @@ impl Parse for Body {
     }
 }
 
+/// Removes the invisible group around a block that `macro_rules!` passed on as `$body:block`
+fn unwrap_block(tree: TokenTree) -> TokenTree {
+    let TokenTree::Group(group) = &tree else {
+        return tree;
+    };
+    let mut content = group.stream().into_iter();
+    match (group.delimiter(), content.next(), content.next()) {
+        (Delimiter::None, Some(inner), None) => unwrap_block(inner),
+        _ => tree,
+    }
+}
+
 /// Looks past the qualifiers for `fn`, so that `const X` and `unsafe impl` are not functions
 fn starts_function(input: ParseStream<'_>) -> bool {
     let input = input.fork();
@@ -160,7 +205,45 @@ fn starts_function(input: ParseStream<'_>) -> bool {
     skip().is_ok() && input.peek(Token![fn])
 }
 
-/// Recognizes a contract under any crate name, and the marker that an expanded one leaves behind
+/// Statement that every expansion leaves in the body, so that a second contract finds the first
+///
+/// Attributes are expanded one after the other, and no macro can resolve the alias of another. The
+/// compiler drops the statement before it resolves names, runs lints or generates code. It declares
+/// no name, so nothing can collide with it
+fn note() -> TokenStream {
+    quote_spanned!(Span::mixed_site()=> #[cfg(any())] const _: &str = "bloodlust contract";)
+}
+
+/// Looks for the [`note`] at any depth, because another attribute can have wrapped the body
+///
+/// The contract of a nested function is expanded after this one, so it has not left a note yet
+fn has_note(tokens: TokenStream) -> bool {
+    // the compiler spaces tokens differently once it has parsed them
+    let compact = |token: &TokenTree| -> String { token.to_string().split_whitespace().collect() };
+    let note: Vec<_> = note().into_iter().map(|token| compact(&token)).collect();
+    let mut pending = vec![tokens];
+
+    while let Some(tokens) = pending.pop() {
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        let is_note = |window: &[TokenTree]| {
+            let mut pairs = window.iter().zip(&note);
+            pairs.all(|(token, expected)| compact(token) == *expected)
+        };
+        if tokens.windows(note.len()).any(is_note) {
+            return true;
+        }
+        pending.extend(tokens.into_iter().filter_map(|token| match token {
+            TokenTree::Group(group) => Some(group.stream()),
+            _ => None,
+        }));
+    }
+
+    false
+}
+
+/// Recognizes a contract that kept its name under any crate name, and the marker of an expanded one
+///
+/// This finds most repetitions before anything is expanded. The [`note`] finds the others
 fn is_contract(path: &Path) -> bool {
     let is_marker = path.segments.len() == 2
         && path.segments[0].ident == "bloodlust_check"

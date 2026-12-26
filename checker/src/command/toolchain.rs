@@ -22,6 +22,9 @@ const PIN: &str = include_str!("../../toolchain-pin.json");
 
 const DRIVER_NAME: &str = "bloodlust-driver";
 
+/// Installation guide, by address because an installed command has no copy of it
+const GUIDE: &str = "https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md";
+
 /// Toolchain or driver that cannot run a check
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -31,7 +34,7 @@ pub enum ToolchainError {
     InvalidPin(#[source] serde_json::Error),
     /// The pinned toolchain is not installed where the command looks
     #[error(
-        "the pinned toolchain {channel} was not found in {searched}. Install it as described in docs/cli.md, nothing is installed automatically"
+        "the pinned toolchain {channel} was not found in {searched}. Nothing is installed automatically, see {GUIDE}"
     )]
     NotInstalled {
         /// Channel of the pin
@@ -59,7 +62,7 @@ pub enum ToolchainError {
     },
     /// The driver is not installed
     #[error(
-        "`{DRIVER_NAME}` was not found next to cargo-bloodlust or on PATH. Build it with the pinned toolchain as described in docs/cli.md"
+        "`{DRIVER_NAME}` was not found next to cargo-bloodlust or on PATH. Build it with the pinned toolchain, see {GUIDE}"
     )]
     MissingDriver,
     /// The driver starts but does not pass compiler requests on

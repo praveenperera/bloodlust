@@ -18,7 +18,7 @@ The library and the macro are not affected. They build on stable Rust.
 | `checker/src/driver.rs`, `checker/src/driver/` | The only code that uses compiler interfaces |
 | `checker/src/driver/rules.rs` | Definition paths in the standard library, and the reviewed intrinsics |
 | `checker/tests/command_protocol.rs`, tests in `checker/src/command/toolchain.rs` and `checker/src/driver/tests.rs`, `checker/tests/golden/` | Fixed copies of the channel or commit |
-| [`cli.md`](cli.md), [`rules-and-limits.md`](rules-and-limits.md), [`README.md`](../README.md), [`fixtures/README.md`](../fixtures/README.md) | Install commands and the rule tables |
+| [`cli.md`](cli.md), [`rules-and-limits.md`](rules-and-limits.md), [`README.md`](../README.md), [`checker/README.md`](../checker/README.md), [`fixtures/README.md`](../fixtures/README.md) | Install commands and the rule tables |
 
 Miri has a pin of its own at the top of the `justfile`. It checks the library and can move separately.
 
