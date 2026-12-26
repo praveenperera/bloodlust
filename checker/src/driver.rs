@@ -7,6 +7,8 @@
 mod marker;
 #[path = "driver/rules.rs"]
 mod rules;
+#[path = "driver/runtime.rs"]
+mod runtime;
 #[path = "driver/visit.rs"]
 mod visit;
 #[path = "driver/walk.rs"]
@@ -38,7 +40,7 @@ use bloodlust_checker::{
     },
 };
 use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::Compiler;
+use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::ErrorOutputType;
@@ -47,7 +49,7 @@ use thiserror::Error;
 use self::{
     marker::MarkerFailure,
     walk::{ExpansionLimits, Walker},
-    wrapper::{Compile, Invocation, Unit, WrappedCompiler, WrapperError},
+    wrapper::{Invocation, TARGET_FLAGS, Unit, WrappedCompiler, WrapperError},
 };
 
 /// Failure that ends the driver with [`CheckStatus::ToolFailure`]
@@ -57,6 +59,8 @@ enum DriverError {
     Wrapper(#[from] WrapperError),
     #[error("cannot start the wrapped compiler")]
     Start(#[source] io::Error),
+    #[error("cannot record the runtime library identity")]
+    Runtime(#[source] io::Error),
     #[error(transparent)]
     Marker(#[from] MarkerFailure),
     #[error("the driver built an invalid graph")]
@@ -100,30 +104,46 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 
 fn run() -> Result<ExitCode, DriverError> {
     let (invocation, unit) = Invocation::from_process()?;
-    let compile = match unit {
-        Unit::Forward => return Err(replace(invocation.command(None))),
-        Unit::Target(compile) => compile,
-    };
-    let Compile {
-        flags,
-        selected: Some(request),
-    } = compile
-    else {
-        return Err(replace(invocation.command(Some(&compile))));
+    let request = match unit {
+        Unit::Forward => return Err(replace(invocation.command(&[]))),
+        Unit::Dependency => return Err(replace(invocation.command(&TARGET_FLAGS))),
+        Unit::Runtime(mut candidate) => {
+            // SAFETY: rustc has not started any threads yet
+            unsafe { env::remove_var(EMIT_MARKERS_ENV) };
+            let status = compile(&invocation, &mut candidate)?;
+            if status == ExitCode::SUCCESS {
+                candidate.record().map_err(DriverError::Runtime)?;
+            }
+            return Ok(status);
+        }
+        Unit::Selected(request) => request,
     };
 
     // SAFETY: the compiler starts later, so this process still has only its first thread
-    unsafe { env::set_var(EMIT_MARKERS_ENV, "1") };
-
+    unsafe {
+        env::set_var(EMIT_MARKERS_ENV, "1");
+        env::set_var("BLOODLUST_MARKER_TOOL", marker::namespace(&request.run_id));
+    }
     let compiler = WrappedCompiler::query(&invocation.rustc)?;
-    let mut args = invocation.utf8_args()?;
-    args.extend(flags);
     let mut analysis = SelectedUnit {
         request: *request,
         compiler,
         failure: None,
     };
 
+    let status = compile(&invocation, &mut analysis)?;
+    match analysis.failure {
+        Some(error) => Err(error),
+        None => Ok(status),
+    }
+}
+
+fn compile(
+    invocation: &Invocation,
+    callbacks: &mut (dyn Callbacks + Send),
+) -> Result<ExitCode, DriverError> {
+    let mut args = invocation.utf8_args()?;
+    args.extend(TARGET_FLAGS.map(str::to_owned));
     let early = EarlyDiagCtxt::new(ErrorOutputType::default());
     rustc_driver::init_rustc_env_logger(&early);
     rustc_driver::install_ice_hook(
@@ -131,14 +151,9 @@ fn run() -> Result<ExitCode, DriverError> {
         |_diagnostics| (),
     );
     rustc_driver::install_ctrlc_handler();
-    let status = rustc_driver::catch_with_exit_code(|| {
-        rustc_driver::compiler_entrypoint(&args, &mut analysis);
-    });
-
-    match analysis.failure {
-        Some(error) => Err(error),
-        None => Ok(status),
-    }
+    Ok(rustc_driver::catch_with_exit_code(|| {
+        rustc_driver::compiler_entrypoint(&args, callbacks);
+    }))
 }
 
 /// Replaces this process with the wrapped compiler, so it only returns on failure
@@ -154,6 +169,10 @@ struct SelectedUnit {
 }
 
 impl Callbacks for SelectedUnit {
+    fn config(&mut self, config: &mut Config) {
+        marker::register(config);
+    }
+
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         // a broken crate has no meaningful graph, and rustc already explains why
         if tcx.dcx().has_errors().is_some() {

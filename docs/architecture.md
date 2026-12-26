@@ -136,7 +136,9 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
 
-The driver sets the variable, together with the flags that register the `bloodlust_check` tool. It does so for target units only, and removes the variable from every other unit. So a contract in a crate that a build script or a procedural macro uses compiles without a marker, also when the same crate is a dependency of the target. The command removes the variable before it starts Cargo, so a value of the caller has no influence.
+The driver sets this variable only for the selected unit. It also sets `BLOODLUST_MARKER_TOOL` to `bloodlust_check_` followed by the run ID with each dash replaced by an underscore. The compiler adds this name to its set of attribute tools for that unit. A fresh name keeps the registration from interfering with a module or attribute macro in the project. The driver adds no crate attributes and enables no language features.
+
+The examples below use `bloodlust_check` for the tool name. This is also the name the macro uses when no tool name is supplied.
 
 One marker is added to the function. The instrumented body stays the same in both builds.
 
@@ -166,7 +168,7 @@ The macro writes fields in this order and services in the order of the `service`
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
+Only contracts in the selected target become roots. Dependencies compile without markers. The checker follows their contracted functions like any other call.
 
 ## Checker
 
@@ -201,17 +203,22 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of three ways.
+Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of four ways.
 
 | Invocation | Treatment |
 |---|---|
 | Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
-| Every other target unit | Forwarded with additional flags and the request for markers |
-| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags and request, then analyzed |
+| Target dependency | Forwarded with the MIR flags and without markers |
+| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with the MIR flags, without markers, to identify the runtime |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the MIR flags and a request for markers, then analyzed |
 
-The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions. The driver also registers the `bloodlust_check` tool and stamps each crate with the name of its Cargo package. The stamp identifies the runtime. A crate or module that is merely called `bloodlust` gets no exemption.
+The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions.
 
-After the compiler has checked the crate without errors, the driver does this.
+For a runtime dependency, the driver compares the source files read by the compiler with the reviewed SHA-256 hashes in [`runtime.rs`](../checker/src/driver/runtime.rs). The crate root must be the reviewed `lib.rs`. Each file read must match its relative path and hash. Disabled features can leave files out. This also checks local packages that declare the same name and version. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
+
+The meter rules apply only when every file that rustc loaded for the crate matches its record. A Cargo alias changes none of these files. A missing record, a replacement file or a different version makes the checker follow the code without the exemption. A record stays valid with the same artifact across runs.
+
+After the compiler has checked the selected crate without errors, the driver does this.
 
 1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
 2. It walks each function with its concrete type arguments. Two uses of a generic helper are two nodes. A repeated one is not expanded again, which ends recursion.
@@ -286,7 +293,7 @@ The command runs the pinned Cargo once per check. It sets these variables, whate
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
 | `CARGO_INCREMENTAL` | `0` |
-| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it for each target unit |
+| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
 It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.

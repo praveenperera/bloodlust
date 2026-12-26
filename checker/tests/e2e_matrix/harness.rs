@@ -295,6 +295,8 @@ fn clean_command(program: &Path) -> Command {
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", env::var_os("HOME").unwrap())
         .env("TMPDIR", env::temp_dir())
+        .env("CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY", "always")
+        .env("CARGO_TERM_COLOR", "never")
         .env("BLOODLUST_PIN_HOME", pin_home());
     if let Some(home) = env::var_os("CARGO_HOME") {
         command.env("CARGO_HOME", home);
@@ -364,6 +366,132 @@ fn copy(from: &Path, to: &Path) {
         let name = entry.unwrap().file_name();
         if name != "target" {
             copy(&from.join(&name), &to.join(&name));
+        }
+    }
+}
+
+/// Runs a pristine build with the same Cargo, compiler, target and profile as the checker
+pub fn plain_library_build(package: &str, profile: Profile) -> String {
+    let root = TempDir::new("plain");
+    let cargo = pinned_cargo();
+    let rustc = cargo.with_file_name("rustc");
+    let pin: Value = serde_json::from_str(PIN).unwrap();
+    let output = clean_command(&cargo)
+        .env("RUSTC", rustc)
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .env("CARGO_TARGET_DIR", root.path("target"))
+        .env("CARGO_BUILD_BUILD_DIR", root.path("build"))
+        .env("CARGO_INCREMENTAL", "0")
+        .args(["build", "--locked", "--lib", "-p", package])
+        .args(["--config", "build.rustc-workspace-wrapper=\"\""])
+        .args(["--target", pin["host"].as_str().unwrap()])
+        .arg("--manifest-path")
+        .arg(fixtures().join("Cargo.toml"))
+        .args(profile.args())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    stderr
+}
+
+#[test]
+fn driver_preserves_crate_syntax_in_members_and_dependencies() {
+    use bloodlust_checker::report::{DriverReport, REQUEST_ENV};
+    use serde_json::json;
+
+    let sysroot = pinned_cargo()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let rustc = sysroot.join("bin/rustc");
+    let host = serde_json::from_str::<Value>(PIN).unwrap()["host"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cases = [
+        (
+            "collision",
+            r#"
+            pub mod bloodlust_check { pub use core::prelude::rust_2021::derive; }
+            #[bloodlust_check::derive(Debug)]
+            pub struct Demo;
+        "#,
+        ),
+        (
+            "shadow",
+            "#![no_std]\nextern crate std;\nextern crate std as core;",
+        ),
+        (
+            "path",
+            "#[macro_export] macro_rules! direct { () => { 1 } }\npub fn f() -> i32 { crate::direct!() }",
+        ),
+        (
+            "tools",
+            r#"
+            #![feature(register_tool, custom_inner_attributes)]
+            #![register_tool(own, bloodlust_check)]
+            #![own::crate_option]
+            #![bloodlust_check::package("bloodlust")]
+            #[own::option] pub fn f() {}
+        "#,
+        ),
+    ];
+    for (name, source) in cases {
+        for selected in [false, true] {
+            let dir = TempDir::new(name);
+            let request = dir.path("request.json");
+            let report = dir.path("report.json");
+            let input = dir.path("lib.rs");
+            fs::write(&input, source).unwrap();
+            fs::write(
+                &request,
+                json!({
+                    "schema": 2, "run_id": "driver-test", "report_path": report,
+                    "package": name, "target": {"kind": "lib", "name": name},
+                    "host": host, "profile": "dev"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut driver = clean_command(Path::new(DRIVER));
+            driver
+                .env("LD_LIBRARY_PATH", sysroot.join("lib"))
+                .env("SYSROOT", &sysroot)
+                .env("CARGO_PKG_NAME", name)
+                .env(REQUEST_ENV, request)
+                .arg(&rustc)
+                .args([
+                    "--target",
+                    &host,
+                    "--crate-name",
+                    name,
+                    "--crate-type=lib",
+                    "--edition=2021",
+                    "--deny=warnings",
+                    "--out-dir",
+                ])
+                .arg(dir.path(""))
+                .arg(input);
+            if selected {
+                driver.env("CARGO_PRIMARY_PACKAGE", "1");
+            }
+            let output = driver.output().unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                output.status.success() && stderr.is_empty(),
+                "{name} selected={selected}\n{stderr}"
+            );
+            assert!(dir.path(&format!("lib{name}.rlib")).is_file());
+            assert_eq!(report.exists(), selected);
+            if selected {
+                let report: DriverReport =
+                    serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+                assert_eq!(report.build().package.as_str(), name);
+            }
         }
     }
 }

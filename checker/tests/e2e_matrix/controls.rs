@@ -327,6 +327,22 @@ pub const UNGUARDED: Selection = Selection {
     expect: "feature-selection/expect.json",
 };
 
+/// Clean build and one intentional violation with the third-party dependency graph
+pub const DEPENDENCY_MIX: Case = case(
+    "dependency-mix",
+    Lib,
+    "",
+    "dependency-mix/expect.json",
+    &[
+        holds("crate::check_size", Area::Downstream),
+        breaks(
+            "crate::received_at",
+            Area::Downstream,
+            &[clock(&[], "dependency-mix/src/lib.rs", "Instant::now()")],
+        ),
+    ],
+);
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
     case(
@@ -1154,7 +1170,12 @@ impl Case {
     /// Runs the check and compares every contract with its control
     pub fn run(&self, profile: Profile) -> Vec<Control> {
         let checked = check_fixture(self.selection, profile);
-        self.assert(&checked, &fixtures());
+        self.controls(profile, &checked)
+    }
+
+    /// Requires the expected verdicts before counting any root
+    pub fn controls(&self, profile: Profile, checked: &Checked) -> Vec<Control> {
+        self.assert(checked, &fixtures());
 
         self.roots
             .iter()

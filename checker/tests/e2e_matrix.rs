@@ -30,7 +30,7 @@ mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
 const EXPECTED: [(Area, usize); 13] = [
-    (Area::Downstream, 26),
+    (Area::Downstream, 28),
     (Area::Positive, 9),
     (Area::ServiceFamily, 7),
     (Area::CallForm, 12),
@@ -41,7 +41,7 @@ const EXPECTED: [(Area, usize); 13] = [
     (Area::Incomplete, 10),
     (Area::Allocator, 17),
     (Area::Scratch, 7),
-    (Area::Integration, 12),
+    (Area::Integration, 13),
     (Area::Features, 11),
 ];
 
