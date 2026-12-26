@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
   pull_request: {}
+  # a release runs the same jobs on its tag
+  workflow_call: {}
   workflow_dispatch: {}
 
 permissions:

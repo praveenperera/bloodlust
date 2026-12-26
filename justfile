@@ -68,7 +68,7 @@ _clippy-measure: _stable-check
 
 # build and test the public crates, examples, documentation and consumers on stable only
 [parallel]
-stable: _stable-dev _stable-release _stable-consumers _stable-graph _licenses-check
+stable: _stable-dev _stable-release _stable-consumers _stable-graph _licenses-check _ci-check
 
 _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} test --workspace --locked
@@ -388,6 +388,36 @@ package: _stable-check _pin-check
     cat output.txt
     if [[ "$status" != 1 ]] || ! grep -q 'BL101: can use the undeclared service `clock`' output.txt; then
         echo "error: expected status 1 and BL101, found status $status" >&2
+        exit 1
+    fi
+
+# fail unless every published crate and the changelog have the version of a tag such as v0.1.0
+release-check $tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=${tag#v}
+    versions=$(for manifest in Cargo.toml checker/Cargo.toml; do
+        cargo +{{ stable }} metadata --manifest-path "$manifest" --no-deps --locked --format-version 1
+    done | jq -r '.packages[] | "\(.name) \(.version)"')
+    for name in {{ published }}; do
+        if [[ "$tag" != "v$version" ]] || ! grep -qxF -- "$name $version" <<< "$versions"; then
+            echo "error: $tag is not v and the version of $name:" $versions >&2
+            exit 1
+        fi
+    done
+    if ! grep -qxF -- "## $version" CHANGELOG.md; then
+        echo "error: CHANGELOG.md has no entry for $version" >&2
+        exit 1
+    fi
+    echo "$tag: {{ published }}"
+
+# a release waits for CI, so CI has to run every recipe of `accept`
+_ci-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    accepted=$(just --dump --dump-format json | jq -er '.recipes.accept.dependencies[].recipe' | sort)
+    if ! diff <(echo "$accepted") <(sed -n 's/^ *- recipe: //p' .github/workflows/ci.yml | sort); then
+        echo "error: ci.yml does not run exactly the recipes of \`just accept\`" >&2
         exit 1
     fi
 
