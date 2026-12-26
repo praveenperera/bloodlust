@@ -1,5 +1,8 @@
 //! Expands every instance that a root can reach into one node of the graph
 
+#[path = "handed.rs"]
+mod handed;
+
 use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 
 use bloodlust_checker::{
@@ -70,7 +73,14 @@ pub enum Callee<'tcx> {
     /// Instance that gets its own node
     Known(Instance<'tcx>),
     /// The root's signature lets the caller supply this code
-    Caller(DefId, CallerOperation),
+    CallerMethod {
+        root: DefId,
+        operation: String,
+        method: DefId,
+        args: ty::GenericArgs<'tcx>,
+    },
+    /// The caller selects the type being dropped
+    CallerDrop(DefId, String),
     /// Nothing runs
     Nothing,
     /// The code that runs is not known here
@@ -171,10 +181,9 @@ impl<'tcx> Walker<'tcx> {
         instance: Instance<'tcx>,
     ) -> Result<NodeId, CapReached> {
         // only a closed instance can be shared across unrelated root environments
-        let context = if instance.has_non_region_param() {
-            context
-        } else {
-            Context::Concrete
+        let context = match context {
+            Context::Generic(_) if !instance.has_non_region_param() => Context::Helper,
+            _ => context,
         };
         let is_new = !self.nodes.contains_key(&(context, instance));
         if self.edges >= self.limits.edges || (is_new && self.nodes.len() >= self.limits.instances)
@@ -380,7 +389,24 @@ impl<'tcx> Walker<'tcx> {
                     && let Some(operation) =
                         self.callers[&root].method(self.tcx, env, def_id, args) =>
             {
-                Callee::Caller(root, operation)
+                Callee::CallerMethod {
+                    root,
+                    operation,
+                    method: def_id,
+                    args,
+                }
+            }
+            Ok(None) | Err(_)
+                if let Context::Generic(root) = context
+                    && let Some(input) = self.callers[&root].callback_input(args) =>
+            {
+                Callee::Unresolved(
+                    UnknownReason::HandedOver,
+                    format!(
+                        "{} with callback input {input}",
+                        printed_path(self.tcx, def_id)
+                    ),
+                )
             }
             Ok(None) | Err(_) => Callee::Unresolved(
                 UnknownReason::UnresolvedGeneric,
@@ -412,10 +438,7 @@ impl<'tcx> Walker<'tcx> {
                 || self.callers[&root].projection(tcx, env, ty).is_some())
         {
             return if ty.needs_drop(tcx, env) {
-                Callee::Caller(
-                    root,
-                    CallerOperation::Drop(self.callers[&root].display(tcx, ty)),
-                )
+                Callee::CallerDrop(root, self.callers[&root].display(tcx, ty))
             } else {
                 Callee::Nothing
             };

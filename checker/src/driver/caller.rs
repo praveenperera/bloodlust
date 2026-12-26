@@ -1,7 +1,7 @@
 //! Work that can only be checked at a concrete call site
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Display,
 };
 
@@ -21,6 +21,8 @@ use rustc_trait_selection::traits::supertraits;
 pub enum Context {
     /// No parameters remain
     Concrete,
+    /// A closed helper of a generic root can still create callbacks
+    Helper,
     /// Parameters refer to the signature of this root
     Generic(DefId),
 }
@@ -29,7 +31,7 @@ impl Context {
     /// Uses the root's assumptions even when resolving a call inside a helper
     pub fn env(self, tcx: TyCtxt<'_>) -> TypingEnv<'_> {
         match self {
-            Self::Concrete => TypingEnv::fully_monomorphized(),
+            Self::Concrete | Self::Helper => TypingEnv::fully_monomorphized(),
             Self::Generic(root) => TypingEnv::post_analysis(tcx, root),
         }
     }
@@ -43,6 +45,7 @@ pub struct Caller<'tcx> {
     pub operations: BTreeSet<CallerOperation>,
     required: HashSet<TraitRef<'tcx>>,
     display_args: GenericArgs<'tcx>,
+    callback_params: HashMap<DefId, ty::GenericArg<'tcx>>,
 }
 
 impl<'tcx> Caller<'tcx> {
@@ -59,7 +62,7 @@ impl<'tcx> Caller<'tcx> {
                 let bound = tcx.instantiate_bound_regions_with_erased(clause.as_trait_clause()?);
                 (bound.polarity == ty::ClausePolarity::Positive).then_some(bound.trait_ref)
             })
-            .flat_map(|bound| inherited(tcx, env, bound))
+            .flat_map(|bound| inherited(tcx, env, bound).flatten())
             .collect();
 
         // two arguments of type `impl Clock` can be different clocks
@@ -76,7 +79,32 @@ impl<'tcx> Caller<'tcx> {
             operations: BTreeSet::new(),
             required,
             display_args,
+            callback_params: HashMap::new(),
         }
+    }
+
+    /// A callback can have type parameters of its own. Give them distinct indices so
+    /// a parameter of the same name in the root cannot lend the callback its bounds
+    pub fn callback_args(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        reference: TraitRef<'tcx>,
+        method: DefId,
+    ) -> GenericArgs<'tcx> {
+        reference.args.extend_to(tcx, method, |param, _| {
+            if matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
+                return tcx.lifetimes.re_erased.into();
+            }
+            *self.callback_params.entry(param.def_id).or_insert_with(|| {
+                let mut fresh = param.clone();
+                fresh.index = self.display_args.len() as u32;
+                fresh.name =
+                    Symbol::intern(&format!("{}::{}", tcx.def_path_str(method), param.name));
+                let arg = tcx.mk_param_from_def(&fresh);
+                self.display_args = tcx.mk_args_from_iter(self.display_args.iter().chain([arg]));
+                arg
+            })
+        })
     }
 
     /// Uses the inventory's parameter names only for presentation, never for resolution
@@ -91,6 +119,13 @@ impl<'tcx> Caller<'tcx> {
         with_no_trimmed_paths!(named.to_string())
     }
 
+    /// Identifies a parameter that only the recipient of a callback can instantiate
+    pub fn callback_input(&self, args: GenericArgs<'tcx>) -> Option<ty::GenericArg<'tcx>> {
+        args.iter()
+            .flat_map(|arg| arg.walk())
+            .find(|arg| self.callback_params.values().any(|param| param == arg))
+    }
+
     /// An unresolved specialization can have a body of its own. Match the whole trait
     /// reference and check who selects the receiver before assigning work to the caller
     pub fn method(
@@ -99,13 +134,13 @@ impl<'tcx> Caller<'tcx> {
         env: TypingEnv<'tcx>,
         method: DefId,
         args: GenericArgs<'tcx>,
-    ) -> Option<CallerOperation> {
+    ) -> Option<String> {
         let trait_id = tcx.trait_of_assoc(method)?;
         let reference = TraitRef::from_assoc(tcx, trait_id, args);
         self.supplies(tcx, env, reference).then(|| {
             let name = tcx.item_name(method);
             let receiver = self.display(tcx, reference);
-            CallerOperation::Call(format!("{receiver}::{name}"))
+            format!("{receiver}::{name}")
         })
     }
 
@@ -138,6 +173,7 @@ impl<'tcx> Caller<'tcx> {
                         let bound = tcx.instantiate_bound_regions_with_erased(bound);
                         bound.polarity == ty::ClausePolarity::Positive
                             && inherited(tcx, env, bound.trait_ref)
+                                .flatten()
                                 .any(|candidate| candidate == reference)
                     })
                 })
@@ -176,8 +212,8 @@ pub fn inherited<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
     bound: TraitRef<'tcx>,
-) -> impl Iterator<Item = TraitRef<'tcx>> {
-    supertraits(tcx, ty::Binder::dummy(bound)).filter_map(move |candidate| {
+) -> impl Iterator<Item = Option<TraitRef<'tcx>>> {
+    supertraits(tcx, ty::Binder::dummy(bound)).map(move |candidate| {
         let candidate = tcx.instantiate_bound_regions_with_erased(candidate);
         tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(candidate))
             .ok()

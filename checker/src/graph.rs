@@ -64,6 +64,8 @@ pub enum UnknownReason {
     OpaqueDependency,
     /// Type parameter left unresolved at the call
     UnresolvedGeneric,
+    /// Code passed to a caller's method could not be resolved
+    HandedOver,
     /// Compiler intrinsic without a rule
     UnmodeledIntrinsic,
     /// Inlining removed a call that classification needed
@@ -97,6 +99,7 @@ impl UnknownReason {
             | Self::RawFfi
             | Self::OpaqueDependency
             | Self::UnresolvedGeneric
+            | Self::HandedOver
             | Self::UnmodeledIntrinsic
             | Self::InlinedCallLoss
             | Self::ExpansionCap

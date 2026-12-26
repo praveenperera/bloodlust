@@ -10,7 +10,7 @@ use bloodlust_checker::{
         Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, SourceLocation, Unknown,
         UnknownReason,
     },
-    report::Assumption,
+    report::{Assumption, CallerOperation},
 };
 use rustc_middle::{
     mir::{
@@ -204,16 +204,49 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 Ok(())
             }
             Rvalue::Cast(
-                CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
+                CastKind::PointerCoercion(
+                    PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_),
+                    _,
+                ),
                 operand,
                 _,
-            ) if self.formatting != Formatting::Ordinary => {
-                self.formatting = Formatting::FoundCallback;
-                let callee = self.callee(body, operand);
+            ) if self.formatting != Formatting::Ordinary || self.context != Context::Concrete => {
+                if self.formatting != Formatting::Ordinary {
+                    self.formatting = Formatting::FoundCallback;
+                }
+                let ty = operand.ty(&body.local_decls, self.walker.tcx);
+                let callee = match self.instantiate(ty) {
+                    Some(ty) => self.walker.reified(self.context, ty),
+                    None => Callee::Unresolved(
+                        UnknownReason::HandedOver,
+                        format!("function pointer to {ty}"),
+                    ),
+                };
                 let site = self.walker.locate(info.span);
                 self.link(callee, EdgeKind::Call, path, site)
             }
-            // no other cast runs code, a coerced pointer is judged where it is called
+            Rvalue::Cast(
+                CastKind::PointerCoercion(PointerCoercion::Unsize, _),
+                operand,
+                target,
+            ) if self.context != Context::Concrete => {
+                let source = operand.ty(&body.local_decls, self.walker.tcx);
+                let site = self.walker.locate(info.span);
+                match self.instantiate((source, *target)) {
+                    Some((from, to)) => {
+                        for (kind, callee) in self.walker.object(self.context, from, to) {
+                            self.link(callee, kind, path, site.clone())?;
+                        }
+                    }
+                    None => self.unknown(
+                        UnknownReason::HandedOver,
+                        format!("coercion from {source} to {target}"),
+                        site,
+                    ),
+                }
+                Ok(())
+            }
+            // a concrete root judges the pointer where it is called
             Rvalue::Cast(
                 CastKind::PointerExposeProvenance
                 | CastKind::PointerWithExposedProvenance
@@ -229,20 +262,45 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 | CastKind::Subtype,
                 ..,
             ) => Ok(()),
-            // values built from memory the function can already reach, heap storage always needs
-            // a call at this pin
-            Rvalue::Use(..)
-            | Rvalue::Repeat(..)
-            | Rvalue::Ref(..)
+            Rvalue::Use(operand, _) | Rvalue::Repeat(operand, _) => {
+                self.constant_callback(body, operand, path)
+            }
+            Rvalue::Aggregate(_, operands) => operands
+                .iter()
+                .try_for_each(|operand| self.constant_callback(body, operand, path)),
+            Rvalue::Ref(..)
             | Rvalue::RawPtr(..)
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Discriminant(_)
-            | Rvalue::Aggregate(..)
             | Rvalue::CopyForDeref(_)
             | Rvalue::WrapUnsafeBinder(..)
             | Rvalue::Reborrow(..) => Ok(()),
         }
+    }
+
+    /// A named pointer constant has no reification cast in the body that passes it on
+    fn constant_callback(
+        &mut self,
+        body: &Body<'tcx>,
+        operand: &Operand<'tcx>,
+        path: EdgePath,
+    ) -> Result<(), CapReached> {
+        if self.context != Context::Concrete
+            && let Operand::Constant(constant) = operand
+            && constant.const_.ty().is_fn_ptr()
+        {
+            let site = self.walker.locate(constant.span);
+            let callee = match self.constant_function(body, operand) {
+                Some(instance) => Callee::Known(instance),
+                None => Callee::Unresolved(
+                    UnknownReason::HandedOver,
+                    format!("constant {}", constant.const_),
+                ),
+            };
+            self.link(callee, EdgeKind::Call, path, site)?;
+        }
+        Ok(())
     }
 
     fn terminator(
@@ -314,6 +372,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         site: Option<SourceLocation>,
     ) -> Result<(), CapReached> {
         let callee = self.callee(body, func);
+        for arg in args {
+            self.constant_callback(body, &arg.node, path)?;
+        }
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
             && rule.coverage == Coverage::ExceptArguments
@@ -391,8 +452,20 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let instance = match callee {
             Callee::Known(instance) => instance,
             Callee::Nothing => return Ok(()),
-            Callee::Caller(root, operation) => {
-                self.walker.record(root, operation);
+            Callee::CallerMethod {
+                root,
+                operation,
+                method,
+                args,
+            } => {
+                self.walker.record(root, CallerOperation::Call(operation));
+                for (kind, callee) in self.walker.handed(root, method, args) {
+                    self.link(callee, kind, path, site.clone())?;
+                }
+                return Ok(());
+            }
+            Callee::CallerDrop(root, ty) => {
+                self.walker.record(root, CallerOperation::Drop(ty));
                 return Ok(());
             }
             Callee::Unresolved(reason, operation) => {

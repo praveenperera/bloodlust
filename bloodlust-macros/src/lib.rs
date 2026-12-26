@@ -26,9 +26,9 @@ mod policy;
 /// method or associated function in an `impl`. Type and const parameters, trait bounds and
 /// `impl Trait` arguments are supported. A `const fn` can declare effects only
 ///
-/// For a generic function the static check excludes calls through explicit caller bounds
-/// and drops of type parameters. The run-time budget includes all work in the measured
-/// body, including work done by the caller’s types
+/// The static check lists calls and drops selected by the caller's bounds separately.
+/// It checks callbacks and values passed to those calls. The run-time budget includes
+/// all work in the measured body, including work done by the caller’s types
 ///
 /// `no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`, which is on by default.
 /// Without it they are a compile error, so no limit is ever accepted and then not enforced

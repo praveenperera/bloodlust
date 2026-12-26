@@ -2262,3 +2262,132 @@ fn generic_bound_on_a_different_key_or_receiver_cannot_cover_dispatch() {
     }
     checked.root("crate::named<T>").assert(&[], false, &[]);
 }
+
+#[test]
+fn handed_callbacks_and_drops_are_still_the_functions_work() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        fn pure() {}
+        struct Timer;
+        impl Drop for Timer { fn drop(&mut self) { host(); } }
+        struct Wrap<T>(T);
+        struct Pointer(fn());
+        const HOST: fn() = host;
+        const PURE: fn() = pure;
+        struct Object<'a>(&'a dyn Fn());
+        trait Runner {
+            fn run<F: FnOnce()>(&self, f: F);
+            fn produce<T, F: FnOnce() -> T>(&self, f: F);
+            fn pointer(&self, f: fn());
+            fn object(&self, f: &dyn Fn());
+            fn take<T>(&self, value: T);
+            fn format(&self, f: &mut std::fmt::Formatter<'_>);
+        }
+        #[root] fn required<R: Runner>(r: &R) { r.run(host); }
+        #[root] fn direct<R: Runner>(r: &R) { r.pointer(host); }
+        #[root] fn object<R: Runner>(r: &R) { r.object(&host); }
+        #[root] fn moved<R: Runner>(r: &R) { r.take(Timer); }
+        #[root] fn result<R: Runner>(r: &R) { r.produce(|| Timer); }
+        #[root] fn wrapped<R: Runner>(r: &R) { r.take(Wrap(Timer)); }
+        #[root] fn pointer_field<R: Runner>(r: &R) { r.take(Pointer(host)); }
+        #[root] fn constant<R: Runner>(r: &R) { r.pointer(HOST); }
+        #[root] fn constant_field<R: Runner>(r: &R) { r.take(Pointer(HOST)); }
+        #[root] fn object_field<R: Runner>(r: &R) { r.take(Object(&host)); }
+        #[root] fn closure_pointer<R: Runner>(r: &R) { r.pointer(|| host()); }
+        fn callback() -> fn() { host }
+        #[root] fn from_helper<R: Runner>(r: &R) { r.pointer(callback()); }
+        #[root] fn clean<R: Runner>(r: &R, fmt: &mut std::fmt::Formatter<'_>) {
+            r.run(pure); r.pointer(pure); r.object(&pure); r.take(Wrap(()));
+            r.pointer(PURE); r.take(Pointer(PURE));
+            r.produce(|| 1u8);
+            r.take(Pointer(pure)); r.take(Object(&pure)); r.pointer(|| {}); r.format(fmt);
+        }
+        #[root] fn for_each<I: Iterator<Item=u8>>(i: I) { i.for_each(|_| host()); }
+        #[root] fn sum<I: Iterator<Item=u8>>(i: I) -> u32 {
+            let mut n = 0;
+            i.for_each(|b| n += u32::from(b));
+            n
+        }
+        #[root] fn collect<I: Iterator<Item=u8>>(i: I) -> Vec<u8> { i.collect() }
+        struct Ignore;
+        impl FromIterator<u8> for Ignore {
+            fn from_iter<T: IntoIterator<Item=u8>>(_: T) -> Self { Ignore }
+        }
+        #[root] fn ignore<I: Iterator<Item=u8>>(i: I) -> Ignore { i.collect() }
+    "#,
+    ));
+    for name in [
+        "required",
+        "direct",
+        "object",
+        "moved",
+        "result",
+        "wrapped",
+        "pointer_field",
+        "constant",
+        "constant_field",
+        "object_field",
+        "closure_pointer",
+        "from_helper",
+    ] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked
+        .root("crate::for_each<I>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::sum<I>").assert(&[], false, &[]);
+    checked.root("crate::ignore<I>").assert(&[], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+    let collect = checked.root("crate::collect<I>");
+    assert!(
+        collect.unknowns().contains(&UnknownReason::HandedOver),
+        "{}",
+        collect.dump()
+    );
+}
+
+#[test]
+fn handed_implementations_include_trait_arguments_and_generic_methods() {
+    let checked = analyze(&marked(
+        r#"
+        struct Host;
+        struct Fixed;
+        trait Tick { fn tick(&self); }
+        trait Clock: Tick {}
+        impl Clock for Host {}
+        impl Clock for Fixed {}
+        impl Tick for Host { fn tick(&self) { std::time::Instant::now(); } }
+        impl Tick for Fixed { fn tick(&self) {} }
+        trait Timer { fn read<U>(&self, tag: &U); }
+        impl Timer for Host { fn read<U>(&self, _: &U) { std::time::Instant::now(); } }
+        impl Timer for Fixed { fn read<U>(&self, _: &U) {} }
+        trait Run<T: Clock = Host> { fn call(&self, x: T); }
+        trait Local<T: Clock = Fixed> { fn local(&self, x: T); }
+        trait Associated {
+            type Task: Clock;
+            fn send(&self, x: Self::Task);
+        }
+        trait Sink {
+            fn push<T: Clock>(&self, x: T);
+            fn timer<T: Timer>(&self, x: &T);
+        }
+        #[root] fn default<R: Run>(r: &R) { r.call(Host); }
+        #[root] fn arg<R: Run<Host>>(r: &R) { r.call(Host); }
+        #[root] fn supplied<R: Sink>(r: &R) { r.push(Host); }
+        #[root] fn generic<R: Sink>(r: &R) { r.timer(&Host); }
+        #[root] fn associated<R: Associated<Task=Host>>(r: &R) { r.send(Host); }
+        #[root] fn clean<R: Run<Fixed> + Local + Sink + Associated<Task=Fixed>>(r: &R) {
+            r.call(Fixed); r.local(Fixed); r.push(Fixed); r.timer(&Fixed); r.send(Fixed);
+        }
+    "#,
+    ));
+    for name in ["default", "arg", "supplied", "generic", "associated"] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}

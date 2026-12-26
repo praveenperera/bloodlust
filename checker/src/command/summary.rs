@@ -81,6 +81,12 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     };
     writeln!(out, "{verdict} {}", root.path())?;
     if let CheckScope::Generic { through_caller } = root.scope() {
+        if !through_caller.is_empty() {
+            writeln!(
+                out,
+                "  note: the caller selects the operations below. The check includes callbacks and values passed to them."
+            )?;
+        }
         for operation in through_caller {
             match operation {
                 CallerOperation::Call(call) => writeln!(out, "  through its caller: {call}")?,

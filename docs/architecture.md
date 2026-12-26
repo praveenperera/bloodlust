@@ -225,6 +225,10 @@ The caller boundary comes from the explicit clauses of the root and its enclosin
 
 At each step in a chain of projections such as `C::Instant`, the driver traces its owner to a written bound on a type parameter or one of its supertraits. The compiler must select that owner from the caller's bounds. The driver then matches the call against the bounds on the projected type. This includes the anonymous associated type of a method returning `impl Trait`. When the root repeats an associated type's own bound, the compiler can report two candidates. Both declarations must match in this case.
 
+When the caller selects a method, the driver still checks its arguments. It follows the destructors of values taken by the method, the destructors of callback results and the implementations available through the bounds on its type arguments. This includes arguments of the enclosing trait. A callback method can have parameters of its own. They get separate indices so they cannot use an unrelated bound of the root.
+
+A function pointer or trait object created in a generic function or its helpers can reach caller code inside another value. The driver follows the function or the methods available through the object's vtable at the coercion. Closed helpers reached from generic definitions are therefore kept separate from the same helpers reached from concrete roots.
+
 For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
 
 A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
@@ -267,7 +271,7 @@ The analysis adds the facts of each callee to its callers until nothing changes.
 
 | Unknown reasons | Code |
 |---|---|
-| `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
+| `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `handed-over`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
 | `inline-assembly`, `unsupported-shim`, `coroutine`, `task-spawn`, `tls-init`, `unsupported-operation`, `unsupported-root` | `BL202` |
 
 An unknown has a dimension of `effects`, `allocation` or `both`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit. Either way it is listed in `inferred.unknowns`.

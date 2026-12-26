@@ -41,6 +41,8 @@ For a generic function, `effects()` says the function uses no service of its own
 
 For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type. A private specialization inside the standard library can still cause an unknown.
 
+The function remains responsible for the code it gives to the caller. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
+
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 
 The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
@@ -313,6 +315,7 @@ Put a contract on the implementation. A trait method with a default body looks l
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
 | `unresolved-generic` | `BL201` | A type that is not concrete at the call | Call the helper with a concrete type |
+| `handed-over` | `BL201` | An argument or implementation given to caller code could not be checked | Call the operation in the body and pass its result |
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
