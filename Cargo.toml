@@ -12,7 +12,7 @@ include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [dependencies]
 # the expansion calls hidden items of this exact version of the library
-bloodlust-macros = { path = "bloodlust-macros", version = "=0.1.0" }
+bloodlust-macros = { path = "bloodlust-macros", version = "=0.1.1" }
 
 [dev-dependencies]
 mimalloc = "0.1"
@@ -27,7 +27,7 @@ members = ["bloodlust-macros"]
 exclude = ["checker", "fixtures", "measure"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/praveenperera/bloodlust"

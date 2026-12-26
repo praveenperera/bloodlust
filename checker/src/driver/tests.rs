@@ -20,13 +20,13 @@ use bloodlust_checker::{
     report::{Assumption, BuildIdentity, DriverReport, DriverRequest, GraphSize},
 };
 use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::Compiler;
+use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 
 use super::{
-    Analysis, DriverError, build_graph, rules,
+    Analysis, DriverError, build_graph, marker, rules, runtime,
     walk::ExpansionLimits,
-    wrapper::{self, CargoUnit, Compile, Invocation, Unit, UnitOptions},
+    wrapper::{self, CargoUnit, Invocation, Unit, UnitOptions},
 };
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -51,6 +51,7 @@ struct Source<'a> {
 }
 
 struct Inspect<F, T> {
+    unit: Unit,
     inspect: Option<F>,
     result: Option<T>,
 }
@@ -60,8 +61,18 @@ where
     F: FnOnce(TyCtxt<'_>) -> T + Send,
     T: Send,
 {
-    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+    fn config(&mut self, config: &mut Config) {
+        if let Unit::Selected(request) = &self.unit {
+            marker::namespace(&request.run_id);
+            marker::register(config);
+        }
+    }
+
+    fn after_analysis<'tcx>(&mut self, compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         assert!(tcx.dcx().has_errors().is_none());
+        if let Unit::Runtime(candidate) = &mut self.unit {
+            candidate.after_analysis(compiler, tcx);
+        }
         self.result = self.inspect.take().map(|inspect| inspect(tcx));
 
         Compilation::Continue
@@ -89,20 +100,20 @@ impl Workspace {
         let file = self.0.join(format!("{}.rs", source.name));
         fs::write(&file, source.text).unwrap();
 
-        self.compile_file(&file, source, inspect)
+        self.compile_file(&file, source, &["--edition=2024".into()], inspect)
     }
 
     fn compile_file<T: Send>(
         &self,
         file: &Path,
         source: &Source<'_>,
+        flags: &[String],
         inspect: impl FnOnce(TyCtxt<'_>) -> T + Send,
     ) -> T {
         let mut args = [
             "rustc",
             path_text(file),
             "--crate-type=lib",
-            "--edition=2024",
             "--emit=metadata",
             "--cap-lints=allow",
             "--target=x86_64-unknown-linux-gnu",
@@ -115,20 +126,36 @@ impl Workspace {
         ]
         .map(str::to_owned)
         .to_vec();
+        args.extend_from_slice(flags);
         for name in source.dependencies {
             args.push(format!("--extern={name}={}", self.metadata(name).display()));
         }
-        args.extend(wrapper::target_flags(Some(source.package)));
+        args.extend(wrapper::TARGET_FLAGS.map(str::to_owned));
         if source.is_inlined {
             args.extend(["-Zmir-opt-level=3", "-Zinline-mir=yes"].map(str::to_owned));
         }
 
+        // only the selected unit enables the attribute namespace
+        let cargo = CargoUnit {
+            package: Some(source.package.to_owned()),
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            is_primary: source.name == "sample",
+        };
+        let mut selected = request(TargetKind::Lib, self.0.join("report.json"));
+        selected.package = "sample".parse().unwrap();
+        selected.target.name = "sample".parse().unwrap();
+        let options =
+            UnitOptions::parse(&args[1..].iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let unit = Unit::classify(&options, &cargo, Some(selected)).unwrap();
         let mut callbacks = Inspect {
+            unit,
             inspect: Some(inspect),
             result: None,
         };
         rustc_driver::compiler_entrypoint(&args, &mut callbacks);
-
+        if let Unit::Runtime(candidate) = callbacks.unit {
+            candidate.record().unwrap();
+        }
         callbacks.result.expect("the crate compiles")
     }
 
@@ -143,22 +170,60 @@ impl Workspace {
         self.compile(&source, |_| ());
     }
 
-    /// Compiles the real runtime crate, with an empty stand-in for its attribute
-    fn runtime(&self) {
-        self.dependency(
-            "bloodlust_macros",
-            "bloodlust-macros",
-            "pub fn contract() {}",
-        );
+    /// Builds a procedural attribute with the pinned compiler
+    fn attribute(&self) -> PathBuf {
+        let source = self.0.join("bloodlust_macros.rs");
+        fs::write(
+            &source,
+            r#"
+            extern crate proc_macro;
+            use proc_macro::TokenStream;
+            #[proc_macro_attribute]
+            pub fn contract(_: TokenStream, item: TokenStream) -> TokenStream { item }
+        "#,
+        )
+        .unwrap();
+        let args = [
+            "rustc",
+            path_text(&source),
+            "--crate-type=proc-macro",
+            "--edition=2024",
+            "--out-dir",
+            path_text(&self.0),
+        ]
+        .map(str::to_owned);
+        rustc_driver::compiler_entrypoint(&args, &mut rustc_driver::TimePassesCallbacks::default());
+        self.0.join("libbloodlust_macros.so")
+    }
+
+    fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
         let source = Source {
             name: "bloodlust",
             package: "bloodlust",
             text: "",
-            dependencies: &["bloodlust_macros"],
+            dependencies: &[],
             is_inlined: false,
         };
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib.rs");
-        self.compile_file(Path::new(root), &source, |_| ());
+        self.compile_file(Path::new(root), &source, flags, inspect);
+    }
+
+    fn runtime(&self) {
+        let flags = [
+            "--edition=2024".into(),
+            format!("--extern=bloodlust_macros={}", self.attribute().display()),
+        ];
+        let metadata = self.metadata("bloodlust");
+        self.compile_runtime(&flags, |_| {
+            // a pipelined consumer must find the lock before rustc can announce metadata
+            assert!(!metadata.exists());
+            let record = fs::File::open(metadata.with_added_extension("bloodlust")).unwrap();
+            assert!(matches!(
+                record.try_lock_shared(),
+                Err(fs::TryLockError::WouldBlock)
+            ));
+        });
+        assert!(runtime::verified([&metadata].into_iter()));
     }
 }
 
@@ -385,7 +450,7 @@ impl<'a> Reached<'a> {
 }
 
 /// Marks a function the way the macro does, with an empty contract
-const MARK: &str = r#"#[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]"#;
+const MARK: &str = r#"#[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")]"#;
 
 fn marked(text: &str) -> String {
     text.replace("#[root]", MARK)
@@ -409,13 +474,13 @@ fn every_rule_names_a_definition_of_the_pinned_library() {
 fn markers_become_roots_even_when_unused() {
     let checked = analyze(
         r#"
-        #[bloodlust_check::v1(schema = 1, effects(clock, fs), alloc = "unlimited")]
+        #[bloodlust_check_run_1::v1(schema = 1, effects(clock, fs), alloc = "unlimited")]
         fn unused_private() {}
 
         pub mod scene {
-            #[bloodlust_check::v1(bytes = 4096, alloc = "limited", effects(), allocations = 4, schema = 1)]
+            #[bloodlust_check_run_1::v1(bytes = 4096, alloc = "limited", effects(), allocations = 4, schema = 1)]
             pub fn draw() {
-                #[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]
+                #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")]
                 fn nested() {}
             }
         }
@@ -513,7 +578,9 @@ fn malformed_markers_are_protocol_failures() {
         (r#"schema = 1 effects(), alloc = "none""#, "expected `,`"),
     ];
     for (fields, expected) in cases {
-        let error = try_analyze(&format!("#[bloodlust_check::v1({fields})] fn draw() {{}}"));
+        let error = try_analyze(&format!(
+            "#[bloodlust_check_run_1::v1({fields})] fn draw() {{}}"
+        ));
         let error = error
             .err()
             .unwrap_or_else(|| panic!("{fields} is accepted"));
@@ -530,11 +597,11 @@ fn malformed_markers_are_protocol_failures() {
             "only an item can carry a marker",
         ),
         (
-            "#[bloodlust_check::v2()] fn draw() {}".to_owned(),
+            "#[bloodlust_check_run_1::v2()] fn draw() {}".to_owned(),
             "unknown attribute `v2`",
         ),
         (
-            "#[bloodlust_check::v1] fn draw() {}".to_owned(),
+            "#[bloodlust_check_run_1::v1] fn draw() {}".to_owned(),
             "arguments in parentheses",
         ),
     ];
@@ -899,10 +966,12 @@ fn dependency_bodies_are_walked_without_inline_hints() {
         "lighting",
         "lighting",
         r#"
+        #![feature(register_tool)]
+        #![register_tool(bloodlust_check_run_1)]
         #[inline(never)] pub fn shade(night: bool) -> u32 { if night { settings() } else { 1 } }
         fn settings() -> u32 { std::fs::read("settings").map_or(0, |bytes| bytes.len() as u32) }
         pub fn clean() -> u32 { 1 }
-        #[bloodlust_check::v1(schema = 1, effects(), alloc = "none")] pub fn own_contract() {}
+        #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")] pub fn own_contract() {}
         "#,
     );
     let checked = analyze_with(
@@ -1093,7 +1162,7 @@ fn names_alone_never_exempt_or_accuse_a_function() {
 }
 
 #[test]
-fn only_the_stamped_runtime_package_is_reviewed() {
+fn only_the_verified_runtime_artifact_is_reviewed() {
     let fake = r#"
         pub mod __private { pub use crate::meter::enter_budget; }
         pub use crate::meter::Limits;
@@ -1106,10 +1175,17 @@ fn only_the_stamped_runtime_package_is_reviewed() {
                 BudgetGuard
             }
         }"#;
-    let forged = format!("#![bloodlust_check::package(\"bloodlust\")]\n{fake}");
+    let forged = format!(
+        r#"
+        #![feature(register_tool, custom_inner_attributes)]
+        #![register_tool(bloodlust_check)]
+        #![bloodlust_check::package("bloodlust")]
+        {fake}"#
+    );
     let consumer = marked(
         r#"
-        use bloodlust::{Limits, __private::enter_budget};
+        extern crate bloodlust as renamed;
+        use renamed::{Limits, __private::enter_budget};
         struct Timed;
         impl Drop for Timed { fn drop(&mut self) { let _ = std::env::args_os(); } }
         #[root] fn plain() { let _guard = enter_budget(Limits::NONE, "plain"); }
@@ -1134,12 +1210,137 @@ fn only_the_stamped_runtime_package_is_reviewed() {
     );
     assert_eq!(checked.root("crate::destructor").services(), [Service::Env]);
 
-    for (package, text) in [("impostor", fake), ("impostor", &forged)] {
+    // an old record at the same path must not grant a replacement crate an exemption
+    let path = workspace.metadata("bloodlust");
+    workspace.dependency("bloodlust", "impostor", fake);
+    assert!(!runtime::verified([&path].into_iter()));
+    analyze_with(&workspace, &consumer, &["bloodlust"])
+        .root("crate::plain")
+        .assert(&[Service::Clock], false, &[]);
+
+    for (package, text) in [
+        ("impostor", fake),
+        ("impostor", &forged),
+        ("bloodlust", fake),
+    ] {
         let workspace = Workspace::new();
         workspace.dependency("bloodlust", package, text);
         analyze_with(&workspace, &consumer, &["bloodlust"])
             .root("crate::plain")
             .assert(&[Service::Clock], false, &[]);
+    }
+}
+
+#[test]
+fn substituted_dependencies_never_exempt_unchanged_runtime_sources() {
+    let workspace = Workspace::new();
+    let macros = format!(
+        "--extern=bloodlust_macros={}",
+        workspace.attribute().display()
+    );
+    workspace.dependency(
+        "replacement",
+        "replacement",
+        r#"
+        #![no_std]
+        extern crate std as real;
+        pub use real::*;
+        pub mod thread {
+            pub use real::thread::*;
+            pub fn panicking() -> bool {
+                let _ = real::fs::write("unexpected", "x");
+                real::thread::panicking()
+            }
+        }
+    "#,
+    );
+    let metadata = workspace.metadata("bloodlust");
+    for alias in ["std", "core", "alloc", "extra"] {
+        let flags = [
+            "--edition=2024".into(),
+            macros.clone(),
+            format!(
+                "--extern={alias}={}",
+                workspace.metadata("replacement").display()
+            ),
+        ];
+        workspace.compile_runtime(&flags, |_| ());
+        assert!(!runtime::verified([&metadata].into_iter()), "{alias}");
+        if alias == "std" {
+            let consumer = marked(
+                r#"
+                use bloodlust::{Limits, __private::enter_budget};
+                #[root] fn quiet() { let _guard = enter_budget(Limits::NONE, "quiet"); }
+            "#,
+            );
+            let checked = analyze_with(&workspace, &consumer, &["bloodlust"]);
+            let quiet = checked.root("crate::quiet");
+            assert!(quiet.services().contains(&Service::Fs), "{}", quiet.dump());
+            assert!(
+                !checked
+                    .0
+                    .assumptions
+                    .contains(&Assumption::MeterInstrumentation)
+            );
+        }
+    }
+}
+
+#[test]
+fn unchanged_runtime_requires_the_reviewed_edition_and_a_procedural_macro() {
+    let workspace = Workspace::new();
+    let macros = format!(
+        "--extern=bloodlust_macros={}",
+        workspace.attribute().display()
+    );
+    let metadata = workspace.metadata("bloodlust");
+    workspace.compile_runtime(&["--edition=2021".into(), macros.clone()], |_| ());
+    assert!(!runtime::verified([&metadata].into_iter()));
+    workspace.compile_runtime(
+        &["--edition=2024".into(), macros, "--cfg=test".into()],
+        |_| (),
+    );
+    assert!(!runtime::verified([&metadata].into_iter()));
+
+    workspace.dependency(
+        "bloodlust_macros",
+        "bloodlust-macros",
+        "pub fn contract() {}",
+    );
+    let library = workspace.metadata("bloodlust_macros");
+    workspace.compile_runtime(
+        &[
+            "--edition=2024".into(),
+            format!("--extern=bloodlust_macros={}", library.display()),
+        ],
+        |_| (),
+    );
+    assert!(!runtime::verified([&metadata].into_iter()));
+}
+
+#[test]
+fn runtime_candidates_require_the_exact_cargo_package_and_version() {
+    let options = UnitOptions::parse(&[
+        "--target=x86_64-unknown-linux-gnu".into(),
+        "--crate-name=bloodlust".into(),
+        "--crate-type=lib".into(),
+    ])
+    .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    for (name, version, expected) in [
+        ("bloodlust", Some(version), true),
+        ("bloodlust", Some("9.9.9"), false),
+        ("bloodlust", None, false),
+        ("other", Some(version), false),
+    ] {
+        let cargo = CargoUnit {
+            package: Some(name.into()),
+            version: version.map(str::to_owned),
+            is_primary: false,
+        };
+        let request = request(TargetKind::Lib, PathBuf::from("/run/report.json"));
+        let unit = Unit::classify(&options, &cargo, Some(request)).unwrap();
+        assert_eq!(matches!(unit, Unit::Runtime(_)), expected, "{cargo:?}");
     }
 }
 
@@ -1362,23 +1563,15 @@ fn only_the_requested_unit_is_selected() {
         let options = UnitOptions::parse(&args).unwrap();
         let cargo = CargoUnit {
             package: Some(package.to_owned()),
+            version: None,
             is_primary,
         };
         let request = request(TargetKind::Bin, PathBuf::from("/run/report.json"));
         match Unit::classify(&options, &cargo, Some(request)).unwrap() {
             Unit::Forward => Kind::Forward,
-            Unit::Target(compile) => {
-                assert!(
-                    compile
-                        .flags
-                        .iter()
-                        .any(|flag| flag == "-Zalways-encode-mir")
-                );
-                match compile.selected {
-                    Some(_) => Kind::Selected,
-                    None => Kind::Dependency,
-                }
-            }
+            Unit::Selected(_) => Kind::Selected,
+            Unit::Dependency => Kind::Dependency,
+            Unit::Runtime(_) => panic!("unexpected runtime"),
         }
     };
     let unit = "--crate-name frame_demo --crate-type bin";
@@ -1441,19 +1634,10 @@ fn only_the_requested_unit_is_selected() {
 }
 
 #[test]
-fn markers_are_requested_together_with_the_flags_that_accept_them() {
+fn forwarded_units_never_receive_markers_or_crate_attributes() {
     let invocation = Invocation {
         rustc: OsString::from("/pin/rustc"),
         args: vec![OsString::from("--crate-name=frame_demo")],
-    };
-    let compile = Compile {
-        flags: wrapper::target_flags(Some("frame-demo")),
-        selected: None,
-    };
-    let registers_tool = |command: &Command| {
-        command
-            .get_args()
-            .any(|arg| arg == "-Zcrate-attr=register_tool(bloodlust_check)")
     };
     let request = |command: &Command| {
         let mut envs = command.get_envs();
@@ -1461,12 +1645,17 @@ fn markers_are_requested_together_with_the_flags_that_accept_them() {
         Some(value.map(ToOwned::to_owned))
     };
 
-    let target = invocation.command(Some(&compile));
-    assert!(registers_tool(&target));
-    assert_eq!(request(&target), Some(Some(OsString::from("1"))));
+    let target = invocation.command(&wrapper::TARGET_FLAGS);
+    assert!(target.get_args().eq([
+        "--crate-name=frame_demo",
+        "-Zalways-encode-mir",
+        "-Zmir-opt-level=0",
+        "-Zinline-mir=no"
+    ]));
+    assert_eq!(request(&target), Some(None));
 
     // the inherited value is removed, not merely left alone
-    let host = invocation.command(None);
+    let host = invocation.command(&[]);
     assert!(host.get_args().eq(["--crate-name=frame_demo"]));
     assert_eq!(request(&host), Some(None));
 }

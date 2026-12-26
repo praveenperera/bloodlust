@@ -4,6 +4,7 @@ members = [
     "bounded-transform",
     "clock-control",
     "conditional-growth",
+    "dependency-mix",
     "exporter",
     "frame-demo",
     "frame-renderer",
