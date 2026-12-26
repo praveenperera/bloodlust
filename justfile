@@ -318,9 +318,9 @@ _downstream profile: _stable-check
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# run the allocator adapter and the measured scopes under Miri
+# the Miri pin predates stabilization of allocator_api on Rust 1.100
 miri: _miri-check
-    cargo +{{ miri_channel }} miri test --test meter_miri --locked
+    MIRIFLAGS="" RUSTFLAGS="-Zcrate-attr=feature(allocator_api)" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --locked
 
 [script]
 _miri-check:
