@@ -74,3 +74,57 @@ fn scale() {
         }
     }
 }
+
+#[test]
+#[ignore = "run with --release --ignored --nocapture"]
+fn scale_recursive() {
+    for n in [MAX_INSTANCES / 4, MAX_INSTANCES / 2, MAX_INSTANCES] {
+        let (graph, ids) = instances(n);
+        let descriptions: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| {
+                let mut blocks = vec![block(&[A], branch(f, 1, &[2, 3, 4, 5, 6]))];
+                for j in 1..=5 {
+                    blocks.push(block(&[], call(f, ids[(i + j) % n], 6, 7)));
+                }
+                blocks.push(block(&[], End::Return));
+                blocks.push(block(&[], End::Unwind));
+                let mut description = body(blocks);
+                description.return_budget = Some(ReturnBudget {
+                    limit: (n - i) as u64,
+                    failure: id(f, 7),
+                });
+                (f, description)
+            })
+            .collect();
+        assert_eq!(5 * n, MAX_EDGES * n / MAX_INSTANCES);
+        for trial in 1..=3 {
+            let input = descriptions.clone();
+            let start = Instant::now();
+            let program = Program::new(&graph, input).unwrap();
+            let analysis = analyze(&program);
+            for (i, &f) in ids.iter().enumerate() {
+                let result = analysis.summary(f);
+                let Returns::Possible(normal) = result.returns else {
+                    panic!("base case returns")
+                };
+                // the last five instances can all call the first, whose limit
+                // is n. Else the largest child limit is the next instance's
+                let requests = if i + 5 >= n { n + 1 } else { n - i };
+                assert_eq!(normal.allocations, Bound::Finite(requests as u64));
+                assert_eq!(normal.copies, Bound::Finite(0));
+                assert_eq!(normal.relocations, Bound::Finite(0));
+                assert!(
+                    matches!(result.prefixes.allocations,Bound::Repeated(cycle) if cycle.recursive)
+                );
+                assert!(matches!(result.steps,Steps::Unticked(cycle) if cycle.recursive));
+            }
+            let total = start.elapsed();
+            println!(
+                "recursive {n} instances, {} calls, trial {trial}, total {total:?}",
+                5 * n
+            );
+        }
+    }
+}

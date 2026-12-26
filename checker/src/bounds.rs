@@ -18,6 +18,7 @@
 mod algebra;
 mod count;
 mod flow;
+mod guarded;
 mod input;
 mod scc;
 mod steps;

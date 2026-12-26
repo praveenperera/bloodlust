@@ -1,5 +1,6 @@
-//! Solve the maximum of sums over productive alternatives. Inside a strongly connected
-//! component every variable dominates every other one, so their maxima are equal.
+//! Solve the maximum of sums over productive alternatives. In a component
+//! without internal limits every variable dominates every other one, so
+//! their maxima are equal.
 //! Remove internal children and take the largest remaining sum. If a removed child has
 //! positive context, that context can be repeated arbitrarily often. Otherwise every
 //! internal rule just forwards one value (or adds zeros), and the maximum is final
@@ -10,6 +11,7 @@ use super::{
     Bound, Event, Fact, Metric,
     algebra::{Component, Internal},
     flow::{Exit, Flow, Path, block},
+    guarded::{self, Rule, Term},
     scc::{Components, Link, Walks},
 };
 
@@ -24,11 +26,8 @@ impl Path {
         }
     }
 
-    fn links(self, recursive_cut: bool) -> impl Iterator<Item = Link> {
-        let callee = self
-            .call
-            .filter(|_| !recursive_cut)
-            .map(|to| Link { to, descend: true });
+    fn links(self) -> impl Iterator<Item = Link> {
+        let callee = self.call.map(|to| Link { to, descend: true });
         callee
             .into_iter()
             .chain(self.next.map(|to| Link { to, descend: false }))
@@ -50,83 +49,100 @@ fn local(flow: &Flow<'_>, i: usize, metric: Metric) -> Bound {
 }
 
 pub(super) struct Solution {
-    group: Vec<usize>,
     values: Vec<Bound>,
 }
 
 impl Solution {
     pub fn at(&self, var: usize) -> &Bound {
-        &self.values[self.group[var]]
+        &self.values[var]
     }
 }
 
 pub(super) fn solve(flow: &Flow<'_>, metric: Metric) -> Solution {
-    let unrestricted = evaluate(flow, metric, None);
-    if metric != Metric::Allocation || !flow.program.budgets.iter().any(Option::is_some) {
-        return unrestricted;
-    }
-    // a normal return through a recursive call may depend on its caller. Use the
-    // independent proof from the first pass on those edges to avoid circular reasoning.
-    // between components, the callee is already solved with all its nested limits
-    evaluate(flow, metric, Some(&unrestricted))
-}
-
-fn evaluate(flow: &Flow<'_>, metric: Metric, unrestricted: Option<&Solution>) -> Solution {
-    let cut = |var: usize, path: Path| {
-        let proof = unrestricted?;
-        let call = path.call?;
-        let limit = path.limit(flow)?;
-        (proof.group[var] == proof.group[call]).then(|| proof.at(call).clone().guarded(limit))
-    };
     let edges: Vec<Vec<_>> = flow
         .paths
         .iter()
-        .enumerate()
-        .map(|(var, paths)| {
-            paths
-                .iter()
-                .flat_map(|path| path.links(cut(var, *path).is_some()))
-                .collect()
-        })
+        .map(|paths| paths.iter().flat_map(|path| path.links()).collect())
         .collect();
     let components = Components::new(&edges);
     let mut walks = Walks::new(&components, &edges);
-    let mut values: Vec<Bound> = Vec::with_capacity(components.groups.len());
+    let mut values = vec![Bound::Finite(0); edges.len()];
+    let mut position = vec![0; edges.len()];
+    let site = |var| flow.program.blocks[block(var)].0;
     for members in &components.groups {
+        // lower components have their final values, including nested limits. The
+        // independent proof ignores only the limits within this component
         let mut component = Component::new();
-        for &var in members {
+        let mut smallest = None;
+        for (index, &var) in members.iter().enumerate() {
+            position[var] = index;
             let cost = local(flow, block(var), metric);
             for &path in &flow.paths[var] {
-                let replacement = cut(var, path);
-                let links = path.links(replacement.is_some());
                 let mut context = cost.clone();
-                if let Some(value) = replacement {
-                    context = context.add(value);
-                }
                 let mut internal = Internal::None;
-                for link in links {
+                for link in path.links() {
+                    let limit = if metric == Metric::Allocation && link.descend {
+                        path.limit(flow)
+                    } else {
+                        None
+                    };
                     if components.internal(var, link.to) {
                         internal = internal.include((var, link));
-                    } else {
-                        let mut child = values[components.group[link.to]].clone();
-                        if link.descend
-                            && unrestricted.is_some()
-                            && let Some(limit) = path.limit(flow)
-                        {
-                            child = child.guarded(limit);
+                        if let Some(n) = limit {
+                            smallest = Some(smallest.map_or(n, |m: u64| m.min(n)));
                         }
-                        context = context.add(child);
+                    } else {
+                        context = context.add(Term { link, limit }.charge(&values));
                     }
                 }
                 component = component.include(context, internal);
             }
         }
-        values.push(component.finish(|(from, link)| {
-            Arc::new(walks.through(from, link, |var| flow.program.blocks[block(var)].0))
-        }));
+        let independent =
+            component.finish(|(from, link)| Arc::new(walks.through(from, link, site)));
+        // if no guard can change the result, all members have the same maximum.
+        // unknown information crosses every dependency, even a zero limit
+        if smallest.is_none_or(|limit| {
+            matches!(independent, Bound::Unknown(_))
+                || matches!(independent, Bound::Finite(n) if n <= limit)
+        }) {
+            for &var in members {
+                values[var] = independent.clone();
+            }
+            continue;
+        }
+
+        // only recursive allocation components with a binding limit need a local
+        // system. Keep all finished children as constants throughout refinement
+        let rules = members
+            .iter()
+            .map(|&var| {
+                let cost = local(flow, block(var), metric);
+                flow.paths[var]
+                    .iter()
+                    .map(|&path| {
+                        let mut rule = Rule::new(cost.clone());
+                        for link in path.links() {
+                            let limit = if link.descend { path.limit(flow) } else { None };
+                            if components.internal(var, link.to) {
+                                let link = Link {
+                                    to: position[link.to],
+                                    ..link
+                                };
+                                rule.insert(Term { link, limit });
+                            } else {
+                                rule.base = rule.base.add(Term { link, limit }.charge(&values));
+                            }
+                        }
+                        rule
+                    })
+                    .collect()
+            })
+            .collect();
+        let refined = guarded::solve(rules, |i| site(members[i]));
+        for (&var, value) in members.iter().zip(refined) {
+            values[var] = value;
+        }
     }
-    Solution {
-        group: components.group,
-        values,
-    }
+    Solution { values }
 }

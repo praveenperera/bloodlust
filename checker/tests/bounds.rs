@@ -515,3 +515,112 @@ fn guard_failure_preserves_the_full_cost_and_runs_each_drop_once() {
     };
     assert_eq!(normal.allocations, Bound::Finite(2));
 }
+
+#[test]
+fn recursive_guards_keep_the_proofs_of_lower_callees() {
+    let (graph, ids) = instances(2);
+    let (f, h) = (ids[0], ids[1]);
+    for (tree, limit) in [(true, 0), (false, 4)] {
+        for own in [None, Some(1000)] {
+            let caller = Body {
+                return_budget: own.map(|limit| ReturnBudget {
+                    limit,
+                    failure: id(f, 4),
+                }),
+                blocks: vec![
+                    block(&[], branch(f, 1, &[2, 3])),
+                    block(&[], call(f, f, if tree { 0 } else { 3 }, 4)),
+                    block(&[], call(f, h, 3, 4)),
+                    block(&[], End::Return),
+                    block(&[], End::Unwind),
+                ],
+            };
+            let helper = Body {
+                return_budget: Some(ReturnBudget {
+                    limit,
+                    failure: id(h, 2),
+                }),
+                blocks: vec![
+                    block(&[A], branch(h, 0, &[1])),
+                    block(&[], End::Return),
+                    block(&[], End::Unwind),
+                ],
+            };
+            let analysis = analyze(&Program::new(&graph, [(f, caller), (h, helper)]).unwrap());
+            let Returns::Possible(normal) = analysis.summary(f).returns else {
+                panic!("base case returns")
+            };
+            assert_eq!(
+                normal.allocations,
+                Bound::Finite(limit),
+                "tree {tree}, own {own:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adding_a_loose_guard_keeps_the_tighter_guard_in_the_same_cycle() {
+    let (graph, ids) = instances(2);
+    let (f, g) = (ids[0], ids[1]);
+    for loose in [None, Some(u64::MAX), Some(100), Some(2)] {
+        let caller = Body {
+            return_budget: Some(ReturnBudget {
+                limit: 1,
+                failure: id(f, 2),
+            }),
+            blocks: vec![
+                block(&[], call(f, g, 1, 2)),
+                block(&[], End::Return),
+                block(&[], End::Unwind),
+            ],
+        };
+        let callee = Body {
+            return_budget: loose.map(|limit| ReturnBudget {
+                limit,
+                failure: id(g, 3),
+            }),
+            blocks: vec![
+                block(&[], branch(g, 1, &[2])),
+                block(&[A], call(g, f, 2, 3)),
+                block(&[], End::Return),
+                block(&[], End::Unwind),
+            ],
+        };
+        let analysis = analyze(&Program::new(&graph, [(f, caller), (g, callee)]).unwrap());
+        for entry in [f, g] {
+            let Returns::Possible(normal) = analysis.summary(entry).returns else {
+                panic!("base case returns")
+            };
+            assert_eq!(normal.allocations, Bound::Finite(2), "loose {loose:?}");
+        }
+    }
+}
+
+#[test]
+fn catching_a_guard_panic_can_add_a_new_return_path() {
+    let (graph, ids) = instances(2);
+    let (f, g) = (ids[0], ids[1]);
+    let check = |limit: Option<u64>| {
+        let caller = body(vec![
+            block(&[], call(f, g, 1, 2)),
+            block(&[], End::Return),
+            block(&[A], End::Return),
+        ]);
+        let callee = Body {
+            return_budget: limit.map(|limit| ReturnBudget {
+                limit,
+                failure: id(g, 1),
+            }),
+            blocks: vec![block(&[A, A], End::Return), block(&[], End::Unwind)],
+        };
+        let program = Program::new(&graph, [(f, caller), (g, callee)]).unwrap();
+        let Returns::Possible(returned) = analyze(&program).summary(f).returns else {
+            panic!("the caller catches the panic")
+        };
+        returned.allocations
+    };
+    assert_eq!(check(None), Bound::Finite(2));
+    assert_eq!(check(Some(1)), Bound::Finite(3));
+    assert_eq!(check(Some(0)), Bound::Finite(3));
+}

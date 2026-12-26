@@ -27,7 +27,7 @@ graphs | tee "$temp/graphs"
 grep -Fq "1 passed; 0 failed" "$temp/graphs"
 echo 'Explicit path search on small random programs'
 paths | tee "$temp/paths"
-grep -Fq '2 passed; 0 failed' "$temp/paths"
+grep -Fq '3 passed; 0 failed' "$temp/paths"
 
 # a compiler error, a skipped check or a timeout is never a counterexample
 mutant() {
@@ -72,3 +72,4 @@ mutant 'reverse component order' scc 's/order.into_iter().rev()/order/' 'graph 2
 mutant 'take the higher normal charge' algebra 's/proven.min(limit)/proven.max(limit)/' "$failure" paths
 mutant 'report prefixes on normal return' bounds 's/Returns::Possible(counts(Exit::Return.at(i)))/Returns::Possible(counts(Exit::Prefix.at(i)))/' "$failure" paths
 mutant 'Kani guarded minimum' algebra 's/proven.min(limit)/proven.max(limit)/' 'VERIFICATION:- FAILED' prove --output-format terse --harness normal_charge
+mutant 'assume every recursive guard reaches its limit' guarded 's/\&\& merged\[components.group\[edge.from\]\]/\&\& true/' 'test search::random_guarded_recursion ... FAILED' paths

@@ -478,3 +478,124 @@ fn random_recursion() {
         }
     }
 }
+
+// expand all choices of one more level of the call tree. Every instance
+// has a base case. A finite maximum needs at most five consecutive unguarded
+// levels: repeating an instance between guards either adds nothing or can
+// add work arbitrarily often. Even a full binary tree of that depth with
+// three local events per node and seven per guarded leaf costs less than 512
+const UNBOUNDED: u64 = 512;
+
+#[derive(Debug)]
+struct Choice {
+    local: u64,
+    calls: Vec<usize>,
+}
+
+fn expand(choices: &[Vec<Choice>], limits: &[Option<u64>]) -> Vec<u64> {
+    let mut previous = vec![0; choices.len()];
+    loop {
+        let next: Vec<_> = choices
+            .iter()
+            .map(|arms| {
+                arms.iter()
+                    .map(|arm| {
+                        let mut cost = arm.local;
+                        for &callee in &arm.calls {
+                            cost += previous[callee].min(limits[callee].unwrap_or(UNBOUNDED));
+                        }
+                        cost.min(UNBOUNDED)
+                    })
+                    .max()
+                    .unwrap()
+            })
+            .collect();
+        if previous == next {
+            return next;
+        }
+        previous = next;
+    }
+}
+
+#[test]
+fn random_guarded_recursion() {
+    let (graph, ids) = instances(5);
+    let mut rng = Random(0xdb2e_8f66_450c_c12b);
+    for case in 0..2_000 {
+        let choices: Vec<Vec<Choice>> = ids
+            .iter()
+            .map(|_| {
+                let mut arms = vec![Choice {
+                    local: rng.pick(4) as u64,
+                    calls: vec![],
+                }];
+                for _ in 0..rng.pick(4) {
+                    arms.push(Choice {
+                        local: if rng.pick(3) == 0 {
+                            rng.pick(4) as u64
+                        } else {
+                            0
+                        },
+                        calls: (0..1 + rng.pick(2)).map(|_| rng.pick(ids.len())).collect(),
+                    });
+                }
+                arms
+            })
+            .collect();
+        let mut limits: Vec<_> = ids
+            .iter()
+            .map(|_| (rng.pick(2) == 0).then(|| rng.pick(8) as u64))
+            .collect();
+        let change = rng.pick(ids.len());
+        let added = 1 + rng.pick(7) as u64;
+        let lowered = rng.pick(added as usize) as u64;
+        let mut previous = vec![UNBOUNDED; ids.len()];
+        for limit in [None, Some(added), Some(lowered)] {
+            limits[change] = limit;
+            let descriptions = ids.iter().enumerate().map(|(i, &f)| {
+                let mut blocks = vec![block(&[], End::Stop), block(&[], End::Unwind)];
+                let mut starts = vec![];
+                for arm in &choices[i] {
+                    starts.push(blocks.len());
+                    for &callee in &arm.calls {
+                        blocks.push(block(&[], call(f, ids[callee], blocks.len() + 1, 1)));
+                    }
+                    blocks.push(block(&[A; 3][..arm.local as usize], End::Return));
+                }
+                blocks[0].end = branch(f, starts[0], &starts[1..]);
+                let return_budget = limits[i].map(|limit| ReturnBudget {
+                    limit,
+                    failure: id(f, 1),
+                });
+                (
+                    f,
+                    Body {
+                        blocks,
+                        return_budget,
+                    },
+                )
+            });
+            let analysis = analyze(&Program::new(&graph, descriptions).unwrap());
+            let expected = expand(&choices, &limits);
+            for (i, &entry) in ids.iter().enumerate() {
+                let Returns::Possible(normal) = analysis.summary(entry).returns else {
+                    panic!("case {case}, no base case")
+                };
+                let actual = match normal.allocations {
+                    Bound::Finite(n) if n < UNBOUNDED => n,
+                    Bound::Repeated(_) => UNBOUNDED,
+                    other => panic!("case {case}, unexpected {other:?}"),
+                };
+                assert_eq!(
+                    actual, expected[i],
+                    "case {case}, entry {i}, {limits:?}, {choices:?}"
+                );
+                assert!(
+                    actual <= previous[i],
+                    "case {case}, raised bound at {i}, {limits:?}, {choices:?}"
+                );
+                previous[i] = actual;
+            }
+        }
+    }
+}

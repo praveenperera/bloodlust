@@ -6,8 +6,8 @@ use std::{
 };
 
 use super::{
-    Block, BlockId, Body, Bound, Edge, End, Event, Exit, Fact, Flow, Metric, Program, Steps,
-    analyze, count,
+    Block, BlockId, Body, Bound, Edge, End, Event, Exit, Fact, Flow, Metric, Program, ReturnBudget,
+    Steps, analyze, count,
     flow::block,
     scc::{Components, Link},
 };
@@ -124,7 +124,7 @@ fn example(function: NodeId, callee: NodeId, mask: u8) -> Body {
     };
     // the entry reaches every block so every free transfer is in scope for the query
     Body {
-        return_budget: (mask & 2 != 0).then_some(super::ReturnBudget {
+        return_budget: (mask & 2 != 0).then_some(ReturnBudget {
             limit: 3,
             failure: id(2),
         }),
@@ -190,6 +190,26 @@ fn lean_certificates() {
             }
             let program = Program::new(&graph, bodies).unwrap();
             replay(&Flow::new(&program), &mut out);
+        }
+        // exercise both growing and forwarding cycles with two simultaneous
+        // guards. Include paths that can overflow before the guard runs
+        for left in [0, 1, 3, u64::MAX] {
+            for right in [0, 2, 4, u64::MAX] {
+                for growing in [false, true] {
+                    let mut first = example(a, b, 2);
+                    let mut second = example(b, a, 2);
+                    first.return_budget.as_mut().unwrap().limit = left;
+                    second.return_budget.as_mut().unwrap().limit = right;
+                    first.blocks[1].events = vec![Event::Count(Metric::Allocation); 3];
+                    if growing {
+                        second.blocks[4]
+                            .events
+                            .push(Event::Count(Metric::Allocation));
+                    }
+                    let program = Program::new(&graph, [(a, first), (b, second)]).unwrap();
+                    replay(&Flow::new(&program), &mut out);
+                }
+            }
         }
         out.flush().unwrap();
     }
