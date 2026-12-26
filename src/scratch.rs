@@ -1,5 +1,6 @@
 //! Fixed storage for standard collections
 
+mod fallible;
 mod scopes;
 
 use std::{
@@ -12,6 +13,7 @@ use std::{
     ptr::NonNull,
 };
 
+pub use fallible::{CollectResult, Rejected, ScratchVecExt};
 use scopes::Scopes;
 
 /// A request did not fit the available scratch space or scope slots
@@ -43,6 +45,8 @@ impl Error for ScratchFull {}
 /// live block is freed, reset or scope exit
 ///
 /// Ordinary collection operations such as `push` can abort on exhaustion.
+/// Use [`ScratchVecExt`], [`try_box`](Self::try_box) and [`try_collect`](Self::try_collect)
+/// to recover the input on failure without calling the allocation error handler.
 /// Scratch never requests global storage. Elements and iterators can still do so
 ///
 /// ```

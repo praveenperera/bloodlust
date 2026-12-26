@@ -78,6 +78,7 @@ _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} run --locked --example scoped_encoder
     cargo +{{ stable }} run --locked --example frame_budget
     cargo +{{ stable }} run --locked --example system_allocator
+    cargo +{{ stable }} run --locked --example scratch_intersection
     RUSTDOCFLAGS="-D warnings" cargo +{{ stable }} doc --workspace --no-deps --locked
 
 _stable-release: _stable-check

@@ -12,7 +12,7 @@ pub mod linear;
 mod meter;
 mod scratch;
 
-pub use crate::scratch::{Scratch, ScratchFull};
+pub use crate::scratch::{CollectResult, Rejected, Scratch, ScratchFull, ScratchVecExt};
 
 pub use bloodlust_macros::contract;
 
