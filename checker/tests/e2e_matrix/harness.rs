@@ -147,6 +147,15 @@ impl Consumer {
     ///
     /// Only a directory with the two binaries is added to the path of the system
     pub fn check(&self, selection: Selection, profile: Profile) -> Checked {
+        self.check_with_env(selection, profile, [])
+    }
+
+    pub fn check_with_env<const N: usize>(
+        &self,
+        selection: Selection,
+        profile: Profile,
+        vars: [(&str, &str); N],
+    ) -> Checked {
         let tools = self.root.path("tools");
         let unrelated = self.root.path("unrelated");
         if !tools.exists() {
@@ -164,6 +173,7 @@ impl Consumer {
         command
             .arg("bloodlust")
             .current_dir(&unrelated)
+            .envs(vars)
             .env(MARKERS, "1")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
         let result = self.root.path("result.json");
@@ -494,4 +504,40 @@ fn a_bad_constant_reached_from_a_contract_is_a_build_error() {
     );
     let result: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
     assert_eq!(result["result"], "tool-failure");
+}
+
+#[test]
+fn simultaneous_checks_share_dependencies_and_keep_their_own_reports() {
+    let project = Consumer::new("concurrent");
+    let barrier = std::sync::Barrier::new(2);
+    let run = |out: &str| {
+        barrier.wait();
+        check(
+            clean_command(Path::new(COMMAND)),
+            &project.fixtures(),
+            crate::controls::RENDERER.selection,
+            Profile::Dev,
+            &project.root.path(out),
+        )
+    };
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| run("first.json"));
+        let second = run("second.json");
+        [first.join().unwrap(), second]
+    });
+    for result in &results {
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(result.stderr.contains("Checking frame-renderer"));
+    }
+    assert_ne!(
+        results[0].result["report"]["run_id"],
+        results[1].result["report"]["run_id"]
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|run| run.stderr.contains("Checking palette"))
+            .count(),
+        1
+    );
 }

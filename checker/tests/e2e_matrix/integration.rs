@@ -267,7 +267,8 @@ fn generated_source(profile: Profile) -> Vec<Control> {
         r#"
         fn main() {
             println!("cargo::rerun-if-changed=build.rs");
-            std::fs::write("src/generated.rs", "sample").unwrap();
+            let source = std::env::var("GENERATED_PIXEL").unwrap_or_else(|_| "sample".into());
+            std::fs::write("src/generated.rs", source).unwrap();
         }
     "#,
     );
@@ -287,5 +288,18 @@ fn generated_source(profile: Profile) -> Vec<Control> {
         fs::read_to_string(consumer.fixtures().join("scene/src/generated.rs")).unwrap(),
         "sample"
     );
-    vec![control(profile, "local script regenerates external output")]
+    let changed = consumer.check_with_env(
+        RENDERER.selection,
+        profile,
+        [(
+            "GENERATED_PIXEL",
+            "{ let _ = std::time::Instant::now(); sample }",
+        )],
+    );
+    assert_eq!(changed.status, Some(1), "{}", changed.stderr);
+    assert!(changed.stderr.contains("BL101") && changed.stderr.contains("clock"));
+    vec![
+        control(profile, "local script regenerates external output"),
+        control(profile, "script reads undeclared environment input"),
+    ]
 }
