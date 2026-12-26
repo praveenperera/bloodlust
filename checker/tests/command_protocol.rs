@@ -1719,3 +1719,129 @@ fn inventory_fails_without_contracts_or_evidence() {
     outcome.unrecorded_failure("unknown option `--json` for `inventory`");
     assert_eq!(outcome.result, "result of an earlier run");
 }
+
+/// The driver stand-in leaves a dependency behind, then records whether it was reused
+fn cached_setup(name: &str) -> Setup {
+    let mut setup = Setup::new(name);
+    setup.on_build = format!(
+        r#"set -e
+mkdir -p "$CARGO_BUILD_BUILD_DIR"
+file="$CARGO_BUILD_BUILD_DIR/dependency"
+if test -f "$file"; then cat "$file" > "$ROOT/reused"; else echo cold > "$ROOT/reused"; fi
+echo warm > "$file"
+if test -e "$ROOT/interrupt"; then echo broken > "$file"; kill -9 $$; fi
+{BUILD_ONCE}"#
+    );
+    setup.install();
+    setup
+}
+
+fn assert_cache(setup: &Setup, expected: &str) -> PathBuf {
+    setup.run_raw(Path::new(COMMAND), &CHECK).complete(0);
+    assert_eq!(
+        fs::read_to_string(setup.path("reused")).unwrap().trim(),
+        expected
+    );
+    PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap())
+}
+
+#[test]
+fn an_interrupted_or_replaced_generation_is_never_reused() {
+    let setup = cached_setup("interrupted");
+    let first = assert_cache(&setup, "cold");
+    assert_eq!(assert_cache(&setup, "warm"), first);
+    let file = first.join("dependency");
+    let modified = file.metadata().unwrap().modified().unwrap();
+    fs::write(&file, "fake\n").unwrap();
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let next = assert_cache(&setup, "cold");
+    assert_ne!(next, first);
+
+    fs::write(setup.path("interrupt"), "").unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &CHECK)
+        .tool_failure("signal: 9");
+    fs::remove_file(setup.path("interrupt")).unwrap();
+    // even a byte-for-byte restoration must not let a surviving writer share the directory
+    fs::write(next.join("dependency"), "warm\n").unwrap();
+    assert_ne!(assert_cache(&setup, "cold"), next);
+}
+
+#[test]
+fn a_compiler_driver_or_build_environment_change_starts_clean() {
+    let mut setup = cached_setup("environment");
+    assert_cache(&setup, "cold");
+    assert_cache(&setup, "warm");
+    setup.env("CODEGEN_MODE", "clock");
+    assert_cache(&setup, "cold");
+    assert_cache(&setup, "warm");
+    for tool in [
+        setup.sysroot().join("bin/rustc"),
+        setup.sysroot().join("bin/cargo"),
+        setup.path("driver/bloodlust-driver"),
+    ] {
+        let mut text = fs::read_to_string(&tool).unwrap();
+        text.push_str("\n# replacement binary\n");
+        let _guard = lock_executables();
+        fs::write(&tool, text).unwrap();
+        drop(_guard);
+        assert_cache(&setup, "cold");
+        assert_cache(&setup, "warm");
+    }
+}
+
+#[test]
+fn a_second_writer_waits_within_its_deadline() {
+    let setup = cached_setup("locked");
+    let build = assert_cache(&setup, "cold");
+    let slot = fs::File::open(build.parent().unwrap().parent().unwrap()).unwrap();
+    slot.lock().unwrap();
+    let mut args = CHECK.to_vec();
+    args.extend(["--timeout", "1"]);
+    setup
+        .run_raw(Path::new(COMMAND), &args)
+        .tool_failure("waiting for another check");
+    drop(slot);
+    assert_eq!(assert_cache(&setup, "warm"), build);
+}
+
+#[test]
+fn cargo_options_do_not_share_a_build_directory() {
+    let mut setup = cached_setup("options");
+    let original = assert_cache(&setup, "cold");
+    let mut args = CHECK.to_vec();
+    args.push("--no-default-features");
+    setup.run_raw(Path::new(COMMAND), &args).complete(0);
+    let other = PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap());
+    assert_ne!(original, other);
+    assert_eq!(assert_cache(&setup, "warm"), original);
+
+    setup.report["profile"] = json!("dev");
+    setup.install();
+    let dev = CHECK
+        .into_iter()
+        .filter(|arg| *arg != "--release")
+        .collect::<Vec<_>>();
+    setup.run_raw(Path::new(COMMAND), &dev).complete(0);
+    let dev = PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap());
+    assert_ne!(dev, original);
+    assert_ne!(dev, other);
+
+    setup.report["profile"] = json!("release");
+    let target = json!({"kind":"bin","name":"other"});
+    setup.report["target"] = target.clone();
+    setup.expect["target"] = target;
+    setup.metadata["packages"][0]["targets"][0]["name"] = json!("other");
+    setup.messages[0]["target"]["name"] = json!("other");
+    setup.install();
+    let mut other_target = CHECK;
+    other_target[7] = "other";
+    setup.run_raw(Path::new(COMMAND), &other_target).complete(0);
+    assert_ne!(
+        PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap()),
+        original
+    );
+}

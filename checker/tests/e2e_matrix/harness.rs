@@ -207,6 +207,10 @@ fn check(
         expect,
     } = selection;
     command
+        .env(
+            "BLOODLUST_CACHE_DIR",
+            result.parent().unwrap().join("cache"),
+        )
         .args(["check", "--package", package])
         .arg("--manifest-path")
         .arg(fixtures.join("Cargo.toml"))
