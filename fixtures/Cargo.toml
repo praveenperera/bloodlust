@@ -9,6 +9,7 @@ members = [
     "frame-renderer",
     "palette",
     "scene",
+    "scratch-memory",
     "stable-only-violation",
     "static-matrix/clean",
     "static-matrix/effects",
