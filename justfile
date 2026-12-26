@@ -345,6 +345,52 @@ measure: _stable-check
     fi
     cargo +{{ stable }} run --manifest-path measure/Cargo.toml --release --locked -- --out _scratch/measure-out
 
+# package every published crate, then install and use the packages the way a reader of the README does
+package: _stable-check _pin-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root=$PWD
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    # local work can be uncommitted, a release is always packaged from its tag
+    cargo +{{ stable }} package --workspace --locked --allow-dirty --target-dir "$out/target"
+    cargo +{{ stable }} package --manifest-path checker/Cargo.toml --locked --allow-dirty --target-dir "$out/target"
+    for name in {{ published }}; do
+        mkdir "$out/$name"
+        tar -xzf "$out/target/package/$name"-[0-9]*.crate --strip-components 1 -C "$out/$name"
+        cmp LICENSE "$out/$name/LICENSE"
+        [[ -s "$out/$name/README.md" ]]
+    done
+
+    # the first example of the README, with the versions that this repository has locked
+    mkdir -p "$out/consumer/src"
+    cd "$out/consumer"
+    awk '/^```rust$/ { inside = 1; next } /^```$/ { if (inside) exit } inside' "$root/README.md" > src/main.rs
+    cp "$root/Cargo.lock" .
+    printf '%s\n' '[package]' 'name = "consumer"' 'edition = "2024"' '[dependencies]' \
+        'bloodlust = "*"' 'mimalloc = "0.1"' '[patch.crates-io]' \
+        "bloodlust = { path = \"$out/bloodlust\" }" \
+        "bloodlust-macros = { path = \"$out/bloodlust-macros\" }" > Cargo.toml
+    cargo +{{ stable }} run --target-dir "$out/target"
+
+    {{ pinned }} install --path "$out/bloodlust-checker" --all-features --locked --root "$out/installed" \
+        --target-dir "$out/target"
+    export PATH="$out/installed/bin:$PATH" BLOODLUST_PIN_HOME={{ quote(pin_home) }}
+    unit=(--manifest-path Cargo.toml -p consumer --bin consumer)
+    cargo bloodlust inventory "${unit[@]}" --out expect.json
+    cargo bloodlust check "${unit[@]}" --expect expect.json --json report.json
+    jq -e '.result == "complete" and .report.verdict == "pass" and (.report.roots | length) == 3' report.json
+
+    # the installed command also has to find a hidden clock read
+    sed -i 's/sample ^ 0x55/sample ^ Instant::now().elapsed().subsec_micros() as u8/' src/main.rs
+    status=0
+    cargo bloodlust check "${unit[@]}" --expect expect.json --json report.json &> output.txt || status=$?
+    cat output.txt
+    if [[ "$status" != 1 ]] || ! grep -q 'BL101: can use the undeclared service `clock`' output.txt; then
+        echo "error: expected status 1 and BL101, found status $status" >&2
+        exit 1
+    fi
+
 # run every acceptance gate
-accept: fmt-check clippy stable checker downstream miri
+accept: fmt-check clippy stable checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
