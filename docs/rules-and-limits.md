@@ -307,7 +307,7 @@ The [command reference](cli.md#troubleshooting) covers setup errors.
 
 Every external crate in the lockfiles, with the license that its package declares. This includes crates that are only used on other platforms or behind optional features. A direct dependency is named by a package of that workspace, also for its tests or build.
 
-The packages of this repository have `publish = false`. No public license has been chosen for them.
+Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `bloodlust-macros` and `bloodlust-checker` are published. All other packages of this repository have `publish = false`.
 
 - `root` holds the library and its macro. Users of the library build only its normal dependencies, and `mimalloc` only when they choose it themselves
 - `checker` holds the separate command, which users of the library never build

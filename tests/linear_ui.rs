@@ -169,7 +169,12 @@ fn compare(name: &str, codes: &[&str], report: &Report) -> Result<usize, String>
 /// Writes an independent package with one binary for each control
 fn write_package() -> String {
     let root = env!("CARGO_MANIFEST_DIR");
-    let package = concat!(env!("CARGO_TARGET_TMPDIR"), "/linear-ui");
+    // both profiles can run at the same time
+    let package = if cfg!(debug_assertions) {
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/linear-ui-dev")
+    } else {
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/linear-ui-release")
+    };
     let mut manifest = format!(
         "[package]\n\
          name = \"linear-ui\"\n\
