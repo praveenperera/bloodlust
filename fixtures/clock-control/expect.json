@@ -8,6 +8,8 @@
     {"path": "crate::dispatch::invoke<F>", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::dispatch::allocating", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::dispatch::callback", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::dispatch::stamp_all<I>", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::dispatch::sum<I>", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::dispatch::associated<P>", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::dispatch::implicit<P>", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::dispatch::elapsed<M>", "effects": [], "allocation": {"kind": "unlimited"}},

@@ -196,3 +196,19 @@ pub trait Input {
 pub fn read<I: Input>(input: &I, out: &mut [u8]) -> std::io::Result<usize> {
     std::io::Read::read(&mut input.open(), out)
 }
+
+/// Hands a clock read to the caller's iterator
+#[contract(effects())]
+pub fn stamp_all<I: Iterator<Item = u8>>(items: I) {
+    items.for_each(|_| {
+        let _ = Instant::now();
+    });
+}
+
+/// Iterates without a service or a heap allocation in the callback
+#[contract(effects(), no_alloc)]
+pub fn sum<I: Iterator<Item = u8>>(items: I) -> u32 {
+    let mut total = 0;
+    items.for_each(|item| total += u32::from(item));
+    total
+}

@@ -5,7 +5,7 @@ use std::alloc::System;
 use bl::{Counting, prepare_thread};
 use clock_control::{
     Clock, Fixed,
-    dispatch::{Offset, allocating, borrowed, callback, invoke, nested},
+    dispatch::{Offset, allocating, borrowed, callback, invoke, nested, sum},
 };
 
 #[global_allocator]
@@ -24,6 +24,7 @@ fn inherent_and_trait_methods_use_the_supplied_clock() {
 fn the_callback_runs_inside_the_budget() {
     prepare_thread().unwrap();
     assert_eq!(invoke(|| 13), 13);
+    assert_eq!(sum([1, 2, 4].into_iter()), 7);
     assert_eq!(callback(), 5);
     let panic = std::panic::catch_unwind(allocating).unwrap_err();
     let message = panic.downcast_ref::<String>().unwrap();

@@ -195,6 +195,10 @@ const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
 const DISPATCH: &str = "clock-control/src/dispatch.rs";
 const TICK: &[Operation] = &[Operation::Call("<C as Clock>::tick")];
+const FOR_EACH: &[Operation] = &[
+    Operation::Call("<I as std::iter::Iterator>::for_each"),
+    Operation::Drop("I"),
+];
 const DROP_TIMER: &[&str] = &[
     "dispatch::discard",
     "drop of clock_control::dispatch::Timer",
@@ -412,6 +416,19 @@ pub const CASES: &[Case] = &[
         "clock-control/expect.json",
         &[
             generic(holds("crate::sample<C>", Area::Generic), TICK),
+            generic(holds("crate::dispatch::sum<I>", Area::Generic), FOR_EACH),
+            generic(
+                breaks(
+                    "crate::dispatch::stamp_all<I>",
+                    Area::Generic,
+                    &[clock(
+                        &["stamp_all::<I>::{closure"],
+                        DISPATCH,
+                        "Instant::now()",
+                    )],
+                ),
+                FOR_EACH,
+            ),
             generic(
                 holds(
                     "crate::dispatch::{impl#0 dispatch::Offset<C, N>}::tick",
@@ -563,7 +580,7 @@ pub const CASES: &[Case] = &[
                         ),
                     ],
                 ),
-                &[],
+                &[Operation::Call("<T as std::cmp::PartialOrd>::lt")],
             ),
             holds("crate::fixed", Area::Downstream),
             holds("crate::permitted", Area::Downstream),

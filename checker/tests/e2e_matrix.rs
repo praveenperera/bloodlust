@@ -34,7 +34,7 @@ const EXPECTED: [(Area, usize); 14] = [
     (Area::Positive, 9),
     (Area::ServiceFamily, 7),
     (Area::CallForm, 12),
-    (Area::Generic, 21),
+    (Area::Generic, 23),
     (Area::Destructor, 2),
     (Area::Recursion, 1),
     (Area::Composition, 2),
