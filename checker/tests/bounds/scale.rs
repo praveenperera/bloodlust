@@ -5,7 +5,8 @@ use std::time::Instant;
 use bloodlust_checker::graph::{MAX_EDGES, MAX_INSTANCES};
 
 use super::{
-    A, Bound, C, End, Program, R, Returns, Steps, analyze, block, body, branch, call, instances,
+    A, Bound, C, End, Program, R, ReturnBudget, Returns, Steps, analyze, block, body, branch, call,
+    id, instances,
 };
 
 #[test]
@@ -36,7 +37,10 @@ fn scale() {
             blocks.push(block(&[C], End::Return));
             blocks.push(block(&[R], End::Unwind));
             let mut description = body(blocks);
-            description.return_budget = Some(u64::MAX);
+            description.return_budget = Some(ReturnBudget {
+                limit: u64::MAX,
+                failure: id(f, count + 2),
+            });
             descriptions.push((f, description));
         }
         assert_eq!(calls, MAX_EDGES * n / MAX_INSTANCES);

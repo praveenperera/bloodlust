@@ -18,7 +18,7 @@ impl Path {
         let call = self.call?;
         if call == Exit::Return.at(block(call)) {
             let id = flow.program.blocks[block(call)].0.function;
-            flow.program.budgets[id.index()]
+            flow.program.budgets[id.index()].map(|guard| guard.limit)
         } else {
             None
         }

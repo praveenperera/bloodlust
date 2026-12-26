@@ -6,8 +6,9 @@
 use std::iter;
 
 use super::{
-    A, BlockId, Body, Bound, C, Counts, Edge, End, Event, Fact, Metric, Program, R, Returns, Steps,
-    UNKNOWN, UnknownReason, analyze, block, body, branch, call, id, instances, tick,
+    A, BlockId, Body, Bound, C, Counts, Edge, End, Event, Fact, Metric, Program, R, ReturnBudget,
+    Returns, Steps, UNKNOWN, UnknownReason, analyze, block, body, branch, call, id, instances,
+    tick,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -146,6 +147,13 @@ impl Search<'_> {
         self.prefixes.include(&state.totals);
         match &block.end {
             End::Return | End::Unwind => {
+                if block.end == End::Return
+                    && let Some(guard) = current.return_budget
+                {
+                    let mut failed = state.clone();
+                    failed.pc = guard.failure;
+                    self.visit(bodies, failed, path);
+                }
                 if let Some(frame) = state.stack.pop() {
                     let caller = &bodies[frame.site.function.index()].blocks[frame.site.index];
                     let End::Call { normal, unwind, .. } = caller.end else {
@@ -155,7 +163,7 @@ impl Search<'_> {
                         state.pc = unwind;
                         self.visit(bodies, state, path);
                     } else if let Some(pc) = normal {
-                        if let Some(limit) = current.return_budget {
+                        if let Some(ReturnBudget { limit, .. }) = current.return_budget {
                             let proved = self.completed[state.pc.function.index()].unwrap();
                             let cost = match proved {
                                 Amount::Finite(n) if n < u128::from(limit) => n,
@@ -247,12 +255,19 @@ fn random_paths() {
             .map(|i| {
                 let n = 1 + rng.pick(4);
                 let mut description = body((0..n).map(|_| rng.block(&ids, i, n)).collect());
-                description.return_budget = match rng.pick(10) {
+                let limit = match rng.pick(10) {
                     0 => Some(u64::MAX),
                     1 => Some(0),
                     2 => Some(3),
                     _ => None,
                 };
+                if let Some(limit) = limit {
+                    description.return_budget = Some(ReturnBudget {
+                        limit,
+                        failure: id(ids[i], n),
+                    });
+                    description.blocks.push(block(&[R], End::Unwind));
+                }
                 description
             })
             .collect();
@@ -265,8 +280,15 @@ fn random_paths() {
                 block(&[], End::Unwind),
             ]);
             bodies[1] = Body {
-                blocks: vec![block(&[A], branch(g, 0, &[1])), block(&[], End::Return)],
-                return_budget: Some(u64::MAX - rng.pick(3) as u64),
+                blocks: vec![
+                    block(&[A], branch(g, 0, &[1])),
+                    block(&[], End::Return),
+                    block(&[], End::Unwind),
+                ],
+                return_budget: Some(ReturnBudget {
+                    limit: u64::MAX - rng.pick(3) as u64,
+                    failure: id(g, 2),
+                }),
             };
         }
         let program = Program::new(&graph, ids.iter().copied().zip(bodies.clone())).unwrap();

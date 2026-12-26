@@ -47,9 +47,19 @@ impl Path {
             paths.push(Self::default());
         }
         match &body.end {
-            End::Return if exit == Exit::Return => paths.push(Self::default()),
+            End::Return => {
+                if exit == Exit::Return {
+                    paths.push(Self::default());
+                } else if let Some(guard) = program.budgets[program.blocks[here].0.function.index()]
+                {
+                    paths.push(Self {
+                        next: Some(local(guard.failure)),
+                        ..Self::default()
+                    });
+                }
+            }
             End::Unwind if exit == Exit::Unwind => paths.push(Self::default()),
-            End::Return | End::Unwind | End::Stop => {}
+            End::Unwind | End::Stop => {}
             End::Branch(first, rest) => {
                 for edge in iter::once(first).chain(rest) {
                     paths.push(Self {

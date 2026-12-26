@@ -13,7 +13,11 @@ Use one instance graph. Give `Program::new` each body once, with block zero as i
 
 Split a block at each call, destructor, operation that can unwind, and tick. Give each block the source position of its transfer. Add one count per event, in execution order. An unknown names each fact that the operation can hide. Include all possible transfers even when the operation is unknown. For a tick, only the edge on which the caller's budget loses at least one unit is a success. A failed or zero charge, or a charge to a new local budget, cannot break a cycle. Represent those paths with ordinary edges.
 
-Use a callee's request limit only for a region that the guard covers completely. Put parameter drops and other work outside the window in separate blocks, and include possible guard panics. If coverage cannot be established, omit the limit. For example, a callee with a limit of one can make two requests and panic. The [guard](../../../src/meter.rs) restores state on unwind without checking the limit. A caller that then makes one request in cleanup needs a bound of at least three.
+`Steps::Metered` says every reachable cycle crosses a marked success. A loop can create a fresh `Steps::new(1)` on each iteration and call a shared helper that always ticks its argument. The helper's success alone cannot show that the loop spends the contract caller's budget. The driver must report budget creation separately throughout a steps contract and establish that each marked spend uses the caller's finite budget or one of its loans.
+
+Give a guarded region a `ReturnBudget { limit, failure }` only when the [guard](../../../src/meter.rs) covers the whole region. Each `End::Return` then represents the check. The engine also follows the local `failure` block with the full cost before the check. The block can start cleanup, resume unwind or stop. It cannot return through the same guard. An earlier panic follows its own unwind edge without a check. The engine conservatively includes failure even if it cannot prove that the limit can be exceeded.
+
+For work outside the guard, intern the guarded region separately and call it from an unguarded wrapper. Put each parameter drop on the wrapper's normal and unwind continuations, once per path. For example, two requests under a limit of one can cause a panic. With `End::Unwind` as the failure block and one request in the wrapper's cleanup, the prefix costs three. If coverage cannot be established, omit the limit and include all possible transfers explicitly.
 
 ## Analysis
 
@@ -50,6 +54,6 @@ The verification script needs Kani and Lean on the search path. It runs the chec
 | [Independent search](search.rs), tests | 12,000 small programs with an explicit call stack, then 2,000 with recursive calls and work before or after a call. The searches check 44,000 entries. |
 | [Scaling](scale.rs), measurement | Three trials each at one quarter, one half and all of 50,000 instances and 250,000 calls. Every function has a loose limit. The timed interval resolves the input, computes summaries and checks both sets of bounds for every entry. |
 
-The searches must detect lost events, ignored success, a charged failure, a wrong unwind exit, a guaranteed charge invented for a callee, an ignored limit, a lost unknown, wrapping addition, lost recursive growth, choosing the higher charge and using prefix counts for returns. Separate mutations exercise each Kani harness and each Lean replay predicate.
+The searches must detect lost events, ignored success, a charged failure, a wrong unwind exit, a guaranteed charge invented for a callee, an ignored limit, a missing guard failure path, a lost unknown, wrapping addition, lost recursive growth, choosing the higher charge and using prefix counts for returns. Separate mutations exercise each Kani harness and each Lean replay predicate.
 
 The proofs do not establish that the compiler supplied every fact or that the Rust graph algorithms satisfy the model on every input.

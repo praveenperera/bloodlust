@@ -2,8 +2,14 @@
 //!
 //! Build a [`Program`] in the same instance namespace as the [`Graph`](crate::graph::Graph).
 //! Split at each call and tick, including ones in cleanups. Use [`analyze`] once, then query
-//! any number of entries. The driver must supply every possible transfer, including guard
-//! failure, and mark success only for positive charges to a budget from the caller.
+//! any number of entries. Supply every possible transfer. A [return budget](ReturnBudget)
+//! names the failure block that the engine adds to every normal exit of its region.
+//!
+//! [Metered](Steps::Metered) means every cycle crosses a marked successful charge.
+//! To bound a loop by its caller's finite budget, mark only positive spends from that
+//! budget or its loans. The driver must also report budget creation within the contract.
+//! For example, a loop can pass a fresh `Steps::new(1)` to a shared helper on every
+//! iteration. The helper spends a step each time without depleting the caller's budget.
 //!
 //! Counts include work on unwind and before divergence. A run-time allocation limit applies
 //! only to a completed normal call. It cannot bound a prefix, a panic or an unguarded drop.
@@ -23,7 +29,9 @@ use std::sync::Arc;
 use crate::graph::{NodeId, UnknownReason};
 use flow::{Exit, Flow};
 
-pub use input::{Block, BlockId, Body, Edge, End, Event, Fact, InputError, Metric, Program};
+pub use input::{
+    Block, BlockId, Body, Edge, End, Event, Fact, InputError, Metric, Program, ReturnBudget,
+};
 pub use steps::{Region, Transfer};
 
 /// Missing evidence for a particular result
@@ -55,7 +63,7 @@ pub type Bound = algebra::Value<Arc<Cycle>, Unknown>;
 pub enum Steps {
     /// No cycle is reachable
     Acyclic,
-    /// Every cycle crosses a successful charge
+    /// Every cycle crosses a marked success. Check budget creation separately
     Metered,
     /// One witness, with all regions available through [`Analysis::unticked`]
     Unticked(Arc<Cycle>),

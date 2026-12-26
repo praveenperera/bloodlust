@@ -51,11 +51,12 @@ mutant() {
 
 failure='test search::random_paths ... FAILED'
 mutant 'drop local events' count 's/cost.add(Bound::Finite(1))/cost.add(Bound::Finite(0))/' "$failure" paths
+mutant 'lose the guard failure path' flow 's/else if let Some(guard)/else if false \&\& let Some(guard)/' "$failure" paths
 mutant 'ignore success' flow 's/charged: true/charged: false/' "$failure" paths
 mutant 'charge failed ticks' flow '/next: Some(local(\*failure)),/a\                    charged: true,' "$failure" paths
 mutant 'use the normal exit for unwind' flow 's/Exit::Unwind.at(entry)/Exit::Return.at(entry)/' "$failure" paths
 mutant 'assume every callee spends a step' flow 's/path.charged = !free\[call\]/path.charged = true/' "$failure" paths
-mutant 'ignore normal return limits' count 's/flow.program.budgets\[id.index()\]/None/' "$failure" paths
+mutant 'ignore normal return limits' count 's/flow.program.budgets\[id.index()\].map(|guard| guard.limit)/None/' "$failure" paths
 mutant 'lose missing counts' count 's/return Bound::Unknown(reason)/return Bound::Finite(0)/' "$failure" paths
 mutant 'wrap count addition' algebra 's/u64::checked_add/|a,b| Some(a.wrapping_add(b))/' "$failure" paths
 mutant 'miss work on recursive descent' algebra 's/if context.positive()/if false/' 'test search::random_recursion ... FAILED' paths

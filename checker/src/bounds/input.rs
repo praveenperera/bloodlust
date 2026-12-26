@@ -60,7 +60,7 @@ impl Edge {
 /// Last operation of a block
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
-    /// Return to the normal continuation
+    /// Reach the guard check, or return immediately in an unguarded body
     Return,
     /// Resume unwinding in the caller
     Unwind,
@@ -86,6 +86,21 @@ pub enum End {
     },
 }
 
+impl End {
+    fn successors(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let (first, second, rest): (_, _, &[Edge]) = match self {
+            Self::Branch(first, rest) => (Some(first.target()), None, rest),
+            Self::Tick { success, failure } => (Some(*success), Some(*failure), &[]),
+            Self::Call { normal, unwind, .. } => (*normal, Some(*unwind), &[]),
+            Self::Return | Self::Unwind | Self::Stop => (None, None, &[]),
+        };
+        first
+            .into_iter()
+            .chain(second)
+            .chain(rest.iter().map(|edge| edge.target()))
+    }
+}
+
 /// A straight line of events ending in a control transfer
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -97,16 +112,70 @@ pub struct Block {
     pub end: End,
 }
 
-/// Description of one function instance
+/// Enforced limit checked at each normal exit of this region
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReturnBudget {
+    /// Maximum requests on a successful check
+    pub limit: u64,
+    /// Local block to enter on failure, leading to cleanup, unwind or termination
+    pub failure: BlockId,
+}
+
+/// Description of one function instance or a separately interned guarded region
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
     /// Block zero is the entry
     pub blocks: Vec<Block>,
     /// Enforced request limit covering the entire normal return, if established
     ///
-    /// Supply only for the guarded region. Expose work outside it separately, including
-    /// parameter drops. Include possible guard panics as unwind paths in the region
-    pub return_budget: Option<u64>,
+    /// Put work after the guard, including parameter drops, in the calling region
+    pub return_budget: Option<ReturnBudget>,
+}
+
+impl Body {
+    fn resolve(
+        &self,
+        function: NodeId,
+        referenced: &mut [Option<NodeId>],
+    ) -> Result<(), InputError> {
+        if self.blocks.is_empty() {
+            return Err(InputError::Empty(function));
+        }
+        let check = |from, to: BlockId| {
+            if to.function == function && to.index < self.blocks.len() {
+                Ok(())
+            } else {
+                Err(InputError::Target(from, to))
+            }
+        };
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let End::Call { callee, .. } = block.end {
+                *referenced
+                    .get_mut(callee.index())
+                    .ok_or(InputError::Foreign(callee))? = Some(callee);
+            }
+            for to in block.end.successors() {
+                check(BlockId { function, index }, to)?;
+            }
+        }
+        if let Some(guard) = self.return_budget {
+            check(BlockId { function, index: 0 }, guard.failure)?;
+            // the guard has closed. Its panic cannot re-enter the same return check
+            let mut seen = vec![false; self.blocks.len()];
+            let mut stack = vec![guard.failure];
+            while let Some(at) = stack.pop() {
+                if !seen[at.index] {
+                    seen[at.index] = true;
+                    let end = &self.blocks[at.index].end;
+                    if matches!(end, End::Return) {
+                        return Err(InputError::ReturningFailure(at));
+                    }
+                    stack.extend(end.successors());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Error while resolving descriptions in one instance namespace
@@ -124,13 +193,16 @@ pub enum InputError {
     /// The destination is missing or belongs to a different function
     #[error("invalid local transfer from {0:?} to {1:?}")]
     Target(BlockId, BlockId),
+    /// Guard failure cannot reach a normal exit of the same region
+    #[error("guard failure can return through {0:?}")]
+    ReturningFailure(BlockId),
 }
 
 /// Immutable, resolved input with one slot per graph instance
 pub struct Program {
     pub(super) entries: Vec<Option<usize>>,
     pub(super) blocks: Vec<(BlockId, Option<Block>)>,
-    pub(super) budgets: Vec<Option<u64>>,
+    pub(super) budgets: Vec<Option<ReturnBudget>>,
 }
 
 impl Program {
@@ -141,7 +213,7 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// Rejects repeated or empty bodies, out-of-range instances and invalid local transfers
+    /// Rejects repeated or empty bodies, invalid transfers and guard failures that can return
     pub fn new(
         graph: &Graph,
         bodies: impl IntoIterator<Item = (NodeId, Body)>,
@@ -156,45 +228,7 @@ impl Program {
             if slot.is_some() {
                 return Err(InputError::Duplicate(function));
             }
-            if body.blocks.is_empty() {
-                return Err(InputError::Empty(function));
-            }
-            for (index, block) in body.blocks.iter().enumerate() {
-                let from = BlockId { function, index };
-                let local = |to: BlockId| {
-                    if to.function == function && to.index < body.blocks.len() {
-                        Ok(())
-                    } else {
-                        Err(InputError::Target(from, to))
-                    }
-                };
-                match &block.end {
-                    End::Branch(first, rest) => {
-                        local(first.target())?;
-                        for edge in rest {
-                            local(edge.target())?;
-                        }
-                    }
-                    End::Tick { success, failure } => {
-                        local(*success)?;
-                        local(*failure)?;
-                    }
-                    End::Call {
-                        callee,
-                        normal,
-                        unwind,
-                    } => {
-                        *referenced
-                            .get_mut(callee.index())
-                            .ok_or(InputError::Foreign(*callee))? = Some(*callee);
-                        if let Some(target) = normal {
-                            local(*target)?;
-                        }
-                        local(*unwind)?;
-                    }
-                    End::Return | End::Unwind | End::Stop => {}
-                }
-            }
+            body.resolve(function, &mut referenced)?;
             *slot = Some((function, body));
         }
         let mut entries = vec![None; size];

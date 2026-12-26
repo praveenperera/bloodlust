@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 use bloodlust_checker::{
     bounds::{
         Block, BlockId, Body, Bound, Counts, Edge, End, Event, Fact, InputError, Metric, Program,
-        Returns, Steps, Unknown, analyze,
+        ReturnBudget, Returns, Steps, Unknown, analyze,
     },
     graph::{Graph, GraphBuilder, NodeBody, NodeId, SourceLocation, UnknownReason},
 };
@@ -287,11 +287,15 @@ fn a_budget_is_charged_per_normal_return_and_never_caps_unwind() {
             block(&[A, A], End::Unwind),
         ]);
         let callee = Body {
-            return_budget: Some(limit),
+            return_budget: Some(ReturnBudget {
+                limit,
+                failure: id(g, 3),
+            }),
             blocks: vec![
                 block(&[], branch(g, 1, &[2])),
                 block(&[A, A, C], End::Return),
                 failure,
+                block(&[], End::Stop),
             ],
         };
         analyze(&Program::new(&graph, [(f, caller), (g, callee)]).unwrap()).summary(f)
@@ -397,22 +401,33 @@ fn guarded_loops_have_a_normal_return_bound_but_can_exceed_it_before_panic() {
         block(&[UNKNOWN, R], End::Unwind),
     ]);
     let wrapper = Body {
-        return_budget: Some(100),
+        return_budget: Some(ReturnBudget {
+            limit: 100,
+            failure: id(g, 2),
+        }),
         blocks: vec![
             block(&[], call(g, h, 1, 2)),
             block(&[C], End::Return),
             block(&[], End::Unwind),
         ],
     };
-    let capped = |limit| Body {
-        return_budget: Some(limit),
+    let capped = |function, limit| Body {
+        return_budget: Some(ReturnBudget {
+            limit,
+            failure: id(function, 3),
+        }),
         blocks: vec![
-            block(&[A], branch(h, 0, &[1, 2])),
+            block(&[A], branch(function, 0, &[1, 2])),
             block(&[R], End::Return),
             block(&[C, C, R], End::Unwind),
+            block(&[], End::Unwind),
         ],
     };
-    let input = Program::new(&graph, [(f, caller.clone()), (g, wrapper), (h, capped(4))]).unwrap();
+    let input = Program::new(
+        &graph,
+        [(f, caller.clone()), (g, wrapper), (h, capped(h, 4))],
+    )
+    .unwrap();
     let result = analyze(&input).summary(f);
     assert!(matches!(result.prefixes.allocations, Bound::Repeated(_)));
     assert!(matches!(result.prefixes.copies, Bound::Unknown(_)));
@@ -425,8 +440,7 @@ fn guarded_loops_have_a_normal_return_bound_but_can_exceed_it_before_panic() {
             relocations: Bound::Finite(2),
         })
     );
-    let mut overflow = capped(u64::MAX);
-    overflow.blocks[0].end = branch(g, 0, &[1, 2]);
+    let overflow = capped(g, u64::MAX);
     let result = analyze(&Program::new(&graph, [(f, caller), (g, overflow)]).unwrap()).summary(f);
     let Returns::Possible(normal) = result.returns else {
         panic!("reachable exit")
@@ -440,7 +454,10 @@ fn a_recursive_call_uses_only_an_independent_upper_bound() {
     let f = ids[0];
     let check = |work: &[Event]| {
         let recursive = Body {
-            return_budget: Some(100),
+            return_budget: Some(ReturnBudget {
+                limit: 100,
+                failure: id(f, 4),
+            }),
             blocks: vec![
                 block(&[], branch(f, 1, &[2])),
                 block(work, call(f, f, 3, 4)),
@@ -461,4 +478,40 @@ fn a_recursive_call_uses_only_an_independent_upper_bound() {
     };
     // the entry cannot use its own guard to prove that the guard will pass
     assert_eq!(normal.allocations, Bound::Finite(101));
+}
+
+#[test]
+fn guard_failure_preserves_the_full_cost_and_runs_each_drop_once() {
+    let (graph, ids) = instances(2);
+    let (f, g) = (ids[0], ids[1]);
+    let guard = |failure| Body {
+        return_budget: Some(ReturnBudget { limit: 1, failure }),
+        blocks: vec![
+            block(&[A, A], End::Return),
+            block(&[], End::Unwind),
+            block(&[], branch(g, 0, &[])),
+        ],
+    };
+    for failure in [id(f, 1), id(g, 3)] {
+        assert!(
+            matches!(Program::new(&graph, [(g, guard(failure))]), Err(InputError::Target(_, to)) if to == failure)
+        );
+    }
+    assert!(
+        matches!(Program::new(&graph, [(g, guard(id(g, 2)))]), Err(InputError::ReturningFailure(at)) if at == id(g,0))
+    );
+    // the two successors model the same parameter drop on success and on failure
+    let wrapper = body(vec![
+        block(&[], call(f, g, 1, 2)),
+        block(&[A], End::Return),
+        block(&[A], End::Unwind),
+    ]);
+    let analysis = analyze(&Program::new(&graph, [(g, guard(id(g, 1))), (f, wrapper)]).unwrap());
+    assert_eq!(analysis.summary(g).prefixes.allocations, Bound::Finite(2));
+    let caller = analysis.summary(f);
+    assert_eq!(caller.prefixes.allocations, Bound::Finite(3));
+    let Returns::Possible(normal) = caller.returns else {
+        panic!("structural return")
+    };
+    assert_eq!(normal.allocations, Bound::Finite(2));
 }

@@ -75,9 +75,9 @@ fn replay(flow: &Flow<'_>, out: &mut impl Write) {
                     let owner = program.blocks[block(v)].0.function;
                     if metric == Metric::Allocation
                         && v == Exit::Return.at(block(v))
-                        && let Some(limit) = program.budgets[owner.index()]
+                        && let Some(guard) = program.budgets[owner.index()]
                     {
-                        return u128::from(limit);
+                        return u128::from(guard.limit);
                     }
                     CUTOFF
                 });
@@ -124,7 +124,10 @@ fn example(function: NodeId, callee: NodeId, mask: u8) -> Body {
     };
     // the entry reaches every block so every free transfer is in scope for the query
     Body {
-        return_budget: (mask & 2 != 0).then_some(3),
+        return_budget: (mask & 2 != 0).then_some(super::ReturnBudget {
+            limit: 3,
+            failure: id(2),
+        }),
         blocks: vec![
             make(
                 vec![],
