@@ -153,6 +153,38 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 
 Freeing storage is not a request. See `support::deallocate`.
 
+#### Vectors and boxes with their own allocator
+
+A rule of this table means the heap. It applies to a `Vec` or `Box` whose allocator is `Global` or `System`, the two that stand for the heap. The compiler says which type parameters of an operation are allocators, so this holds for every operation in the standard library and does not depend on a name.
+
+With any other allocator, the checker assumes nothing and follows its code. That covers requests, growing, shrinking, returning and zeroing, and what happens when the allocator is cloned or dropped. So a vector on fixed storage passes `no_alloc`, and an allocator that continues on the heap, reads the clock or calls foreign code is reported with the call path to that line. [`fixtures/fixed-storage`](../fixtures/fixed-storage/src/lib.rs) shows both.
+
+| With an allocator that only uses fixed storage | Result |
+|---|---|
+| `with_capacity_in`, `push`, `extend`, `extend_from_slice`, `reserve`, `insert`, `resize`, `append`, `into_boxed_slice`, `shrink_to_fit`, `clone`, `Box::new_in` | Pass, and [can abort](#when-storage-runs-out) |
+| `Vec::new_in`, `try_reserve`, `try_reserve_exact`, `spare_capacity_mut` with `set_len`, `pop`, `remove`, `truncate`, `clear`, `retain`, `dedup`, iteration, `into_iter`, `sort_unstable`, comparing and dropping | Pass |
+| `sort`, `sort_by_key`, `sort_by_cached_key`, `to_vec`, `splice`, and `collect` into an ordinary vector | `BL102`. They use the heap for a buffer or for their result, whatever the allocator of the input is |
+| Any operation that uses or returns storage through `&dyn Allocator` | `BL201`, `dynamic-dispatch`. Use the concrete allocator type |
+| Any operation that uses or returns storage through an allocator written in another language | `BL201`, `raw-ffi` |
+| Dropping an element of type `Box<dyn Trait, _>` | `BL201`, `dynamic-dispatch`. Use a concrete element type |
+
+Stable Rust 1.101 does not offer `drain`, `splice`, `Box::try_new_in` and `Vec::try_with_capacity_in` for these allocators. The checker follows them like the others.
+
+#### When storage runs out
+
+| Rule | Operations | Service | Allocation | Followed |
+|---|---|---|---|---|
+| `support::storage-exhaustion` | The handler of failed requests. It ends the program, or panics when a capacity is too large | none | no | no |
+
+An operation such as `push` cannot return an error, so it ends the program when its allocator has nothing left. This is not heap use and breaks no contract. A result lists it separately for each contract, in the field `exhaustion`. The text output shows it as a note for contracts that allow no allocation.
+
+```text
+pass crate::grow
+  note: aborts when an allocator has no storage left, in 1 place
+```
+
+The checker does not judge whether there is enough storage. `push` keeps the note after a successful `try_reserve`, because the call is still in its code. To avoid it, reserve with `try_reserve_exact`, write into `spare_capacity_mut` and then call `set_len`, as `try_append` in the example does. The absence of the note only says something about a contract without unknown operations. A panic or an abort in the code of the allocator itself is not included.
+
 ### Threads and thread locals
 
 | Rule | Operations | Result |
@@ -236,7 +268,7 @@ These are not measured.
 
 - Stack storage, and allocations that the optimizer removed
 - Other threads, which each need their own scope
-- Requests that go directly to `System`, a custom arena or a foreign library
+- Requests that go directly to `System`, a custom arena, an allocator of your own or a foreign library
 - Memory that the allocator itself requests from the operating system
 - Live or peak memory
 
@@ -260,7 +292,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | Reason | Code | Typical cause | What to do |
 |---|---|---|---|
 | `dynamic-dispatch` | `BL201` | A call or drop through `dyn Trait` | Use a generic helper and a concrete type |
-| `function-pointer` | `BL201` | A call through `fn(...)`, or `catch_unwind` | Pass a closure to a generic helper |
+| `function-pointer` | `BL201` | A call through a `fn(...)` that is not a constant, or `catch_unwind` | Pass a closure to a generic helper |
 | `raw-ffi` | `BL201` | A foreign function, or a [bare descriptor](#bare-descriptors) | Call it outside of the contract. Pass and drop a `File` or socket instead of an `OwnedFd` |
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
