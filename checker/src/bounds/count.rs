@@ -14,9 +14,9 @@ use super::{
 };
 
 impl Path {
-    fn budget(self, flow: &Flow<'_>, metric: Metric) -> Option<u64> {
+    fn limit(self, flow: &Flow<'_>) -> Option<u64> {
         let call = self.call?;
-        if metric == Metric::Allocation && call == Exit::Return.at(block(call)) {
+        if call == Exit::Return.at(block(call)) {
             let id = flow.program.blocks[block(call)].0.function;
             flow.program.budgets[id.index()]
         } else {
@@ -24,10 +24,10 @@ impl Path {
         }
     }
 
-    fn links(self, budget: Option<u64>) -> impl Iterator<Item = Link> {
+    fn links(self, recursive_cut: bool) -> impl Iterator<Item = Link> {
         let callee = self
             .call
-            .filter(|_| budget.is_none())
+            .filter(|_| !recursive_cut)
             .map(|to| Link { to, descend: true });
         callee
             .into_iter()
@@ -61,13 +61,31 @@ impl Solution {
 }
 
 pub(super) fn solve(flow: &Flow<'_>, metric: Metric) -> Solution {
+    let unrestricted = evaluate(flow, metric, None);
+    if metric != Metric::Allocation || !flow.program.budgets.iter().any(Option::is_some) {
+        return unrestricted;
+    }
+    // a normal return through a recursive call may depend on its caller. Use the
+    // independent proof from the first pass on those edges to avoid circular reasoning.
+    // between components, the callee is already solved with all its nested limits
+    evaluate(flow, metric, Some(&unrestricted))
+}
+
+fn evaluate(flow: &Flow<'_>, metric: Metric, unrestricted: Option<&Solution>) -> Solution {
+    let cut = |var: usize, path: Path| {
+        let proof = unrestricted?;
+        let call = path.call?;
+        let limit = path.limit(flow)?;
+        (proof.group[var] == proof.group[call]).then(|| proof.at(call).clone().guarded(limit))
+    };
     let edges: Vec<Vec<_>> = flow
         .paths
         .iter()
-        .map(|paths| {
+        .enumerate()
+        .map(|(var, paths)| {
             paths
                 .iter()
-                .flat_map(|path| path.links(path.budget(flow, metric)))
+                .flat_map(|path| path.links(cut(var, *path).is_some()))
                 .collect()
         })
         .collect();
@@ -79,14 +97,25 @@ pub(super) fn solve(flow: &Flow<'_>, metric: Metric) -> Solution {
         for &var in members {
             let cost = local(flow, block(var), metric);
             for &path in &flow.paths[var] {
-                let budget = path.budget(flow, metric);
-                let mut context = cost.clone().add(Bound::Finite(budget.unwrap_or(0)));
+                let replacement = cut(var, path);
+                let links = path.links(replacement.is_some());
+                let mut context = cost.clone();
+                if let Some(value) = replacement {
+                    context = context.add(value);
+                }
                 let mut internal = Internal::None;
-                for link in path.links(budget) {
+                for link in links {
                     if components.internal(var, link.to) {
                         internal = internal.include((var, link));
                     } else {
-                        context = context.add(values[components.group[link.to]].clone());
+                        let mut child = values[components.group[link.to]].clone();
+                        if link.descend
+                            && unrestricted.is_some()
+                            && let Some(limit) = path.limit(flow)
+                        {
+                            child = child.guarded(limit);
+                        }
+                        context = context.add(child);
                     }
                 }
                 component = component.include(context, internal);

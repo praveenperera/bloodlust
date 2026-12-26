@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use bloodlust_checker::graph::{MAX_EDGES, MAX_INSTANCES};
 
-use super::{A, Bound, C, End, Program, R, Steps, analyze, block, body, branch, call, instances};
+use super::{
+    A, Bound, C, End, Program, R, Returns, Steps, analyze, block, body, branch, call, instances,
+};
 
 #[test]
 #[ignore = "run with --release --ignored --nocapture"]
@@ -33,7 +35,9 @@ fn scale() {
             }
             blocks.push(block(&[C], End::Return));
             blocks.push(block(&[R], End::Unwind));
-            descriptions.push((f, body(blocks)));
+            let mut description = body(blocks);
+            description.return_budget = Some(u64::MAX);
+            descriptions.push((f, description));
         }
         assert_eq!(calls, MAX_EDGES * n / MAX_INSTANCES);
         for trial in 1..=3 {
@@ -46,9 +50,15 @@ fn scale() {
             for (i, &f) in ids.iter().enumerate() {
                 let result = analysis.summary(f);
                 let expected = Bound::Finite((n - i) as u64);
-                assert_eq!(result.allocations, expected);
-                assert_eq!(result.copies, expected);
-                assert_eq!(result.relocations, expected);
+                assert_eq!(result.prefixes.allocations, expected);
+                assert_eq!(result.prefixes.copies, expected);
+                assert_eq!(result.prefixes.relocations, expected);
+                let Returns::Possible(normal) = result.returns else {
+                    panic!("reachable exit")
+                };
+                assert_eq!(normal.allocations, expected);
+                assert_eq!(normal.copies, expected);
+                assert_eq!(normal.relocations, Bound::Finite(0));
                 assert_eq!(result.steps, Steps::Acyclic);
                 assert!(analysis.unticked(f).is_empty());
             }

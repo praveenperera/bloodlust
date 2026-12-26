@@ -12,6 +12,15 @@ pub enum Value<W, U> {
 }
 
 impl<W, U> Value<W, U> {
+    /// Only a completed normal call has both the static and the guarded guarantee
+    pub(super) fn guarded(self, limit: u64) -> Self {
+        match self {
+            Self::Finite(proven) => Self::Finite(proven.min(limit)),
+            Self::Repeated(_) | Self::Overflow => Self::Finite(limit),
+            Self::Unknown(reason) => Self::Unknown(reason),
+        }
+    }
+
     pub(super) fn add(self, other: Self) -> Self {
         self.combine(other, u64::checked_add)
     }

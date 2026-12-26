@@ -9,8 +9,8 @@ use std::num::NonZeroU32;
 
 use bloodlust_checker::{
     bounds::{
-        Block, BlockId, Body, Bound, Edge, End, Event, Fact, InputError, Metric, Program, Steps,
-        Unknown, analyze,
+        Block, BlockId, Body, Bound, Counts, Edge, End, Event, Fact, InputError, Metric, Program,
+        Returns, Steps, Unknown, analyze,
     },
     graph::{Graph, GraphBuilder, NodeBody, NodeId, SourceLocation, UnknownReason},
 };
@@ -129,7 +129,11 @@ fn descriptions_resolve_in_exactly_one_frame() {
     let analysis = analyze(&input);
     for entry in [f, g] {
         let result = analysis.summary(entry);
-        for count in [result.allocations, result.copies, result.relocations] {
+        for count in [
+            result.prefixes.allocations,
+            result.prefixes.copies,
+            result.prefixes.relocations,
+        ] {
             assert_eq!(count, Bound::Unknown(Unknown::Missing(g)));
         }
         assert_eq!(result.steps, Steps::Unknown(Unknown::Missing(g)));
@@ -138,7 +142,7 @@ fn descriptions_resolve_in_exactly_one_frame() {
     assert_eq!(analysis.unticked(f)[0].witness.path, [id(f, 0), id(f, 0)]);
     let absent = analyze(&Program::new(&graph, []).unwrap());
     assert_eq!(
-        absent.summary(g).copies,
+        absent.summary(g).prefixes.copies,
         Bound::Unknown(Unknown::Missing(g))
     );
     assert!(input.block(id(f, 1)).is_none());
@@ -166,9 +170,9 @@ fn irreducible_loops_keep_all_transfers_and_locations() {
     let input = Program::new(&graph, [(f, body(blocks))]).unwrap();
     let analysis = analyze(&input);
     let result = analysis.summary(f);
-    assert_eq!(result.allocations, Bound::Finite(2));
-    assert_eq!(result.relocations, Bound::Finite(1));
-    let Bound::Repeated(cycle) = result.copies else {
+    assert_eq!(result.prefixes.allocations, Bound::Finite(2));
+    assert_eq!(result.prefixes.relocations, Bound::Finite(1));
+    let Bound::Repeated(cycle) = result.prefixes.copies else {
         panic!("{result:?}")
     };
     assert!(!cycle.recursive);
@@ -202,8 +206,8 @@ fn recursion_can_add_work_before_or_after_a_return() {
     ]);
     let input = Program::new(&graph, [(g, other.clone()), (f, recursive.clone())]).unwrap();
     let result = analyze(&input).summary(f);
-    assert_eq!(result.allocations, Bound::Finite(1));
-    for count in [result.copies, result.relocations] {
+    assert_eq!(result.prefixes.allocations, Bound::Finite(1));
+    for count in [result.prefixes.copies, result.prefixes.relocations] {
         assert!(
             matches!(count, Bound::Repeated(cycle) if cycle.recursive && cycle.path.contains(&id(g, 0)))
         );
@@ -227,8 +231,8 @@ fn two_recursive_children_can_multiply_a_base_case() {
         block(&[], End::Return),
     ]);
     let result = analyze(&Program::new(&graph, [(f, tree)]).unwrap()).summary(f);
-    assert!(matches!(result.copies, Bound::Repeated(cycle) if cycle.recursive));
-    assert_eq!(result.allocations, Bound::Finite(0));
+    assert!(matches!(result.prefixes.copies, Bound::Repeated(cycle) if cycle.recursive));
+    assert_eq!(result.prefixes.allocations, Bound::Finite(0));
 }
 
 #[test]
@@ -266,9 +270,9 @@ fn unreachable_continuations_after_divergence_do_not_count() {
     let callee = body(vec![block(&[R], tick(g, 0, 1)), block(&[C], End::Stop)]);
     let result = analyze(&Program::new(&graph, [(f, caller), (g, callee)]).unwrap()).summary(f);
     assert_eq!(result.steps, Steps::Metered);
-    assert_eq!(result.copies, Bound::Finite(2));
-    assert_eq!(result.allocations, Bound::Finite(0));
-    assert!(matches!(result.relocations, Bound::Repeated(cycle) if !cycle.recursive));
+    assert_eq!(result.prefixes.copies, Bound::Finite(2));
+    assert_eq!(result.prefixes.allocations, Bound::Finite(0));
+    assert!(matches!(result.prefixes.relocations, Bound::Repeated(cycle) if !cycle.recursive));
 }
 
 #[test]
@@ -286,26 +290,28 @@ fn a_budget_is_charged_per_normal_return_and_never_caps_unwind() {
             return_budget: Some(limit),
             blocks: vec![
                 block(&[], branch(g, 1, &[2])),
-                block(&[C], End::Return),
+                block(&[A, A, C], End::Return),
                 failure,
             ],
         };
         analyze(&Program::new(&graph, [(f, caller), (g, callee)]).unwrap()).summary(f)
     };
     let twice = check(3, block(&[], End::Stop));
-    assert_eq!(twice.allocations, Bound::Finite(7));
-    assert_eq!(twice.copies, Bound::Finite(2));
+    assert_eq!(twice.prefixes.allocations, Bound::Finite(5));
+    assert_eq!(twice.prefixes.copies, Bound::Finite(2));
     assert_eq!(
-        check(2, block(&[A, A, A, A], End::Unwind)).allocations,
+        check(2, block(&[A, A, A, A], End::Unwind))
+            .prefixes
+            .allocations,
         Bound::Finite(8)
     );
     assert_eq!(
-        check(1, block(&[A, A, A], End::Stop)).allocations,
+        check(1, block(&[A, A, A], End::Stop)).prefixes.allocations,
         Bound::Finite(4)
     );
     assert_eq!(
-        check(u64::MAX, block(&[], End::Stop)).allocations,
-        Bound::Overflow
+        check(u64::MAX, block(&[], End::Stop)).prefixes.allocations,
+        Bound::Finite(5)
     );
     let unknown = check(
         u64::MAX,
@@ -318,10 +324,10 @@ fn a_budget_is_charged_per_normal_return_and_never_caps_unwind() {
         ),
     );
     assert_eq!(
-        unknown.allocations,
+        unknown.prefixes.allocations,
         Bound::Unknown(Unknown::Operation(id(g, 2), UnknownReason::MissingDropGlue))
     );
-    assert_eq!(unknown.copies, Bound::Finite(2));
+    assert_eq!(unknown.prefixes.copies, Bound::Finite(2));
 }
 
 #[test]
@@ -334,9 +340,10 @@ fn bottomless_recursion_cannot_reach_work_after_the_call() {
         block(&[R], End::Unwind),
     ]);
     let result = analyze(&Program::new(&graph, [(f, recursive)]).unwrap()).summary(f);
-    assert!(matches!(result.allocations, Bound::Repeated(cycle) if cycle.recursive));
-    assert_eq!(result.copies, Bound::Finite(0));
-    assert_eq!(result.relocations, Bound::Finite(0));
+    assert!(matches!(result.prefixes.allocations, Bound::Repeated(cycle) if cycle.recursive));
+    assert_eq!(result.prefixes.copies, Bound::Finite(0));
+    assert_eq!(result.returns, Returns::Never);
+    assert_eq!(result.prefixes.relocations, Bound::Finite(0));
     assert!(matches!(result.steps, Steps::Unticked(cycle) if cycle.recursive));
 }
 
@@ -367,9 +374,9 @@ fn transfer_order_is_stable_across_body_orders_and_shared_callers() {
     let forward = analyze(&Program::new(&graph, bodies.clone()).unwrap());
     let reverse = analyze(&Program::new(&graph, bodies.into_iter().rev()).unwrap());
     let result = forward.summary(f);
-    assert_eq!(result.relocations, Bound::Finite(1));
-    assert!(matches!(result.copies, Bound::Repeated(_)));
-    assert!(matches!(result.allocations, Bound::Repeated(_)));
+    assert_eq!(result.prefixes.relocations, Bound::Finite(1));
+    assert!(matches!(result.prefixes.copies, Bound::Repeated(_)));
+    assert!(matches!(result.prefixes.allocations, Bound::Repeated(_)));
     assert_eq!(forward.unticked(f).len(), 2);
     assert_eq!(forward.unticked(g).len(), 2);
     assert_eq!(forward.unticked(h).len(), 1);
@@ -377,4 +384,81 @@ fn transfer_order_is_stable_across_body_orders_and_shared_callers() {
         assert_eq!(forward.summary(entry), reverse.summary(entry));
         assert_eq!(forward.unticked(entry), reverse.unticked(entry));
     }
+}
+
+#[test]
+fn guarded_loops_have_a_normal_return_bound_but_can_exceed_it_before_panic() {
+    let (graph, ids) = instances(3);
+    let (f, g, h) = (ids[0], ids[1], ids[2]);
+    let caller = body(vec![
+        block(&[], call(f, g, 1, 3)),
+        block(&[], call(f, g, 2, 3)),
+        block(&[A], End::Return),
+        block(&[UNKNOWN, R], End::Unwind),
+    ]);
+    let wrapper = Body {
+        return_budget: Some(100),
+        blocks: vec![
+            block(&[], call(g, h, 1, 2)),
+            block(&[C], End::Return),
+            block(&[], End::Unwind),
+        ],
+    };
+    let capped = |limit| Body {
+        return_budget: Some(limit),
+        blocks: vec![
+            block(&[A], branch(h, 0, &[1, 2])),
+            block(&[R], End::Return),
+            block(&[C, C, R], End::Unwind),
+        ],
+    };
+    let input = Program::new(&graph, [(f, caller.clone()), (g, wrapper), (h, capped(4))]).unwrap();
+    let result = analyze(&input).summary(f);
+    assert!(matches!(result.prefixes.allocations, Bound::Repeated(_)));
+    assert!(matches!(result.prefixes.copies, Bound::Unknown(_)));
+    assert_eq!(result.prefixes.relocations, Bound::Finite(3));
+    assert_eq!(
+        result.returns,
+        Returns::Possible(Counts {
+            allocations: Bound::Finite(9),
+            copies: Bound::Finite(2),
+            relocations: Bound::Finite(2),
+        })
+    );
+    let mut overflow = capped(u64::MAX);
+    overflow.blocks[0].end = branch(g, 0, &[1, 2]);
+    let result = analyze(&Program::new(&graph, [(f, caller), (g, overflow)]).unwrap()).summary(f);
+    let Returns::Possible(normal) = result.returns else {
+        panic!("reachable exit")
+    };
+    assert_eq!(normal.allocations, Bound::Overflow);
+}
+
+#[test]
+fn a_recursive_call_uses_only_an_independent_upper_bound() {
+    let (graph, ids) = instances(1);
+    let f = ids[0];
+    let check = |work: &[Event]| {
+        let recursive = Body {
+            return_budget: Some(100),
+            blocks: vec![
+                block(&[], branch(f, 1, &[2])),
+                block(work, call(f, f, 3, 4)),
+                block(&[A, A], End::Return),
+                block(&[], End::Return),
+                block(&[], End::Unwind),
+            ],
+        };
+        analyze(&Program::new(&graph, [(f, recursive)]).unwrap()).summary(f)
+    };
+    let neutral = check(&[]);
+    assert_eq!(neutral.prefixes.allocations, Bound::Finite(2));
+    assert_eq!(neutral.returns, Returns::Possible(neutral.prefixes));
+    let growing = check(&[A]);
+    assert!(matches!(growing.prefixes.allocations, Bound::Repeated(_)));
+    let Returns::Possible(normal) = growing.returns else {
+        panic!("base case returns")
+    };
+    // the entry cannot use its own guard to prove that the guard will pass
+    assert_eq!(normal.allocations, Bound::Finite(101));
 }

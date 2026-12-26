@@ -1,4 +1,4 @@
-//! Upper bounds on finite execution prefixes and cycles that can skip every successful tick
+//! Upper bounds on execution prefixes and normal returns, and cycles that can skip every tick
 //!
 //! Build a [`Program`] in the same instance namespace as the [`Graph`](crate::graph::Graph).
 //! Split at each call and tick, including ones in cleanups. Use [`analyze`] once, then query
@@ -47,7 +47,7 @@ pub struct Cycle {
     pub recursive: bool,
 }
 
-/// Maximum of one kind of event over all finite prefixes
+/// Maximum of one kind of event for the specified set of paths
 pub type Bound = algebra::Value<Arc<Cycle>, Unknown>;
 
 /// Whether every reachable cycle must spend a step
@@ -63,15 +63,33 @@ pub enum Steps {
     Unknown(Unknown),
 }
 
-/// Results for one entry, independent of which limits its contract asks for
+/// Event bounds for one set of paths
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Summary {
+pub struct Counts {
     /// Heap requests
     pub allocations: Bound,
     /// Logical buffer copies
     pub copies: Bound,
     /// Buffer relocations
     pub relocations: Bound,
+}
+
+/// Whether the entry has a path to a normal return
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Returns {
+    /// Every path diverges, stops or unwinds
+    Never,
+    /// Bounds for the paths that can reach a normal return
+    Possible(Counts),
+}
+
+/// Results for one entry, independent of which limits its contract asks for
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// All finite prefixes, including work before unwind or divergence
+    pub prefixes: Counts,
+    /// Normal exits, without assuming the entry's own guard will pass
+    pub returns: Returns,
     /// Successful charges on cycles
     pub steps: Steps,
 }
@@ -86,16 +104,19 @@ impl Analysis {
     /// Looks up an instance in constant time, including absent descriptions
     pub fn summary(&self, entry: NodeId) -> Summary {
         let missing = Unknown::Missing(entry);
-        self.summaries
-            .get(entry.index())
-            .cloned()
-            .flatten()
-            .unwrap_or(Summary {
-                allocations: Bound::Unknown(missing),
-                copies: Bound::Unknown(missing),
-                relocations: Bound::Unknown(missing),
-                steps: Steps::Unknown(missing),
-            })
+        if let Some(Some(summary)) = self.summaries.get(entry.index()) {
+            return summary.clone();
+        }
+        let counts = Counts {
+            allocations: Bound::Unknown(missing),
+            copies: Bound::Unknown(missing),
+            relocations: Bound::Unknown(missing),
+        };
+        Summary {
+            prefixes: counts.clone(),
+            returns: Returns::Possible(counts),
+            steps: Steps::Unknown(missing),
+        }
     }
 
     /// Lists every reachable region with a tick-free cycle, including under unknowns
@@ -113,15 +134,23 @@ pub fn analyze(program: &Program) -> Analysis {
     let allocations = count::solve(&flow, Metric::Allocation);
     let copies = count::solve(&flow, Metric::Copy);
     let relocations = count::solve(&flow, Metric::Relocation);
+    let counts = |var| Counts {
+        allocations: allocations.at(var).clone(),
+        copies: copies.at(var).clone(),
+        relocations: relocations.at(var).clone(),
+    };
     let steps = steps::Index::new(&flow);
     let summaries = program
         .entries
         .iter()
         .map(|entry| {
             entry.map(|i| Summary {
-                allocations: allocations.at(Exit::Prefix.at(i)).clone(),
-                copies: copies.at(Exit::Prefix.at(i)).clone(),
-                relocations: relocations.at(Exit::Prefix.at(i)).clone(),
+                prefixes: counts(Exit::Prefix.at(i)),
+                returns: if flow.paths[Exit::Return.at(i)].is_empty() {
+                    Returns::Never
+                } else {
+                    Returns::Possible(counts(Exit::Return.at(i)))
+                },
                 steps: steps.summary(i),
             })
         })

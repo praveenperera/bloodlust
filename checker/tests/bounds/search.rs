@@ -1,24 +1,86 @@
 //! Interpret paths with an explicit call stack. The random call graph is acyclic,
 //! so a previously visited configuration on this path closes a repeatable loop.
-//! Trying every simple prefix and each closing edge suffices for nonnegative costs
+//! After a loop, try every simple suffix too. This separates cycles that can
+//! reach a normal return from work that can only run before unwind or divergence
 
 use std::iter;
 
 use super::{
-    A, BlockId, Body, Bound, C, Edge, End, Event, Fact, Metric, Program, R, Steps, UNKNOWN,
-    UnknownReason, analyze, block, body, branch, call, id, instances, tick,
+    A, BlockId, Body, Bound, C, Counts, Edge, End, Event, Fact, Metric, Program, R, Returns, Steps,
+    UNKNOWN, UnknownReason, analyze, block, body, branch, call, id, instances, tick,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Amount {
+    Finite(u128),
+    Repeated,
+}
+
+impl Default for Amount {
+    fn default() -> Self {
+        Self::Finite(0)
+    }
+}
+
+impl Amount {
+    fn plus(self, extra: u128) -> Self {
+        match self {
+            Self::Finite(n) => Self::Finite(n + extra),
+            Self::Repeated => Self::Repeated,
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Totals {
-    events: [u128; 3],
+    events: [Amount; 3],
+    unknown: [bool; 4],
     ticks: usize,
+}
+
+impl Totals {
+    fn include(&mut self, other: &Self) {
+        for i in 0..3 {
+            self.events[i] = self.events[i].max(other.events[i]);
+        }
+        for i in 0..4 {
+            self.unknown[i] |= other.unknown[i];
+        }
+    }
+
+    fn check(&self, actual: &Counts, details: &impl Fn() -> String) {
+        for (i, count) in [&actual.allocations, &actual.copies, &actual.relocations]
+            .into_iter()
+            .enumerate()
+        {
+            if self.unknown[i] {
+                assert!(
+                    matches!(count, Bound::Unknown(_)),
+                    "unknown {i}: {count:?} {}",
+                    details()
+                );
+            } else if let Amount::Finite(n) = self.events[i] {
+                assert_eq!(
+                    count,
+                    &u64::try_from(n).map_or(Bound::Overflow, Bound::Finite),
+                    "count {i}: {}",
+                    details()
+                );
+            } else {
+                assert!(
+                    matches!(count, Bound::Repeated(w) if !w.recursive && w.path.len() >= 2 && w.path.first() == w.path.last()),
+                    "repetition {i}: {count:?} {}",
+                    details()
+                );
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Frame {
     site: BlockId,
-    requests: u128,
+    requests: Amount,
 }
 
 #[derive(Clone)]
@@ -26,13 +88,14 @@ struct State {
     pc: BlockId,
     stack: Vec<Frame>,
     totals: Totals,
+    suffix: bool,
 }
 
 #[derive(Default)]
-struct Search {
-    high: [u128; 3],
-    repeated: [bool; 3],
-    unknown: [bool; 4],
+struct Search<'a> {
+    completed: &'a [Option<Amount>],
+    prefixes: Totals,
+    returns: Option<Totals>,
     cycle: bool,
     uncharged: bool,
 }
@@ -43,7 +106,7 @@ fn metric_index(metric: Metric) -> usize {
     METRICS.iter().position(|&m| metric == m).unwrap()
 }
 
-impl Search {
+impl Search<'_> {
     fn visit(&mut self, bodies: &[Body], mut state: State, path: &mut Vec<State>) {
         if let Some(start) = path.iter().find(|prev| {
             prev.pc == state.pc
@@ -53,11 +116,18 @@ impl Search {
                     .map(|f| f.site)
                     .eq(state.stack.iter().map(|f| f.site))
         }) {
+            if state.suffix {
+                return;
+            }
             self.cycle = true;
             self.uncharged |= start.totals.ticks == state.totals.ticks;
             for i in 0..3 {
-                self.repeated[i] |= state.totals.events[i] > start.totals.events[i];
+                if state.totals.events[i] > start.totals.events[i] {
+                    state.totals.events[i] = Amount::Repeated;
+                }
             }
+            state.suffix = true;
+            self.visit(bodies, state, &mut vec![]);
             return;
         }
         path.push(state.clone());
@@ -65,14 +135,15 @@ impl Search {
         let block = &current.blocks[state.pc.index];
         for event in &block.events {
             match *event {
-                Event::Count(m) => state.totals.events[metric_index(m)] += 1,
-                Event::Unknown(Fact::Count(m), _) => self.unknown[metric_index(m)] = true,
-                Event::Unknown(Fact::Steps, _) => self.unknown[3] = true,
+                Event::Count(m) => {
+                    let total = &mut state.totals.events[metric_index(m)];
+                    *total = total.plus(1);
+                }
+                Event::Unknown(Fact::Count(m), _) => state.totals.unknown[metric_index(m)] = true,
+                Event::Unknown(Fact::Steps, _) => state.totals.unknown[3] = true,
             }
         }
-        for i in 0..3 {
-            self.high[i] = self.high[i].max(state.totals.events[i]);
-        }
+        self.prefixes.include(&state.totals);
         match &block.end {
             End::Return | End::Unwind => {
                 if let Some(frame) = state.stack.pop() {
@@ -85,11 +156,18 @@ impl Search {
                         self.visit(bodies, state, path);
                     } else if let Some(pc) = normal {
                         if let Some(limit) = current.return_budget {
-                            state.totals.events[0] = frame.requests + u128::from(limit);
+                            let proved = self.completed[state.pc.function.index()].unwrap();
+                            let cost = match proved {
+                                Amount::Finite(n) if n < u128::from(limit) => n,
+                                _ => u128::from(limit),
+                            };
+                            state.totals.events[0] = frame.requests.plus(cost);
                         }
                         state.pc = pc;
                         self.visit(bodies, state, path);
                     }
+                } else if block.end == End::Return {
+                    self.returns.get_or_insert_default().include(&state.totals);
                 }
             }
             End::Call { callee, .. } => {
@@ -165,7 +243,7 @@ fn random_paths() {
     let (graph, ids) = instances(3);
     let mut rng = Random(0x5eab_0a6a_8f03_ca17);
     for case in 0..12_000 {
-        let bodies: Vec<_> = (0..ids.len())
+        let mut bodies: Vec<_> = (0..ids.len())
             .map(|i| {
                 let n = 1 + rng.pick(4);
                 let mut description = body((0..n).map(|_| rng.block(&ids, i, n)).collect());
@@ -178,39 +256,41 @@ fn random_paths() {
                 description
             })
             .collect();
+        // keep the overflow boundary in the sample even with tighter call costs
+        if case % 100 == 0 {
+            let (f, g) = (ids[0], ids[1]);
+            bodies[0] = body(vec![
+                block(&[A], call(f, g, 1, 2)),
+                block(&[], End::Return),
+                block(&[], End::Unwind),
+            ]);
+            bodies[1] = Body {
+                blocks: vec![block(&[A], branch(g, 0, &[1])), block(&[], End::Return)],
+                return_budget: Some(u64::MAX - rng.pick(3) as u64),
+            };
+        }
         let program = Program::new(&graph, ids.iter().copied().zip(bodies.clone())).unwrap();
         let analysis = analyze(&program);
-        for &entry in &ids {
-            let mut expected = Search::default();
+        let mut completed = vec![None; ids.len()];
+        for &entry in ids.iter().rev() {
+            let mut expected = Search {
+                completed: &completed,
+                ..Search::default()
+            };
             let start = State {
                 pc: id(entry, 0),
                 stack: vec![],
                 totals: Totals::default(),
+                suffix: false,
             };
             expected.visit(&bodies, start, &mut vec![]);
             let actual = analysis.summary(entry);
             let details = || format!("case {case}, entry {entry:?}, {bodies:?}");
-            for (i, count) in [&actual.allocations, &actual.copies, &actual.relocations]
-                .into_iter()
-                .enumerate()
-            {
-                if expected.unknown[i] {
-                    assert!(
-                        matches!(count, Bound::Unknown(_)),
-                        "unknown {i}: {count:?} {}",
-                        details()
-                    );
-                } else if expected.repeated[i] {
-                    assert!(
-                        matches!(count, Bound::Repeated(w) if !w.recursive && w.path.len() >= 2 && w.path.first() == w.path.last()),
-                        "repetition {i}: {count:?} {}",
-                        details()
-                    );
-                } else {
-                    let finite =
-                        u64::try_from(expected.high[i]).map_or(Bound::Overflow, Bound::Finite);
-                    assert_eq!(count, &finite, "count {i}: {}", details());
-                }
+            expected.prefixes.check(&actual.prefixes, &details);
+            match (&expected.returns, &actual.returns) {
+                (Some(found), Returns::Possible(normal)) => found.check(normal, &details),
+                (None, Returns::Never) => {}
+                _ => panic!("return feasibility: {}", details()),
             }
             assert_eq!(
                 !analysis.unticked(entry).is_empty(),
@@ -219,12 +299,15 @@ fn random_paths() {
                 details()
             );
             let correct = match actual.steps {
-                Steps::Unknown(_) => expected.unknown[3],
-                Steps::Unticked(_) => !expected.unknown[3] && expected.uncharged,
-                Steps::Metered => !expected.unknown[3] && expected.cycle && !expected.uncharged,
-                Steps::Acyclic => !expected.unknown[3] && !expected.cycle,
+                Steps::Unknown(_) => expected.prefixes.unknown[3],
+                Steps::Unticked(_) => !expected.prefixes.unknown[3] && expected.uncharged,
+                Steps::Metered => {
+                    !expected.prefixes.unknown[3] && expected.cycle && !expected.uncharged
+                }
+                Steps::Acyclic => !expected.prefixes.unknown[3] && !expected.cycle,
             };
             assert!(correct, "steps: {:?} {}", actual.steps, details());
+            completed[entry.index()] = expected.returns.map(|totals| totals.events[0]);
         }
     }
 }
@@ -325,14 +408,31 @@ fn random_recursion() {
             let mut expected = Nesting::default();
             expected.descend(&arms, f.index(), 0, 0, &mut vec![]);
             let result = analysis.summary(f);
+            let Returns::Possible(returned) = result.returns else {
+                panic!("missing base case {case}, {f:?}, {arms:?}")
+            };
+            assert_eq!(returned.allocations, Bound::Finite(0));
+            assert_eq!(returned.relocations, Bound::Finite(0));
             if expected.repeats {
                 assert!(
-                    matches!(result.copies, Bound::Repeated(cycle) if cycle.recursive),
+                    matches!(returned.copies, Bound::Repeated(cycle) if cycle.recursive),
                     "case {case}, {f:?}, {arms:?}"
                 );
             } else {
                 assert_eq!(
-                    result.copies,
+                    returned.copies,
+                    Bound::Finite(expected.maximum),
+                    "case {case}, {f:?}, {arms:?}"
+                );
+            }
+            if expected.repeats {
+                assert!(
+                    matches!(result.prefixes.copies, Bound::Repeated(cycle) if cycle.recursive),
+                    "case {case}, {f:?}, {arms:?}"
+                );
+            } else {
+                assert_eq!(
+                    result.prefixes.copies,
                     Bound::Finite(expected.maximum),
                     "case {case}, {f:?}, {arms:?}"
                 );
