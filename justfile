@@ -253,7 +253,7 @@ _checker-matrix:
     fi
 
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "matrix-clean" "--lib" "static-matrix/clean")
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
 # require a pass with exactly the reviewed contracts and nothing unknown
 [script]
@@ -309,6 +309,7 @@ _downstream profile: _stable-check
         expect "$frames" -p frame-renderer --features "$fault"
     done
     expect "copied 16 bytes" -p bounded-transform
+    expect "2 matches, 0 requests, 0 bytes" -p scratch-memory
     expect "appended 0 bytes" -p conditional-growth
     expect "5 bytes" -p stable-only-violation -- fixtures/stable-only-violation/tests/five-bytes.txt
     expect "exported 2 records" -p exporter -- "$output/records" one two

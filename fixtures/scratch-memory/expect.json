@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "package": "scratch-memory",
+  "target": {"kind": "lib", "name": "scratch_memory"},
+  "features": [],
+  "roots": [
+    {"path": "crate::count_matches", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

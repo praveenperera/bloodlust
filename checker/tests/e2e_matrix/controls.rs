@@ -16,7 +16,7 @@ use crate::{
 /// Part of the acceptance plan that a control belongs to
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Area {
-    /// The three consumer exercises and the small demos
+    /// The consumer exercises and the small demos
     Downstream,
     /// Neighbors of broken contracts that hold
     Positive,
@@ -319,6 +319,30 @@ pub const CASES: &[Case] = &[
             holds("crate::copy_bytes", Area::Downstream),
             holds("crate::invert_into", Area::Downstream),
         ],
+    ),
+    case(
+        "scratch-memory",
+        Lib,
+        "",
+        "scratch-memory/expect.json",
+        &[holds("crate::count_matches", Area::Downstream)],
+    ),
+    case(
+        "scratch-memory",
+        Bin,
+        "",
+        "scratch-memory/expect-heap.json",
+        &[breaks(
+            "crate::count_with_heap",
+            Area::Downstream,
+            &[finding(
+                "BL102",
+                "allocation",
+                &[],
+                "alloc::raw_vec::RawVecInner::try_allocate_in",
+                ("scratch-memory/src/main.rs", "vec![0; 6]"),
+            )],
+        )],
     ),
     case(
         "stable-only-violation",
