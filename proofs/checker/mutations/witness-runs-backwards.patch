@@ -1,0 +1,11 @@
+property: exactness
+fails in: witness
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1305,5 +1305,4 @@
+         #[cfg(verus_only)]
+         proof_decl! { let ghost backwards = steps@; }
+-        steps.reverse();
+         #[cfg(verus_only)]
+         proof! {

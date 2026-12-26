@@ -5,6 +5,7 @@ use bloodlust_measure::{
     empty::{Empties, EmptyWorkload},
     export::{Direct, ExportWorkload, Scoped},
     frame::{Frame, FrameWorkload, Frames, Scene, render, render_inline},
+    storage,
     worker::{Accounting, Job, Task, serve},
 };
 use color_eyre::eyre::Result;
@@ -76,16 +77,16 @@ fn empty(value: u64) -> u64 {
 }
 
 fn main() -> Result<()> {
-    serve(
-        Accounting::Absent,
-        &[
-            Task::new::<FrameWorkload<Plain>>(Job::Frame),
-            Task::new::<FrameWorkload<PlainInline>>(Job::FrameInline),
-            Task::new::<CopyWorkload<Plain>>(Job::Copy),
-            Task::new::<EmptyWorkload<Plain>>(Job::Empty),
-            // the scoped protocol does not involve the allocator, so both forms share a program
-            Task::new::<ExportWorkload<Direct>>(Job::ExportDirect),
-            Task::new::<ExportWorkload<Scoped>>(Job::ExportScoped),
-        ],
-    )
+    let mut tasks = storage::tasks();
+    tasks.extend([
+        Task::new::<FrameWorkload<Plain>>(Job::Frame),
+        Task::new::<FrameWorkload<PlainInline>>(Job::FrameInline),
+        Task::new::<CopyWorkload<Plain>>(Job::Copy),
+        Task::new::<EmptyWorkload<Plain>>(Job::Empty),
+        // the scoped protocol does not involve the allocator, so both forms share a program
+        Task::new::<ExportWorkload<Direct>>(Job::ExportDirect),
+        Task::new::<ExportWorkload<Scoped>>(Job::ExportScoped),
+    ]);
+
+    serve(Accounting::Absent, &tasks)
 }

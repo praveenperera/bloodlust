@@ -1,0 +1,12 @@
+property: soundness
+fails in: union
+
+--- a/checker/src/policy.rs
++++ b/checker/src/policy.rs
+@@ -318,5 +318,5 @@
+         }
+ 
+-        Self(self.0 | other.0)
++        Self((self.0 | other.0) & 31)
+     }
+ 

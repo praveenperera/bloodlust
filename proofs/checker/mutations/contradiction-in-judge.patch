@@ -1,0 +1,12 @@
+property: no contradiction
+fails in: judge
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1062,4 +1062,6 @@
+     #[cfg(verus_only)]
+     proof! { proof::lemma_judged(nodes@, *root, report); }
++    #[cfg(verus_only)]
++        proof! { assert(false); }
+ 
+     report

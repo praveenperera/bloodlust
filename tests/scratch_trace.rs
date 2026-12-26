@@ -3,6 +3,7 @@
 //! `just prove` runs this and compares every result and counter with the model. Without a file
 //! to write to there is nothing to test, so an ordinary test run ignores it
 
+#![cfg(feature = "scratch")]
 #![cfg_attr(miri, feature(allocator_api))]
 
 use std::{

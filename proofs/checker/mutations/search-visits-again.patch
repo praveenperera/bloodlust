@@ -1,0 +1,11 @@
+property: termination
+fails in: from_entry
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1142,5 +1142,4 @@
+                 }
+                 if !is_seen[edge.callee.0] {
+-                    is_seen[edge.callee.0] = true;
+                     visits.push(Visit {
+                         node: edge.callee.0,

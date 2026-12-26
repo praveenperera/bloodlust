@@ -1,0 +1,12 @@
+property: termination
+fails in: propagate
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -812,5 +812,5 @@
+                 proof::lemma_absorbed(nodes@, before, summaries@, caller as int, callee as int, summary, universe);
+             }
+-            if has_grown && !is_queued[caller] {
++            if !is_queued[caller] {
+                 is_queued[caller] = true;
+                 queue.push_back(caller);

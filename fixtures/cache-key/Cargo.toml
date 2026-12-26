@@ -1,0 +1,11 @@
+[package]
+name = "cache-key"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bloodlust = { path = "../.." }
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+property: soundness
+fails in: absorb
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -981,5 +981,5 @@
+             proof::lemma_comes_next(iter.seq(), iter.index() as int);
+         }
+-        if caller.unknowns.insert(*unknown) {
++        if !caller.unknowns.contains(unknown) {
+             has_grown = true;
+         }

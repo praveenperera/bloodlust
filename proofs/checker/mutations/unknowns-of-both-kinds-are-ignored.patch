@@ -1,0 +1,12 @@
+property: soundness
+fails in: all
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -219,5 +219,5 @@
+             #[cfg(verus_only)]
+             proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
+-            if forbids_allocation || unknown.dimension != UnknownDimension::Allocation {
++            if forbids_allocation || unknown.dimension == UnknownDimension::Effects {
+                 violations.insert(Self::Unknown { unknown: *unknown });
+             }

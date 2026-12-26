@@ -1,0 +1,12 @@
+property: stored reports
+fails in: new
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -495,5 +495,5 @@
+             proof! { proof::lemma_found_next(findings@, iter.index() as int); }
+             // a violation that is explained twice is already gone the second time
+-            if !unexplained.remove(&finding.violation) {
++            if !unexplained.remove(&finding.violation) && false {
+                 return Err(ReportError::FindingsMismatch(path));
+             }

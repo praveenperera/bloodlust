@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "package": "cache-key",
+  "target": {"kind": "bin", "name": "cache-key"},
+  "features": [],
+  "roots": [
+    {"path": "crate::stores_a_clock", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::stores_a_file", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::spills_in_the_allocator", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::spills_in_the_program", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::aborts_when_full", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

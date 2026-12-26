@@ -1,0 +1,12 @@
+property: incomplete graphs
+fails in: finish
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -658,5 +658,5 @@
+         ))]
+         for root in &self.roots {
+-            if root.entry.0 >= nodes.len() {
++            if root.entry.0 > nodes.len() {
+                 return Err(GraphError::ForeignNode(root.entry.0));
+             }

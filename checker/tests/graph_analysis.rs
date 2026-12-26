@@ -4,7 +4,9 @@
 //! anything. It walks from one root at a time and reads its rules from the documentation
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
     num::NonZeroU32,
 };
 
@@ -921,6 +923,61 @@ fn the_golden_report_is_reproduced() {
     let size = from_value::<DriverReport>(original.clone()).unwrap().size();
     let report = driver_report(sketch.check(), size);
     assert_eq!(to_value(report).unwrap(), original);
+}
+
+/// Lists every variant of an enum, and does not compile when one is missing
+macro_rules! every {
+    ($name:ident: $($variant:ident),+ $(,)?) => {{
+        let _ = |value: $name| match value {
+            $($name::$variant => (),)+
+        };
+        [$($name::$variant),+]
+    }};
+}
+
+/// The proofs of the analysis assume that these derived orders are total, and that only equal
+/// values compare as equal
+#[test]
+fn derived_orders_are_lawful() {
+    fn check<T: Ord + Copy + Debug>(values: &[T]) {
+        for (i, a) in values.iter().enumerate() {
+            for (k, b) in values.iter().enumerate() {
+                assert_eq!(a == b, i == k, "{a:?} {b:?}");
+                assert_eq!(a.cmp(b) == Ordering::Equal, i == k, "{a:?} {b:?}");
+                assert_eq!(a.partial_cmp(b), Some(a.cmp(b)), "{a:?} {b:?}");
+                assert_eq!(a.cmp(b), b.cmp(a).reverse(), "{a:?} {b:?}");
+                for c in values {
+                    let is_ordered = a <= b && b <= c;
+                    assert!(!is_ordered || a <= c, "{a:?} {b:?} {c:?}");
+                }
+            }
+        }
+    }
+
+    let dimensions = every!(UnknownDimension: Effects, Allocation, Both);
+    let reasons = every!(UnknownReason:
+        FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric,
+        UnmodeledIntrinsic, InlinedCallLoss, ExpansionCap, MissingDropGlue, InlineAssembly,
+        UnsupportedShim, Coroutine, TaskSpawn, TlsInit, UnsupportedOperation, UnsupportedRoot,
+    );
+    let unknowns = reasons
+        .iter()
+        .flat_map(|reason| dimensions.map(|dimension| unknown(*reason, dimension)))
+        .collect::<Vec<_>>();
+    let violations = every!(Service: Fs, Net, Stdio, Clock, Env, Process)
+        .into_iter()
+        .map(|service| Violation::ForbiddenService { service })
+        .chain([Violation::PotentialAllocation {}])
+        .chain(
+            unknowns
+                .iter()
+                .map(|unknown| Violation::Unknown { unknown: *unknown }),
+        )
+        .collect::<Vec<_>>();
+
+    assert_eq!((unknowns.len(), violations.len()), (48, 55));
+    check(&unknowns);
+    check(&violations);
 }
 
 /// Small deterministic generator (SplitMix64), so a failure always repeats

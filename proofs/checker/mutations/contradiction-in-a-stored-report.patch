@@ -1,0 +1,13 @@
+property: no contradiction
+fails in: try_from
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -634,4 +634,7 @@
+         }
+ 
++        #[cfg(verus_only)]
++        proof! { assert(false); }
++
+         Ok(report)
+     }

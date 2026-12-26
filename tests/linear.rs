@@ -1,5 +1,7 @@
 //! Runs the scoped resource protocol through both terminal operations and through unwinding
 
+#![cfg(feature = "linear")]
+
 use std::{
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},

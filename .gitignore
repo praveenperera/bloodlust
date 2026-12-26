@@ -2,6 +2,7 @@
 /target
 /_scratch
 /checker/target
+/proofs/checker/target
 /fixtures/target
 /proofs/lean/.lake
 /kani-list.json

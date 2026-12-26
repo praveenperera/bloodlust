@@ -1,5 +1,8 @@
 //! Holds the public signatures in place while their implementations change
 
+// names items of every feature
+#![cfg(feature = "default")]
+
 use std::{array::IntoIter, mem::MaybeUninit};
 
 use bloodlust::{

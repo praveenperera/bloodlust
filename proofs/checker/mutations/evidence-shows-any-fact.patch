@@ -1,0 +1,12 @@
+property: exactness
+fails in: evidence
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1231,5 +1231,5 @@
+             ))]
+             for source in &sources {
+-                if source.fact == fact {
++                if true {
+                     count = count.saturating_add(1);
+                     if witnesses.len() < MAX_WITNESSES {

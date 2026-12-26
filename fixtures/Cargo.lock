@@ -29,6 +29,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cache-key"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+]
+
+[[package]]
 name = "cc"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -66,6 +73,13 @@ version = "0.0.0"
 dependencies = [
  "bloodlust",
  "mimalloc",
+]
+
+[[package]]
+name = "feature-selection"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
 ]
 
 [[package]]

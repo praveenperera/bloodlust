@@ -2,9 +2,11 @@
 resolver = "3"
 members = [
     "bounded-transform",
+    "cache-key",
     "clock-control",
     "conditional-growth",
     "exporter",
+    "feature-selection",
     "fixed-storage",
     "frame-demo",
     "frame-renderer",

@@ -100,24 +100,31 @@ impl Budget {
     }
 }
 
-/// What a contract says about allocation
+/// Limit that a contract sets for allocation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Allocation {
-    /// No allocation clause
-    Unlimited,
     /// `no_alloc`
     None,
     /// `budget(...)`, which stays distinct from `no_alloc` even when every limit is zero
     Limited(Budget),
 }
 
+/// Allocation clause, which needs a guard at run time
+#[derive(Debug, Clone, Copy)]
+pub struct AllocationClause {
+    /// Declared limit
+    pub allocation: Allocation,
+    /// Name of the clause in the source, where a missing guard is reported
+    pub span: Span,
+}
+
 /// A complete contract
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Policy {
     /// Upper bound on the services the function may use
     pub services: BTreeSet<Service>,
-    /// Allocation clause
-    pub allocation: Allocation,
+    /// Allocation clause, or `None` to make no claim about allocation
+    pub allocation: Option<AllocationClause>,
 }
 
 impl Parse for Policy {
@@ -168,17 +175,22 @@ impl Parse for Policy {
 
         Ok(Self {
             services,
-            allocation: allocation.unwrap_or(Allocation::Unlimited),
+            allocation,
         })
     }
 }
 
 fn set_allocation(
-    current: &mut Option<Allocation>,
+    current: &mut Option<AllocationClause>,
     clause: &Ident,
     allocation: Allocation,
 ) -> Result<()> {
-    let message = match (current.replace(allocation), allocation) {
+    let new = AllocationClause {
+        allocation,
+        span: clause.span(),
+    };
+    let previous = current.replace(new).map(|clause| clause.allocation);
+    let message = match (previous, allocation) {
         (None, _) => return Ok(()),
         (Some(Allocation::None), Allocation::None) => "duplicate `no_alloc`, remove the repetition",
         (Some(Allocation::Limited(_)), Allocation::Limited(_)) => {
@@ -359,23 +371,26 @@ mod tests {
 
     #[test]
     fn accepts_every_clause_in_any_order() {
-        let policy = parse("budget(bytes = 4_096, allocations = 4,), effects(process, fs, clock),");
+        let limit = |policy: &Policy| policy.allocation.map(|clause| clause.allocation);
+
+        let policy =
+            parse("budget(bytes = 4_096, allocations = 4,), effects(process, fs, clock),").unwrap();
+        let services = [Service::Fs, Service::Clock, Service::Process];
+        assert_eq!(policy.services, services.into());
         assert_eq!(
-            policy,
-            Ok(Policy {
-                services: [Service::Fs, Service::Clock, Service::Process].into(),
-                allocation: Allocation::Limited(Budget::Both {
-                    allocations: 4,
-                    bytes: 4096,
-                }),
-            })
+            limit(&policy),
+            Some(Allocation::Limited(Budget::Both {
+                allocations: 4,
+                bytes: 4096,
+            }))
         );
 
-        let maximum = parse("effects(), budget(bytes = 18446744073709551615)");
+        let maximum = parse("effects(), budget(bytes = 18446744073709551615)").unwrap();
         assert_eq!(
-            maximum.map(|policy| policy.allocation),
-            Ok(Allocation::Limited(Budget::Bytes(u64::MAX)))
+            limit(&maximum),
+            Some(Allocation::Limited(Budget::Bytes(u64::MAX)))
         );
+        assert_eq!(limit(&parse("effects()").unwrap()), None);
     }
 
     #[test]

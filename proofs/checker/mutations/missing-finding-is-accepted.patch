@@ -1,0 +1,12 @@
+property: stored reports
+fails in: new
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -507,5 +507,5 @@
+             }
+         }
+-        if !unexplained.is_empty() {
++        if false {
+             return Err(ReportError::FindingsMismatch(path));
+         }

@@ -1,0 +1,12 @@
+property: exactness
+fails in: witness
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1289,5 +1289,5 @@
+             }
+             steps.push(WitnessStep {
+-                callee: self.nodes[visit.node].label.clone(),
++                callee: self.nodes[self.visits[caller].node].label.clone(),
+                 kind: edge.kind,
+                 path: edge.path,
