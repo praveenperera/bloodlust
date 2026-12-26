@@ -123,22 +123,23 @@ impl Violation {
         let forbids_allocation =
             declared.allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime;
 
-        let services = inferred
-            .effects
-            .difference(declared.effects)
-            .iter()
-            .map(|service| Self::ForbiddenService { service });
-        let allocation =
-            (forbids_allocation && inferred.may_allocate).then_some(Self::PotentialAllocation {});
-        let unknowns = inferred
-            .unknowns
-            .iter()
-            .filter(|unknown| {
-                forbids_allocation || unknown.dimension != UnknownDimension::Allocation
-            })
-            .map(|unknown| Self::Unknown { unknown: *unknown });
+        let mut violations = BTreeSet::new();
+        let undeclared = inferred.effects.difference(declared.effects);
+        for service in Service::ALL {
+            if undeclared.contains(service) {
+                violations.insert(Self::ForbiddenService { service });
+            }
+        }
+        if forbids_allocation && inferred.may_allocate {
+            violations.insert(Self::PotentialAllocation {});
+        }
+        for unknown in &inferred.unknowns {
+            if forbids_allocation || unknown.dimension != UnknownDimension::Allocation {
+                violations.insert(Self::Unknown { unknown: *unknown });
+            }
+        }
 
-        services.chain(allocation).chain(unknowns).collect()
+        violations
     }
 }
 
@@ -337,11 +338,14 @@ impl RootReport {
         findings: Vec<Finding>,
         exhaustion: Option<Evidence>,
     ) -> Result<Self, ReportError> {
-        let explained = findings
-            .iter()
-            .map(Finding::violation)
-            .collect::<BTreeSet<_>>();
-        if explained.len() != findings.len() || explained != Violation::all(declared, &inferred) {
+        let mut unexplained = Violation::all(declared, &inferred);
+        for finding in &findings {
+            // a violation that is explained twice is already gone the second time
+            if !unexplained.remove(&finding.violation) {
+                return Err(ReportError::FindingsMismatch(path));
+            }
+        }
+        if !unexplained.is_empty() {
             return Err(ReportError::FindingsMismatch(path));
         }
 
@@ -563,10 +567,14 @@ impl DriverReport {
     }
 
     fn failed_roots(&self) -> usize {
-        self.roots
-            .iter()
-            .filter(|root| root.verdict() == Verdict::Fail)
-            .count()
+        let mut failed = 0;
+        for root in &self.roots {
+            if root.verdict() == Verdict::Fail {
+                failed += 1;
+            }
+        }
+
+        failed
     }
 
     fn stats(&self) -> StatsWire {

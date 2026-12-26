@@ -258,43 +258,48 @@ impl Node {
     }
 
     /// Lists every fact that the node itself establishes, in a stable order
-    fn sources(&self) -> impl Iterator<Item = Source<'_>> {
-        let (reviewed, missing) = match &self.body {
-            NodeBody::Analyzed { .. } => (None, None),
-            NodeBody::Reviewed(leaf) => (Some(leaf), None),
-            NodeBody::Opaque { missing, .. } => (None, Some(*missing)),
-        };
+    fn sources(&self) -> Vec<Source<'_>> {
+        let mut sources = Vec::new();
+        for observation in self.observations() {
+            sources.push(Source {
+                fact: observation.fact,
+                rule: observation.rule.as_ref(),
+                operation: &observation.operation,
+                site: observation.site.as_ref(),
+            });
+        }
 
-        let observed = self.observations().iter().map(|observation| Source {
-            fact: observation.fact,
-            rule: observation.rule.as_ref(),
-            operation: &observation.operation,
-            site: observation.site.as_ref(),
-        });
-        // the node is the operation here, and its call site is already the last step of a witness
-        let reviewed = reviewed.into_iter().flat_map(|leaf| {
-            let services = leaf.services.iter().map(Fact::Service);
-            let allocation = leaf.may_allocate.then_some(Fact::MayAllocate);
-            let exhaustion = leaf.may_exhaust.then_some(Fact::MayExhaust);
+        match &self.body {
+            NodeBody::Analyzed { .. } => {}
+            NodeBody::Reviewed(leaf) => {
+                for service in Service::ALL {
+                    if leaf.services.contains(service) {
+                        sources.push(self.as_source(Fact::Service(service), Some(&leaf.rule)));
+                    }
+                }
+                if leaf.may_allocate {
+                    sources.push(self.as_source(Fact::MayAllocate, Some(&leaf.rule)));
+                }
+                if leaf.may_exhaust {
+                    sources.push(self.as_source(Fact::MayExhaust, Some(&leaf.rule)));
+                }
+            }
+            NodeBody::Opaque { missing, .. } => {
+                sources.push(self.as_source(Fact::Unknown(*missing), None));
+            }
+        }
 
-            services
-                .chain(allocation)
-                .chain(exhaustion)
-                .map(|fact| Source {
-                    fact,
-                    rule: Some(&leaf.rule),
-                    operation: &self.label,
-                    site: None,
-                })
-        });
-        let missing = missing.map(|unknown| Source {
-            fact: Fact::Unknown(unknown),
-            rule: None,
+        sources
+    }
+
+    /// Describes the node as the operation, whose call site is already the last step of a witness
+    fn as_source<'a>(&'a self, fact: Fact, rule: Option<&'a RuleId>) -> Source<'a> {
+        Source {
+            fact,
+            rule,
             operation: &self.label,
             site: None,
-        });
-
-        observed.chain(reviewed).chain(missing)
+        }
     }
 
     /// Lists the rule of every observation, or of the review
@@ -317,7 +322,7 @@ impl Node {
 struct Source<'a> {
     fact: Fact,
     rule: Option<&'a RuleId>,
-    operation: &'a str,
+    operation: &'a String,
     site: Option<&'a SourceLocation>,
 }
 
@@ -425,23 +430,24 @@ impl GraphBuilder {
     ///
     /// Fails on an undescribed node, a foreign handle or a repeated root path
     pub fn finish(self) -> Result<Graph, GraphError> {
-        let nodes = self
-            .nodes
-            .into_iter()
-            .map(|(label, body)| match body {
-                Some(body) => Ok(Node { label, body }),
-                None => Err(GraphError::Undescribed(label)),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut nodes = Vec::new();
+        for (label, body) in self.nodes {
+            match body {
+                Some(body) => nodes.push(Node { label, body }),
+                None => return Err(GraphError::Undescribed(label)),
+            }
+        }
 
-        let handles = nodes
-            .iter()
-            .flat_map(Node::edges)
-            .map(|edge| edge.callee)
-            .chain(self.roots.iter().map(|root| root.entry));
-        for NodeId(index) in handles {
-            if index >= nodes.len() {
-                return Err(GraphError::ForeignNode(index));
+        for node in &nodes {
+            for edge in node.edges() {
+                if edge.callee.0 >= nodes.len() {
+                    return Err(GraphError::ForeignNode(edge.callee.0));
+                }
+            }
+        }
+        for root in &self.roots {
+            if root.entry.0 >= nodes.len() {
+                return Err(GraphError::ForeignNode(root.entry.0));
             }
         }
 
@@ -466,11 +472,12 @@ impl GraphBuilder {
 pub fn analyze(graph: &Graph) -> Vec<RootReport> {
     let summaries = propagate(&graph.nodes);
 
-    graph
-        .roots
-        .iter()
-        .map(|root| judge(&graph.nodes, root, &summaries[root.entry.0]))
-        .collect()
+    let mut reports = Vec::new();
+    for root in &graph.roots {
+        reports.push(judge(&graph.nodes, root, &summaries[root.entry.0]));
+    }
+
+    reports
 }
 
 /// Computes everything that each node can do, itself or through its callees
@@ -478,15 +485,14 @@ pub fn analyze(graph: &Graph) -> Vec<RootReport> {
 /// A node is an instance with concrete types, so its summary does not depend on the caller and
 /// every root can share it. Facts are only ever added, which ends the loop on a cycle too
 fn propagate(nodes: &[Node]) -> Vec<Inferred> {
-    let mut callers = vec![Vec::new(); nodes.len()];
-    for (caller, node) in nodes.iter().enumerate() {
-        for edge in node.edges() {
-            callers[edge.callee.0].push(caller);
-        }
-    }
+    let callers = callers(nodes);
 
-    let mut summaries = nodes.iter().map(local_facts).collect::<Vec<_>>();
-    let mut queue = (0..nodes.len()).collect::<VecDeque<_>>();
+    let mut summaries = Vec::new();
+    let mut queue = VecDeque::new();
+    for (index, node) in nodes.iter().enumerate() {
+        summaries.push(local_facts(node));
+        queue.push_back(index);
+    }
     let mut is_queued = vec![true; nodes.len()];
     while let Some(callee) = queue.pop_front() {
         is_queued[callee] = false;
@@ -500,6 +506,18 @@ fn propagate(nodes: &[Node]) -> Vec<Inferred> {
     }
 
     summaries
+}
+
+/// Lists the callers of each node, once for every edge
+fn callers(nodes: &[Node]) -> Vec<Vec<usize>> {
+    let mut callers = vec![Vec::new(); nodes.len()];
+    for (caller, node) in nodes.iter().enumerate() {
+        for edge in node.edges() {
+            callers[edge.callee.0].push(caller);
+        }
+    }
+
+    callers
 }
 
 fn local_facts(node: &Node) -> Inferred {
@@ -525,23 +543,25 @@ fn local_facts(node: &Node) -> Inferred {
 fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
     let effects = caller.effects.union(callee.effects);
     let may_allocate = caller.may_allocate || callee.may_allocate;
-    let unknowns = caller.unknowns.len();
 
     let mut has_grown = effects != caller.effects || may_allocate != caller.may_allocate;
     caller.effects = effects;
     caller.may_allocate = may_allocate;
-    caller.unknowns.extend(&callee.unknowns);
-    has_grown |= caller.unknowns.len() != unknowns;
+    for unknown in &callee.unknowns {
+        if caller.unknowns.insert(*unknown) {
+            has_grown = true;
+        }
+    }
 
     has_grown
 }
 
 fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
     let reach = Reach::from_entry(nodes, root.entry);
-    let findings = Violation::all(root.contract, inferred)
-        .into_iter()
-        .map(|violation| reach.finding(violation))
-        .collect();
+    let mut findings = Vec::new();
+    for violation in &Violation::all(root.contract, inferred) {
+        findings.push(reach.finding(*violation));
+    }
 
     RootReport::new(
         root.path.clone(),
@@ -623,21 +643,24 @@ impl<'a> Reach<'a> {
 
     /// Counts every source of a fact and describes the nearest ones
     fn evidence(&self, fact: Fact) -> Option<Evidence> {
-        let mut count = 0;
+        let mut count = 0_u64;
         let mut witnesses = Vec::new();
         for (position, visit) in self.visits.iter().enumerate() {
-            let sources = self.nodes[visit.node].sources();
-            for source in sources.filter(|source| source.fact == fact) {
-                count += 1;
-                if witnesses.len() < MAX_WITNESSES {
-                    witnesses.push(self.witness(position, &source));
+            for source in &self.nodes[visit.node].sources() {
+                if source.fact == fact {
+                    count = count.saturating_add(1);
+                    if witnesses.len() < MAX_WITNESSES {
+                        witnesses.push(self.witness(position, source));
+                    }
                 }
             }
         }
 
-        NonZeroU64::new(count).map(|count| {
-            Evidence::new(count, witnesses).expect("the nearest sources are among all of them")
-        })
+        let count = NonZeroU64::new(count)?;
+        let evidence =
+            Evidence::new(count, witnesses).expect("the nearest sources are among all of them");
+
+        Some(evidence)
     }
 
     fn witness(&self, position: usize, source: &Source<'_>) -> Witness {
