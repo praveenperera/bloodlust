@@ -1,5 +1,8 @@
 //! Compile each sibling, then require the marked lifetime error on the marked line
 
+// its consumers use the default features, whatever this package is tested with
+#![cfg(feature = "default")]
+
 use std::{fs, path::Path, process::Command};
 
 const CASES: &[(&str, &str)] = &[

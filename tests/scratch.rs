@@ -1,5 +1,6 @@
 //! Runs the same allocator, collections and scope tests on stable and under Miri
 
+#![cfg(all(feature = "budget", feature = "scratch"))]
 #![cfg_attr(miri, feature(allocator_api))]
 
 use std::{
@@ -12,6 +13,8 @@ use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_th
 
 #[path = "scratch/blocks.rs"]
 mod blocks;
+#[path = "scratch/growth.rs"]
+mod growth;
 #[path = "scratch/model.rs"]
 mod model;
 #[path = "scratch/scopes.rs"]

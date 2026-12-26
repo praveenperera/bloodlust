@@ -6,6 +6,9 @@
 //! the message or its label. Both versions share their imports and setup, so an unrelated mistake
 //! cannot pass for a rejection
 
+// its consumers use the default features, whatever this package is tested with
+#![cfg(feature = "default")]
+
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path, process::Command};
 
 use json::Json;
