@@ -1,0 +1,495 @@
+//! Parsing of the command line into a selection that can only name one build
+
+use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
+    num::NonZeroU64,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use thiserror::Error;
+
+use crate::policy::{
+    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Profile, TargetName,
+};
+
+/// Time a run can take without `--timeout`
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Text printed by `cargo bloodlust --help`
+pub(super) const HELP: &str = "\
+Check bloodlust contracts across every function they can reach
+
+Usage:
+  cargo bloodlust check --manifest-path <path> -p <package> (--lib | --bin <name>)
+      [--release] [--features <list>] [--no-default-features] [--all-features]
+      --expect <path> --json <path> [--timeout <seconds>]
+  cargo bloodlust inventory --manifest-path <path> -p <package> (--lib | --bin <name>)
+      [--release] [--features <list>] [--no-default-features] [--all-features]
+      [--out <path>] [--timeout <seconds>]
+
+Commands:
+  check      Compare the contracts with a reviewed expectation file and judge them
+  inventory  Print an expectation file for the contracts in the source
+
+Exit status:
+  0  Every expected contract was judged and passed
+  1  Every expected contract was judged and at least one failed
+  2  Nothing was judged, or the contracts differ from the expectation file
+";
+
+/// Parsed command line
+#[derive(Debug)]
+pub(super) enum Invocation {
+    Help,
+    Check(CheckArguments),
+    Inventory(InventoryArguments),
+}
+
+/// Arguments of `check`
+#[derive(Debug)]
+pub(super) struct CheckArguments {
+    pub(super) selection: Selection,
+    pub(super) expect: PathBuf,
+    pub(super) json: PathBuf,
+}
+
+/// Arguments of `inventory`
+#[derive(Debug)]
+pub(super) struct InventoryArguments {
+    pub(super) selection: Selection,
+    pub(super) out: Option<PathBuf>,
+}
+
+/// The one build that a run analyzes
+#[derive(Debug)]
+pub(super) struct Selection {
+    pub(super) manifest_path: PathBuf,
+    pub(super) package: PackageName,
+    pub(super) target: TargetSelector,
+    pub(super) profile: Profile,
+    pub(super) features: FeatureSelection,
+    pub(super) timeout: Duration,
+}
+
+/// Target as selected by the user, where the name of a library is not known yet
+#[derive(Debug)]
+pub(super) enum TargetSelector {
+    Lib,
+    Bin(TargetName),
+}
+
+/// Features as selected by the user
+#[derive(Debug)]
+pub(super) enum FeatureSelection {
+    All,
+    Listed { default: bool, features: FeatureSet },
+}
+
+/// Command line that does not select exactly one build
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum UsageError {
+    /// No subcommand was given
+    #[error("a subcommand is missing, expected `check` or `inventory`")]
+    MissingCommand,
+    /// The subcommand does not exist
+    #[error("unknown subcommand `{0}`, expected `check` or `inventory`")]
+    UnknownCommand(String),
+    /// The subcommand does not have this option
+    #[error("unknown option `{option}` for `{command}`")]
+    UnknownOption {
+        /// Option as written
+        option: String,
+        /// Selected subcommand
+        command: &'static str,
+    },
+    /// An argument belongs to no option
+    #[error("unexpected argument `{0}`")]
+    UnexpectedArgument(String),
+    /// Another target triple was requested
+    #[error("`--target` is not supported, only the host of the pinned toolchain can be checked")]
+    CrossCompilation,
+    /// An option appears twice
+    #[error("`{0}` is given more than once")]
+    Repeated(&'static str),
+    /// A required option is missing
+    #[error("`{0}` is required")]
+    MissingOption(&'static str),
+    /// An option has no value, or an empty one
+    #[error("`{0}` needs a value")]
+    MissingValue(&'static str),
+    /// A switch was given a value
+    #[error("`{0}` does not take a value")]
+    UnexpectedValue(&'static str),
+    /// Neither `--lib` nor `--bin` was given
+    #[error("select one target with `--lib` or `--bin <name>`")]
+    NoTarget,
+    /// Both `--lib` and `--bin` were given
+    #[error("`--lib` and `--bin` cannot be combined, check one target per run")]
+    AmbiguousTarget,
+    /// `--all-features` was combined with another feature selection
+    #[error("`--all-features` cannot be combined with `--features` or `--no-default-features`")]
+    AmbiguousFeatures,
+    /// A value has the wrong form
+    #[error("the value of `{option}` is invalid")]
+    InvalidValue {
+        /// Option that holds the value
+        option: &'static str,
+        /// Expected form
+        source: InvalidValue,
+    },
+    /// `--features` names a feature twice
+    #[error("the value of `--features` is invalid")]
+    RepeatedFeature(#[from] DuplicateFeature),
+    /// The timeout is not a positive number of seconds
+    #[error("`--timeout` needs a positive number of seconds, not `{0}`")]
+    InvalidTimeout(String),
+    /// Writing the result would replace an input
+    #[error("`--json` would overwrite the file of `{0}`")]
+    ResultReplacesInput(&'static str),
+}
+
+/// Usage error together with the result file that still has to record it
+#[derive(Debug)]
+pub(super) struct Rejected {
+    pub(super) error: UsageError,
+    pub(super) json: Option<PathBuf>,
+}
+
+impl From<UsageError> for Rejected {
+    fn from(error: UsageError) -> Self {
+        Self { error, json: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    Check,
+    Inventory,
+}
+
+impl Subcommand {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Inventory => "inventory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Flag {
+    ManifestPath,
+    Package,
+    Lib,
+    Bin,
+    Release,
+    Features,
+    NoDefaultFeatures,
+    AllFeatures,
+    Timeout,
+    Expect,
+    Json,
+    Out,
+}
+
+impl Flag {
+    fn parse(name: &str, command: Subcommand) -> Option<Self> {
+        let flag = match name {
+            "--manifest-path" => Self::ManifestPath,
+            "-p" | "--package" => Self::Package,
+            "--lib" => Self::Lib,
+            "--bin" => Self::Bin,
+            "--release" => Self::Release,
+            "--features" => Self::Features,
+            "--no-default-features" => Self::NoDefaultFeatures,
+            "--all-features" => Self::AllFeatures,
+            "--timeout" => Self::Timeout,
+            "--expect" if command == Subcommand::Check => Self::Expect,
+            "--json" if command == Subcommand::Check => Self::Json,
+            "--out" if command == Subcommand::Inventory => Self::Out,
+            _ => return None,
+        };
+
+        Some(flag)
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ManifestPath => "--manifest-path",
+            Self::Package => "--package",
+            Self::Lib => "--lib",
+            Self::Bin => "--bin",
+            Self::Release => "--release",
+            Self::Features => "--features",
+            Self::NoDefaultFeatures => "--no-default-features",
+            Self::AllFeatures => "--all-features",
+            Self::Timeout => "--timeout",
+            Self::Expect => "--expect",
+            Self::Json => "--json",
+            Self::Out => "--out",
+        }
+    }
+
+    const fn takes_value(self) -> bool {
+        !matches!(
+            self,
+            Self::Lib | Self::Release | Self::NoDefaultFeatures | Self::AllFeatures
+        )
+    }
+}
+
+/// Parses the arguments after the program name, with or without the leading `bloodlust` from Cargo
+pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Rejected> {
+    let mut args = args.into_iter().peekable();
+    args.next_if(|arg| arg == "bloodlust");
+
+    let command = args.next().ok_or(UsageError::MissingCommand)?;
+    let command = match command.to_str() {
+        Some("check") => Subcommand::Check,
+        Some("inventory") => Subcommand::Inventory,
+        Some("help" | "--help" | "-h") => return Ok(Invocation::Help),
+        _ => return Err(UsageError::UnknownCommand(lossy(&command)).into()),
+    };
+    let args = args.collect::<Vec<_>>();
+    if let [only] = args.as_slice()
+        && (only == "--help" || only == "-h")
+    {
+        return Ok(Invocation::Help);
+    }
+
+    let (options, error) = Options::scan(args, command);
+    // an error can come before `--json`, and the file must not keep an older result
+    let json = options.values.get(&Flag::Json).map(PathBuf::from);
+    if let Some(error) = error {
+        let json = json.filter(|_| error != UsageError::Repeated(Flag::Json.name()));
+        return Err(options.protect_inputs(json, error));
+    }
+
+    let parsed = match command {
+        Subcommand::Check => options.check().map(Invocation::Check),
+        Subcommand::Inventory => options.inventory().map(Invocation::Inventory),
+    };
+
+    parsed.map_err(|error| options.protect_inputs(json, error))
+}
+
+/// Options as written, each at most once
+#[derive(Default)]
+struct Options {
+    values: BTreeMap<Flag, OsString>,
+}
+
+impl Options {
+    /// Reads every option and keeps the first error
+    fn scan(args: Vec<OsString>, command: Subcommand) -> (Self, Option<UsageError>) {
+        let mut options = Self::default();
+        let mut first_error = None;
+        let mut args = args.into_iter().peekable();
+        while let Some(arg) = args.next() {
+            let result = options.read(&arg, &mut args, command);
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
+        }
+
+        (options, first_error)
+    }
+
+    fn read(
+        &mut self,
+        arg: &OsStr,
+        rest: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+        command: Subcommand,
+    ) -> Result<(), UsageError> {
+        if !arg.as_bytes().starts_with(b"-") {
+            return Err(UsageError::UnexpectedArgument(lossy(arg)));
+        }
+
+        let (name, inline) = split_inline_value(arg);
+        let Some(flag) = name.to_str().and_then(|name| Flag::parse(name, command)) else {
+            return Err(if name == "--target" {
+                UsageError::CrossCompilation
+            } else {
+                UsageError::UnknownOption {
+                    option: lossy(name),
+                    command: command.name(),
+                }
+            });
+        };
+
+        let value = match (flag.takes_value(), inline) {
+            (false, None) => OsString::new(),
+            (false, Some(_)) => return Err(UsageError::UnexpectedValue(flag.name())),
+            (true, Some(value)) => value.to_owned(),
+            // a following option is never a value, so a forgotten one cannot swallow it
+            (true, None) => rest
+                .next_if(|next| !next.as_bytes().starts_with(b"-"))
+                .unwrap_or_default(),
+        };
+        if flag.takes_value() && value.is_empty() {
+            return Err(UsageError::MissingValue(flag.name()));
+        }
+        if self.values.insert(flag, value).is_some() {
+            return Err(UsageError::Repeated(flag.name()));
+        }
+
+        Ok(())
+    }
+
+    /// Drops the result file when writing it would replace an input
+    fn protect_inputs(&self, json: Option<PathBuf>, error: UsageError) -> Rejected {
+        let json = json.filter(|json| self.replaced_input(json).is_none());
+
+        Rejected { error, json }
+    }
+
+    fn replaced_input(&self, json: &Path) -> Option<Flag> {
+        [Flag::Expect, Flag::ManifestPath].into_iter().find(|flag| {
+            self.values
+                .get(flag)
+                .is_some_and(|input| is_same_entry(json, Path::new(input)))
+        })
+    }
+
+    fn check(&self) -> Result<CheckArguments, UsageError> {
+        let selection = self.selection()?;
+        let json = PathBuf::from(self.required(Flag::Json)?);
+        if let Some(input) = self.replaced_input(&json) {
+            return Err(UsageError::ResultReplacesInput(input.name()));
+        }
+
+        Ok(CheckArguments {
+            selection,
+            expect: self.required(Flag::Expect)?.into(),
+            json,
+        })
+    }
+
+    fn inventory(&self) -> Result<InventoryArguments, UsageError> {
+        Ok(InventoryArguments {
+            selection: self.selection()?,
+            out: self.values.get(&Flag::Out).map(PathBuf::from),
+        })
+    }
+
+    fn selection(&self) -> Result<Selection, UsageError> {
+        let target = match (self.has(Flag::Lib), self.values.get(&Flag::Bin)) {
+            (true, None) => TargetSelector::Lib,
+            (false, Some(name)) => TargetSelector::Bin(parse_value(Flag::Bin, name)?),
+            (true, Some(_)) => return Err(UsageError::AmbiguousTarget),
+            (false, None) => return Err(UsageError::NoTarget),
+        };
+        let profile = if self.has(Flag::Release) {
+            Profile::Release
+        } else {
+            Profile::Dev
+        };
+
+        Ok(Selection {
+            manifest_path: self.required(Flag::ManifestPath)?.into(),
+            package: parse_value(Flag::Package, self.required(Flag::Package)?)?,
+            target,
+            profile,
+            features: self.features()?,
+            timeout: self.timeout()?,
+        })
+    }
+
+    fn features(&self) -> Result<FeatureSelection, UsageError> {
+        let listed = self.values.get(&Flag::Features);
+        let no_default = self.has(Flag::NoDefaultFeatures);
+        if self.has(Flag::AllFeatures) {
+            return if listed.is_some() || no_default {
+                Err(UsageError::AmbiguousFeatures)
+            } else {
+                Ok(FeatureSelection::All)
+            };
+        }
+
+        let features = match listed {
+            Some(list) => lossy(list)
+                .split([',', ' '])
+                .map(|name| parse_value(Flag::Features, OsStr::new(name)))
+                .collect::<Result<Vec<FeatureName>, _>>()?,
+            None => Vec::new(),
+        };
+
+        Ok(FeatureSelection::Listed {
+            default: !no_default,
+            features: FeatureSet::try_from(features)?,
+        })
+    }
+
+    fn timeout(&self) -> Result<Duration, UsageError> {
+        let Some(value) = self.values.get(&Flag::Timeout) else {
+            return Ok(DEFAULT_TIMEOUT);
+        };
+        let value = lossy(value);
+
+        value
+            .parse::<NonZeroU64>()
+            .map(|seconds| Duration::from_secs(seconds.get()))
+            .map_err(|_| UsageError::InvalidTimeout(value))
+    }
+
+    fn required(&self, flag: Flag) -> Result<&OsString, UsageError> {
+        self.values
+            .get(&flag)
+            .ok_or(UsageError::MissingOption(flag.name()))
+    }
+
+    fn has(&self, flag: Flag) -> bool {
+        self.values.contains_key(&flag)
+    }
+}
+
+fn parse_value<T: TryFrom<String, Error = InvalidValue>>(
+    flag: Flag,
+    value: &OsStr,
+) -> Result<T, UsageError> {
+    T::try_from(lossy(value)).map_err(|source| UsageError::InvalidValue {
+        option: flag.name(),
+        source,
+    })
+}
+
+/// Splits `--name=value`, leaving everything else whole
+fn split_inline_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
+    let bytes = arg.as_bytes();
+    let separator = bytes
+        .iter()
+        .position(|byte| *byte == b'=')
+        .filter(|_| bytes.starts_with(b"--"));
+
+    match separator {
+        Some(at) => (
+            OsStr::from_bytes(&bytes[..at]),
+            Some(OsStr::from_bytes(&bytes[at + 1..])),
+        ),
+        None => (arg, None),
+    }
+}
+
+/// Returns whether replacing the directory entry `output` would replace `input`
+///
+/// The result file is renamed into place, which replaces a link instead of following it
+fn is_same_entry(output: &Path, input: &Path) -> bool {
+    let entry = |path: &Path| {
+        let path = std::path::absolute(path).ok()?;
+        let parent = path.parent()?;
+        let parent = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
+
+        Some(parent.join(path.file_name()?))
+    };
+    let output = entry(output);
+
+    output.is_some() && (output == entry(input) || output == input.canonicalize().ok())
+}
+
+fn lossy(value: &OsStr) -> String {
+    value.to_string_lossy().into_owned()
+}

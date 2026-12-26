@@ -1,0 +1,1630 @@
+//! Runs the real `cargo-bloodlust` binary against controllable stand-ins for its tools
+//!
+//! Every failing control differs from the passing run in [`passing_run_is_complete`] by one change,
+//! and must fail for the reason that the change introduced
+
+use std::{
+    env,
+    ffi::OsStr,
+    fs::{self, Permissions},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use bloodlust_checker::{
+    policy::ExpectationFile,
+    report::{CheckReport, DiagnosticCode, DriverReport, InventoryMismatch, Verdict},
+};
+use serde_json::{Value, from_str, json};
+
+const COMMAND: &str = env!("CARGO_BIN_EXE_cargo-bloodlust");
+const COMMIT: &str = "ac8310ba643a3796cbe77d2e06944d7c8513999f";
+const HOST: &str = "x86_64-unknown-linux-gnu";
+const TOOLCHAIN: &str = "nightly-2026-11-10-x86_64-unknown-linux-gnu";
+const EXPECT: &str = include_str!("../../fixtures/frame-demo/expect.json");
+const PACKAGE_ID: &str = "path+file:///work/frame-demo#0.0.0";
+
+/// Compiles the selected unit once, like Cargo does
+const BUILD_ONCE: &str =
+    r#""$RUSTC_WRAPPER" "$RUSTC" --crate-name frame_demo --target "$HOST" || exit 101"#;
+
+/// Writes the prepared report, failing like the real driver when it exists
+const WRITE_REPORT: &str = r#"
+request() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" "$BLOODLUST_DRIVER_REQUEST"; }
+set -C
+sed "s/@RUN_ID@/$(request run_id)/" "$ROOT/report.json" > "$(request report_path)" || exit 2"#;
+
+/// Test name, change to an input and expected reason
+type Edit<T> = (&'static str, fn(&mut T), &'static str);
+
+/// Test name, stand-in to change, its new shell code and expected reason
+type Hook = (&'static str, fn(&mut Setup, String), String, &'static str);
+
+/// A script that is still open for writing in another thread's child cannot be started
+static EXECUTABLES: Mutex<()> = Mutex::new(());
+
+fn lock_executables() -> MutexGuard<'static, ()> {
+    EXECUTABLES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Stand-in tools and inputs of one test, all inside one directory
+struct Setup {
+    root: PathBuf,
+    expect: Value,
+    report: Value,
+    metadata: Value,
+    messages: Vec<Value>,
+    /// Shell code of `cargo metadata`, before it prints
+    on_metadata: String,
+    /// Shell code of `cargo build`, before it prints its messages
+    on_build: String,
+    /// Shell code of the driver for a compilation
+    on_compile: String,
+    commit: String,
+    host: String,
+    env: Vec<(String, String)>,
+}
+
+impl Setup {
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("command-{name}"));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(root.join("runs")).unwrap();
+        // no control may pass because of a result that was there before
+        fs::write(root.join("result.json"), "result of an earlier run").unwrap();
+
+        let target = json!({
+            "name": "frame-demo", "kind": ["bin"], "crate_types": ["bin"],
+            "src_path": "/work/frame-demo/src/main.rs", "edition": "2024",
+        });
+
+        Self {
+            root,
+            expect: from_str(EXPECT).unwrap(),
+            report: passing_report(),
+            metadata: json!({
+                "packages": [{
+                    "name": "frame-demo", "version": "0.0.0", "id": PACKAGE_ID,
+                    "dependencies": [], "targets": [target], "features": {"extra": []},
+                    "manifest_path": "/work/frame-demo/Cargo.toml",
+                }],
+                "workspace_members": [PACKAGE_ID],
+                "resolve": {
+                    "nodes": [{"id": PACKAGE_ID, "dependencies": [], "features": []}],
+                    "root": null,
+                },
+                "workspace_root": "/work", "target_directory": "/work/target", "version": 1,
+            }),
+            messages: vec![
+                json!({
+                    "reason": "compiler-artifact", "package_id": PACKAGE_ID,
+                    "manifest_path": "/work/frame-demo/Cargo.toml", "target": target,
+                    "profile": {
+                        "opt_level": "3", "debuginfo": 0, "debug_assertions": false,
+                        "overflow_checks": false, "test": false,
+                    },
+                    "features": [], "filenames": [], "executable": null, "fresh": false,
+                }),
+                json!({"reason": "build-finished", "success": true}),
+            ],
+            on_metadata: String::new(),
+            on_build: BUILD_ONCE.to_owned(),
+            on_compile: WRITE_REPORT.to_owned(),
+            commit: COMMIT.to_owned(),
+            host: HOST.to_owned(),
+            env: Vec::new(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    fn sysroot(&self) -> PathBuf {
+        self.root.join("rustup/toolchains").join(TOOLCHAIN)
+    }
+
+    fn env(&mut self, name: &str, value: impl AsRef<OsStr>) -> &mut Self {
+        let value = value.as_ref().to_str().unwrap().to_owned();
+        self.env.push((name.to_owned(), value));
+        self
+    }
+
+    fn script(&self, path: &Path, body: &str) {
+        let root = self.root.display();
+        let text = format!("#!/bin/sh\nROOT='{root}'\nHOST='{HOST}'\n{body}\n");
+        let _guard = lock_executables();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn install(&self) {
+        let write = |name: &str, value: &Value| {
+            fs::write(self.path(name), value.to_string()).unwrap();
+        };
+        write("expect.json", &self.expect);
+        write("report.json", &self.report);
+        write("metadata.json", &self.metadata);
+        let messages = self.messages.iter().map(|message| format!("{message}\n"));
+        fs::write(self.path("messages.jsonl"), messages.collect::<String>()).unwrap();
+
+        let Self { commit, host, .. } = self;
+        let sysroot = self.sysroot();
+        self.script(
+            &sysroot.join("bin/rustc"),
+            &format!(
+                r#"echo "rustc $*" >> "$ROOT/calls"
+case "$1" in
+-Vv|-vV) printf 'rustc 1.99.0-nightly\ncommit-hash: {commit}\nhost: {host}\nrelease: 1.99.0-nightly\n' ;;
+--print) echo '{}' ;;
+esac"#,
+                sysroot.display()
+            ),
+        );
+        let (on_metadata, on_build) = (&self.on_metadata, &self.on_build);
+        self.script(
+            &sysroot.join("bin/cargo"),
+            &format!(
+                r#"echo "cargo $*" >> "$ROOT/calls"
+case "$1" in
+metadata)
+{on_metadata}
+cat "$ROOT/metadata.json" ;;
+build)
+env > "$ROOT/build-env"
+{on_build}
+cat "$ROOT/messages.jsonl" ;;
+esac"#
+            ),
+        );
+        let on_compile = &self.on_compile;
+        self.script(
+            &self.path("driver/bloodlust-driver"),
+            &format!(
+                r#"if [ "$2" = -vV ]; then exec "$@"; fi
+{on_compile}"#
+            ),
+        );
+    }
+
+    fn run_raw(&self, program: &Path, args: &[&str]) -> Outcome {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.path("home"))
+            .env("TMPDIR", self.path("runs"))
+            .env("BLOODLUST_PIN_HOME", self.path("rustup"))
+            .env("BLOODLUST_DRIVER", self.path("driver/bloodlust-driver"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, value) in &self.env {
+            command.env(name, value);
+        }
+        let child = {
+            let _guard = lock_executables();
+            command.spawn().unwrap()
+        };
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = child.wait_with_output().unwrap();
+
+        let leftovers = fs::read_dir(self.path("runs")).unwrap().count();
+        assert_eq!(leftovers, 0, "a run directory was left behind");
+
+        Outcome {
+            code: status.code(),
+            stdout: String::from_utf8(stdout).unwrap(),
+            stderr: String::from_utf8(stderr).unwrap(),
+            result: fs::read_to_string(self.path("result.json")).unwrap_or_default(),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Outcome {
+        self.install();
+        self.run_raw(Path::new(COMMAND), args)
+    }
+
+    fn check(&self) -> Outcome {
+        self.run(&CHECK)
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.path("calls")).unwrap_or_default()
+    }
+
+    /// Value of a variable that `cargo build` received
+    fn build_env(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.path("build-env"))
+            .unwrap()
+            .lines()
+            .find_map(|line| Some(line.strip_prefix(name)?.strip_prefix('=')?.to_owned()))
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+}
+
+/// Arguments of the passing run
+const CHECK: [&str; 13] = [
+    "bloodlust",
+    "check",
+    "--manifest-path",
+    "Cargo.toml",
+    "-p",
+    "frame-demo",
+    "--bin",
+    "frame-demo",
+    "--release",
+    "--expect",
+    "expect.json",
+    "--json",
+    "result.json",
+];
+
+struct Outcome {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    result: String,
+}
+
+impl Outcome {
+    #[track_caller]
+    fn report(&self) -> CheckReport {
+        from_str(&self.result).unwrap_or_else(|error| {
+            panic!("invalid result: {error}\n{}\n{}", self.result, self.stderr)
+        })
+    }
+
+    #[track_caller]
+    fn complete(&self, code: i32) -> DriverReport {
+        assert_eq!(self.code, Some(code), "{}", self.stderr);
+        match self.report() {
+            CheckReport::Complete { report, .. } => report,
+            other => panic!("not complete: {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn mismatches(&self) -> Vec<InventoryMismatch> {
+        assert_eq!(self.code, Some(2), "{}", self.stderr);
+        match self.report() {
+            CheckReport::InventoryMismatch { mismatches, .. } => mismatches.as_slice().to_vec(),
+            other => panic!("not an inventory mismatch: {other:?}"),
+        }
+    }
+
+    /// Requires status 2 with the reason in the result file and in the text for people
+    #[track_caller]
+    fn tool_failure(&self, reason: &str) {
+        assert_eq!(self.code, Some(2), "{}", self.stderr);
+        match self.report() {
+            CheckReport::ToolFailure { message, .. } => {
+                assert!(message.contains(reason), "`{reason}` not in: {message}");
+            }
+            other => panic!("not a tool failure: {other:?}"),
+        }
+        assert!(self.stderr.contains("error: "), "{}", self.stderr);
+        assert!(!self.stderr.contains("result: "), "{}", self.stderr);
+    }
+
+    /// Requires status 2 without any result file being written
+    #[track_caller]
+    fn unrecorded_failure(&self, reason: &str) {
+        assert_eq!(self.code, Some(2), "{}", self.stderr);
+        assert!(
+            self.stderr.contains(reason),
+            "`{reason}` not in: {}",
+            self.stderr
+        );
+    }
+}
+
+fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Value {
+    json!({
+        "path": path,
+        "declared": {"effects": effects, "allocation": allocation},
+        "check_mode": check_mode,
+        "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
+        "rule_hits": {},
+        "findings": [],
+        "verdict": "pass",
+    })
+}
+
+/// Report that satisfies the expectation file of the `frame-demo` fixture
+fn passing_report() -> Value {
+    let limited = json!({"kind": "limited", "allocations": 4, "bytes": 4096});
+
+    json!({
+        "schema": 1,
+        "run_id": "@RUN_ID@",
+        "package": "frame-demo",
+        "target": {"kind": "bin", "name": "frame-demo"},
+        "compiler_commit": COMMIT,
+        "host": HOST,
+        "features": [],
+        "profile": "release",
+        "rules_version": 1,
+        "roots": [
+            root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
+            root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
+            root("crate::copy_frame", &json!([]), &limited, "runtime-only"),
+        ],
+        "assumptions": ["panic-machinery"],
+        "stats": {"instances": 6, "edges": 5, "roots": 3, "failed_roots": 0},
+        "verdict": "pass",
+    })
+}
+
+/// Makes `crate::draw` fail for one reason
+fn fail_draw(report: &mut Value, code: &str, violation: Value, inferred: Value) {
+    let draw = &mut report["roots"][0];
+    draw["inferred"] = inferred;
+    draw["verdict"] = json!("fail");
+    draw["findings"] = json!([{
+        "code": code,
+        "violation": violation,
+        "sources": 2,
+        "witnesses": [{
+            "steps": [
+                {
+                    "callee": "scene::shade", "kind": "call", "path": "normal",
+                    "site": {"file": "src/main.rs", "line": 13, "column": 17},
+                },
+                {"callee": "scene::Guard", "kind": "drop", "path": "cleanup", "site": null},
+            ],
+            "operation": "the operation",
+            "rule": "clock::instant-now",
+            "site": {"file": "src/scene.rs", "line": 20, "column": 5},
+        }],
+    }]);
+    report["stats"]["failed_roots"] = json!(1);
+    report["verdict"] = json!("fail");
+}
+
+fn json_path(value: &mut Value, pointer: &str, new: Value) {
+    *value.pointer_mut(pointer).unwrap() = new;
+}
+
+// complete runs
+
+#[test]
+fn passing_run_is_complete() {
+    let setup = Setup::new("pass");
+    let outcome = setup.check();
+
+    let report = outcome.complete(0);
+    assert_eq!(report.verdict(), Verdict::Pass);
+    assert_eq!(report.roots().len(), 3);
+    assert!(outcome.stderr.contains("pass crate::draw"));
+    assert!(outcome.stderr.contains("only checked when the code runs"));
+    assert!(outcome.stderr.contains("assumes: panic-machinery"));
+    assert!(
+        outcome
+            .stderr
+            .contains("result: pass, all 3 contracts hold")
+    );
+    assert!(!outcome.stderr.contains('\u{1b}'), "colored output");
+    assert_eq!(outcome.stdout, "");
+
+    // a second run has its own identity, and works without the name that Cargo adds
+    let again = setup.run(&CHECK[1..]).complete(0);
+    assert_ne!(again.build().run_id, report.build().run_id);
+    assert_eq!(again.roots(), report.roots());
+}
+
+#[test]
+fn cargo_gets_the_exact_settings_of_the_protocol() {
+    let mut setup = Setup::new("settings");
+    setup.env("LD_LIBRARY_PATH", "/inherited");
+    setup.env("CARGO_TARGET_DIR", "/shared/target");
+    setup.env("CARGO_BUILD_BUILD_DIR", "/shared/build");
+    setup.env("BLOODLUST_EMIT_MARKERS", "0");
+    setup.check().complete(0);
+
+    let driver = setup.path("driver/bloodlust-driver");
+    let driver = driver.to_str().unwrap();
+    let sysroot = setup.sysroot();
+    let sysroot = sysroot.to_str().unwrap();
+    let env = |name: &str| setup.build_env(name).unwrap_or_else(|| panic!("no {name}"));
+    assert_eq!(env("RUSTC_WRAPPER"), driver);
+    assert_eq!(env("CARGO_BUILD_RUSTC_WRAPPER"), driver);
+    assert_eq!(env("RUSTC_WORKSPACE_WRAPPER"), "");
+    assert_eq!(env("CARGO_INCREMENTAL"), "0");
+    assert_eq!(env("BLOODLUST_EMIT_MARKERS"), "1");
+    assert_eq!(env("RUSTUP_AUTO_INSTALL"), "0");
+    assert_eq!(env("RUSTC"), format!("{sysroot}/bin/rustc"));
+    assert_eq!(env("CARGO"), format!("{sysroot}/bin/cargo"));
+    assert_eq!(env("LD_LIBRARY_PATH"), format!("{sysroot}/lib:/inherited"));
+
+    let request = env("BLOODLUST_DRIVER_REQUEST");
+    let run = request.strip_suffix("/request.json").unwrap();
+    assert!(run.starts_with(setup.path("runs").to_str().unwrap()));
+    assert_eq!(env("CARGO_TARGET_DIR"), format!("{run}/target"));
+    assert_eq!(env("CARGO_BUILD_BUILD_DIR"), format!("{run}/build"));
+
+    let calls = setup.calls();
+    assert!(
+        calls.contains("cargo metadata --format-version 1 --locked --manifest-path Cargo.toml\n")
+    );
+    assert!(calls.contains(&format!(
+        "cargo build --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
+         --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
+         --bin frame-demo --release\n"
+    )));
+}
+
+#[test]
+fn findings_are_a_complete_run_with_status_1() {
+    let unknown = |reason: &str| json!({"reason": reason, "dimension": "both"});
+    let inferred = |effects: Value, may_allocate: bool, unknowns: Value| json!({"effects": effects, "may_allocate": may_allocate, "unknowns": unknowns});
+    let cases = [
+        (
+            DiagnosticCode::ForbiddenService,
+            json!({"kind": "forbidden-service", "service": "clock"}),
+            inferred(json!(["clock"]), false, json!([])),
+            "undeclared service `clock`",
+        ),
+        (
+            DiagnosticCode::PotentialAllocation,
+            json!({"kind": "potential-allocation"}),
+            inferred(json!([]), true, json!([])),
+            "declares a limit of zero",
+        ),
+        (
+            DiagnosticCode::UnresolvedCall,
+            json!({"kind": "unknown", "unknown": unknown("dynamic-dispatch")}),
+            inferred(json!([]), false, json!([unknown("dynamic-dispatch")])),
+            "unknown because of `dynamic-dispatch`",
+        ),
+        (
+            DiagnosticCode::UnsupportedForm,
+            json!({"kind": "unknown", "unknown": unknown("inline-assembly")}),
+            inferred(json!([]), false, json!([unknown("inline-assembly")])),
+            "unknown because of `inline-assembly`",
+        ),
+    ];
+
+    for (code, violation, inferred, explanation) in cases {
+        let mut setup = Setup::new(&format!("finding-{}", code.as_str()));
+        fail_draw(&mut setup.report, code.as_str(), violation, inferred);
+        let outcome = setup.check();
+
+        let report = outcome.complete(1);
+        assert_eq!(report.verdict(), Verdict::Fail);
+        assert_eq!(report.roots()[0].path().as_str(), "crate::draw");
+        assert_eq!(report.roots()[0].findings()[0].violation().code(), code);
+        for line in [
+            "FAIL crate::draw",
+            &format!("  {}: ", code.as_str()),
+            explanation,
+            "in 2 places",
+            "      calls scene::shade at src/main.rs:13:17",
+            "      drops scene::Guard while unwinding in generated code",
+            "      reaches the operation at src/scene.rs:20:5 [clock::instant-now]",
+            "    help: ",
+            "pass crate::host_time",
+            "result: fail, 1 of 3 contracts do not hold",
+        ] {
+            assert!(
+                outcome.stderr.contains(line),
+                "`{line}` not in:\n{}",
+                outcome.stderr
+            );
+        }
+    }
+}
+
+// inventory
+
+#[test]
+fn different_roots_are_an_inventory_mismatch() {
+    let drop_root = |setup: &mut Setup| {
+        setup.report["roots"].as_array_mut().unwrap().remove(0);
+        setup.report["stats"]["roots"] = json!(2);
+    };
+    let codes = |mismatches: &[InventoryMismatch]| {
+        mismatches
+            .iter()
+            .map(|mismatch| mismatch.code().as_str())
+            .collect::<Vec<_>>()
+    };
+
+    let mut missing = Setup::new("missing-root");
+    drop_root(&mut missing);
+    let outcome = missing.check();
+    let mismatches = outcome.mismatches();
+    assert_eq!(codes(&mismatches), ["BL301"]);
+    assert!(
+        matches!(&mismatches[0], InventoryMismatch::Missing { path } if path.as_str() == "crate::draw")
+    );
+    assert!(outcome.stderr.contains("BL301: crate::draw is expected"));
+    assert!(outcome.stderr.contains("result: not judged"));
+
+    let mut extra = Setup::new("extra-root");
+    extra.expect["roots"].as_array_mut().unwrap().remove(1);
+    let mismatches = extra.check().mismatches();
+    assert_eq!(codes(&mismatches), ["BL302"]);
+    assert!(
+        matches!(&mismatches[0], InventoryMismatch::Unexpected { path } if path.as_str() == "crate::host_time")
+    );
+
+    let mut renamed = Setup::new("renamed-root");
+    json_path(&mut renamed.report, "/roots/0/path", json!("crate::paint"));
+    assert_eq!(codes(&renamed.check().mismatches()), ["BL301", "BL302"]);
+
+    // a target without any contract has a passing driver report, which must not pass the check
+    let mut none = Setup::new("no-roots");
+    none.report["roots"] = json!([]);
+    none.report["stats"]["roots"] = json!(0);
+    assert_eq!(
+        codes(&none.check().mismatches()),
+        ["BL301", "BL301", "BL301"]
+    );
+}
+
+#[test]
+fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
+    let limited =
+        |allocations: u64| json!({"kind": "limited", "allocations": allocations, "bytes": 4096});
+    let cases = [
+        (
+            "weaker-effects",
+            "/roots/0/declared/effects",
+            json!(["clock"]),
+            "crate::draw",
+        ),
+        (
+            "stronger-effects",
+            "/roots/1/declared/effects",
+            json!([]),
+            "crate::host_time",
+        ),
+        (
+            "weaker-limit",
+            "/roots/2/declared/allocation",
+            limited(5),
+            "crate::copy_frame",
+        ),
+    ];
+    for (name, pointer, value, changed) in cases {
+        let mut setup = Setup::new(name);
+        json_path(&mut setup.report, pointer, value);
+        let outcome = setup.check();
+        match outcome.mismatches().as_slice() {
+            [
+                InventoryMismatch::Changed {
+                    path,
+                    expected,
+                    found,
+                },
+            ] => {
+                assert_eq!(path.as_str(), changed);
+                assert_ne!(expected, found);
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(outcome.stderr.contains("  reviewed: effects("));
+    }
+
+    // two spellings that enforce the same are still different declarations
+    let mut respelled = Setup::new("respelled");
+    let zero = json!({"kind": "limited", "allocations": 0, "bytes": 0});
+    json_path(&mut respelled.report, "/roots/0/declared/allocation", zero);
+    let outcome = respelled.check();
+    assert_eq!(outcome.mismatches().len(), 1);
+    assert!(outcome.stderr.contains("reviewed: effects(), no_alloc\n"));
+    assert!(
+        outcome
+            .stderr
+            .contains("found:    effects(), budget(allocations = 0, bytes = 0)\n")
+    );
+
+    let mut both = Setup::new("mismatch-with-finding");
+    fail_draw(
+        &mut both.report,
+        "BL102",
+        json!({"kind": "potential-allocation"}),
+        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+    );
+    both.expect["roots"].as_array_mut().unwrap().remove(1);
+    assert_eq!(both.check().mismatches().len(), 1);
+}
+
+#[test]
+fn invalid_expectation_files_stop_before_cargo_runs() {
+    let cases: [Edit<Value>; 6] = [
+        (
+            "expect-empty",
+            |v| v["roots"] = json!([]),
+            "at least one root",
+        ),
+        ("expect-schema", |v| v["schema"] = json!(2), "schema 2"),
+        (
+            "expect-duplicate",
+            |v| v["roots"][1]["path"] = json!("crate::draw"),
+            "listed more than once",
+        ),
+        ("expect-unknown", |v| v["note"] = json!(1), "unknown field"),
+        ("expect-shape", |v| *v = json!([]), "is invalid"),
+        (
+            "expect-service",
+            |v| v["roots"][0]["effects"] = json!(["disk"]),
+            "disk",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut setup = Setup::new(name);
+        edit(&mut setup.expect);
+        setup.check().tool_failure(reason);
+        assert_eq!(setup.calls(), "", "{name}");
+    }
+
+    let setup = Setup::new("expect-missing");
+    setup.install();
+    fs::remove_file(setup.path("expect.json")).unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &CHECK)
+        .tool_failure("cannot read the expectation file `expect.json`");
+}
+
+#[test]
+fn an_expectation_file_for_another_build_is_refused() {
+    let cases: [Edit<Value>; 4] = [
+        (
+            "other-package",
+            |v| v["package"] = json!("other"),
+            "it has package other",
+        ),
+        (
+            "other-target",
+            |v| v["target"]["name"] = json!("other"),
+            "it has target bin `other`",
+        ),
+        (
+            "other-kind",
+            |v| v["target"]["kind"] = json!("lib"),
+            "it has target lib `frame-demo`",
+        ),
+        (
+            "other-features",
+            |v| v["features"] = json!(["extra"]),
+            "it has features [extra], but [] is selected",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut setup = Setup::new(name);
+        edit(&mut setup.expect);
+        setup.check().tool_failure(reason);
+        assert!(!setup.calls().contains("cargo build"), "{name}");
+    }
+}
+
+#[test]
+fn the_built_features_must_equal_the_reviewed_ones() {
+    let mut setup = Setup::new("features");
+    setup.metadata["resolve"]["nodes"][0]["features"] = json!(["default", "extra"]);
+    setup.messages[0]["features"] = json!(["extra"]);
+    setup.report["features"] = json!(["extra"]);
+
+    // Cargo built a feature that nobody reviewed
+    setup
+        .check()
+        .tool_failure("it has features [], but [extra] is selected");
+
+    setup.expect["features"] = json!(["extra"]);
+    let mut args = CHECK.to_vec();
+    args.extend(["--features", "extra", "--no-default-features"]);
+    let report = setup.run(&args).complete(0);
+    assert_eq!(report.build().features.iter().count(), 1);
+    let calls = setup.calls();
+    let flags = "--no-default-features --features extra";
+    assert!(calls.contains(&format!("--manifest-path Cargo.toml {flags}\n")));
+    assert!(calls.contains(&format!("--bin frame-demo {flags} --release\n")));
+
+    // the driver saw something else than Cargo reported
+    setup.report["features"] = json!([]);
+    setup
+        .run(&args)
+        .tool_failure("expected features [extra], found []");
+}
+
+// driver evidence
+
+#[test]
+fn reports_of_another_build_are_refused() {
+    let other_commit = "0000000000000000000000000000000000000000";
+    let cases = [
+        ("run-id", "/run_id", json!("earlier-run"), "expected run ID"),
+        (
+            "package",
+            "/package",
+            json!("other"),
+            "expected package frame-demo, found other",
+        ),
+        (
+            "target-name",
+            "/target/name",
+            json!("other"),
+            "found bin `other`",
+        ),
+        (
+            "target-kind",
+            "/target/kind",
+            json!("lib"),
+            "found lib `frame-demo`",
+        ),
+        (
+            "commit",
+            "/compiler_commit",
+            json!(other_commit),
+            "expected compiler commit",
+        ),
+        (
+            "host",
+            "/host",
+            json!("aarch64-unknown-linux-gnu"),
+            "expected host",
+        ),
+        (
+            "feature-set",
+            "/features",
+            json!(["extra"]),
+            "expected features [], found [extra]",
+        ),
+        (
+            "profile",
+            "/profile",
+            json!("dev"),
+            "expected profile release, found dev",
+        ),
+        (
+            "schema",
+            "/schema",
+            json!(2),
+            "report schema 2 is not supported",
+        ),
+        (
+            "rules",
+            "/rules_version",
+            json!(2),
+            "rules version 2 does not match",
+        ),
+        ("verdict", "/verdict", json!("fail"), "derived field"),
+        ("count", "/stats/roots", json!(4), "derived field"),
+        (
+            "mode",
+            "/roots/0/check_mode",
+            json!("none"),
+            "derived field",
+        ),
+        (
+            "root-twice",
+            "/roots/1/path",
+            json!("crate::draw"),
+            "reported more than once",
+        ),
+        (
+            "hidden-fact",
+            "/roots/0/inferred/may_allocate",
+            json!(true),
+            "do not match its facts",
+        ),
+    ];
+    for (name, pointer, value, reason) in cases {
+        let mut setup = Setup::new(&format!("report-{name}"));
+        json_path(&mut setup.report, pointer, value);
+        setup.check().tool_failure(reason);
+    }
+}
+
+#[test]
+fn a_missing_stale_duplicate_or_corrupt_report_is_refused() {
+    let written =
+        |after: &str| format!("{WRITE_REPORT}\nset +C\nreport=$(request report_path)\n{after}");
+    let twice = format!("{BUILD_ONCE}\n{BUILD_ONCE}");
+    // the run directory is private, so its standard output file is the only trace of it
+    let planted =
+        r#"cp "$ROOT/report.json" "$(dirname "$(readlink "/proc/$$/fd/1")")/report.json""#;
+    let cases: [Hook; 8] = [
+        (
+            "report-missing",
+            |s, v| s.on_compile = v,
+            String::new(),
+            "wrote no report",
+        ),
+        (
+            "report-planted",
+            |s, v| s.on_metadata = v,
+            planted.to_owned(),
+            "exists before the build",
+        ),
+        (
+            "report-duplicate",
+            |s, v| s.on_build = v,
+            twice,
+            "the build failed",
+        ),
+        (
+            "report-empty",
+            |s, v| s.on_compile = v,
+            written(r#": > "$report""#),
+            "report is invalid",
+        ),
+        (
+            "report-truncated",
+            |s, v| s.on_compile = v,
+            written(r#"head -c 200 "$ROOT/report.json" > "$report""#),
+            "report is invalid",
+        ),
+        (
+            "report-trailing",
+            |s, v| s.on_compile = v,
+            written(r#"echo '{}' >> "$report""#),
+            "trailing characters",
+        ),
+        (
+            "report-text",
+            |s, v| s.on_compile = v,
+            written(r#"echo done > "$report""#),
+            "report is invalid",
+        ),
+        (
+            "report-directory",
+            |s, v| s.on_compile = v,
+            written(r#"rm "$report"; mkdir "$report""#),
+            "cannot access",
+        ),
+    ];
+    for (name, install, code, reason) in cases {
+        let mut setup = Setup::new(name);
+        install(&mut setup, code);
+        setup.check().tool_failure(reason);
+    }
+
+    let mut unknown = Setup::new("report-unknown-field");
+    unknown.report["note"] = json!(1);
+    unknown.check().tool_failure("unknown field `note`");
+}
+
+#[test]
+fn cargo_must_confirm_one_new_artifact_of_the_target() {
+    let cases: [Edit<Vec<Value>>; 7] = [
+        (
+            "artifact-reused",
+            |m| m[0]["fresh"] = json!(true),
+            "reused an earlier build",
+        ),
+        (
+            "artifact-missing",
+            |m| drop(m.remove(0)),
+            "reported 0 artifacts",
+        ),
+        (
+            "artifact-twice",
+            |m| m.insert(0, m[0].clone()),
+            "reported 2 artifacts",
+        ),
+        (
+            "artifact-package",
+            |m| m[0]["package_id"] = json!("other"),
+            "reported 0 artifacts",
+        ),
+        (
+            "artifact-source",
+            |m| m[0]["target"]["src_path"] = json!("/work/other.rs"),
+            "reported 0 artifacts",
+        ),
+        ("build-unfinished", |m| drop(m.pop()), "did not confirm"),
+        (
+            "build-unsuccessful",
+            |m| m[1]["success"] = json!(false),
+            "did not confirm",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut setup = Setup::new(name);
+        edit(&mut setup.messages);
+        setup.check().tool_failure(reason);
+    }
+}
+
+// failing processes
+
+#[test]
+fn a_failed_build_never_counts_as_findings() {
+    // the driver already wrote a failing report when the build breaks
+    let mut setup = Setup::new("build-failed");
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind": "potential-allocation"}),
+        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+    );
+    setup.on_build = format!("{BUILD_ONCE}\necho 'error[E0308]: mismatched types' >&2\nexit 101");
+    let outcome = setup.check();
+    outcome.tool_failure("the build failed, so no contract was judged: cargo build failed");
+    assert!(outcome.stderr.contains("error[E0308]: mismatched types"));
+
+    // status 1 of a tool is not status 1 of the command
+    setup.on_build = "exit 1".to_owned();
+    setup.check().tool_failure("exit status: 1");
+}
+
+#[test]
+fn killed_processes_are_a_tool_failure() {
+    let mut driver = Setup::new("driver-killed");
+    driver.on_compile = "kill -9 $$".to_owned();
+    driver.check().tool_failure("the build failed");
+
+    let mut cargo = Setup::new("cargo-killed");
+    cargo.on_build = format!("{BUILD_ONCE}\nkill -9 $$");
+    cargo.check().tool_failure("signal: 9");
+}
+
+#[test]
+fn a_timeout_stops_the_whole_process_tree() {
+    let mut args = CHECK.to_vec();
+    args.extend(["--timeout", "1"]);
+    let sleep = || "sleep 30; exit 1".to_owned();
+    let cases: [Hook; 2] = [
+        (
+            "timeout-build",
+            |s, v| s.on_compile = v,
+            sleep(),
+            "cargo build did not finish within 1 seconds",
+        ),
+        (
+            "timeout-metadata",
+            |s, v| s.on_metadata = v,
+            sleep(),
+            "cargo metadata did not finish",
+        ),
+    ];
+    for (name, install, code, reason) in cases {
+        let mut setup = Setup::new(name);
+        // the sleeping grandchild keeps the output pipe of this test open while it lives
+        install(&mut setup, code);
+        let started = Instant::now();
+        setup.run(&args).tool_failure(reason);
+        assert!(started.elapsed() < Duration::from_secs(15), "{name}");
+    }
+}
+
+// selection
+
+#[test]
+fn unresolvable_selections_are_refused() {
+    let cases: [Edit<Value>; 6] = [
+        (
+            "package-missing",
+            |m| m["packages"][0]["name"] = json!("other"),
+            "has no package `frame-demo`",
+        ),
+        (
+            "package-outside",
+            |m| m["workspace_members"] = json!([]),
+            "has no package `frame-demo`",
+        ),
+        (
+            "target-missing",
+            |m| m["packages"][0]["targets"][0]["name"] = json!("other"),
+            "has no binary `frame-demo` target",
+        ),
+        (
+            "target-example",
+            |m| m["packages"][0]["targets"][0]["kind"] = json!(["example"]),
+            "has no binary `frame-demo` target",
+        ),
+        (
+            "target-twice",
+            |m| {
+                let targets = m["packages"][0]["targets"].as_array_mut().unwrap();
+                targets.push(targets[0].clone());
+            },
+            "more than one binary `frame-demo` target",
+        ),
+        (
+            "graph-missing",
+            |m| m["resolve"] = Value::Null,
+            "did not resolve the features",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut setup = Setup::new(name);
+        edit(&mut setup.metadata);
+        setup.check().tool_failure(reason);
+        assert!(!setup.calls().contains("cargo build"), "{name}");
+    }
+
+    let mut unlocked = Setup::new("unlocked");
+    unlocked.on_metadata = "echo 'cannot update the lock file' >&2; exit 101".to_owned();
+    let outcome = unlocked.check();
+    outcome.tool_failure("The lockfile must exist and be up to date");
+    assert!(outcome.stderr.contains("cannot update the lock file"));
+
+    let mut garbled = Setup::new("metadata-garbled");
+    garbled.metadata = json!({"packages": 1});
+    garbled.check().tool_failure("printed invalid data");
+}
+
+#[test]
+fn libraries_are_selected_by_kind() {
+    let mut setup = Setup::new("library");
+    let use_library = |setup: &mut Setup, kinds: Value| {
+        for target in [
+            &mut setup.metadata["packages"][0]["targets"][0],
+            &mut setup.messages[0]["target"],
+        ] {
+            target["name"] = json!("frame_lib");
+            target["kind"] = kinds.clone();
+            target["crate_types"] = kinds.clone();
+        }
+        let target = json!({"kind": "lib", "name": "frame_lib"});
+        setup.expect["target"] = target.clone();
+        setup.report["target"] = target;
+        setup.report["profile"] = json!("dev");
+    };
+    let args = [
+        "check",
+        "--manifest-path=Cargo.toml",
+        "--package=frame-demo",
+        "--lib",
+        "--all-features",
+        "--expect=expect.json",
+        "--json=result.json",
+    ];
+
+    use_library(&mut setup, json!(["cdylib", "rlib"]));
+    let report = setup.run(&args).complete(0);
+    assert_eq!(report.build().target.name.as_str(), "frame_lib");
+    assert!(setup.calls().contains("--lib --all-features\n"));
+
+    use_library(&mut setup, json!(["proc-macro"]));
+    setup.run(&args).tool_failure("is not a Rust library");
+}
+
+// environment and toolchain
+
+#[test]
+fn wrappers_and_flags_from_the_environment_conflict() {
+    let cases = [
+        ("RUSTC_WRAPPER", "wrapper conflict: `RUSTC_WRAPPER`"),
+        (
+            "RUSTC_WORKSPACE_WRAPPER",
+            "wrapper conflict: `RUSTC_WORKSPACE_WRAPPER`",
+        ),
+        (
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "wrapper conflict: `CARGO_BUILD_RUSTC_WRAPPER`",
+        ),
+        (
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "wrapper conflict: `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`",
+        ),
+        ("RUSTFLAGS", "flag conflict: `RUSTFLAGS`"),
+        (
+            "CARGO_ENCODED_RUSTFLAGS",
+            "flag conflict: `CARGO_ENCODED_RUSTFLAGS`",
+        ),
+        (
+            "CARGO_BUILD_RUSTFLAGS",
+            "flag conflict: `CARGO_BUILD_RUSTFLAGS`",
+        ),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "flag conflict: `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`",
+        ),
+    ];
+    for (name, reason) in cases {
+        let mut setup = Setup::new(&format!("env-{name}"));
+        setup.env(name, "-Zinline-mir=yes");
+        setup.check().tool_failure(reason);
+        assert_eq!(setup.calls(), "", "{name}");
+    }
+
+    let mut empty = Setup::new("env-empty");
+    for (name, _) in cases {
+        empty.env(name, "");
+    }
+    empty.check().complete(0);
+}
+
+#[test]
+fn only_the_pinned_compiler_is_used() {
+    let mut commit = Setup::new("pin-commit");
+    commit.commit = "0000000000000000000000000000000000000000".to_owned();
+    commit
+        .check()
+        .tool_failure(&format!("expected commit-hash {COMMIT}, found 00000000"));
+    assert_eq!(commit.calls(), "rustc -Vv\n");
+
+    let mut host = Setup::new("pin-host");
+    host.host = "aarch64-unknown-linux-gnu".to_owned();
+    host.check()
+        .tool_failure("expected host x86_64-unknown-linux-gnu, found aarch64");
+    assert_eq!(host.calls(), "rustc -Vv\n");
+
+    let mut missing = Setup::new("pin-missing");
+    let empty = missing.path("empty");
+    missing.env("BLOODLUST_PIN_HOME", empty);
+    missing
+        .check()
+        .tool_failure("toolchain nightly-2026-11-10 was not found");
+    assert_eq!(missing.calls(), "");
+
+    let mut cargo_only = Setup::new("pin-cargo-only");
+    cargo_only.env("BLOODLUST_PIN_CARGO", "/usr/bin/true");
+    cargo_only
+        .check()
+        .tool_failure("`BLOODLUST_PIN_CARGO` needs `BLOODLUST_PIN_RUSTC`");
+
+    let mut no_cargo = Setup::new("pin-without-cargo");
+    let rustc = no_cargo.sysroot().join("bin/rustc");
+    no_cargo.env("BLOODLUST_PIN_RUSTC", rustc);
+    no_cargo.env("BLOODLUST_PIN_CARGO", "/missing/cargo");
+    no_cargo
+        .check()
+        .tool_failure("`/missing/cargo` does not exist");
+}
+
+#[test]
+fn the_toolchain_is_found_in_each_documented_place() {
+    let mut explicit = Setup::new("find-explicit");
+    // a relative path must keep working when Cargo changes the directory
+    let rustc = format!("rustup/toolchains/{TOOLCHAIN}/bin/rustc");
+    explicit.env("BLOODLUST_PIN_HOME", "/missing");
+    explicit.env("BLOODLUST_PIN_RUSTC", &rustc);
+    explicit.check().complete(0);
+    assert_eq!(
+        explicit.build_env("RUSTC").unwrap(),
+        explicit.path(&rustc).to_str().unwrap()
+    );
+
+    let mut rustup_home = Setup::new("find-rustup-home");
+    let home = rustup_home.path("rustup");
+    rustup_home.env("BLOODLUST_PIN_HOME", "");
+    rustup_home.env("RUSTUP_HOME", home);
+    rustup_home.check().complete(0);
+
+    let mut user_home = Setup::new("find-user-home");
+    fs::create_dir_all(user_home.path("home")).unwrap();
+    symlink(user_home.path("rustup"), user_home.path("home/.rustup")).unwrap();
+    user_home.env("BLOODLUST_PIN_HOME", "");
+    user_home.check().complete(0);
+
+    // a proxy on PATH leads to the toolchain itself
+    let mut proxy = Setup::new("find-path");
+    let rustc = proxy.sysroot().join("bin/rustc");
+    proxy.script(
+        &proxy.path("proxy/rustc"),
+        &format!("exec '{}' \"$@\"", rustc.display()),
+    );
+    let path = format!("{}:/usr/bin:/bin", proxy.path("proxy").display());
+    proxy.env("BLOODLUST_PIN_HOME", "");
+    proxy.env("PATH", path);
+    proxy.check().complete(0);
+    assert_eq!(proxy.build_env("RUSTC").unwrap(), rustc.to_str().unwrap());
+}
+
+#[test]
+fn the_driver_is_found_and_started_before_cargo_runs() {
+    let mut on_path = Setup::new("driver-path");
+    let path = format!("{}:/usr/bin:/bin", on_path.path("driver").display());
+    on_path.env("BLOODLUST_DRIVER", "");
+    on_path.env("PATH", path);
+
+    // the copied command has no other build product next to it
+    let sibling = on_path.path("bin/cargo-bloodlust");
+    {
+        let _guard = lock_executables();
+        fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+        fs::copy(COMMAND, &sibling).unwrap();
+    }
+    on_path.install();
+    on_path.run_raw(&sibling, &CHECK).complete(0);
+
+    // the driver next to the command wins over one on PATH
+    on_path.script(
+        &sibling.with_file_name("bloodlust-driver"),
+        "echo 'librustc_driver.so: cannot open shared object file' >&2\nexit 127",
+    );
+    fs::remove_file(on_path.path("calls")).unwrap();
+    let outcome = on_path.run_raw(&sibling, &CHECK);
+    outcome.tool_failure("bloodlust-driver failed with exit status: 127");
+    assert!(outcome.stderr.contains("librustc_driver.so"));
+    assert!(!on_path.calls().contains("cargo"));
+
+    // a driver that swallows requests cannot stand in for the compiler
+    on_path.script(&sibling.with_file_name("bloodlust-driver"), "exit 0");
+    on_path
+        .run_raw(&sibling, &CHECK)
+        .tool_failure("did not forward a version request");
+
+    let mut missing = Setup::new("driver-missing");
+    missing.env("BLOODLUST_DRIVER", "/missing/driver");
+    missing
+        .check()
+        .tool_failure("`/missing/driver` does not exist");
+}
+
+/// Uses the Cargo and compiler that built this test, because only a real Cargo reads its
+/// configuration files. The compiler stand-in changes nothing but the reported commit
+#[test]
+fn real_cargo_ignores_the_wrapper_and_build_dir_of_its_configuration() {
+    let cargo = PathBuf::from(env::var_os("CARGO").expect("run this test with Cargo"));
+    let real_rustc = cargo.with_file_name("rustc");
+    let mut setup = Setup::new("ambient");
+    setup.install();
+
+    let write = |name: &str, text: &str| {
+        let path = setup.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"ambient-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [features]\ndefault = [\"fast\"]\nfast = []\nslow = []\n\n[workspace]\n",
+    );
+    write(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"ambient-demo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "src/lib.rs",
+        "#[cfg(not(from_config))]\ncompile_error!(\"configured flags were lost\");\n",
+    );
+    let shared = setup.path("shared-build");
+    let wrapper = setup.path("ambient-wrapper");
+    write(
+        ".cargo/config.toml",
+        &format!(
+            "[build]\nbuild-dir = {shared:?}\nrustc-wrapper = {wrapper:?}\n\
+             rustc-workspace-wrapper = {wrapper:?}\nrustflags = [\"--cfg\", \"from_config\"]\n"
+        ),
+    );
+    setup.script(&wrapper, "touch \"$ROOT/wrapper-ran\"\nexit 1");
+    let rustc = setup.path("rustc");
+    setup.script(
+        &rustc,
+        &format!(
+            "case \"$1\" in\n-vV|-Vv) '{0}' -vV | sed 's/^commit-hash: .*/commit-hash: {COMMIT}/' ;;\n\
+             *) exec '{0}' \"$@\" ;;\nesac",
+            real_rustc.display()
+        ),
+    );
+    setup.script(
+        &setup.path("driver/bloodlust-driver"),
+        &format!(
+            "case \"$*\" in\n*'--crate-name ambient_demo '*'--target {HOST}'*)\n\"$@\" || exit\n\
+             {WRITE_REPORT} ;;\n*) exec \"$@\" ;;\nesac"
+        ),
+    );
+
+    let target = json!({"kind": "lib", "name": "ambient_demo"});
+    for value in [&mut setup.expect, &mut setup.report] {
+        value["package"] = json!("ambient-demo");
+        value["target"] = target.clone();
+        value["features"] = json!(["default", "fast"]);
+    }
+    fs::write(setup.path("expect.json"), setup.expect.to_string()).unwrap();
+    fs::write(setup.path("report.json"), setup.report.to_string()).unwrap();
+    setup.env("BLOODLUST_PIN_RUSTC", &rustc);
+    setup.env("BLOODLUST_PIN_CARGO", &cargo);
+    let args = [
+        "check",
+        "--manifest-path",
+        "Cargo.toml",
+        "-p",
+        "ambient-demo",
+        "--lib",
+        "--release",
+        "--expect",
+        "expect.json",
+        "--json",
+        "result.json",
+    ];
+
+    // the configuration is in effect for an ordinary build
+    let mut plain = Command::new(&cargo);
+    plain
+        .args(["build", "--lib", "--locked"])
+        .current_dir(&setup.root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", setup.path("home"))
+        .env("RUSTC", &real_rustc)
+        .stderr(Stdio::null());
+    let status = {
+        let _guard = lock_executables();
+        plain.spawn().unwrap()
+    }
+    .wait()
+    .unwrap();
+    assert!(!status.success());
+    assert!(setup.path("wrapper-ran").exists());
+    fs::remove_file(setup.path("wrapper-ran")).unwrap();
+    if shared.exists() {
+        fs::remove_dir_all(&shared).unwrap();
+    }
+
+    let outcome = setup.run_raw(Path::new(COMMAND), &args);
+    outcome.complete(0);
+    assert!(!setup.path("wrapper-ran").exists());
+    assert!(!shared.exists());
+
+    // real Cargo refuses a feature that the package does not have
+    let mut unknown = args.to_vec();
+    unknown.extend(["--features", "missing"]);
+    setup
+        .run_raw(Path::new(COMMAND), &unknown)
+        .tool_failure("cannot resolve the workspace");
+
+    // and reports the features of the build itself
+    let mut slow = args.to_vec();
+    slow.extend(["--no-default-features", "--features", "slow"]);
+    setup
+        .run_raw(Path::new(COMMAND), &slow)
+        .tool_failure("it has features [default, fast], but [slow] is selected");
+
+    // a missing lockfile is never created
+    fs::remove_file(setup.path("Cargo.lock")).unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &args)
+        .tool_failure("cannot resolve the workspace");
+    assert!(!setup.path("Cargo.lock").exists());
+}
+
+// command line
+
+#[test]
+fn invalid_arguments_are_refused_before_anything_runs() {
+    let without = |name: &str, count: usize| {
+        let at = CHECK.iter().position(|arg| *arg == name).unwrap();
+        let mut args = CHECK.to_vec();
+        args.drain(at..at + count);
+        args
+    };
+    let with = |extra: &[&'static str]| [&CHECK, extra].concat();
+    let mut without_target = without("--bin", 2);
+    without_target.push("--lib=yes");
+
+    let cases = [
+        (with(&["--bogus"]), "unknown option `--bogus` for `check`"),
+        (with(&["--out", "x"]), "unknown option `--out` for `check`"),
+        (with(&["-F", "extra"]), "unknown option `-F`"),
+        (with(&["--target", HOST]), "`--target` is not supported"),
+        (
+            with(&["--target=wasm32-wasip1"]),
+            "`--target` is not supported",
+        ),
+        (with(&["--profile=bench"]), "unknown option `--profile`"),
+        (with(&["--"]), "unknown option `--`"),
+        (with(&["stray"]), "unexpected argument `stray`"),
+        (with(&[""]), "unexpected argument ``"),
+        (with(&["--lib"]), "cannot be combined"),
+        (with(&["--bin", "other"]), "`--bin` is given more than once"),
+        (with(&["--release"]), "`--release` is given more than once"),
+        (
+            with(&["--package", "x"]),
+            "`--package` is given more than once",
+        ),
+        (with(&["--features"]), "`--features` needs a value"),
+        (with(&["--features="]), "`--features` needs a value"),
+        (with(&["--features", "--lib"]), "`--features` needs a value"),
+        (with(&["--features", "a,,b"]), "`--features` is invalid"),
+        (
+            with(&["--features", "a,b,a"]),
+            "`a` is listed more than once",
+        ),
+        (
+            with(&["--all-features", "--features", "a"]),
+            "`--all-features` cannot be combined",
+        ),
+        (
+            with(&["--all-features", "--no-default-features"]),
+            "`--all-features` cannot be combined",
+        ),
+        (with(&["--timeout", "0"]), "positive number of seconds"),
+        (with(&["--timeout", "-1"]), "`--timeout` needs a value"),
+        (with(&["--timeout", "soon"]), "not `soon`"),
+        (without("--bin", 2), "select one target"),
+        (without_target, "`--lib` does not take a value"),
+        (
+            without("--manifest-path", 2),
+            "`--manifest-path` is required",
+        ),
+        (without("-p", 2), "`--package` is required"),
+        (without("--expect", 2), "`--expect` is required"),
+    ];
+    for (args, reason) in &cases {
+        let setup = Setup::new("usage");
+        setup.run(args).tool_failure(reason);
+        assert_eq!(setup.calls(), "", "{args:?}");
+    }
+
+    // an error in front of `--json` is recorded as well
+    let setup = Setup::new("usage-order");
+    setup
+        .run(&["check", "--bogus", "--json", "result.json"])
+        .tool_failure("unknown option `--bogus`");
+}
+
+#[test]
+fn failures_without_a_usable_result_file_still_have_status_2() {
+    let mut twice = CHECK.to_vec();
+    twice.extend(["--json", "other.json"]);
+    let cases: [(&[&str], &str); 5] = [
+        (&[], "a subcommand is missing"),
+        (&["bloodlust"], "a subcommand is missing"),
+        (&["bloodlust", "verify"], "unknown subcommand `verify`"),
+        (&CHECK[..11], "`--json` is required"),
+        (&twice, "`--json` is given more than once"),
+    ];
+    for (args, reason) in cases {
+        let setup = Setup::new("usage-unrecorded");
+        let outcome = setup.run(args);
+        outcome.unrecorded_failure(reason);
+        assert_eq!(outcome.result, "result of an earlier run");
+        assert!(!setup.path("other.json").exists());
+    }
+
+    let help = Setup::new("help").run(&["bloodlust", "--help"]);
+    assert_eq!(help.code, Some(0));
+    assert!(
+        help.stdout
+            .contains("cargo bloodlust check --manifest-path")
+    );
+}
+
+#[test]
+fn the_result_file_never_replaces_an_input() {
+    let mut args = CHECK.to_vec();
+    args[12] = "./runs/../expect.json";
+    let setup = Setup::new("json-is-expect");
+    let outcome = setup.run(&args);
+    outcome.unrecorded_failure("`--json` would overwrite the file of `--expect`");
+    let reviewed = fs::read_to_string(setup.path("expect.json")).unwrap();
+    assert_eq!(reviewed, setup.expect.to_string());
+
+    // also when another error comes first
+    args.push("--bogus");
+    setup.run(&args).unrecorded_failure("unknown option");
+    let reviewed = fs::read_to_string(setup.path("expect.json")).unwrap();
+    assert_eq!(reviewed, setup.expect.to_string());
+}
+
+#[test]
+fn an_earlier_result_is_gone_while_a_check_runs() {
+    let mut setup = Setup::new("json-earlier");
+    setup.on_build = format!("test ! -e \"$ROOT/result.json\" || exit 7\n{BUILD_ONCE}");
+    setup.check().complete(0);
+}
+
+#[test]
+fn a_result_that_cannot_be_written_is_a_failure() {
+    let mut args = CHECK.to_vec();
+    args[12] = "new/directory/result.json";
+    let setup = Setup::new("json-new-directory");
+    assert_eq!(setup.run(&args).code, Some(0));
+    let written = fs::read_to_string(setup.path(args[12])).unwrap();
+    assert!(matches!(
+        from_str(&written).unwrap(),
+        CheckReport::Complete { .. }
+    ));
+    // no temporary file stays next to the result
+    let files = fs::read_dir(setup.path("new/directory")).unwrap().count();
+    assert_eq!(files, 1);
+
+    args[12] = "expect.json/result.json";
+    let setup = Setup::new("json-unwritable");
+    setup
+        .run(&args)
+        .unrecorded_failure("cannot write `expect.json/result.json`");
+}
+
+// the inventory subcommand
+
+const INVENTORY: [&str; 9] = [
+    "bloodlust",
+    "inventory",
+    "--manifest-path",
+    "Cargo.toml",
+    "-p",
+    "frame-demo",
+    "--bin",
+    "frame-demo",
+    "--release",
+];
+
+#[test]
+fn inventory_prints_what_check_expects() {
+    let mut setup = Setup::new("inventory");
+    // listing contracts does not judge them
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind": "potential-allocation"}),
+        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+    );
+    let printed = setup.run(&INVENTORY);
+    assert_eq!(printed.code, Some(0), "{}", printed.stderr);
+    let expected: Value = from_str(EXPECT).unwrap();
+    assert_eq!(from_str::<Value>(&printed.stdout).unwrap(), expected);
+    from_str::<ExpectationFile>(&printed.stdout).unwrap();
+    assert!(printed.stderr.contains("without judging them"));
+
+    let mut args = INVENTORY.to_vec();
+    args.extend(["--out", "listed.json"]);
+    let written = setup.run(&args);
+    assert_eq!(written.code, Some(0), "{}", written.stderr);
+    assert_eq!(written.stdout, "");
+    let listed = fs::read_to_string(setup.path("listed.json")).unwrap();
+    assert_eq!(listed, printed.stdout);
+    assert_eq!(written.result, "result of an earlier run");
+}
+
+#[test]
+fn inventory_never_replaces_a_file() {
+    let mut setup = Setup::new("inventory-exists");
+    setup.expect["roots"].as_array_mut().unwrap().truncate(1);
+    let mut args = INVENTORY.to_vec();
+    args.extend(["--out", "expect.json"]);
+    setup
+        .run(&args)
+        .unrecorded_failure("`expect.json` already exists and is never overwritten");
+    assert_eq!(setup.calls(), "");
+
+    // a file that appears during the build is safe too
+    setup.on_build = format!("{BUILD_ONCE}\necho reviewed > \"$ROOT/late.json\"");
+    *args.last_mut().unwrap() = "late.json";
+    setup
+        .run(&args)
+        .unrecorded_failure("`late.json` already exists and is never overwritten");
+    let late = fs::read_to_string(setup.path("late.json")).unwrap();
+    assert_eq!(late, "reviewed\n");
+
+    let reviewed = fs::read_to_string(setup.path("expect.json")).unwrap();
+    assert_eq!(reviewed, setup.expect.to_string());
+}
+
+#[test]
+fn inventory_fails_without_contracts_or_evidence() {
+    let mut none = Setup::new("inventory-none");
+    none.report["roots"] = json!([]);
+    none.report["stats"]["roots"] = json!(0);
+    let outcome = none.run(&INVENTORY);
+    outcome.unrecorded_failure("has no contracts to list");
+    assert_eq!(outcome.stdout, "");
+
+    let mut failed = Setup::new("inventory-failed");
+    failed.on_build = "exit 101".to_owned();
+    failed
+        .run(&INVENTORY)
+        .unrecorded_failure("the build failed");
+
+    let mut args = INVENTORY.to_vec();
+    args.extend(["--json", "result.json"]);
+    let outcome = Setup::new("inventory-json").run(&args);
+    outcome.unrecorded_failure("unknown option `--json` for `inventory`");
+    assert_eq!(outcome.result, "result of an earlier run");
+}
