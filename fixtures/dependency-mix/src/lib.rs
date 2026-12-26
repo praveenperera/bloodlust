@@ -5,6 +5,12 @@ use std::time::Instant;
 use serde::Deserialize;
 use thiserror::Error;
 
+// load each library into rustc even when the two small contracts need none of its symbols
+use {
+    bytes as _, clap as _, eyre as _, hashbrown as _, rayon as _, regex as _, serde_json as _,
+    syn as _, tokio as _, tracing as _, winnow as _,
+};
+
 /// Header read from the wire
 #[derive(Deserialize)]
 pub struct Header {
