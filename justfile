@@ -6,6 +6,9 @@ pin_commit := `jq -er .commit checker/toolchain-pin.json`
 miri_channel := "nightly-2026-08-21"
 miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
 
+# the packages on crates.io, no other package may be publishable
+published := "bloodlust-macros bloodlust bloodlust-checker"
+
 # private rustup home of the checker toolchain, never ~/.rustup
 pin_home := absolute_path(env("BLOODLUST_PIN_HOME", "_scratch/rustup-pin"))
 pin_env := "env RUSTUP_HOME=" + quote(pin_home) + " BLOODLUST_PIN_HOME=" + quote(pin_home)
@@ -143,11 +146,13 @@ _licenses-table:
     for workspace in "${workspaces[@]}"; do
         metadata=$(cargo +{{ stable }} metadata --manifest-path "$workspace/Cargo.toml" --locked --all-features --format-version 1)
         locked=$(grep -c '^\[\[package\]\]$' "$workspace/Cargo.lock")
-        jq -e --argjson locked "$locked" --arg workspace "${workspace/#./root}" '
+        jq -e --argjson locked "$locked" --arg workspace "${workspace/#./root}" --arg published "{{ published }}" '
             if (.packages | length) != $locked then
                 error("\($workspace): \(.packages | length) packages instead of \($locked)")
-            elif any(.packages[] | select(.source == null); .publish != [] or .license != null) then
-                error("\($workspace): a package of this repository can be published or has a license")
+            elif any(.packages[] | select(.source == null);
+                if .name | IN($published | splits(" ")) then .publish != null or .license != "Apache-2.0"
+                else .publish != [] or .license != null end) then
+                error("\($workspace): only \($published) may be publishable, and they need the license Apache-2.0")
             else . end
             | (.packages | map(select(.source == null).id)) as $own
             | [.resolve.nodes[] | select(.id | IN($own[])) | .deps[].pkg] as $direct
@@ -187,7 +192,7 @@ _docs-check:
     fi
 
     failed=0
-    for page in README.md docs/*.md fixtures/README.md; do
+    for page in README.md CHANGELOG.md docs/*.md {bloodlust-macros,checker,fixtures}/README.md; do
         while read -r link; do
             path=${link%%#*}
             target=$(dirname "$page")/$path

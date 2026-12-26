@@ -3,7 +3,13 @@ name = "bloodlust-checker"
 description = "Transitive service and allocation checks for bloodlust contracts"
 version = "0.1.0"
 edition = "2024"
-publish = false
+license = "Apache-2.0"
+repository = "https://github.com/praveenperera/bloodlust"
+documentation = "https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md"
+readme = "README.md"
+keywords = ["contracts", "effects", "allocation", "static-analysis", "cargo-subcommand"]
+categories = ["development-tools::cargo-plugins", "command-line-utilities"]
+include = ["/src", "/toolchain-pin.json", "/README.md", "/LICENSE"]
 default-run = "cargo-bloodlust"
 
 [features]

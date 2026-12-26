@@ -1,9 +1,14 @@
 [package]
 name = "bloodlust-macros"
 description = "Attribute macro for the bloodlust crate"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-publish = false
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["contracts", "effects", "allocation", "budget", "macro"]
+categories = ["development-tools", "rust-patterns"]
+include = ["/src", "/README.md", "/LICENSE"]
 
 [lib]
 proc-macro = true
