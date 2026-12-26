@@ -1,0 +1,12 @@
+property: stored reports
+fails in: try_from
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -630,5 +630,5 @@
+             wire.exhaustion,
+         )?;
+-        if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
++        if mode != report.declared.allocation.check_mode() {
+             return Err(ReportError::DerivedFieldMismatch);
+         }

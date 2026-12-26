@@ -397,6 +397,10 @@ _miri-check:
     fi
     cargo "+{{ miri_channel }}" miri --version
 
+# prove the analysis of the checker with Verus, which is no part of `accept` because few people have it
+prove-checker: _stable-check
+    proofs/checker/prove.sh
+
 # measure overhead on a quiet, fixed host, which is never part of CI
 [script]
 measure: _stable-check

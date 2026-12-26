@@ -260,6 +260,7 @@ just accept       # everything, including format, lint, and Miri
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting, and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
+- [What is proven about the checker](docs/verification-checker.md): proofs of the analysis, what they assume, and what they leave out
 - [Roadmap](docs/roadmap.md): what is planned
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler

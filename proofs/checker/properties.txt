@@ -1,0 +1,7 @@
+soundness|proof|every graph
+exactness|proof|every graph
+termination|proof|every graph
+order|proof|every graph
+incomplete graphs|proof|every graph
+stored reports|proof|every report
+no contradiction|sanity check|the end of 5 functions
