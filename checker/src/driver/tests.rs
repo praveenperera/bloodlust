@@ -17,7 +17,10 @@ use bloodlust_checker::{
         UnknownReason,
     },
     policy::{AllocationPolicy, FeatureSet, Profile, Service, Target, TargetKind},
-    report::{Assumption, BuildIdentity, DriverReport, DriverRequest, GraphSize},
+    report::{
+        Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, DriverRequest,
+        GraphSize,
+    },
 };
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
@@ -560,12 +563,7 @@ fn malformed_markers_are_protocol_failures() {
 fn unsupported_items_stay_visible_as_failed_roots() {
     let checked = analyze(&marked(
         r#"
-        pub struct Scene;
-        impl Scene { #[root] pub fn associated() {} #[root] pub fn method(&self) {} }
         pub trait Draw { #[root] fn required(); #[root] fn provided() {} }
-        #[root] fn generic<T>(_: T) {}
-        #[root] fn constant<const N: usize>() {}
-        #[root] fn anonymous(_: impl Copy) {}
         #[root] async fn suspended() {}
         #[root] unsafe fn unchecked() {}
         #[root] extern "C" fn foreign() {}
@@ -575,13 +573,8 @@ fn unsupported_items_stay_visible_as_failed_roots() {
         "#,
     ));
     let unsupported = [
-        "crate::Scene::associated",
-        "crate::Scene::method",
         "crate::Draw::required",
         "crate::Draw::provided",
-        "crate::generic",
-        "crate::constant",
-        "crate::anonymous",
         "crate::suspended",
         "crate::unchecked",
         "crate::foreign",
@@ -1039,6 +1032,8 @@ fn formatting_callbacks_are_not_lost() {
             fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Instant::now(); Ok(()) }
         }
         #[root] fn user_type() { println!("{Stamp}") }
+        #[root] fn generic<T: Display>(value: T) -> String { format!("{value}") }
+        #[root] fn concrete() -> String { generic(Stamp) }
         #[root] fn user_string() -> String { format!("{}", &Stamp) }
         #[root] fn received(a: Arguments<'_>) { println!("{a}") }
         #[root] fn forwarded(a: Arguments<'_>) -> String { std::fmt::format(a) }
@@ -1059,6 +1054,10 @@ fn formatting_callbacks_are_not_lost() {
     );
     let string = checked.root("crate::user_string");
     string.assert(&[Service::Clock], true, &[]);
+    checked.root("crate::generic<T>").assert(&[], true, &[]);
+    checked
+        .root("crate::concrete")
+        .assert(&[Service::Clock], true, &[]);
     for path in [
         "crate::received",
         "crate::forwarded",
@@ -1994,4 +1993,221 @@ fn constant_function_pointers_are_resolved() {
         assert_eq!(unknowns, [UnknownReason::FunctionPointer], "{path}");
     }
     assert_eq!(checked.paths().len(), 9);
+}
+
+#[test]
+fn generic_callers_cannot_lend_their_bounds_to_each_other() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        trait Source: Clock {}
+        fn helper<T: Clock>(x: &T) { x.tick(); }
+        #[root] fn written<T: Clock>(x: &T) { helper(x); }
+        #[root] fn implied<T: Source>(x: &T) { helper(x); }
+        #[root] fn repeated<T: Source + Clock>(x: &T) { helper(x); }
+        "#,
+    ));
+    for path in ["crate::written<T>", "crate::repeated<T>"] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+    checked
+        .root("crate::implied<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+}
+
+#[test]
+fn generic_specialization_cannot_hide_a_clock() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Hidden { fn hit(&self); }
+        impl<T> Hidden for T { default fn hit(&self) {} }
+        impl Hidden for u8 { fn hit(&self) { std::time::Instant::now(); } }
+        #[root] fn dispatch<T>(value: &T) { value.hit(); }
+        #[root] fn exposed() { dispatch(&1u8); }
+        #[root] fn ordinary() { dispatch(&1u16); }
+        "#,
+    ));
+    checked
+        .root("crate::dispatch<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::ordinary").assert(&[], false, &[]);
+}
+
+#[test]
+fn generic_drop_follows_wrappers_but_stops_at_the_parameter() {
+    let checked = analyze(&marked(
+        r#"
+        struct Wrapper<T>(T);
+        impl<T> Drop for Wrapper<T> { fn drop(&mut self) { std::time::Instant::now(); } }
+        #[root] fn discard<T>(item: T) { drop(Wrapper(Some(item))); }
+        #[root] fn many<T, const N: usize>(items: [T; N]) { drop(items); }
+        #[root] fn trivial<T: Copy>(_: T) {}
+        "#,
+    ));
+    checked
+        .root("crate::discard<T>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::many<T, const N>")
+        .assert(&[], false, &[]);
+    let reports = checked.0.reports();
+    for root in reports {
+        let expected = if root.path().as_str() == "crate::trivial<T>" {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([CallerOperation::Drop("T".to_owned())])
+        };
+        assert_eq!(
+            root.scope(),
+            &CheckScope::Generic {
+                through_caller: expected
+            },
+            "{}",
+            root.path()
+        );
+    }
+}
+
+#[test]
+fn generic_bounds_match_the_entire_trait_reference() {
+    let checked = analyze(&marked(
+        r#"
+        trait Read<A> { fn read(&self, key: A); }
+        trait Hidden: Read<bool> {}
+        #[root] fn key<T: Hidden + Read<u8>>(item: &T) { item.read(true); }
+        #[root] fn receiver<T: Read<bool>, U: Hidden>(_: &T, item: &U) { item.read(true); }
+        #[root] fn borrowed<T: for<'a> Read<&'a u8>>(item: &T) { item.read(&1); }
+        "#,
+    ));
+    for path in ["crate::key<T>", "crate::receiver<T, U>"] {
+        checked
+            .root(path)
+            .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    }
+    checked.root("crate::borrowed<T>").assert(&[], false, &[]);
+}
+
+#[test]
+fn generic_sort_cannot_assign_private_dispatch_to_the_caller() {
+    let checked = analyze(&marked(
+        "#[root] fn order<T: Ord>(items: &mut [T]) { items.sort_unstable(); }",
+    ));
+    let root = checked.root("crate::order<T>");
+    let unresolved = root.observed().filter(|o| matches!(o.fact, Fact::Unknown(unknown) if unknown.reason == UnknownReason::UnresolvedGeneric))
+        .map(|o| o.operation.as_str()).collect::<Vec<_>>();
+    assert!(
+        unresolved
+            .iter()
+            .any(|name| name.contains("UnstableSmallSortTypeImpl")),
+        "{unresolved:?}"
+    );
+}
+
+#[test]
+fn generic_associated_types_use_their_declared_bounds() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        trait Has { type Source: Clock; }
+        trait Unbounded { type Source; }
+        #[root] fn named<P: Unbounded>(x: &P::Source) where P::Source: Clock { x.tick(); }
+        #[root] fn implicit<P: Has>(x: &P::Source) { x.tick(); }
+        #[root] fn explicit<P: Has>(x: &P::Source) where P::Source: Clock { x.tick(); }
+        "#,
+    ));
+    checked.root("crate::implicit<P>").assert(&[], false, &[]);
+    checked.root("crate::named<P>").assert(&[], false, &[]);
+    checked.root("crate::explicit<P>").assert(&[], false, &[]);
+}
+
+#[test]
+fn generic_projection_owner_must_come_from_the_root() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { type Instant: Copy + std::ops::Sub<Output = u64>; fn now(&self) -> Self::Instant; }
+        trait Timer: Clock {}
+        trait Sink { fn send(&mut self); }
+        trait Senders { fn writer(&self) -> impl Sink; }
+        #[root] fn duration<C: Clock>(clock: &C, start: C::Instant) -> u64 { clock.now() - start }
+        #[root] fn difference<C: Timer>(a: C::Instant, b: C::Instant) -> u64 { a - b }
+        #[root] fn write<S: Senders>(s: &S) { s.writer().send(); }
+        struct Host;
+        impl Sink for Host { fn send(&mut self) { std::time::Instant::now(); } }
+        impl Senders for Host { fn writer(&self) -> impl Sink { Host } }
+        #[root] fn exposed() { write(&Host); }
+        "#,
+    ));
+    for path in [
+        "crate::duration<C>",
+        "crate::difference<C>",
+        "crate::write<S>",
+    ] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+}
+
+#[test]
+fn generic_unnamed_projection_cannot_supply_a_service() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Clock { fn tick(&self); }
+        struct Host;
+        impl Clock for Host { fn tick(&self) { std::time::Instant::now(); } }
+        trait Hidden { type Source: Clock; }
+        impl<T> Hidden for T { default type Source = Host; }
+        impl Hidden for u8 { type Source = Host; }
+        #[root] fn dispatch<T>(value: &<T as Hidden>::Source) { value.tick(); }
+        #[root] fn repeated<T>(value: &<T as Hidden>::Source)
+            where <T as Hidden>::Source: Clock { value.tick(); }
+        #[root] fn exposed() { dispatch::<u8>(&Host); }
+        "#,
+    ));
+    checked
+        .root("crate::dispatch<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::repeated<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+}
+
+#[test]
+fn generic_known_associated_type_is_checked_inside_the_root() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        struct Host;
+        impl Clock for Host { fn tick(&self) { std::time::Instant::now(); } }
+        trait Provider { type Source: Clock; fn clock(&self) -> Self::Source; }
+        #[root] fn read<P: Provider<Source = Host>>(p: &P) { p.clock().tick(); }
+        #[root] fn compare(a: &impl Clock, b: &impl Clock) { a.tick(); b.tick(); }
+        "#,
+    ));
+    checked
+        .root("crate::read<P>")
+        .assert(&[Service::Clock], false, &[]);
+    let reports = checked.0.reports();
+    let compare = reports
+        .iter()
+        .find(|report| report.path().as_str() == "crate::compare<impl#0, impl#1>")
+        .unwrap();
+    assert_eq!(
+        compare.scope(),
+        &CheckScope::Generic {
+            through_caller: BTreeSet::from([
+                CallerOperation::Call("<impl#0 as Clock>::tick".to_owned()),
+                CallerOperation::Call("<impl#1 as Clock>::tick".to_owned()),
+            ])
+        }
+    );
 }

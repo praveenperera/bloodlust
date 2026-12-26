@@ -196,12 +196,18 @@ The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, 
 After the compiler has checked the crate without errors, the driver does this.
 
 1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
-2. It walks each function with its concrete type arguments. Two uses of a generic helper are two nodes. A repeated one is not expanded again, which ends recursion.
+2. It starts a generic root with its own parameters in the compiler's post-analysis environment. An instance that still has parameters is keyed by both the instance and its root. A closed instance can be shared. Repeated instances are expanded once.
 3. It visits every block that control flow can reach, without judging a condition. Unwinding paths are included and labeled. Every kind of statement, value and call is matched by name, so a new compiler with a new kind breaks the build.
-4. It resolves calls, trait methods, closures and destructors. What does not resolve becomes an unknown with a reason.
+4. It resolves calls, trait methods, closures and destructors. It records work that belongs to the caller separately. Every other unresolved operation becomes an unknown with a reason.
 5. It asks the [rules](rules-and-limits.md#rules) before it enters a body. A complete rule ends the walk there. A partial rule adds its facts, and the body is visited as well.
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
+
+The caller boundary comes from the explicit clauses of the root and its enclosing implementation. The driver matches the complete trait reference after substitution, normalization and lifetime erasure. A selected body is followed even when it is a default method. An unresolved specialization cannot cross this boundary.
+
+For a projection such as `C::Instant`, the driver traces its owner to a written bound on a type parameter or one of its supertraits. The compiler must select that owner from the caller's bounds. The driver then matches the call against the bounds on the projected type. This includes the anonymous associated type of a method returning `impl Trait`. When the root repeats an associated type's own bound, the compiler can report two candidates. Both declarations must match in this case.
+
+For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
 
 A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
@@ -252,6 +258,8 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 
+[`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
+
 `allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` or `{"kind": "limited"}` with `allocations`, `bytes` or both.
 
 ### Command and driver handshake
@@ -288,7 +296,7 @@ The request file is a `DriverRequest`.
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -309,16 +317,17 @@ Cargo passes `--target <host>` explicitly, so units without `--target` are host 
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
 
-### Driver report, schema 2
+### Driver report, schema 3
 
-[`checker/tests/golden/driver-report-v2.json`](../checker/tests/golden/driver-report-v2.json) is the reference.
+[`checker/tests/golden/driver-report-v3.json`](../checker/tests/golden/driver-report-v3.json) is the reference.
 
 | Field | Content |
 |---|---|
 | `schema`, `rules_version` | Versions that must equal those of the command |
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
-| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
+| `roots[]` | `path`, `declared`, `check_mode`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
+| `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static check. The run-time budget includes them when they run inside the guard |
 | `roots[].findings[]` | `code`, `violation`, exact number of `sources`, and one to three shortest `witnesses` |
 | `roots[].exhaustion` | `null`, or the `sources` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `assumptions` | Boundaries the result depends on |

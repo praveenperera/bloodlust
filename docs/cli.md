@@ -76,6 +76,8 @@ It takes the same selection options and `--timeout`. `--out <path>` creates a fi
 
 The list shows what the source declares, not what was approved, and a contract that fails `check` is still listed. Review the list before you commit it.
 
+Generic definitions appear once, with their parameters. A method path includes its implementation number and target, so identically named methods have separate entries. Reordering implementations can change those numbers. See the [clock inventory](../fixtures/clock-control/expect.json).
+
 ## Exit status
 
 | Status | Meaning |
@@ -122,13 +124,15 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 2,
+  "schema": 3,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
+
+For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude these operations. The run-time budget includes them when they run inside the measured body. A concrete caller checks the selected implementations.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 

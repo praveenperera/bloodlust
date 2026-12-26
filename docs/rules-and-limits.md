@@ -22,16 +22,32 @@ A contract does not say that a function is deterministic, free of panics, free o
 
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
-| `effects(...)` | Syntax only | Every service that the function can reach must be declared |
+| `effects(...)` | Syntax only | Declare every service the function reaches within the [static check](#generic-functions-and-methods) |
 | No budget | No claim | Allocation is reported in the result file, but never judged |
-| `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
+| `no_alloc`, or a limit of zero | Panics after the body when it made a request | No allocation within the [static check](#generic-functions-and-methods) |
 | Positive limits | Panics after the body when it went over a limit | Not judged, and the output says so |
 
 A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
+## Generic functions and methods
+
+Put a contract on a function, an inherent method, an associated function or a method in a trait implementation. The checker examines the definition even if nothing calls it. Type parameters, const parameters and `impl Trait` arguments need no sample values.
+
+For a generic function, `effects()` says the function uses no service of its own. Static `no_alloc` says it makes no heap request of its own. These checks include helpers, closures and destructors. Work that depends on the caller appears under `through its caller`.
+
+- A call through a trait bound written on the function or its `impl`. The trait, receiver and trait arguments must match. For example, `C: Clock` covers `<C as Clock>::tick`. It cannot cover a call on another parameter. A bound on a helper alone does not count.
+- A call through a bound on an associated type or on `impl Trait` returned by a trait method. The caller must supply the trait that owns the type, directly or through a supertrait. For example, with `C: Clock` and `type Instant: Sub` in `Clock`, subtraction on `C::Instant` uses the caller's implementation. If the type is known, the checker follows it.
+- Dropping a type parameter such as `T` or a type supplied by that parameter as above. Dropping `Wrapper<T>` still checks the wrapper's destructor and fields.
+
+For example, if `Alarm: Clock`, a function with only `C: Alarm` gets an unknown for an unresolved call to `Clock::tick` on `C` itself. Write `C: Alarm + Clock` to make that requirement explicit. A private specialization inside the standard library can also cause an unknown.
+
+A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
+
+The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
+
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 3, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 4, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
 
@@ -262,7 +278,7 @@ A budget counts requests that reach the installed `Counting` allocator on the th
 | **Destructors of parameters** | **No** | **Yes** |
 | Destructor of the returned value | No | No, it belongs to the caller |
 
-**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc` whose parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
+**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc` whose concrete parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
 
 These are not measured.
 
@@ -278,14 +294,14 @@ When a panic is caught inside an outer scope, the allocations of the panic count
 
 ### Contracts
 
-A contract needs a synchronous, safe, free function with the Rust ABI and a body. It can have lifetime parameters. The macro rejects the following with a compiler error. An associated function without `self` or `Self` looks like a free function to the macro, so the checker reports it as `BL202`, `unsupported-root`.
+A contract needs a synchronous, safe function with the Rust ABI and a body. The macro rejects these cases with a compiler error.
 
-- Methods, associated functions and trait functions
-- Type and const parameters, trait bounds and `impl Trait` arguments
-- `async fn`, `const fn`, `unsafe fn`, variadic functions and other ABIs
+- Trait declarations without a body
+- `async fn`, `unsafe fn`, variadic functions and other ABIs
+- A budget or `no_alloc` on a `const fn`. A run-time guard cannot run in a constant expression. An effects clause alone is supported.
 - More than one contract on a function, under whatever name the attribute was imported
 
-Put a small concrete function around the code that you want to check. It can call generic helpers, methods and closures.
+Put a contract on the implementation. A trait method with a default body looks like an implementation to the attribute macro. The checker rejects a contract there with `BL202` because an override can replace the body.
 
 ### Code that a contract reaches
 
@@ -306,7 +322,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | `tls-init` | `BL202` | A thread local | Pass the value in |
 | `unsupported-shim` | `BL202` | Code generated for async closures and async destructors | Keep it outside of the contract |
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
-| `unsupported-root` | `BL202` | A contract on an associated function | Move it to a free function |
+| `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
 An unknown that can affect services always fails its contract. The current rules mark every unknown as affecting services and allocation.
 

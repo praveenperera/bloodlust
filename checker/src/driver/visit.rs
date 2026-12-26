@@ -1,4 +1,4 @@
-//! Visits the statements and terminators of one monomorphic body
+//! Visits the statements and terminators of one instantiated body
 //!
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
@@ -17,40 +17,53 @@ use rustc_middle::{
         BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
         SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
     },
-    ty::{
-        self, EarlyBinder, Instance, TyCtxt, TypeFoldable, TypingEnv, adjustment::PointerCoercion,
-    },
+    ty::{self, EarlyBinder, Instance, TyCtxt, TypeFoldable, adjustment::PointerCoercion},
 };
 use rustc_span::{Span, Spanned};
 
 use super::{
+    caller::Context,
     rules::{Coverage, UNKNOWN_DIMENSION},
     walk::{Callee, CapReached, Walker, facts, label, printed, printed_path},
 };
 
-/// Visit of one monomorphic body
+/// Visit of one instantiated body
 pub struct BodyVisit<'a, 'tcx> {
     walker: &'a mut Walker<'tcx>,
+    context: Context,
     instance: Instance<'tcx>,
     observations: Vec<Observation>,
     edges: Vec<Edge>,
     /// Scopes that were already reconstructed, and whether a complete rule accounts for each
     scopes: HashMap<SourceScope, bool>,
-    /// Whether a function turned into a pointer counts as called, as in a formatting argument
-    pub links_reified: bool,
+    formatting: Formatting,
+}
+
+/// A generic formatting callback can be accounted for without adding a graph edge
+#[derive(PartialEq, Eq)]
+enum Formatting {
+    Ordinary,
+    NeedsCallback,
+    FoundCallback,
 }
 
 impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     /// Starts a visit of the body of `instance`
-    pub fn new(walker: &'a mut Walker<'tcx>, instance: Instance<'tcx>) -> Self {
+    pub fn new(walker: &'a mut Walker<'tcx>, context: Context, instance: Instance<'tcx>) -> Self {
         Self {
             walker,
+            context,
             instance,
             observations: Vec::new(),
             edges: Vec::new(),
             scopes: HashMap::new(),
-            links_reified: false,
+            formatting: Formatting::Ordinary,
         }
+    }
+
+    /// Includes the function stored by a formatting argument as a call
+    pub fn expect_callback(&mut self) {
+        self.formatting = Formatting::NeedsCallback;
     }
 
     /// Describes the node after a complete visit
@@ -67,7 +80,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     }
 
     /// Visits every block that is reachable without judging any condition
-    pub fn run(&mut self, body: &'tcx Body<'tcx>) -> Result<(), CapReached> {
+    pub fn run(&mut self, body: &Body<'tcx>) -> Result<(), CapReached> {
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
         while let Some(block) = pending.pop_front() {
@@ -94,7 +107,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         }
 
         // without the cast the stored function would vanish from the graph
-        if self.links_reified && self.edges.is_empty() {
+        if self.formatting == Formatting::NeedsCallback {
             self.unknown(
                 UnknownReason::FunctionPointer,
                 "stored formatting function".to_owned(),
@@ -109,7 +122,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ///
     /// Returns whether one of them accounts for everything in the scope. Its code is then skipped,
     /// just like the body behind an ordinary call of the same operation
-    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> bool {
+    fn is_reviewed(&mut self, body: &Body<'tcx>, scope: SourceScope) -> bool {
         if let Some(is_reviewed) = self.scopes.get(&scope) {
             return *is_reviewed;
         }
@@ -127,7 +140,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     /// Records the rule of an inlined call, and returns whether it is complete
     fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
         let site = self.walker.locate(span);
-        let Some(callee) = self.monomorphize(callee) else {
+        let Some(callee) = self.instantiate(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
             return false;
@@ -194,7 +207,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
                 operand,
                 _,
-            ) if self.links_reified => {
+            ) if self.formatting != Formatting::Ordinary => {
+                self.formatting = Formatting::FoundCallback;
                 let callee = self.callee(body, operand);
                 let site = self.walker.locate(info.span);
                 self.link(callee, EdgeKind::Call, path, site)
@@ -233,7 +247,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn terminator(
         &mut self,
-        body: &'tcx Body<'tcx>,
+        body: &Body<'tcx>,
         terminator: &Terminator<'tcx>,
         path: EdgePath,
     ) -> Result<(), CapReached> {
@@ -249,8 +263,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 place, drop: None, ..
             } => {
                 let ty = place.ty(&body.local_decls, self.walker.tcx).ty;
-                let callee = match self.monomorphize(ty) {
-                    Some(ty) => self.walker.resolve_glue(ty),
+                let callee = match self.instantiate(ty) {
+                    Some(ty) => self.walker.resolve_glue(self.context, ty),
                     None => Callee::Unresolved(
                         UnknownReason::MissingDropGlue,
                         format!("drop of {}", printed(ty)),
@@ -292,7 +306,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn call(
         &mut self,
-        body: &'tcx Body<'tcx>,
+        body: &Body<'tcx>,
         func: &Operand<'tcx>,
         args: &[Spanned<Operand<'tcx>>],
         kind: EdgeKind,
@@ -334,12 +348,12 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn callee(&self, body: &Body<'tcx>, func: &Operand<'tcx>) -> Callee<'tcx> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
-        match self.monomorphize(ty) {
+        match self.instantiate(ty) {
             Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func) {
                 Some(instance) => Callee::Known(instance),
-                None => self.walker.resolve_type(ty),
+                None => self.walker.resolve_type(self.context, ty),
             },
-            Some(ty) => self.walker.resolve_type(ty),
+            Some(ty) => self.walker.resolve_type(self.context, ty),
             None => Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty)),
         }
     }
@@ -357,8 +371,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         };
         let tcx = self.walker.tcx;
         let value = self
-            .monomorphize(constant.const_)?
-            .try_eval_scalar(tcx, TypingEnv::fully_monomorphized())?;
+            .instantiate(constant.const_)?
+            .try_eval_scalar(tcx, self.context.env(tcx))?;
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
@@ -377,6 +391,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let instance = match callee {
             Callee::Known(instance) => instance,
             Callee::Nothing => return Ok(()),
+            Callee::Caller(root, operation) => {
+                self.walker.record(root, operation);
+                return Ok(());
+            }
             Callee::Unresolved(reason, operation) => {
                 self.unknown(reason, operation, site);
                 return Ok(());
@@ -399,7 +417,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             }
         }
 
-        let callee = self.walker.connect(instance)?;
+        let callee = self.walker.connect(self.context, instance)?;
         self.edges.push(Edge {
             callee,
             kind,
@@ -422,7 +440,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         });
     }
 
-    fn monomorphize<T>(&self, value: T) -> Option<T>
+    fn instantiate<T>(&self, value: T) -> Option<T>
     where
         T: TypeFoldable<TyCtxt<'tcx>>,
     {
@@ -431,7 +449,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.instance
             .try_instantiate_mir_and_normalize_erasing_regions(
                 tcx,
-                TypingEnv::fully_monomorphized(),
+                self.context.env(tcx),
                 EarlyBinder::bind(tcx, value),
             )
             .ok()

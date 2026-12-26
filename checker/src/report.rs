@@ -18,10 +18,10 @@ use crate::{
 };
 
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
-pub const REPORT_SCHEMA: u32 = 2;
+pub const REPORT_SCHEMA: u32 = 3;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
-pub const RULES_VERSION: u32 = 3;
+pub const RULES_VERSION: u32 = 4;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -311,11 +311,35 @@ pub enum Verdict {
     Fail,
 }
 
+/// Work selected by the caller of a generic function
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallerOperation {
+    /// Method supplied by the root's bounds or the bounds of a caller's associated type
+    Call(String),
+    /// Destructor of a type parameter or a caller's associated type
+    Drop(String),
+}
+
+/// Boundary of the static check, independent of the run-time budget
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum CheckScope {
+    /// Dispatch includes the implementations selected by concrete types
+    Concrete {},
+    /// The static check excludes the listed operations, the run-time budget includes them
+    Generic {
+        /// Distinct operations that still require a concrete caller
+        through_caller: BTreeSet<CallerOperation>,
+    },
+}
+
 /// Judged root
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RootReportWire", into = "RootReportWire")]
 pub struct RootReport {
     path: RootPath,
+    scope: CheckScope,
     declared: Contract,
     inferred: Inferred,
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
@@ -347,12 +371,24 @@ impl RootReport {
 
         Ok(Self {
             path,
+            scope: CheckScope::Concrete {},
             declared,
             inferred,
             rule_hits,
             findings,
             exhaustion,
         })
+    }
+
+    /// Records the operations left to the caller during a generic walk
+    pub fn with_caller(mut self, through_caller: BTreeSet<CallerOperation>) -> Self {
+        self.scope = CheckScope::Generic { through_caller };
+        self
+    }
+
+    /// Returns which work the static check includes
+    pub const fn scope(&self) -> &CheckScope {
+        &self.scope
     }
 
     /// Returns the path of the root
@@ -402,6 +438,7 @@ impl RootReport {
 #[serde(deny_unknown_fields)]
 struct RootReportWire {
     path: RootPath,
+    scope: CheckScope,
     declared: Contract,
     check_mode: AllocationCheckMode,
     inferred: Inferred,
@@ -419,6 +456,7 @@ impl From<RootReport> for RootReportWire {
             check_mode: report.declared.allocation.check_mode(),
             verdict: report.verdict(),
             path: report.path,
+            scope: report.scope,
             declared: report.declared,
             inferred: report.inferred,
             rule_hits: report.rule_hits,
@@ -434,7 +472,7 @@ impl TryFrom<RootReportWire> for RootReport {
     fn try_from(wire: RootReportWire) -> Result<Self, Self::Error> {
         let mode = wire.check_mode;
         let verdict = wire.verdict;
-        let report = Self::new(
+        let mut report = Self::new(
             wire.path,
             wire.declared,
             wire.inferred,
@@ -442,6 +480,7 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.findings,
             wire.exhaustion,
         )?;
+        report.scope = wire.scope;
         if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
             return Err(ReportError::DerivedFieldMismatch);
         }
@@ -907,7 +946,7 @@ mod tests {
 
     use super::{CheckReport, DiagnosticCode, DriverReport, DriverRequest, Verdict};
 
-    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v2.json");
+    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v3.json");
 
     fn rejected(edit: fn(&mut Value), message: &str) {
         let mut value: Value = from_str(GOLDEN).unwrap();
@@ -943,6 +982,17 @@ mod tests {
 
     #[test]
     fn contradictory_reports_are_rejected() {
+        rejected(
+            |v| v["roots"][0]["scope"] = json!({"kind": "generic"}),
+            "missing field `through_caller`",
+        );
+        rejected(
+            |v| {
+                v["roots"][0]["scope"] =
+                    json!({"kind": "concrete", "through_caller": [{"drop":"T"}]})
+            },
+            "unknown field `through_caller`",
+        );
         rejected(|v| v["schema"] = json!(1), "schema 1");
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
@@ -986,7 +1036,7 @@ mod tests {
         let report: Value = from_str(GOLDEN).unwrap();
         let mismatch = json!({
             "result": "inventory-mismatch",
-            "schema": 2,
+            "schema": 3,
             "mismatches": [{"code": "BL301", "path": "crate::draw"}],
             "report": report,
         });
@@ -1007,7 +1057,7 @@ mod tests {
     #[test]
     fn requests_need_an_absolute_report_path() {
         let request = json!({
-            "schema": 2,
+            "schema": 3,
             "run_id": "0193-a",
             "report_path": "/tmp/run/report.json",
             "package": "frame-demo",

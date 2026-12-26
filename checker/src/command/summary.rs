@@ -10,8 +10,8 @@ use crate::{
     graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
-        CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
-        Violation, Witness,
+        CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
+        InventoryMismatch, RootReport, Verdict, Violation, Witness,
     },
 };
 
@@ -80,6 +80,20 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         Verdict::Fail => "FAIL",
     };
     writeln!(out, "{verdict} {}", root.path())?;
+    if let CheckScope::Generic { through_caller } = root.scope() {
+        for operation in through_caller {
+            match operation {
+                CallerOperation::Call(call) => writeln!(out, "  through its caller: {call}")?,
+                CallerOperation::Drop(ty) => writeln!(out, "  through its caller: drop of {ty}")?,
+            }
+        }
+        if root.declared().allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime {
+            writeln!(
+                out,
+                "  note: static zero covers the function's own work. The run-time budget counts all work in the measured body, including caller operations."
+            )?;
+        }
+    }
     for finding in root.findings() {
         write_finding(out, root, finding)?;
     }

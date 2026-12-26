@@ -20,7 +20,7 @@ use bloodlust_checker::{
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
-const GOLDEN: &str = include_str!("golden/driver-report-v2.json");
+const GOLDEN: &str = include_str!("golden/driver-report-v3.json");
 
 const POINTER_CALL: Unknown = Unknown {
     reason: UnknownReason::FunctionPointer,

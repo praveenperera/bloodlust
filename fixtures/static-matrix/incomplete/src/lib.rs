@@ -88,12 +88,10 @@ pub fn polled_future() -> bool {
 }
 
 /// Type with a contract in the wrong place
-pub struct Scene;
-
-impl Scene {
-    /// Carries a contract, which only a free function can
+pub trait Scene {
+    /// A default body cannot put a contract on overrides
     #[contract(effects())]
-    pub fn unsupported_root() -> u32 {
+    fn unsupported_root() -> u32 {
         7
     }
 }
@@ -114,6 +112,7 @@ mod tests {
     };
 
     struct Flat;
+    impl Scene for Flat {}
 
     impl Shade for Flat {
         fn shade(&self) -> u32 {
@@ -133,6 +132,6 @@ mod tests {
         assert_eq!(task_spawn().join().unwrap(), 7);
         inline_assembly();
         assert!(polled_future());
-        assert_eq!(Scene::unsupported_root(), 7);
+        assert_eq!(Flat::unsupported_root(), 7);
     }
 }

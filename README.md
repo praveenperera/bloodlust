@@ -2,7 +2,7 @@
 
 Bloodlust lets a Rust function state what it may do, and then checks it.
 
-- **Services.** `effects()` says that a function uses no files, network, standard streams, clock, environment or processes, not even through a helper
+- **Services.** `effects()` says that a function uses no files, network, standard streams, clock, environment or processes of its own, even through a helper
 - **Allocation.** `no_alloc` and `budget(...)` limit the heap requests of a call
 - **Resources.** `linear::run` lends out a resource that must be finished or aborted before the scope can return
 
@@ -159,6 +159,39 @@ pass crate::copy_frame
 assumes: panic-machinery, allocator-internals, meter-instrumentation
 result: pass, all 3 contracts hold
 ```
+
+## Take a service from the caller
+
+Put a contract on a generic function or a method in an `impl`. The checker can check the definition before it knows the type of the clock.
+
+```rust
+use bloodlust::contract;
+
+trait Clock {
+    fn tick(&self) -> u64;
+}
+
+#[contract(effects())]
+fn sample<C: Clock>(clock: &C) -> u64 {
+    clock.tick()
+}
+
+struct Fixed(u64);
+impl Clock for Fixed {
+    fn tick(&self) -> u64 { self.0 }
+}
+
+assert_eq!(sample(&Fixed(42)), 42);
+```
+
+```text
+pass crate::sample<C>
+  through its caller: <C as Clock>::tick
+```
+
+The generic check lists calls through explicit bounds and drops of type parameters. A concrete contract calling `sample` checks the actual clock. The [clock example](fixtures/clock-control/src/lib.rs) passes with a fixed clock and needs `effects(clock)` with the host clock.
+
+For a generic function, static `no_alloc` covers the function's own work. The run-time budget counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
 
 ## Read a call path
 

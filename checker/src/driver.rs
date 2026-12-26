@@ -3,6 +3,8 @@
 //! The binary loads this file through `#[path]`, so a child module needs an explicit path such as
 //! `#[path = "driver/walk.rs"] mod walk;`
 
+#[path = "driver/caller.rs"]
+mod caller;
 #[path = "driver/marker.rs"]
 mod marker;
 #[path = "driver/rules.rs"]
@@ -19,7 +21,7 @@ mod wrapper;
 mod tests;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::OpenOptions,
     io::{self, Write},
@@ -31,10 +33,10 @@ use std::{
 use bloodlust_checker::{
     command::CheckStatus,
     graph::{self, Graph, GraphError, NodeBody},
-    policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
+    policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue, RootPath},
     report::{
-        Assumption, BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, GraphSize,
-        ReportError,
+        Assumption, BuildIdentity, CallerOperation, DriverReport, DriverRequest, EMIT_MARKERS_ENV,
+        GraphSize, ReportError, RootReport,
     },
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -185,7 +187,7 @@ impl SelectedUnit {
         };
         let report = DriverReport::new(
             build,
-            graph::analyze(&analysis.graph),
+            analysis.reports(),
             analysis.assumptions,
             graph_size(&analysis.graph),
         )?;
@@ -199,6 +201,19 @@ impl SelectedUnit {
 struct Analysis {
     graph: Graph,
     assumptions: BTreeSet<Assumption>,
+    callers: BTreeMap<RootPath, BTreeSet<CallerOperation>>,
+}
+
+impl Analysis {
+    fn reports(&self) -> Vec<RootReport> {
+        graph::analyze(&self.graph)
+            .into_iter()
+            .map(|report| match self.callers.get(report.path()) {
+                Some(operations) => report.with_caller(operations.clone()),
+                None => report,
+            })
+            .collect()
+    }
 }
 
 /// Finds every contract in the local crate and walks everything it can reach
