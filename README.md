@@ -230,6 +230,7 @@ Bloodlust does not show that a function is deterministic, free of panics, free o
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
+- [What is proven about the checker](docs/verification-checker.md): proofs of the analysis, what they assume and what they leave out
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler
 - [Releasing](docs/releasing.md): publishing a new version
