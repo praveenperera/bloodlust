@@ -3,19 +3,63 @@
 //! ```text
 //! cargo bloodlust check --manifest-path <path> -p <package> (--lib | --bin <name>)
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     --expect <path> --json <path>
+//!     --expect <path> --json <path> [--timeout <seconds>]
+//! cargo bloodlust inventory --manifest-path <path> -p <package> (--lib | --bin <name>)
+//!     [--release] [--features <list>] [--no-default-features] [--all-features]
+//!     [--out <path>] [--timeout <seconds>]
 //! ```
 
-use std::ffi::OsString;
+mod analysis;
+mod arguments;
+mod environment;
+mod output;
+mod process;
+mod run_directory;
+mod selection;
+mod summary;
+mod toolchain;
+
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use thiserror::Error;
 
-use crate::report::{CheckReport, Verdict};
+use self::{
+    analysis::{describe_features, describe_target},
+    arguments::{CheckArguments, HELP, InventoryArguments, Invocation, Rejected, Selection},
+    process::Deadline,
+    run_directory::RunDirectory,
+    selection::SelectedUnit,
+    toolchain::Toolchain,
+};
+use crate::{
+    policy::{ExpectationError, ExpectationFile, ExpectedRoot},
+    report::{
+        CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, NoMismatch,
+        ReportSchema, Verdict,
+    },
+};
+
+pub use self::{
+    analysis::AnalysisError,
+    arguments::UsageError,
+    environment::EnvironmentError,
+    process::ProcessError,
+    run_directory::RunDirectoryError,
+    selection::{FeatureListError, SelectionError},
+    toolchain::ToolchainError,
+};
 
 /// Exit status of the command, separate from the status of any compiler it runs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
-    /// Every expected root was judged and passed
+    /// Every expected root was judged and passed, or a request other than `check` succeeded
     Pass,
     /// Every expected root was judged and at least one failed
     Findings,
@@ -52,22 +96,360 @@ impl From<&CheckReport> for CheckStatus {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CommandError {
-    /// The command does not exist yet
-    #[error("cargo bloodlust is not implemented in the M0 baseline")]
-    NotImplemented,
+    /// The command line does not select one build
+    #[error("invalid arguments, see `cargo bloodlust --help`")]
+    Usage(#[from] UsageError),
+    /// The environment asks for another wrapper or for compiler flags
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
+    /// The expectation file cannot be read
+    #[error("cannot read the expectation file `{}`", path.display())]
+    ReadExpectation {
+        /// File given by `--expect`
+        path: PathBuf,
+        /// Cause
+        source: io::Error,
+    },
+    /// The expectation file is malformed
+    #[error("the expectation file `{}` is invalid", path.display())]
+    InvalidExpectation {
+        /// File given by `--expect`
+        path: PathBuf,
+        /// Cause
+        source: serde_json::Error,
+    },
+    /// The expectation file describes another build
+    #[error(
+        "the expectation file is for another build: it has {field} {reviewed}, but {selected} is selected"
+    )]
+    ForeignExpectation {
+        /// Property that differs
+        field: &'static str,
+        /// Value in the file
+        reviewed: String,
+        /// Value of this build
+        selected: String,
+    },
+    /// The private directory could not be created
+    #[error(transparent)]
+    RunDirectory(#[from] RunDirectoryError),
+    /// The pinned toolchain or the driver is unusable
+    #[error(transparent)]
+    Toolchain(#[from] ToolchainError),
+    /// Cargo cannot resolve the selected target
+    #[error(transparent)]
+    Selection(#[from] SelectionError),
+    /// The build produced no trustworthy evidence
+    #[error(transparent)]
+    Analysis(#[from] AnalysisError),
+    /// The target has no contracts to list
+    #[error("the selected target has no contracts to list")]
+    NothingToList(#[source] ExpectationError),
+    /// The inventory could not be encoded
+    #[error("cannot encode the output")]
+    Encode(#[source] serde_json::Error),
+    /// The file of `--out` exists, and it could be a reviewed expectation file
+    #[error("`{}` already exists and is never overwritten. Choose another file and compare the two", .0.display())]
+    InventoryExists(PathBuf),
+    /// Output could not be written
+    #[error("cannot write `{}`", path.display())]
+    Write {
+        /// Requested file, or `standard output`
+        path: PathBuf,
+        /// Cause
+        source: io::Error,
+    },
+    /// The command failed and could not record that in the result file either
+    #[error("no result was recorded ({unrecorded})")]
+    Unrecorded {
+        /// Why the result file could not be written
+        unrecorded: String,
+        /// Why the command failed
+        source: Box<Self>,
+    },
 }
 
 /// Runs the command with the process arguments after the program name
 ///
-/// Cargo passes the subcommand name `bloodlust` as the first argument
+/// Cargo passes the subcommand name `bloodlust` as the first argument, which is optional here
 ///
 /// # Errors
 ///
-/// Fails when no judgment could be made
-///
-/// # M0 placeholder
-///
-/// Always returns [`CommandError::NotImplemented`]
-pub fn run(_args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, CommandError> {
-    Err(CommandError::NotImplemented)
+/// Fails when no judgment could be made. A `check` also records the failure in its result file
+pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, CommandError> {
+    match arguments::parse(args) {
+        Ok(Invocation::Help) => {
+            print_output(HELP.as_bytes())?;
+
+            Ok(CheckStatus::Pass)
+        }
+        Ok(Invocation::Check(arguments)) => run_check(&arguments),
+        Ok(Invocation::Inventory(arguments)) => run_inventory(&arguments),
+        Err(Rejected { error, json }) => match json {
+            Some(json) => Err(record_failure(&json, error.into())),
+            None => Err(error.into()),
+        },
+    }
+}
+
+fn run_check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
+    let json = &arguments.json;
+    // if this process is killed, an older result must not look like the result of this run
+    output::discard(json).map_err(write_error(json))?;
+
+    let report = check(arguments).map_err(|error| record_failure(json, error))?;
+    write_result(json, &report)?;
+    print_error(&summary::describe(&report));
+
+    Ok(CheckStatus::from(&report))
+}
+
+fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
+    let reviewed = read_expectation(&arguments.expect)?;
+    let session = Session::open(&arguments.selection)?;
+
+    let unit = &session.unit;
+    require_same(
+        "package",
+        reviewed.package().to_string(),
+        unit.package.to_string(),
+    )?;
+    require_same(
+        "target",
+        describe_target(reviewed.target()),
+        describe_target(&unit.target),
+    )?;
+    // Cargo resolves more features here than it builds, so only a missing one is certain yet
+    let resolved = &unit.resolved_features;
+    let is_possible = reviewed
+        .features()
+        .iter()
+        .all(|feature| resolved.iter().any(|resolved| resolved == feature));
+    if !is_possible {
+        return Err(foreign_features(&reviewed, describe_features(resolved)));
+    }
+
+    let report = session.analyze()?;
+    let built = &report.build().features;
+    if reviewed.features() != built {
+        return Err(foreign_features(&reviewed, describe_features(built)));
+    }
+
+    Ok(reconcile(&reviewed, report))
+}
+
+fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandError> {
+    // refuse before the build, and again when the file is created
+    if let Some(out) = &arguments.out
+        && fs::symlink_metadata(out).is_ok()
+    {
+        return Err(CommandError::InventoryExists(out.clone()));
+    }
+
+    let report = Session::open(&arguments.selection)?.analyze()?;
+    let build = report.build();
+    let roots = report
+        .roots()
+        .iter()
+        .map(|root| ExpectedRoot {
+            path: root.path().clone(),
+            contract: root.declared(),
+        })
+        .collect();
+    let inventory = ExpectationFile::new(
+        build.package.clone(),
+        build.target.clone(),
+        build.features.clone(),
+        roots,
+    )
+    .map_err(CommandError::NothingToList)?;
+
+    let content = encode(&inventory)?;
+    match &arguments.out {
+        Some(out) => output::create(out, &content).map_err(|source| {
+            if source.kind() == io::ErrorKind::AlreadyExists {
+                CommandError::InventoryExists(out.clone())
+            } else {
+                write_error(out)(source)
+            }
+        })?,
+        None => print_output(&content)?,
+    }
+    let count = inventory.roots().len();
+    print_error(&format!(
+        "bloodlust: listed {count} contracts without judging them. Review the list before `check` relies on it\n"
+    ));
+
+    Ok(CheckStatus::Pass)
+}
+
+/// Everything that is verified before the selected target is built
+struct Session<'a> {
+    selection: &'a Selection,
+    deadline: Deadline,
+    run: RunDirectory,
+    toolchain: Toolchain,
+    unit: SelectedUnit,
+}
+
+impl<'a> Session<'a> {
+    fn open(selection: &'a Selection) -> Result<Self, CommandError> {
+        environment::reject_conflicts()?;
+        let deadline = Deadline::after(selection.timeout);
+        let run = RunDirectory::create()?;
+        let toolchain = Toolchain::discover(&run, deadline)?;
+        let unit = SelectedUnit::resolve(selection, &toolchain, &run, deadline)?;
+
+        Ok(Self {
+            selection,
+            deadline,
+            run,
+            toolchain,
+            unit,
+        })
+    }
+
+    /// Consumes the session, because its directory holds the evidence of one build only
+    fn analyze(self) -> Result<DriverReport, AnalysisError> {
+        analysis::analyze(
+            self.selection,
+            &self.unit,
+            &self.toolchain,
+            &self.run,
+            self.deadline,
+        )
+    }
+}
+
+fn read_expectation(path: &Path) -> Result<ExpectationFile, CommandError> {
+    let content = fs::read(path).map_err(|source| CommandError::ReadExpectation {
+        path: path.to_owned(),
+        source,
+    })?;
+
+    serde_json::from_slice(&content).map_err(|source| CommandError::InvalidExpectation {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn require_same(
+    field: &'static str,
+    reviewed: String,
+    selected: String,
+) -> Result<(), CommandError> {
+    if reviewed == selected {
+        Ok(())
+    } else {
+        Err(CommandError::ForeignExpectation {
+            field,
+            reviewed,
+            selected,
+        })
+    }
+}
+
+fn foreign_features(reviewed: &ExpectationFile, selected: String) -> CommandError {
+    CommandError::ForeignExpectation {
+        field: "features",
+        reviewed: describe_features(reviewed.features()),
+        selected,
+    }
+}
+
+/// Compares the reviewed roots with the discovered ones, and judges only when they are the same
+fn reconcile(reviewed: &ExpectationFile, report: DriverReport) -> CheckReport {
+    let mut discovered = report
+        .roots()
+        .iter()
+        .map(|root| (root.path(), root.declared()))
+        .collect::<BTreeMap<_, _>>();
+    let mut mismatches = Vec::new();
+    for ExpectedRoot { path, contract } in reviewed.roots() {
+        match discovered.remove(path) {
+            None => mismatches.push(InventoryMismatch::Missing { path: path.clone() }),
+            Some(found) if found != *contract => mismatches.push(InventoryMismatch::Changed {
+                path: path.clone(),
+                expected: *contract,
+                found,
+            }),
+            Some(_) => {}
+        }
+    }
+    mismatches.extend(
+        discovered
+            .into_keys()
+            .map(|path| InventoryMismatch::Unexpected { path: path.clone() }),
+    );
+
+    match InventoryMismatches::try_from(mismatches) {
+        Ok(mismatches) => CheckReport::InventoryMismatch {
+            schema: ReportSchema,
+            mismatches,
+            report,
+        },
+        Err(NoMismatch) => CheckReport::Complete {
+            schema: ReportSchema,
+            report,
+        },
+    }
+}
+
+/// Writes a failure to the result file and returns the error to show
+fn record_failure(json: &Path, error: CommandError) -> CommandError {
+    let report = CheckReport::ToolFailure {
+        schema: ReportSchema,
+        message: explain(&error),
+    };
+
+    match write_result(json, &report) {
+        Ok(()) => error,
+        Err(unrecorded) => CommandError::Unrecorded {
+            unrecorded: explain(&unrecorded),
+            source: Box::new(error),
+        },
+    }
+}
+
+fn write_result(json: &Path, report: &CheckReport) -> Result<(), CommandError> {
+    output::replace(json, &encode(report)?).map_err(write_error(json))
+}
+
+fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, CommandError> {
+    let mut content = serde_json::to_vec_pretty(value).map_err(CommandError::Encode)?;
+    content.push(b'\n');
+
+    Ok(content)
+}
+
+/// Joins an error with its causes
+fn explain(error: &CommandError) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+
+    text
+}
+
+fn write_error(path: &Path) -> impl FnOnce(io::Error) -> CommandError {
+    let path = path.to_owned();
+    move |source| CommandError::Write { path, source }
+}
+
+fn print_output(content: &[u8]) -> Result<(), CommandError> {
+    let mut stdout = io::stdout().lock();
+
+    stdout
+        .write_all(content)
+        .and_then(|()| stdout.flush())
+        .map_err(write_error(Path::new("standard output")))
+}
+
+/// Prints for people, whose closed terminal must not change the exit status
+fn print_error(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
 }
