@@ -19,6 +19,7 @@ fn main() {
     needs_default::<u64>();
     mem::swap(&mut budget, &mut other);
     let _old = mem::replace(&mut other, Steps::new(4));
+    helper(&mut budget);
     replace();
     swap();
     swap_loans();
@@ -33,6 +34,12 @@ fn main() {
         let _ = mem::take(&mut other); //~ E0277
         other.remaining = 100; //~ E0616
     }
+}
+
+fn helper(steps: &mut Steps<'_>) {
+    steps.tick().unwrap();
+    #[cfg(feature = "broken")]
+    let _ = mem::replace(steps, Steps::new(9)); //~ E0521
 }
 
 fn swap_loans() {

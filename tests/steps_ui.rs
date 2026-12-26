@@ -60,6 +60,6 @@ fn loans_cannot_be_duplicated_refilled_or_retained() {
             count += 1;
         }
     }
-    assert_eq!(count, 11);
+    assert_eq!(count, 12);
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }

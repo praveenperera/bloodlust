@@ -44,8 +44,13 @@ impl Error for StepsExhausted {}
 /// # Ok::<(), StepsExhausted>(())
 /// ```
 ///
-/// Use `&mut Steps<'_>` for a function that can spend either a full budget or
-/// a [lent part](Self::lend). The limit of an existing budget never changes
+/// Give a helper `&mut Steps<'_>` so it accepts both a full budget and a
+/// [lent part](Self::lend). The helper must work for any lifetime. Since
+/// `Steps` is invariant in that lifetime, it cannot assign a fresh
+/// `Steps<'static>` from [`new`](Self::new) to the caller's variable
+///
+/// A helper that takes `&mut Steps<'static>` can replace the caller's
+/// budget with a fresh one because the lifetimes already match
 #[derive(Debug)]
 pub struct Steps<'id> {
     limit: u64,

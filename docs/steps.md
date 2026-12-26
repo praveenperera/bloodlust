@@ -55,8 +55,26 @@ If the tick fails and you return with `?`, the vector stays as it was.
 A budget has no reset, `Clone`, `Copy` or `Default`. Its counters are private.
 A loan has a unique lifetime. Safe Rust cannot substitute a new budget or a
 second loan, retain the loan, or forget the guard that charges its parent.
-An owner can still choose a different budget. For example,
-`mem::replace` can exchange two owned budgets.
+
+Use `&mut Steps<'_>` in a helper's signature. The helper must accept any
+budget lifetime. Rust cannot shorten the lifetime in `Steps<'static>` to
+match an arbitrary one because `Steps` is invariant in that lifetime.
+So the helper cannot replace its argument with a fresh budget.
+
+With `&mut Steps<'static>`, the type matches the result of `Steps::new`.
+Even a helper that only borrows the budget can then replace it.
+
+```rust
+use bloodlust::Steps;
+
+fn replace(steps: &mut Steps<'static>) {
+    *steps = Steps::new(9);
+}
+
+let mut steps = Steps::new(0);
+replace(&mut steps);
+assert_eq!(steps.remaining(), 9);
+```
 
 The library counts successful charges. It cannot stop a loop that ignores an
 error, charges zero or skips the call. A step has no fixed duration or
@@ -98,8 +116,10 @@ instruction count. A recursive call still needs stack space.
 
 In the example's ASCII word scan, one tick per byte added a median **0.143 ns
 per byte** across 20 pairs of runs. The 95% bootstrap interval for the paired
-difference was 0.082 to 0.187 ns. This is a small loop, so the extra work was
-51% of the original time. The release build inlined the tick. The loop tested
+difference was 0.082 to 0.187 ns. The median percentage increase was 51%.
+For each pair, we calculated `100 × (checked time / plain time − 1)`,
+then took the median of those 20 percentages.
+The release build inlined the tick. The loop tested
 for exhaustion, decremented a register and stored the new balance.
 
 Each process ran 512 warm-up scans, then parsed 16,383 ASCII letters and a space 4,096
