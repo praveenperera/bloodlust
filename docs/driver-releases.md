@@ -21,3 +21,15 @@ Bloodlust needs bodies from dependencies outside the workspace too. It runs the 
 ## Linux baseline
 
 The release build uses the host GCC with glibc 2.17 headers and libraries from the checksum-pinned conda-forge sysroot. The build checks the ELF version requirements of both executables against glibc 2.17, the minimum for Rust on this host. Install GCC, binutils, curl, unzip, tar and zstd on a Debian or Ubuntu build host. The host's `libgcc_s` is used only for linking. The destination system supplies its own runtime libraries.
+
+## Compare releases
+
+Set `BLOODLUST_TEST_REPORTS` to a new directory for each matrix run. Use the same inputs and require every control to run. Include the same project reports in both directories. Run
+
+```sh
+bash checker/dist/compare.sh 62 checker/dist/nightly-to-1.101.moves \
+    "$old_reports" "$old_library" "$old_project" \
+    "$new_reports" "$new_library" "$new_project"
+```
+
+Supply the expected number of records, both absolute `rust-src` library directories and both absolute project roots. Each row in the moves file gives a library path, the old line and the new line separated by spaces. Start with an empty file on a new release. Review each move in context. The tool requires the two lines to have identical text. It compares complete records including duplicates, except for run and compiler IDs, installation paths, project roots and those reviewed moves. Check the compiler IDs against the release manifest separately. A changed finding, unknown, graph size, column or witness still fails the comparison.
