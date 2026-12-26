@@ -7,6 +7,7 @@ miri_channel := "nightly-2026-08-21"
 miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
 steps_kani_version := "0.68.0"
 steps_cbmc_version := "6.11.0"
+bounds_lean_version := "4.37.1"
 
 # the packages on crates.io, no other package may be publishable
 published := "bloodlust-macros bloodlust bloodlust-checker"
@@ -403,16 +404,30 @@ _miri-check:
     fi
     cargo "+{{ miri_channel }}" miri --version
 
-# prove all step transitions and require a counterexample for each injected fault
 [script]
-prove-steps:
-    command -v kani >/dev/null || { echo "error: install Kani to prove Steps" >&2; exit 1; }
+_kani-check:
+    command -v kani >/dev/null || { echo "error: install Kani {{ steps_kani_version }} and run cargo kani setup" >&2; exit 1; }
     versions=$(kani --version 2>&1)
     if ! grep -Fxq 'Kani Rust Verifier {{ steps_kani_version }} (standalone)' <<< "$versions" ||
         ! grep -Fxq 'CBMC {{ steps_cbmc_version }}' <<< "$versions"; then
         echo "error: expected Kani {{ steps_kani_version }} with CBMC {{ steps_cbmc_version }}, found $versions" >&2
         exit 1
     fi
+
+# check the bound engine with Kani, Lean, exhaustive graphs and fault injection
+[script]
+prove-bounds: _kani-check
+    command -v lean >/dev/null || { echo "error: install Lean {{ bounds_lean_version }} to check bounds" >&2; exit 1; }
+    version=$(lean --version 2>&1) || { echo "error: Lean is unavailable: $version" >&2; exit 1; }
+    if [[ "$version" != "Lean (version {{ bounds_lean_version }},"* ]]; then
+        echo "error: expected Lean {{ bounds_lean_version }}, found $version" >&2
+        exit 1
+    fi
+    bash checker/tests/bounds/verify.sh
+
+# prove all step transitions and require a counterexample for each injected fault
+[script]
+prove-steps: _kani-check
     echo "Steps: one transition from any valid u64 balance, including every loan size and spend"
     echo "Assumes Rust's borrowing and drop rules. Unwinding is tested separately with Miri."
     tmp=$(mktemp -d)

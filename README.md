@@ -253,6 +253,7 @@ just downstream   # example consumers at runtime
 just package      # packages as crates.io gets them, installed and used
 just accept       # all of the above, plus format, lint, and Miri
 just prove-steps  # separate accounting proofs with Kani and CBMC
+just prove-bounds # separate count and cycle checks with Kani and Lean
 ```
 
 ## More

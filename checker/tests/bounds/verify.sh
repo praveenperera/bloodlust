@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from the repository root. Mutations never touch the checkout
 set -euo pipefail
+export CARGO_TERM_COLOR=never
 root=$PWD
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT

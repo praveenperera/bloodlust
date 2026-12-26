@@ -39,11 +39,11 @@ Run these commands from the repository root.
 
 ```sh
 cargo +stable test --manifest-path checker/Cargo.toml --locked --test bounds
-bash checker/tests/bounds/verify.sh
+just prove-bounds
 cargo +stable test --manifest-path checker/Cargo.toml --locked --release --test bounds scale::scale -- --ignored --nocapture
 ```
 
-The verification script needs Kani and Lean on the search path. It runs the checks in a temporary copy and requires each deliberate fault to produce a counterexample.
+The proof recipe needs Kani 0.68.0 with CBMC 6.11.0 and Lean 4.37.1 on the search path. It runs the checks in a temporary copy and requires each deliberate fault to produce a counterexample.
 
 | Evidence | Scope |
 |---|---|
