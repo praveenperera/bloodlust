@@ -1,0 +1,62 @@
+//! One thread, one graph per sample. The longest chain is the size of the graph
+
+use std::time::Instant;
+
+use bloodlust_checker::graph::{MAX_EDGES, MAX_INSTANCES};
+
+use super::{A, Bound, C, End, Program, R, Steps, analyze, block, body, branch, call, instances};
+
+#[test]
+#[ignore = "run with --release --ignored --nocapture"]
+fn scale() {
+    for n in [MAX_INSTANCES / 4, MAX_INSTANCES / 2, MAX_INSTANCES] {
+        let (graph, ids) = instances(n);
+        let mut descriptions = Vec::new();
+        let mut calls = 0;
+        for (i, &f) in ids.iter().enumerate() {
+            // five alternatives per instance on average, with the leaf's share at the root
+            let count = if i == 0 {
+                10
+            } else if i + 1 == n {
+                0
+            } else {
+                5
+            };
+            let mut blocks = vec![block(
+                &[A],
+                branch(f, 1, &(2..=count + 2).collect::<Vec<_>>()),
+            )];
+            for j in 0..count {
+                let g = ids[(i + j + 1).min(n - 1)];
+                blocks.push(block(&[], call(f, g, count + 1, count + 2)));
+                calls += 1;
+            }
+            blocks.push(block(&[C], End::Return));
+            blocks.push(block(&[R], End::Unwind));
+            descriptions.push((f, body(blocks)));
+        }
+        assert_eq!(calls, MAX_EDGES * n / MAX_INSTANCES);
+        for trial in 1..=3 {
+            let input = descriptions.clone();
+            let start = Instant::now();
+            let program = Program::new(&graph, input).unwrap();
+            let built = start.elapsed();
+            let analysis = analyze(&program);
+            let solved = start.elapsed();
+            for (i, &f) in ids.iter().enumerate() {
+                let result = analysis.summary(f);
+                let expected = Bound::Finite((n - i) as u64);
+                assert_eq!(result.allocations, expected);
+                assert_eq!(result.copies, expected);
+                assert_eq!(result.relocations, expected);
+                assert_eq!(result.steps, Steps::Acyclic);
+                assert!(analysis.unticked(f).is_empty());
+            }
+            let total = start.elapsed();
+            let solve = solved - built;
+            println!(
+                "{n} instances, {calls} calls, trial {trial}, build {built:?}, solve {solve:?}, total {total:?}"
+            );
+        }
+    }
+}
