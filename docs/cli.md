@@ -6,33 +6,18 @@ A pass covers what the compiler can follow statically. A positive allocation bud
 
 ## Requirements
 
-| Part | Where the command looks, in this order |
-|---|---|
-| Pinned `rustc` | `BLOODLUST_PIN_RUSTC`, then `BLOODLUST_PIN_HOME`, then `RUSTUP_HOME` or `~/.rustup`, then `PATH` |
-| Pinned `cargo` | `BLOODLUST_PIN_CARGO`, otherwise the one in the sysroot of the pinned `rustc` |
-| `bloodlust-driver` | `BLOODLUST_DRIVER`, then next to `cargo-bloodlust`, then `PATH` |
+The checker uses the private compiler interfaces of **Rust 1.101.0 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
 
-The exact compiler is recorded in [`toolchain-pin.json`](../checker/toolchain-pin.json) and built into the command. Before Cargo starts, `rustc -Vv` must report the same commit and host. The command never installs a toolchain and never lets rustup install one.
+Keep the checker and the library on the same version. For a [binary distribution](driver-releases.md), verify the archive against the trusted release checksum, unpack it into an empty directory and add its `bin` directory to `PATH`. Keep both programs together. The command checks the driver against a checksum built into the command.
 
-Install the compiler and the command with rustup and Cargo. Your default toolchain stays as it is.
+To build the pair from this repository, install the compiler's development files and LLVM linker support first.
 
 ```sh
-rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
 ```
 
-This puts `cargo-bloodlust` and `bloodlust-driver` into Cargo's `bin` directory. Without `--all-features`, the driver is missing.
-
-To keep the pin apart from your own toolchains, install it into a separate rustup home. Set `BLOODLUST_PIN_HOME` whenever you run the command.
-
-```sh
-export BLOODLUST_PIN_HOME="$HOME/.local/share/bloodlust/rustup"
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" rustup toolchain install nightly-2026-11-10 \
-  --profile minimal --component rustc-dev,llvm-tools
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
-```
-
-To build from a clone of the repository, replace `bloodlust-checker` with `--path checker`.
+The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
 
 ## `check`
 

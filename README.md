@@ -6,7 +6,7 @@ Bloodlust checks contracts on Rust functions.
 - `no_alloc` and `budget(...)` cap heap requests for a call
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
+Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which uses the private interfaces of a matching stable compiler.
 
 ## Install
 
@@ -20,14 +20,14 @@ The library only needs current stable Rust. `mimalloc` is just for the example b
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
-`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). Install its pinned nightly first. Your default toolchain stays untouched.
+`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
 
 ```sh
-rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
 ```
 
-`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. Only the driver build needs access to unstable compiler interfaces.
 
 ### Features
 
@@ -242,7 +242,7 @@ Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or t
 
 ## Work on Bloodlust
 
-The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just pin-install` to install the nightly compiler into a repo-local directory without touching `~/.rustup`.
+The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just pin-install` to install the stable compiler and its development files into a repo-local directory without touching `~/.rustup`.
 
 ```sh
 just stable       # library, examples, and documentation

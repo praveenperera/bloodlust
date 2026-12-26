@@ -3,7 +3,7 @@
   "run_id": "golden-1",
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
-  "compiler_commit": "ac8310ba643a3796cbe77d2e06944d7c8513999f",
+  "compiler_commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",

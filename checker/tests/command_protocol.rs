@@ -21,9 +21,9 @@ use bloodlust_checker::{
 use serde_json::{Value, from_str, json};
 
 const COMMAND: &str = env!("CARGO_BIN_EXE_cargo-bloodlust");
-const COMMIT: &str = "ac8310ba643a3796cbe77d2e06944d7c8513999f";
+const COMMIT: &str = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
 const HOST: &str = "x86_64-unknown-linux-gnu";
-const TOOLCHAIN: &str = "nightly-2026-11-10-x86_64-unknown-linux-gnu";
+const TOOLCHAIN: &str = "1.101.0-x86_64-unknown-linux-gnu";
 const EXPECT: &str = include_str!("../../fixtures/frame-demo/expect.json");
 const PACKAGE_ID: &str = "path+file:///work/frame-demo#0.0.0";
 
@@ -161,7 +161,7 @@ impl Setup {
             &format!(
                 r#"echo "rustc $*" >> "$ROOT/calls"
 case "$1" in
--Vv|-vV) printf 'rustc 1.99.0-nightly\ncommit-hash: {commit}\nhost: {host}\nrelease: 1.99.0-nightly\n' ;;
+-Vv|-vV) printf 'rustc 1.101.0\ncommit-hash: {commit}\nhost: {host}\nrelease: 1.101.0\n' ;;
 --print) echo '{}' ;;
 esac"#,
                 sysroot.display()
@@ -1216,7 +1216,7 @@ fn only_the_pinned_compiler_is_used() {
     let empty = missing.path("empty");
     missing.env("BLOODLUST_PIN_HOME", empty);
     let outcome = missing.check();
-    outcome.tool_failure("toolchain nightly-2026-11-10 was not found");
+    outcome.tool_failure("toolchain 1.101.0 was not found");
     outcome.tool_failure("https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md");
     assert_eq!(missing.calls(), "");
 

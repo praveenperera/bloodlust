@@ -1570,7 +1570,7 @@ fn a_second_report_is_refused() {
         run_id: request.run_id,
         package: request.package,
         target: request.target,
-        compiler_commit: "ac8310ba643a3796cbe77d2e06944d7c8513999f".parse().unwrap(),
+        compiler_commit: "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25".parse().unwrap(),
         host: request.host,
         features: FeatureSet::default(),
         profile: request.profile,

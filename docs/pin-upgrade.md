@@ -1,6 +1,6 @@
 # Upgrading the pinned compiler
 
-The checker uses private interfaces of one exact nightly compiler. Its rules describe the standard library of that compiler. Move both together, in one commit, and state the reason in its message.
+The checker uses private interfaces of one exact stable compiler per driver. Its rules describe the standard library of that compiler. Move both together, in one commit, and state the reason in its message.
 
 The library and the macro are not affected. They build on stable Rust.
 
@@ -24,14 +24,14 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
 ## Steps
 
-1. **Choose a nightly** that has every component for `x86_64-unknown-linux-gnu`. The component `rustc-dev` is missing on some days.
+1. **Choose a stable release** that has every component for `x86_64-unknown-linux-gnu`. The component `rustc-dev` is missing on some days.
 
    ```sh
-   curl -s https://static.rust-lang.org/dist/2026-11-10/channel-rust-nightly.toml \
+   curl -s https://static.rust-lang.org/dist/channel-rust-1.101.0.toml \
      | grep -A3 '^\[pkg.rustc-dev.target.x86_64-unknown-linux-gnu\]'
    ```
 
-2. **Edit the pin.** Set `channel`, and set `commit` to the full `commit-hash` that `rustc -vV` of this nightly prints.
+2. **Edit the pin.** Set `channel`, and set `commit` to the full `commit-hash` that `rustc -vV` of this release prints.
 
 3. **Install it into a new private home.** Your own toolchains stay as they are, and you can return to the old pin at any time.
 
@@ -53,7 +53,7 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 5. **Bind the rules again.** This test lists every rule that names nothing in the new library.
 
    ```sh
-   RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path checker/Cargo.toml \
+   RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 test --manifest-path checker/Cargo.toml \
      --all-features --locked every_rule_names_a_definition
    ```
 
@@ -61,7 +61,7 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
    - Read each function whose rule is not followed into its body, because nothing else checks that rule
    - Check that every function of `core` and `alloc` that returns `!` still ends in a panic, an abort or undefined behavior. One rule covers all of them
-   - Check that the compiler flags in `checker/src/driver/wrapper.rs` still exist and mean the same
+   - Check that the compiler options in `checker/src/driver.rs` still exist and mean the same
 
 6. **Raise the rules version** in `checker/src/report.rs` when a rule was added, removed or changed. Update the tables in [Rules and limits](rules-and-limits.md#rules). `just stable` compares the names.
 

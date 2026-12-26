@@ -28,7 +28,7 @@ Run these from the repository root. The second one needs the pinned toolchain de
 ```sh
 cargo test --manifest-path fixtures/Cargo.toml --workspace --locked
 
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path checker/Cargo.toml \
+RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 test --manifest-path checker/Cargo.toml \
   --all-features --test e2e_matrix --locked -- --nocapture
 ```
 

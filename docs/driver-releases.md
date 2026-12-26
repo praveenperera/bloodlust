@@ -1,0 +1,19 @@
+# Binary releases of the checker
+
+A prebuilt driver matched to your stable release uses the private compiler interfaces in that release. It needs the same commit, host and reviewed standard library. Its archive contains no compiler.
+
+## Build and check an archive
+
+From a checkout with the [development components](pin-upgrade.md) installed, run `just driver-consumer`. This builds both programs, then runs the fixture matrix in a fresh home with a minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
+
+The archive in `checker/target` includes the two executables, a manifest, the Apache-2.0 license, Rust's library notices and the licenses of the linked dependencies. The manifest records the full compiler version, host, commit, compiler library name and SHA-256, checker and rules versions, and SHA-256 of each binary.
+
+Verify the archive checksum through a trusted release channel before extracting it. A checksum sent alongside an archive protects against a damaged download. Anyone who can replace both files can change the checksum too. The installed command has a separate check on its driver. The driver digest is compiled into the command after the driver is built. Replacing the driver alone fails before it runs.
+
+## How Clippy ships
+
+In Rust 1.101.0 the [bootstrap tool builder](https://github.com/rust-lang/rust/blob/1.101.0/src/bootstrap/src/core/build_steps/tool.rs) uses `ToolRustcPrivate` for both Clippy executables. [Bootstrap Cargo](https://github.com/rust-lang/rust/blob/1.101.0/src/bootstrap/src/core/builder/cargo.rs) enables unstable features during the Rust build. The [distribution step](https://github.com/rust-lang/rust/blob/1.101.0/src/bootstrap/src/core/build_steps/dist.rs) packages the two binaries and legal files. The [release manifest](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/build-manifest/src/main.rs) lists the component for each host so rustup can update it with the compiler.
+
+[`cargo clippy`](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/src/main.rs) starts Cargo with a workspace wrapper and `CLIPPY_ARGS`. The [driver](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/src/driver.rs) sets the MIR optimization level in a compiler callback, tracks settings for rebuilds and respects an explicit sysroot. Its Linux runpath is `$ORIGIN/../lib`. [rustc](https://github.com/rust-lang/rust/blob/1.101.0/compiler/rustc_session/src/filesearch.rs) can find the sysroot from its loaded library.
+
+Bloodlust needs bodies from dependencies outside the workspace too. It runs the driver on target dependencies and sets the search path for the selected compiler libraries. Only the driver build requests private interfaces.

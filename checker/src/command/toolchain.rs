@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
@@ -65,6 +66,14 @@ pub enum ToolchainError {
         "`{DRIVER_NAME}` was not found next to cargo-bloodlust or on PATH. Build it with the pinned toolchain, see {GUIDE}"
     )]
     MissingDriver,
+    /// A release command must only start the driver it was built to use
+    #[error("wrong or damaged driver at `{}` for Rust {channel}. Reinstall the matching Bloodlust archive, see {GUIDE}", path.display())]
+    DriverMismatch {
+        /// Location of the rejected driver
+        path: PathBuf,
+        /// Required release
+        channel: String,
+    },
     /// The driver starts but does not pass compiler requests on
     #[error("`{}` did not forward a version request to the pinned compiler", .0.display())]
     BrokenDriver(PathBuf),
@@ -182,6 +191,8 @@ impl Toolchain {
             sysroot,
         };
 
+        toolchain.verify_driver()?;
+
         // a driver without its compiler libraries fails here with a clear cause
         let mut probe = Command::new(&toolchain.driver);
         probe.arg(&toolchain.rustc).arg("-vV");
@@ -192,6 +203,23 @@ impl Toolchain {
         }
 
         Ok(toolchain)
+    }
+
+    fn verify_driver(&self) -> Result<(), ToolchainError> {
+        // source installs build both binaries together and have no distribution digest
+        if let Some(expected) = option_env!("BLOODLUST_DRIVER_SHA256") {
+            let bytes = fs::read(&self.driver).map_err(|source| ToolchainError::Resolve {
+                tool: DRIVER_NAME,
+                source,
+            })?;
+            if format!("{:x}", Sha256::digest(bytes)) != expected {
+                return Err(ToolchainError::DriverMismatch {
+                    path: self.driver.clone(),
+                    channel: self.pin.channel.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Returns the pinned Cargo with the pinned compiler
@@ -329,10 +357,10 @@ mod tests {
     fn only_the_exact_compiler_matches_the_pin() {
         let pin = Pin::load().unwrap();
         let version = |commit: &str, host: &str| {
-            format!("rustc 1.99.0-nightly\nbinary: rustc\ncommit-hash: {commit}\nhost: {host}\n")
+            format!("rustc 1.101.0\nbinary: rustc\ncommit-hash: {commit}\nhost: {host}\n")
         };
         let verify = |version: String| pin.verify(Path::new("rustc"), &version);
-        let commit = "ac8310ba643a3796cbe77d2e06944d7c8513999f";
+        let commit = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
 
         verify(version(commit, "x86_64-unknown-linux-gnu")).unwrap();
         assert!(matches!(
@@ -344,7 +372,7 @@ mod tests {
             Err(ToolchainError::WrongCompiler { field: "commit-hash", found, .. }) if found == "unknown"
         ));
         assert!(matches!(
-            verify("rustc 1.99.0-nightly\n".to_owned()),
+            verify("rustc 1.101.0\n".to_owned()),
             Err(ToolchainError::WrongCompiler { found, .. }) if found == "nothing"
         ));
     }

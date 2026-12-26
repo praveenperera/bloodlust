@@ -2,11 +2,11 @@
 
 The `cargo bloodlust` command. It checks that functions with a [Bloodlust](https://github.com/praveenperera/bloodlust) contract reach no undeclared service, such as the clock, files or the network, and no undeclared allocation.
 
-It runs on `x86_64-unknown-linux-gnu` and needs one exact nightly compiler. Your default toolchain stays as it is.
+It runs on `x86_64-unknown-linux-gnu` and uses private compiler interfaces. A prebuilt driver matched to Rust 1.101.0 runs with the minimal stable installation. To build from source, use the following commands.
 
 ```sh
-rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --all-features --locked
 ```
 
 `--all-features` builds the compiler driver, and the command does not work without it. Use the same version of the checker and the library.

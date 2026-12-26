@@ -162,8 +162,8 @@ impl Consumer {
         if !tools.exists() {
             fs::create_dir(&tools).unwrap();
             fs::create_dir(&unrelated).unwrap();
-            for binary in [COMMAND, DRIVER] {
-                let binary = Path::new(binary);
+            for binary in [binary(COMMAND), binary(DRIVER)] {
+                let binary = binary.as_path();
                 fs::copy(binary, tools.join(binary.file_name().unwrap())).unwrap();
             }
         }
@@ -191,7 +191,7 @@ impl Consumer {
 /// Checks a fixture in place with the built binaries
 pub fn check_fixture(selection: Selection, profile: Profile) -> Checked {
     let root = TempDir::new(selection.package);
-    let mut command = clean_command(Path::new(COMMAND));
+    let mut command = clean_command(&binary(COMMAND));
     command.env(MARKERS, "0");
 
     check(
@@ -206,11 +206,12 @@ pub fn check_fixture(selection: Selection, profile: Profile) -> Checked {
 /// Checks a fixture that must not be judged
 pub fn refuse_fixture(selection: Selection, profile: Profile) -> Refused {
     let root = TempDir::new(selection.package);
-    let command = clean_command(Path::new(COMMAND));
+    let command = clean_command(&binary(COMMAND));
     let result = root.path("result.json");
     let output = start(command, &fixtures(), selection, profile, &result);
     let stderr = String::from_utf8(output.stderr).unwrap();
     let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
+    capture(&text);
     let CheckReport::ToolFailure { message, .. } = serde_json::from_str(&text).unwrap() else {
         panic!("the check judged {selection:?}\n{stderr}");
     };
@@ -233,6 +234,7 @@ fn check(
     let package = selection.package;
     let stderr = String::from_utf8(stderr).unwrap();
     let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
+    capture(&text);
 
     // the typed form rejects a report that contradicts itself
     let report = match serde_json::from_str::<CheckReport>(&text).unwrap() {
@@ -307,6 +309,15 @@ fn clean_command(program: &Path) -> Command {
 
 /// Starts Cargo of the ordinary stable toolchain, which has never heard of the checker
 pub fn stable_cargo(target: &Path) -> Command {
+    if env::var_os("BLOODLUST_TEST_CONSUMER").is_some() {
+        let cargo = pinned_cargo();
+        let mut command = clean_command(&cargo);
+        command.env("RUSTC", cargo.with_file_name("rustc"))
+            .env_remove("BLOODLUST_PIN_HOME")
+            .env("CARGO_TARGET_DIR", target)
+            .env("CARGO_BUILD_BUILD_DIR", target);
+        return command;
+    }
     let home = PathBuf::from(env::var_os("HOME").unwrap());
     let cargo_home = env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
     let mut command = clean_command(&cargo_home.join("bin/cargo"));
@@ -322,6 +333,9 @@ pub fn stable_cargo(target: &Path) -> Command {
 }
 
 pub fn repository() -> PathBuf {
+    if let Some(root) = env::var_os("BLOODLUST_TEST_CONSUMER") {
+        return root.into();
+    }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -457,7 +471,7 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
                 .to_string(),
             )
             .unwrap();
-            let mut driver = clean_command(Path::new(DRIVER));
+            let mut driver = clean_command(&binary(DRIVER));
             driver
                 .env("LD_LIBRARY_PATH", sysroot.join("lib"))
                 .env("SYSROOT", &sysroot)
@@ -481,6 +495,11 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             }
             let output = driver.output().unwrap();
             let stderr = String::from_utf8(output.stderr).unwrap();
+            if name == "tools" {
+                assert!(!output.status.success() && stderr.contains("E0554"), "{stderr}");
+                assert!(!report.exists());
+                continue;
+            }
             assert!(
                 output.status.success() && stderr.is_empty(),
                 "{name} selected={selected}\n{stderr}"
@@ -493,5 +512,23 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
                 assert_eq!(report.build().package.as_str(), name);
             }
         }
+    }
+}
+
+/// Use the unpacked pair when testing a binary distribution outside the build tree
+fn binary(built: &str) -> PathBuf {
+    let path = Path::new(built);
+    match env::var_os("BLOODLUST_TEST_CONSUMER") {
+        Some(_) => repository().join("bin").join(path.file_name().unwrap()),
+        None => path.to_owned(),
+    }
+}
+
+/// Keep the full records for a cross-compiler comparison, including refusals
+fn capture(text: &str) {
+    static NEXT_REPORT: AtomicU32 = AtomicU32::new(0);
+    if let Some(dir) = env::var_os("BLOODLUST_TEST_REPORTS") {
+        let id = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        fs::write(PathBuf::from(dir).join(format!("{id}.json")), text).unwrap();
     }
 }

@@ -10,9 +10,10 @@ miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
 published := "bloodlust-macros bloodlust bloodlust-checker"
 
 # private rustup home of the checker toolchain, never ~/.rustup
-pin_home := absolute_path(env("BLOODLUST_PIN_HOME", "_scratch/rustup-pin"))
+pin_home := absolute_path(env("BLOODLUST_CHECKER_HOME", env("BLOODLUST_PIN_HOME", "_scratch/rustup-pin")))
 pin_env := "env RUSTUP_HOME=" + quote(pin_home) + " BLOODLUST_PIN_HOME=" + quote(pin_home)
 pinned := pin_env + " cargo +" + pin_channel
+driver_cargo := "RUSTC_BOOTSTRAP=bloodlust_driver " + pinned
 
 # a missing toolchain is an error, rustup must not answer with another one or install it
 export RUSTUP_AUTO_INSTALL := "0"
@@ -64,7 +65,7 @@ _clippy-fixtures: _stable-check
 # without the driver, the command also has to build on stable
 _clippy-checker: _stable-check _pin-check
     cargo +{{ stable }} clippy --manifest-path checker/Cargo.toml --all-targets --locked -- -D warnings
-    {{ pinned }} clippy --manifest-path checker/Cargo.toml --all-features --all-targets --locked -- -D warnings
+    {{ driver_cargo }} clippy --manifest-path checker/Cargo.toml --all-features --all-targets --locked -- -D warnings
 
 _clippy-measure: _stable-check
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} clippy --manifest-path measure/Cargo.toml --all-targets --locked -- -D warnings; fi
@@ -125,7 +126,7 @@ _features-manifest: _stable-check
 [script]
 _features-docs: _pin-check
     document() {
-        RUSTDOCFLAGS="-D warnings $1" {{ pinned }} doc -p bloodlust --no-deps --locked --target-dir target/docsrs "${@:2}"
+        RUSTC_BOOTSTRAP=bloodlust RUSTDOCFLAGS="-D warnings $1" {{ pinned }} doc -p bloodlust --no-deps --locked --target-dir target/docsrs "${@:2}"
     }
     pages=target/docsrs/doc/bloodlust
     rm -rf "$pages"
@@ -305,14 +306,14 @@ _pin-check:
 
 # build and test the checker with its pinned toolchain, then judge every consumer that must pass
 checker: _stable-check _pin-check && _checker-matrix _positive
-    {{ pinned }} build --manifest-path checker/Cargo.toml --all-features --locked
+    {{ driver_cargo }} build --manifest-path checker/Cargo.toml --all-features --locked
 
 # run all tests, and require proof that the matrix of consumers ran completely
 [script]
 _checker-matrix:
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
-    {{ pinned }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
+    {{ driver_cargo }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
     if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
         echo "error: the matrix of consumers did not run completely" >&2
         exit 1
@@ -437,7 +438,7 @@ package: _stable-check _pin-check
         "bloodlust-macros = { path = \"$out/bloodlust-macros\" }" > Cargo.toml
     cargo +{{ stable }} run --target-dir "$out/target"
 
-    {{ pinned }} install --path "$out/bloodlust-checker" --all-features --locked --root "$out/installed" \
+    {{ driver_cargo }} install --path "$out/bloodlust-checker" --all-features --locked --root "$out/installed" \
         --target-dir "$out/target"
     export PATH="$out/installed/bin:$PATH" BLOODLUST_PIN_HOME={{ quote(pin_home) }}
     unit=(--manifest-path Cargo.toml -p consumer --bin consumer)
@@ -486,3 +487,14 @@ _ci-check:
 # run every acceptance gate
 accept: fmt-check clippy stable features checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
+
+# build a paired release archive without publishing it
+driver-archive: _pin-check
+    {{ pin_env }} bash checker/dist/build.sh
+
+# verify the archive with only a fresh minimal toolchain
+[script]
+driver-consumer: driver-archive
+    test_home=$(mktemp -d)
+    trap 'rm -rf "$test_home"' EXIT
+    {{ pin_env }} bash checker/dist/test.sh "$test_home/clean"

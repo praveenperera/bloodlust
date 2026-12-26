@@ -5,7 +5,7 @@ Bloodlust is a stable library with an attribute macro, and a separate command th
 | Workspace | Toolchain | Contents |
 |---|---|---|
 | `/` | Current stable | `bloodlust` runtime and the `bloodlust-macros` attribute |
-| `checker/` | Exact nightly in [`toolchain-pin.json`](../checker/toolchain-pin.json) | `cargo-bloodlust` command and `bloodlust-driver` compiler driver |
+| `checker/` | Exact stable release in [`toolchain-pin.json`](../checker/toolchain-pin.json) | `cargo-bloodlust` command and `bloodlust-driver` compiler driver |
 | `fixtures/` | Current stable, and the pin during a check | Independent consumers with their own lockfile |
 | `measure/` | Current stable | Overhead measurements behind [Performance](performance.md) |
 
@@ -17,7 +17,7 @@ The formats below are contracts between the parts. A change to one has to reach 
 
 1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
 2. `cargo bloodlust check` verifies the pinned compiler and builds the selected target with the driver as compiler wrapper.
-3. The driver passes MIR flags to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
+3. The driver applies MIR settings to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
 4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification-checker.md) covers this step.
 5. The command matches the report with this run and with the reviewed expectation file, then sets the exit status.
 
