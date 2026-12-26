@@ -3,9 +3,12 @@
 // names items of every feature
 #![cfg(feature = "default")]
 
+use std::{array::IntoIter, mem::MaybeUninit};
+
 use bloodlust::{
     __private::{BudgetGuard, enter_budget},
-    Counting, Excess, Limits, Run, SetupError, check,
+    CollectResult, Counting, Excess, Limits, Rejected, Run, Scratch, ScratchFull, ScratchVecExt,
+    SetupError, check,
     linear::{self, Abort, Closed, Open, Outcome, Resource},
     prepare_thread,
 };
@@ -87,4 +90,30 @@ fn meter_signatures_are_stable() {
         } => (value, Some(excess)),
     };
     let _: fn(Run<u8>) -> (u8, Option<Excess>) = value;
+}
+
+#[test]
+fn scratch_signatures_preserve_the_input_on_exhaustion() {
+    let mut storage = [MaybeUninit::uninit(); 8];
+    let mut scratch: Scratch<'_, 4> = Scratch::new(&mut storage);
+    {
+        let scope: Result<Scratch<'_>, ScratchFull> = scratch.scope_with_limit(5);
+        let child = scope.unwrap();
+        let boxed: Result<Box<u8, &Scratch<'_>>, Rejected<u8>> = child.try_box(7);
+        let result: CollectResult<u8, IntoIter<u8, 2>, &Scratch<'_>> = child.try_collect([1, 2]);
+        let mut numbers = result.unwrap();
+        let pushed: Result<(), Rejected<u8>> = numbers.try_push(*boxed.unwrap());
+        pushed.unwrap();
+        let extended: Result<(), Rejected<u8, IntoIter<u8, 3>>> = numbers.try_extend([3, 4, 5]);
+        let Rejected {
+            value,
+            rest,
+            prefix: (),
+        } = extended.unwrap_err();
+        assert_eq!(numbers, [1, 2, 7, 3]);
+        assert_eq!((value, rest.as_slice()), (4, &[5][..]));
+        assert_eq!((child.used(), scratch.peak()), (5, 5));
+    }
+    scratch.reset();
+    assert_eq!((scratch.remaining(), scratch.peak()), (8, 0));
 }

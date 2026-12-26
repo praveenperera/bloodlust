@@ -13,6 +13,8 @@ use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_th
 
 #[path = "scratch/blocks.rs"]
 mod blocks;
+#[path = "scratch/growth.rs"]
+mod growth;
 #[path = "scratch/model.rs"]
 mod model;
 #[path = "scratch/scopes.rs"]
