@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "package": "feature-selection",
+  "target": {"kind": "lib", "name": "feature_selection"},
+  "features": [],
+  "roots": [
+    {"path": "crate::doubled", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::stamped", "effects": [], "allocation": {"kind": "unlimited"}}
+  ]
+}

@@ -86,6 +86,14 @@ pub struct Checked {
     pub stderr: String,
 }
 
+/// Check that judged nothing
+pub struct Refused {
+    pub status: Option<i32>,
+    /// Explanation in the result file
+    pub message: String,
+    pub stderr: String,
+}
+
 /// Directory outside of the repository, removed when its test is done
 pub struct TempDir(PathBuf);
 
@@ -195,13 +203,62 @@ pub fn check_fixture(selection: Selection, profile: Profile) -> Checked {
     )
 }
 
+/// Checks a fixture that must not be judged
+pub fn refuse_fixture(selection: Selection, profile: Profile) -> Refused {
+    let root = TempDir::new(selection.package);
+    let command = clean_command(Path::new(COMMAND));
+    let result = root.path("result.json");
+    let output = start(command, &fixtures(), selection, profile, &result);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
+    let CheckReport::ToolFailure { message, .. } = serde_json::from_str(&text).unwrap() else {
+        panic!("the check judged {selection:?}\n{stderr}");
+    };
+
+    Refused {
+        status: output.status.code(),
+        message,
+        stderr,
+    }
+}
+
 fn check(
-    mut command: Command,
+    command: Command,
     fixtures: &Path,
     selection: Selection,
     profile: Profile,
     result: &Path,
 ) -> Checked {
+    let Output { status, stderr, .. } = start(command, fixtures, selection, profile, result);
+    let package = selection.package;
+    let stderr = String::from_utf8(stderr).unwrap();
+    let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
+
+    // the typed form rejects a report that contradicts itself
+    let report = match serde_json::from_str::<CheckReport>(&text).unwrap() {
+        CheckReport::Complete { report, .. } | CheckReport::InventoryMismatch { report, .. } => {
+            report
+        }
+        CheckReport::ToolFailure { message, .. } => panic!("{message}\n{stderr}"),
+    };
+    assert_eq!(report.build().package.as_str(), package);
+    assert_eq!(report.build().profile, profile.policy());
+
+    Checked {
+        status: status.code(),
+        result: serde_json::from_str(&text).unwrap(),
+        stderr,
+    }
+}
+
+/// Runs `cargo bloodlust check` to its end
+fn start(
+    mut command: Command,
+    fixtures: &Path,
+    selection: Selection,
+    profile: Profile,
+    result: &Path,
+) -> Output {
     let Selection {
         package,
         target,
@@ -225,25 +282,7 @@ fn check(
         command.args(["--features", features]);
     }
 
-    let Output { status, stderr, .. } = command.output().unwrap();
-    let stderr = String::from_utf8(stderr).unwrap();
-    let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
-
-    // the typed form rejects a report that contradicts itself
-    let report = match serde_json::from_str::<CheckReport>(&text).unwrap() {
-        CheckReport::Complete { report, .. } | CheckReport::InventoryMismatch { report, .. } => {
-            report
-        }
-        CheckReport::ToolFailure { message, .. } => panic!("{message}\n{stderr}"),
-    };
-    assert_eq!(report.build().package.as_str(), package);
-    assert_eq!(report.build().profile, profile.policy());
-
-    Checked {
-        status: status.code(),
-        result: serde_json::from_str(&text).unwrap(),
-        stderr,
-    }
+    command.output().unwrap()
 }
 
 /// Starts a program with nothing from the environment of this test
