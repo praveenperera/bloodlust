@@ -256,7 +256,7 @@ _checker-matrix:
     fi
 
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "matrix-clean" "--lib" "static-matrix/clean")
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "cache-key" "--lib" "cache-key") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
 # require a pass with exactly the reviewed contracts and nothing unknown
 [script]
@@ -313,15 +313,17 @@ _downstream profile: _stable-check
     done
     expect "copied 16 bytes" -p bounded-transform
     expect "2 matches, 0 requests, 0 bytes" -p scratch-memory
+    expect "3 keys and 1 refused in 2 batches, 0 heap requests, 400 of 768 bytes" -p cache-key
     expect "[3, 3, 8, 9, 10, 11, 12, 1]" -p fixed-storage
     expect "appended 0 bytes" -p conditional-growth
     expect "5 bytes" -p stable-only-violation -- fixtures/stable-only-violation/tests/five-bytes.txt
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# check the meter and scratch with Miri, including its default leak checks
+# check the meter, scratch and a consumer of scratch with Miri, including its default leak checks
 miri: _miri-check
     MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --locked
+    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --manifest-path fixtures/Cargo.toml -p cache-key --test memory --locked
 
 [script]
 _miri-check:
