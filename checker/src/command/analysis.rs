@@ -101,7 +101,7 @@ pub(super) fn analyze(
 
     let mut command = toolchain.cargo();
     command
-        .args(["build", "--locked", "--manifest-path"])
+        .args(["check", "--locked", "--manifest-path"])
         .arg(&selection.manifest_path)
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
@@ -122,7 +122,7 @@ pub(super) fn analyze(
     if selection.profile == Profile::Release {
         command.arg("--release");
     }
-    process::run("cargo build", &mut command, &messages_path, deadline)
+    process::run("cargo check", &mut command, &messages_path, deadline)
         .map_err(AnalysisError::Build)?;
 
     let features = built_features(unit, &messages_path)?;

@@ -186,9 +186,12 @@ fn dependency_mix(profile: Profile) -> Vec<Control> {
     let selection = DEPENDENCY_MIX.selection;
     let baseline = plain_library_build(selection.package, profile);
     let checked = check_fixture(selection, profile);
-    for (build, stderr) in [("pinned", &baseline), ("checker", &checked.stderr)] {
+    for (build, stderr, action) in [
+        ("pinned", &baseline, "Compiling"),
+        ("checker", &checked.stderr, "Checking"),
+    ] {
         assert!(
-            stderr.contains("Compiling thiserror v2.0.21"),
+            stderr.contains(&format!("{action} thiserror v2.0.21")),
             "{build}\n{stderr}"
         );
         for diagnostic in [

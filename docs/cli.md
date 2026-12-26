@@ -4,6 +4,8 @@
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
+A check stops after Rust type checking and contract analysis. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function is instantiated.
+
 ## Requirements
 
 | Part | Where the command looks, in this order |
@@ -166,7 +168,7 @@ Read it from top to bottom. The first line is the contract, each following line 
 
 1. Refuses conflicting environment variables, then verifies the compiler and starts the driver once.
 2. Runs `cargo metadata --locked` for the host to find the package and target. If the target depends directly on `bloodlust`, its version must match the checker.
-3. Runs `cargo build --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
+3. Runs `cargo check --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
 4. Accepts the driver report only when the build succeeded, Cargo compiled the target in this run, and the run ID, package, target, features, profile, host, compiler and rule version all match.
 5. Compares the contracts with the expectation file, writes the result and removes the private directory.
 

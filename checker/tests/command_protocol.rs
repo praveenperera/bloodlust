@@ -60,7 +60,7 @@ struct Setup {
     messages: Vec<Value>,
     /// Shell code of `cargo metadata`, before it prints
     on_metadata: String,
-    /// Shell code of `cargo build`, before it prints its messages
+    /// Shell code of `cargo check`, before it prints its messages
     on_build: String,
     /// Shell code of the driver for a compilation
     on_compile: String,
@@ -211,7 +211,7 @@ case "$1" in
 metadata)
 {on_metadata}
 cat "$ROOT/metadata.json" ;;
-build)
+check)
 env > "$ROOT/build-env"
 {on_build}
 cat "$ROOT/messages.jsonl" ;;
@@ -279,7 +279,7 @@ esac"#
         fs::read_to_string(self.path("calls")).unwrap_or_default()
     }
 
-    /// Value of a variable that `cargo build` received
+    /// Value of a variable that `cargo check` received
     fn build_env(&self, name: &str) -> Option<String> {
         fs::read_to_string(self.path("build-env"))
             .unwrap()
@@ -502,7 +502,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
         "cargo metadata --format-version 1 --locked --filter-platform {HOST} --manifest-path Cargo.toml\n"
     )));
     assert!(calls.contains(&format!(
-        "cargo build --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
+        "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));
@@ -750,7 +750,7 @@ fn an_expectation_file_for_another_build_is_refused() {
         let mut setup = Setup::new(name);
         edit(&mut setup.expect);
         setup.check().tool_failure(reason);
-        assert!(!setup.calls().contains("cargo build"), "{name}");
+        assert!(!setup.calls().contains("cargo check"), "{name}");
     }
 }
 
@@ -997,7 +997,7 @@ fn a_failed_build_never_counts_as_findings() {
     );
     setup.on_build = format!("{BUILD_ONCE}\necho 'error[E0308]: mismatched types' >&2\nexit 101");
     let outcome = setup.check();
-    outcome.tool_failure("the build failed, so no contract was judged: cargo build failed");
+    outcome.tool_failure("the build failed, so no contract was judged: cargo check failed");
     assert!(outcome.stderr.contains("error[E0308]: mismatched types"));
 
     // status 1 of a tool is not status 1 of the command
@@ -1026,7 +1026,7 @@ fn a_timeout_stops_the_whole_process_tree() {
             "timeout-build",
             |s, v| s.on_compile = v,
             sleep(),
-            "cargo build did not finish within 1 seconds",
+            "cargo check did not finish within 1 seconds",
         ),
         (
             "timeout-metadata",
@@ -1066,7 +1066,7 @@ fn both_commands_explain_a_library_mismatch_before_building() {
         ));
         assert!(outcome.stdout.is_empty());
     }
-    assert!(!setup.calls().contains("cargo build"));
+    assert!(!setup.calls().contains("cargo check"));
 }
 
 #[test]
@@ -1076,7 +1076,7 @@ fn a_matching_indirect_version_cannot_hide_a_renamed_direct_dependency() {
     setup.dependency(&helper, "bloodlust", CHECKER_VERSION, "bloodlust", None);
     setup.dependency(PACKAGE_ID, "bloodlust", "0.1.0", "contracts", None);
     setup.check().tool_failure("uses bloodlust 0.1.0");
-    assert!(!setup.calls().contains("cargo build"));
+    assert!(!setup.calls().contains("cargo check"));
 }
 
 #[test]
@@ -1138,7 +1138,7 @@ fn unresolvable_selections_are_refused() {
         let mut setup = Setup::new(name);
         edit(&mut setup.metadata);
         setup.check().tool_failure(reason);
-        assert!(!setup.calls().contains("cargo build"), "{name}");
+        assert!(!setup.calls().contains("cargo check"), "{name}");
     }
 
     let mut unlocked = Setup::new("unlocked");
