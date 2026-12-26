@@ -76,6 +76,7 @@ stable: _stable-dev _stable-release _stable-consumers _stable-graph _licenses-ch
 _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} test --workspace --locked
     cargo +{{ stable }} run --locked --example scoped_encoder
+    cargo +{{ stable }} run --locked --example obligations
     cargo +{{ stable }} run --locked --example frame_budget
     cargo +{{ stable }} run --locked --example system_allocator
     RUSTDOCFLAGS="-D warnings" cargo +{{ stable }} doc --workspace --no-deps --locked
@@ -168,7 +169,7 @@ _licenses-table:
             | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
     ' "${workspaces[@]/#./root}"
 
-# run the examples of the README and the scratch memory guide, and check links and rule names of every page
+# run the examples of the README and the guides, and check links and rule names of every page
 [script]
 _docs-check:
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
@@ -180,7 +181,7 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    for page in README.md docs/scratch-memory.md; do
+    for page in README.md docs/scratch-memory.md docs/obligations.md; do
         output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
             --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
         echo "$output"

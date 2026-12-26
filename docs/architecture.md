@@ -30,6 +30,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 - `contract`
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
+- `linear::{Disconnected, Duty, Queue, Receiver, Sender, Unfinished, drain, finish_writer, try_drain}`
 - `__private::{BudgetGuard, enter_budget}`, hidden and reserved for the macro
 
 `Limits` cannot be empty. `Limits::NONE` means zero requests and zero bytes, not an absent limit. `SetupError` and `IncompleteReason` can gain variants. `Run` and `Excess` cannot.
@@ -112,7 +113,17 @@ What a budget covers is listed in [Rules and limits](rules-and-limits.md#what-a-
 - Neither handle can be copied, constructed, sent to another thread or taken out of its scope.
 - An abort stores its cause next to the result of the cleanup, so neither error hides the other.
 
-The module contains no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
+This protocol needs no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
+
+### Obligations
+
+`linear::Duty` is the part that travels, described in [Values that must be finished](obligations.md).
+
+- `bloodlust::linear::duty::Duty` has the only destructor that notices a lost obligation, and it is not generic. A value is dropped too early exactly when that destructor runs. Every other type in the module gets the property from a duty inside its values
+- `drain`, `try_drain` and `Queue` contain no normal path on which they drop a value of the user. `drain` therefore frees the emptied vector as a `Vec<MaybeUninit<T>>`, which is the only unsafe code of the module
+- `Queue` lends its ends instead of sharing its storage in an `Arc`. The last `Arc` would have to drop the values that are left
+
+[`tests/linear_duty.rs`](../tests/linear_duty.rs) runs all of this, also under Miri.
 
 ## Marker attribute, schema 1
 
