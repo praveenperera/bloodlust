@@ -18,7 +18,7 @@ workspace = true
 resolver = "3"
 members = ["bloodlust-macros"]
 # these need their own toolchain and lockfile, so they must never join the stable graph
-exclude = ["checker", "fixtures"]
+exclude = ["checker", "fixtures", "measure"]
 
 [workspace.package]
 edition = "2024"

@@ -3,70 +3,343 @@
 stable := "stable"
 pin_channel := `jq -er .channel checker/toolchain-pin.json`
 pin_commit := `jq -er .commit checker/toolchain-pin.json`
+miri_channel := "nightly-2026-08-21"
+miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
 
 # private rustup home of the checker toolchain, never ~/.rustup
-pin_home := env("BLOODLUST_PIN_HOME", justfile_directory() / "_scratch/rustup-pin")
+pin_home := absolute_path(env("BLOODLUST_PIN_HOME", "_scratch/rustup-pin"))
+pin_env := "env RUSTUP_HOME=" + quote(pin_home) + " BLOODLUST_PIN_HOME=" + quote(pin_home)
+pinned := pin_env + " cargo +" + pin_channel
+
+# a missing toolchain is an error, rustup must not answer with another one or install it
+export RUSTUP_AUTO_INSTALL := "0"
 
 default:
     @just --list
 
 # format every workspace
-fmt:
-    cargo +{{ stable }} fmt --all
-    cargo +{{ stable }} fmt --all --manifest-path checker/Cargo.toml
-    cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml
+fmt: (_fmt "")
 
 # check formatting without writing
-fmt-check:
-    cargo +{{ stable }} fmt --all -- --check
-    cargo +{{ stable }} fmt --all --manifest-path checker/Cargo.toml -- --check
-    cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml -- --check
+fmt-check: (_fmt "--check")
 
-# lint everything that builds on stable, the driver is linted by `checker`
-clippy:
+_fmt mode:
+    cargo +{{ stable }} fmt --all -- {{ mode }}
+    cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml -- {{ mode }}
+    @just _fmt-checker {{ mode }}
+    @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} fmt --all --manifest-path measure/Cargo.toml -- {{ mode }}; fi
+
+# the checker uses its own compiler when that is installed, stable formats it the same way
+_fmt-checker mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -d "{{ pin_home }}/toolchains" ]]; then
+        just _pin-check
+        set -x
+        {{ pinned }} fmt --all --manifest-path checker/Cargo.toml -- {{ mode }}
+    else
+        echo "note: {{ pin_channel }} is not installed, formatting checker/ with {{ stable }}" >&2
+        cargo +{{ stable }} fmt --all --manifest-path checker/Cargo.toml -- {{ mode }}
+    fi
+
+# lint every workspace with its own compiler, and each injected fault of the renderer by itself
+[parallel]
+clippy: _clippy-root _clippy-fixtures _clippy-checker _clippy-measure
+
+_clippy-root: _stable-check
     cargo +{{ stable }} clippy --workspace --all-targets --locked -- -D warnings
-    cargo +{{ stable }} clippy --manifest-path checker/Cargo.toml --all-targets --locked -- -D warnings
-    cargo +{{ stable }} clippy --manifest-path fixtures/Cargo.toml --workspace --all-targets --locked -- -D warnings
 
-# build and test the public crates and the consumers on stable
-stable:
-    cargo +{{ stable }} build --workspace --locked
+_clippy-fixtures: _stable-check
+    cargo +{{ stable }} clippy --manifest-path fixtures/Cargo.toml --workspace --all-targets --locked -- -D warnings
+    cargo +{{ stable }} clippy --manifest-path fixtures/Cargo.toml -p frame-renderer --features inject-fs --all-targets --locked -- -D warnings
+    cargo +{{ stable }} clippy --manifest-path fixtures/Cargo.toml -p frame-renderer --features inject-clock --all-targets --locked -- -D warnings
+    cargo +{{ stable }} clippy --manifest-path fixtures/Cargo.toml -p frame-renderer --features inject-alloc --all-targets --locked -- -D warnings
+
+# without the driver, the command also has to build on stable
+_clippy-checker: _stable-check _pin-check
+    cargo +{{ stable }} clippy --manifest-path checker/Cargo.toml --all-targets --locked -- -D warnings
+    {{ pinned }} clippy --manifest-path checker/Cargo.toml --all-features --all-targets --locked -- -D warnings
+
+_clippy-measure: _stable-check
+    @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} clippy --manifest-path measure/Cargo.toml --all-targets --locked -- -D warnings; fi
+
+# build and test the public crates, examples, documentation and consumers on stable only
+[parallel]
+stable: _stable-dev _stable-release _stable-consumers _stable-graph _licenses-check
+
+_stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} test --workspace --locked
+    cargo +{{ stable }} run --locked --example scoped_encoder
+    cargo +{{ stable }} run --locked --example frame_budget
+    cargo +{{ stable }} run --locked --example system_allocator
     RUSTDOCFLAGS="-D warnings" cargo +{{ stable }} doc --workspace --no-deps --locked
-    cargo +{{ stable }} check --manifest-path fixtures/Cargo.toml --workspace --locked
+
+_stable-release: _stable-check
+    cargo +{{ stable }} test --workspace --release --locked
+
+_stable-consumers: _stable-check
+    cargo +{{ stable }} build --manifest-path fixtures/Cargo.toml --workspace --locked
+
+# fail when `+stable` is another channel, or when nightly features are unlocked on it
+_stable-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "${RUSTC_BOOTSTRAP:-}" ]]; then
+        echo "error: RUSTC_BOOTSTRAP unlocks nightly features, unset it" >&2
+        exit 1
+    fi
+    release=$(rustc +{{ stable }} -vV | sed -n 's/^release: //p')
+    if [[ ! "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "error: expected a stable compiler, found ${release:-none}" >&2
+        exit 1
+    fi
+
+# keep compiler crates and checker dependencies out of what a user of the library builds
+_stable-graph: _stable-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # a dependency is normal when its kind is null, on whatever platform
+    names=$(cargo +{{ stable }} metadata --locked --all-features --format-version 1 | jq -er '
+        (.packages | map({key: .id, value: .name}) | from_entries) as $names
+        | (.resolve.nodes | map({key: .id, value: [
+            .deps[] | select(any(.dep_kinds[]; .kind == null)) | .pkg
+          ]}) | from_entries) as $normal
+        | .packages[] | select(.name == "bloodlust" and .source == null) | .id
+        | [recurse($normal[.][])] | unique | map($names[.]) | unique[]')
+    grep -qx bloodlust-macros <<< "$names"
+    if forbidden=$(grep -Ex 'rustc[-_].*|serde|serde_json|cargo_metadata|color-eyre|bloodlust-checker' <<< "$names"); then
+        echo "error: the library depends on" $forbidden >&2
+        exit 1
+    fi
+    echo "normal dependency graph of bloodlust:" $names
+
+# write the licenses of all locked dependencies into the documentation
+licenses:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    table=$(mktemp)
+    trap 'rm -f "$table"' EXIT
+    just _licenses-table > "$table"
+    sed -i -e '/^<!-- licenses:start -->$/,/^<!-- licenses:end -->$/{//!d}' \
+        -e "/^<!-- licenses:start -->\$/r $table" docs/rules-and-limits.md
+
+_licenses-check: _stable-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    documented=$(sed -n '/^<!-- licenses:start -->$/,/^<!-- licenses:end -->$/{//!p}' docs/rules-and-limits.md)
+    if ! diff <(echo "$documented") <(just _licenses-table); then
+        echo "error: the dependency table is outdated, run \`just licenses\` and review the change" >&2
+        exit 1
+    fi
+
+# read every lockfile through Cargo, so that each license is the one its package declares
+_licenses-table:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    workspaces=(. checker fixtures)
+    if [[ -f measure/Cargo.toml ]]; then
+        workspaces+=(measure)
+    fi
+    for workspace in "${workspaces[@]}"; do
+        metadata=$(cargo +{{ stable }} metadata --manifest-path "$workspace/Cargo.toml" --locked --all-features --format-version 1)
+        locked=$(grep -c '^\[\[package\]\]$' "$workspace/Cargo.lock")
+        jq -e --argjson locked "$locked" --arg workspace "${workspace/#./root}" '
+            if (.packages | length) != $locked then
+                error("\($workspace): \(.packages | length) packages instead of \($locked)")
+            elif any(.packages[] | select(.source == null); .publish != [] or .license != null) then
+                error("\($workspace): a package of this repository can be published or has a license")
+            else . end
+            | (.packages | map(select(.source == null).id)) as $own
+            | [.resolve.nodes[] | select(.id | IN($own[])) | .deps[].pkg] as $direct
+            | .packages[] | select(.source != null)
+            | {name, version, license, workspace: $workspace,
+               use: (if .id | IN($direct[]) then "direct" else "transitive" end)}
+        ' <<< "$metadata"
+    done | jq -rs --args '
+        $ARGS.positional as $workspaces
+        | "| Crate | Version | License | \($workspaces | map("`\(.)`") | join(" | ")) |",
+          "|---|---|---|\($workspaces | map("---|") | join(""))",
+          (group_by([.name, .version])[]
+            | (map({key: .workspace, value: .use}) | from_entries) as $use
+            | .[0] as $crate
+            | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
+    ' "${workspaces[@]/#./root}"
+
+# run the examples of the README, and check links and rule names of every page
+_docs-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
+    library() {
+        jq -ers --arg name "$1" 'first(.[] | select(.reason == "compiler-artifact" and .target.name == $name
+            and (.target.kind | index("lib"))) | .filenames[] | select(endswith(".rlib")))' <<< "$artifacts"
+    }
+    mapfile -t search < <(jq -r 'select(.reason == "compiler-artifact") | .filenames[]' <<< "$artifacts" \
+        | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
+    runtime=$(library bloodlust)
+    mimalloc=$(library mimalloc)
+    output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test README.md "${search[@]}" \
+        --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
+    echo "$output"
+    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<< "$output"; then
+        echo "error: README.md has no example that runs" >&2
+        exit 1
+    fi
+
+    failed=0
+    for page in README.md docs/*.md fixtures/README.md; do
+        while read -r link; do
+            path=${link%%#*}
+            target=$(dirname "$page")/$path
+            if [[ -z "$path" ]]; then
+                target=$page
+            fi
+            if [[ ! -e "$target" && "$path" == *performance.md && ! -e measure/Cargo.toml ]]; then
+                echo "note: $page links to $link, which is written together with measure/" >&2
+            elif [[ ! -e "$target" ]]; then
+                echo "error: $page links to $link, which does not exist" >&2
+                failed=1
+            elif [[ "$link" == *#* ]]; then
+                headings=$(sed -n 's/^##* //p' "$target" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 _-]//g; s/ /-/g')
+                if ! grep -qxF -- "${link#*#}" <<< "$headings"; then
+                    echo "error: $page links to $link, which has no such heading" >&2
+                    failed=1
+                fi
+            fi
+        done < <(grep -oE '\]\([^)]+\)' "$page" | sed 's/^](//; s/)$//' | grep -vE '^https?://')
+    done
+
+    services='clock|fs|net|stdio|env|process|alloc|task|tls|support|error|format|meter'
+    if ! diff <(grep -oE "\"($services)::[a-z0-9-]+\"" checker/src/driver/rules.rs | tr -d '"' | sort -u) \
+        <(grep -oE "\`($services)::[a-z0-9-]+\`" docs/rules-and-limits.md | tr -d '`' | sort -u); then
+        echo "error: docs/rules-and-limits.md does not list exactly the rules of the checker" >&2
+        failed=1
+    fi
+    exit "$failed"
+
+# install the checker toolchain into its private home, which nothing else does
+pin-install:
+    RUSTUP_HOME={{ quote(pin_home) }} rustup toolchain install {{ pin_channel }} --profile minimal --no-self-update --component "$(jq -er '.components | join(",")' checker/toolchain-pin.json)"
+    @just _pin-check
 
 # fail unless the pinned checker toolchain is installed in its private home
-pin-check:
+_pin-check:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ! -d "{{ pin_home }}/toolchains" ]]; then
-        echo "error: {{ pin_channel }} is not installed in {{ pin_home }}" >&2
+        echo "error: {{ pin_channel }} is not installed in {{ pin_home }}, run \`just pin-install\`" >&2
         exit 1
     fi
-    commit=$(RUSTUP_HOME="{{ pin_home }}" RUSTUP_AUTO_INSTALL=0 rustc "+{{ pin_channel }}" -Vv | sed -n 's/^commit-hash: //p')
+    commit=$({{ pin_env }} rustc "+{{ pin_channel }}" -vV | sed -n 's/^commit-hash: //p')
     if [[ "$commit" != "{{ pin_commit }}" ]]; then
         echo "error: expected compiler {{ pin_commit }}, found ${commit:-none}" >&2
         exit 1
     fi
 
-# build, lint and test the checker with its pinned toolchain
-checker: pin-check
-    RUSTUP_HOME="{{ pin_home }}" RUSTUP_AUTO_INSTALL=0 cargo "+{{ pin_channel }}" clippy --manifest-path checker/Cargo.toml --all-targets --all-features --locked -- -D warnings
-    RUSTUP_HOME="{{ pin_home }}" RUSTUP_AUTO_INSTALL=0 cargo "+{{ pin_channel }}" test --manifest-path checker/Cargo.toml --all-features --locked
+# build and test the checker with its pinned toolchain, then judge every consumer that must pass
+checker: _stable-check _pin-check && _checker-matrix _positive
+    {{ pinned }} build --manifest-path checker/Cargo.toml --all-features --locked
 
-# run the independent consumers and their predicted failures
-downstream: (_missing "downstream")
+# run all tests, and require proof that the matrix of consumers ran completely
+_checker-matrix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    {{ pinned }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
+    if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
+        echo "error: the matrix of consumers did not run completely" >&2
+        exit 1
+    fi
 
-# run the allocator and ownership tests under Miri
-miri: (_missing "miri")
+[parallel]
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
-# measure overhead on a fixed host
-measure: (_missing "measure")
+# require a pass with exactly the reviewed contracts and nothing unknown
+_judge package target directory:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    output=$(cargo +{{ stable }} metadata --manifest-path checker/Cargo.toml --no-deps --format-version 1 | jq -er .target_directory)
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    BLOODLUST_PIN_HOME={{ quote(pin_home) }} "$output/debug/cargo-bloodlust" check \
+        --manifest-path fixtures/Cargo.toml -p {{ package }} {{ target }} --release \
+        --expect fixtures/{{ directory }}/expect.json --json "$report"
+    jq -er --slurpfile expected fixtures/{{ directory }}/expect.json '
+        ([.report.roots[].path] | sort) as $found
+        | ($expected[0].roots | map(.path) | sort) as $reviewed
+        | [.report.roots[].inferred.unknowns[]] as $unknowns
+        | if .result == "complete" and .report.verdict == "pass" and $found == $reviewed and $unknowns == [] then
+            "{{ package }}: \($found | length) reviewed contracts, 0 unexpected, 0 unknown"
+          else error("{{ package }}: unexpected report") end' "$report"
+
+# build, test and run the independent consumers on stable, with and without injected faults
+[parallel]
+downstream: (_downstream "dev") (_downstream "release")
+
+_downstream profile: _stable-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    consumer() {
+        cargo +{{ stable }} "$1" --manifest-path fixtures/Cargo.toml --profile {{ profile }} --locked "${@:2}"
+    }
+    expect() {
+        local expected=$1 actual
+        actual=$(consumer run --quiet "${@:2}")
+        if [[ "$actual" != "$expected" ]]; then
+            echo "error: {{ profile }} run of ${*:2} printed: $actual" >&2
+            exit 1
+        fi
+        echo "{{ profile }} run of ${*:2}: ok"
+    }
+
+    # the tests also start the programs that a budget has to stop
+    consumer test --workspace
+    for fault in inject-fs inject-clock inject-alloc; do
+        consumer test -p frame-renderer --features "$fault"
+    done
+
+    output=$(mktemp -d)
+    trap 'rm -rf "$output"' EXIT
+    frames='0 [85, 85, 0, 255, 15, 15, 0, 255, 240, 240, 0, 255, 1, 1, 0, 255]
+    2 [87, 85, 2, 255, 13, 15, 2, 255, 242, 240, 2, 255, 3, 1, 2, 255]
+    255 [170, 85, 255, 255, 240, 15, 255, 255, 15, 240, 255, 255, 254, 1, 255, 255]'
+    expect "" -p frame-demo
+    expect "counted 1 request of 48 bytes through the system allocator" -p system-demo
+    expect "$frames" -p frame-renderer
+    for fault in inject-fs inject-clock inject-alloc; do
+        expect "$frames" -p frame-renderer --features "$fault"
+    done
+    expect "copied 16 bytes" -p bounded-transform
+    expect "appended 0 bytes" -p conditional-growth
+    expect "5 bytes" -p stable-only-violation -- fixtures/stable-only-violation/tests/five-bytes.txt
+    expect "exported 2 records" -p exporter -- "$output/records" one two
+    [[ "$(ls "$output")" == records ]]
+
+# run the allocator adapter and the measured scopes under Miri
+miri: _miri-check
+    cargo +{{ miri_channel }} miri test --test meter_miri --locked
+
+_miri-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit=$(rustc "+{{ miri_channel }}" -vV | sed -n 's/^commit-hash: //p')
+    if [[ "$commit" != "{{ miri_commit }}" ]]; then
+        echo "error: expected {{ miri_channel }} at {{ miri_commit }}, found ${commit:-none}" >&2
+        exit 1
+    fi
+    cargo "+{{ miri_channel }}" miri --version
+
+# measure overhead on a quiet, fixed host, which is never part of CI
+measure: _stable-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -f measure/Cargo.toml ]]; then
+        echo "error: measure/Cargo.toml does not exist, so there is nothing to measure" >&2
+        exit 1
+    fi
+    cargo +{{ stable }} run --manifest-path measure/Cargo.toml --release --locked -- --out _scratch/measure-out
 
 # run every acceptance gate
 accept: fmt-check clippy stable checker downstream miri
-
-# an unwritten gate fails so that it can never count as passed
-_missing recipe:
-    @echo "error: \`just {{ recipe }}\` is not implemented yet" >&2
-    @exit 1
+    @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi

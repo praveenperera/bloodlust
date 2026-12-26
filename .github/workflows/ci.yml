@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # every job calls one recipe of the justfile, so a failure can be repeated locally
+  check:
+    name: ${{ matrix.recipe }}
+    # the checker supports this platform only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - recipe: fmt-check
+            pin: true
+          - recipe: clippy
+            pin: true
+          - recipe: stable
+          - recipe: checker
+            pin: true
+          - recipe: downstream
+          - recipe: miri
+            miri: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt
+      - name: Install the pinned checker toolchain
+        if: matrix.pin
+        run: just pin-install
+      - name: Install the pinned Miri toolchain
+        if: matrix.miri
+        run: rustup toolchain install "$(just --evaluate miri_channel)" --profile minimal --no-self-update --component miri,rust-src
+      - name: just ${{ matrix.recipe }}
+        run: just ${{ matrix.recipe }}

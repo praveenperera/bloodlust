@@ -1,34 +1,27 @@
 # Architecture
 
-Bloodlust has three separate Cargo workspaces.
+Bloodlust is a stable library with an attribute macro, and a separate command that checks contracts with a pinned compiler. They live in separate Cargo workspaces.
 
 | Workspace | Toolchain | Contents |
 |---|---|---|
 | `/` | Current stable | `bloodlust` runtime and the `bloodlust-macros` attribute |
 | `checker/` | Exact nightly in [`toolchain-pin.json`](../checker/toolchain-pin.json) | `cargo-bloodlust` command and `bloodlust-driver` compiler driver |
 | `fixtures/` | Current stable, and the pin during a check | Independent consumers with their own lockfile |
+| `measure/` | Current stable | Overhead measurements behind [Performance](performance.md) |
 
-The root workspace excludes the other two. Its dependency graph never contains a compiler crate or a checker dependency. All packages are unpublished and declare no license.
+The root workspace excludes the others. What a user of the library builds never contains a compiler crate or a checker dependency, and `just stable` fails when that changes. All packages are unpublished and declare no license.
 
-The sections below are contracts between the parts. Changing one means changing every part it names in the same commit, and raising the schema version when old data would be misread.
+The formats below are contracts between the parts. A change to one has to reach every part that it names in the same commit. Raise its schema version when old data would be misread.
 
-## Status of the baseline
+## From source to verdict
 
-This baseline fixes interfaces. It is not a working tool. These placeholders fail visibly, so none of them can look like a pass.
+1. `#[contract]` checks its own syntax. It adds a budget guard when there is a budget, and a marker when the checker asks for one.
+2. `cargo bloodlust check` verifies the pinned compiler and builds the selected target with the driver as compiler wrapper.
+3. The driver passes MIR flags to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
+4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result.
+5. The command matches the report with this run and with the reviewed expectation file, then sets the exit status.
 
-| Placeholder | Behavior |
-|---|---|
-| `prepare_thread` | Always returns `SetupError::ProbeFailed` |
-| `check` | Always returns `SetupError::Unprepared` without running the body |
-| `__private::enter_budget` | Always panics with the setup diagnostic |
-| `Counting` | Forwards every request and counts nothing |
-| `graph::analyze` | Always panics |
-| `cargo-bloodlust`, `bloodlust-driver` | Always exit with status 2 |
-| `just downstream`, `just miri`, `just measure` | Always fail |
-
-**One exception.** `#[contract]` emits its function unchanged. It does not validate arguments, inject a guard or emit a marker. Do not read a successful build as an accepted contract. The `frame-demo` fixture compiles but stops at `prepare_thread` when run.
-
-The scoped protocol in `bloodlust::linear` is complete code that still needs its rejection tests. Parsing and validation of the records below are complete.
+An ordinary stable build stops after the first step. The body that the checker analyzes has the same instrumentation as the one that runs.
 
 ## Runtime API
 
@@ -47,12 +40,13 @@ A contract with a budget expands to this shape. A contract without one gets no g
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
-    let guard = ::bloodlust::__private::enter_budget(
+    let __bloodlust_guard = ::bloodlust::__private::enter_budget(
         ::bloodlust::Limits::NONE,
         ::core::concat!(::core::module_path!(), "::", "draw"),
     );
-    let result: Output = { /* original statements and tail */ };
-    result
+    let __bloodlust_result: Output = { /* original statements and tail */ };
+    #[allow(unreachable_code)]
+    __bloodlust_result
 }
 ```
 
@@ -63,14 +57,16 @@ fn draw(/* unchanged */) -> Output {
 | `budget(bytes = b)` | `Limits::bytes(b)` |
 | `budget(allocations = n, bytes = b)` | `Limits::both(n, b)` |
 
-- `guard` and `result` use mixed-site hygiene. The guard has a real name, because `_` would drop it at once.
-- The body must be bound to `result`. If the original statements simply follow the guard, a temporary in the tail expression of an edition 2021 function drops after the guard closes. With the binding it drops inside the window in both 2021 and 2024.
-- Leave the type off `result` when the return type contains `impl Trait`, which is not allowed on a binding.
+- Both names use mixed-site hygiene, so the body cannot see them. The guard has a real name, because `_` would drop it at once.
+- Inner attributes of the body, such as `#![allow(...)]`, move in front of the guard. The rest of the body is passed on without being parsed.
+- The body must be bound to a local. If the original statements simply follow the guard, a temporary in the tail expression of an edition 2021 function drops after the guard closes. With the binding it drops inside the window in both 2021 and 2024.
+- The binding has no type when the return type contains `impl Trait`, which is not allowed there, or a type macro, which can expand to it.
+- A body that never returns makes the generated tail unreachable. `#[allow(unreachable_code)]` covers that tail only, so the compiler does not blame the user for it. The body keeps its own warnings.
 - `return` and `?` leave through the guard, so they are measured. Argument evaluation, parameters dropped after the guard and later drops of the returned value are not.
 - `enter_budget` refuses to start while the thread is unwinding. A panicking thread in the guard's `Drop` therefore means that the panic began inside the window.
 - On a normal exit, `Drop` first closes the window and restores thread state. Only then may it panic. On unwind it restores state and nothing else.
 - `BudgetGuard` is neither `Send` nor `Sync`. Forgetting one must stay memory safe, and makes an enclosing scope report `IncompleteReason::CorruptNesting`.
-- Resolve the crate name with `proc-macro-crate`. When it answers `Itself`, use `::bloodlust`, because integration tests and examples get that answer too.
+- `proc-macro-crate` finds the name that the user gave to the crate. When it answers `Itself`, the macro uses `::bloodlust`, because integration tests and examples get that answer too.
 
 Diagnostics start with one of these texts.
 
@@ -84,6 +80,36 @@ The driver recognizes the instrumentation by the identity of the selected runtim
 
 - `bloodlust::meter::enter_budget`
 - `bloodlust::meter::BudgetGuard` and its `Drop` implementation
+
+### Meter
+
+`Counting<A>` wraps any `GlobalAlloc`. It records one request, then forwards the call once with unchanged arguments. Recording never allocates, locks, formats or unwinds, and memory safety never depends on it.
+
+The state of a thread is a constant thread local without a destructor.
+
+```text
+Unprepared -> Probing -> Ready -> Measuring -> Ready
+     ^           |
+     +-- failed -+
+```
+
+- `prepare_thread` sends one request of an unusual size through the global allocator. The thread is ready only when this copy of the crate saw exactly that request, exactly once. A missing wrapper, a second wrapper and another copy of the crate all fail.
+- The outermost scope starts at zero. An inner scope takes a snapshot, so a request is stored once and counts for every enclosing scope.
+- An overflow, a lost thread local or a scope that closes out of order replaces the totals with a reason. The reason stays until the outermost scope closes, and nothing can compare it with a limit.
+- `check` returns the value of the body in every case. The guard of a contract panics instead.
+
+What a budget covers is listed in [Rules and limits](rules-and-limits.md#what-a-budget-measures).
+
+### Scoped resources
+
+`linear::run` creates one `Open` handle and passes it to a closure that has to return a `Closed` receipt.
+
+- The closure must accept any lifetime `'id`. Both handles are invariant in it, so a receipt never fits another scope, not even one of the same resource type.
+- `finish` and `abort` consume the handle and are the only source of a receipt. They run the adapter first and build the receipt from its result.
+- Neither handle can be copied, constructed, sent to another thread or taken out of its scope.
+- An abort stores its cause next to the result of the cleanup, so neither error hides the other.
+
+The module contains no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
 
 ## Marker attribute, schema 1
 
@@ -129,9 +155,9 @@ The driver registers the `bloodlust_check` tool for units that emit markers. Onl
 | `checker/src/bin/cargo-bloodlust.rs` | No |
 | `checker/src/bin/bloodlust-driver.rs`, `driver.rs`, `driver/` | Yes |
 
-The driver binary needs the `rustc-driver` feature. Without it the library, the command and their tests build on stable. The pinned build passes `--all-features`.
+The driver binary needs the `rustc-driver` feature. Without it the library, the command and their tests build on stable. A build with the pinned compiler passes `--all-features`.
 
-`bloodlust-driver.rs` loads `driver.rs` through `#[path]`. Rust then looks for child modules next to `driver.rs`, not in `driver/`. Declare them with an explicit path.
+`bloodlust-driver.rs` loads `driver.rs` through `#[path]`. Rust then looks for child modules next to `driver.rs`, not in `driver/`. Each one is declared with an explicit path.
 
 ```rust,ignore
 #[path = "driver/mir.rs"]
@@ -140,7 +166,7 @@ mod mir;
 
 `command` is an ordinary library module, so `mod cargo;` in `command.rs` finds `command/cargo.rs`.
 
-There is no `rust-toolchain.toml`, because rustup would install that toolchain into the user's own home. Local checks use a private `RUSTUP_HOME`, by default `_scratch/rustup-pin`. Set `BLOODLUST_PIN_HOME` to use another.
+There is no `rust-toolchain.toml`, because rustup would install that toolchain into the user's own home. The recipes use a private `RUSTUP_HOME`, by default `_scratch/rustup-pin`. Set `BLOODLUST_PIN_HOME` to use another. [Pin upgrade](pin-upgrade.md) describes how to move to another compiler.
 
 ### Policy types
 
@@ -150,22 +176,49 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 | `AllocationPolicy` | `Unlimited`, `None` or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
 | `AllocationCheckMode` | Derived from the policy. `static-zero-and-runtime` for `None` or any zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
 
-### Graph input
+### Driver
 
-The driver builds a graph with `GraphBuilder` and calls `graph::analyze`. The analysis returns one `RootReport` per root, in the same order.
+Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of three ways.
 
-1. The driver owns the map from resolved compiler instance to `NodeId`. Call `intern` before walking a body so that recursion finds the node. Labels are for people and can repeat.
-2. Describe each node exactly once.
-   - `Analyzed` when every reachable operation was visited
-   - `Reviewed` when a rule is complete for services **and** allocation
-   - `Opaque` when neither holds, with whatever is known and what is missing
-3. A rule that covers one dimension is an `Observation` on an `Analyzed` or `Opaque` node. It is never a `Reviewed` leaf.
-4. A resolved call is an `Edge`. An unresolved one is an observation of `Fact::Unknown`. When a call is effectful and opaque, record both facts.
-5. Stop at 50,000 instances or 250,000 edges, and describe each unexpanded node as `Opaque` with `expansion-cap`.
-6. Mark an unsupported root by describing its entry node as `Opaque` with `unsupported-root`.
-7. Leave a site empty when the compiler has no position. Never invent one.
+| Invocation | Treatment |
+|---|---|
+| Version and print probes, and host units such as build scripts and procedural macros | Forwarded unchanged |
+| Every other target unit | Forwarded with additional flags |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags, then analyzed |
 
-`GraphBuilder::finish` rejects undescribed nodes, foreign handles and repeated root paths.
+The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions. The driver also registers the `bloodlust_check` tool and stamps each crate with the name of its Cargo package. The stamp identifies the runtime. A crate or module that is merely called `bloodlust` gets no exemption.
+
+After the compiler has checked the crate without errors, the driver does this.
+
+1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
+2. It walks each function with its concrete type arguments. Two uses of a generic helper are two nodes. A repeated one is not expanded again, which ends recursion.
+3. It visits every block that control flow can reach, without judging a condition. Unwinding paths are included and labeled. Every kind of statement, value and call is matched by name, so a new compiler with a new kind breaks the build.
+4. It resolves calls, trait methods, closures and destructors. What does not resolve becomes an unknown with a reason.
+5. It asks the [rules](rules-and-limits.md#rules) before it enters a body. A complete rule ends the walk there. A partial rule adds its facts, and the body is visited as well.
+
+Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body.
+
+### Graph
+
+The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which returns one `RootReport` per root in the same order.
+
+| Node | Meaning |
+|---|---|
+| `Analyzed` | Every reachable operation was visited |
+| `Reviewed` | A rule is complete for services **and** allocation |
+| `Opaque` | Neither holds. The node has whatever is known and what is missing |
+
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. A call that is effectful and opaque has both facts.
+- A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
+- The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
+- An unsupported root is an `Opaque` node with `unsupported-root`.
+- A site is empty when the compiler has no position for it.
+
+`GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
+
+The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from the root gives a shortest path to each of the nearest sources. The number of sources is exact, although at most three paths are stored.
+
+[`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
 ### Diagnostics
 
@@ -194,17 +247,33 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 ### Command and driver handshake
 
-The command runs the pinned Cargo once per check, with these variables.
+The command runs the pinned Cargo once per check. It sets these variables, whatever the caller has in the environment.
 
 | Variable | Value |
 |---|---|
-| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Fresh directories for this run |
+| `RUSTC`, `CARGO` | Absolute paths of the verified compiler and its Cargo |
+| `SYSROOT` | Sysroot of that compiler |
+| `LD_LIBRARY_PATH` | `lib` in that sysroot, in front of an inherited value. The driver finds the compiler libraries there |
+| `RUSTUP_AUTO_INSTALL` | `0` |
+| `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
+| `RUSTC_WORKSPACE_WRAPPER` | Empty |
+| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
 | `CARGO_INCREMENTAL` | `0` |
-| `RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `BLOODLUST_EMIT_MARKERS` | `1` |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
-Both directories must be set. A user's Cargo configuration can name a shared `build-dir` or another `rustc-wrapper`, and environment variables take precedence over both.
+It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.
+
+Existing wrappers and flags are handled by where they come from.
+
+| Source | Behavior |
+|---|---|
+| Wrapper in the environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Refused with status 2. The caller asked for it in this command, and two wrappers cannot both run |
+| Flags in the environment: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Refused with status 2, because they could undo the MIR flags |
+| Wrapper, `target-dir` or `build-dir` in a Cargo configuration file | Replaced for this run. Such a file is often a setting of the whole machine, for example a compiler cache |
+| `rustflags` in a Cargo configuration file | Kept, because they can select which code is compiled |
+
+An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
 The request file is a `DriverRequest`.
 
@@ -262,33 +331,33 @@ A report without roots parses and has the verdict `pass`. Only the comparison wi
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
 
-## File ownership
+## Where to find each part
 
 | Part | Files |
 |---|---|
-| Compiler driver | `checker/src/bin/`, `checker/src/driver.rs`, `checker/src/driver/` |
-| Meter | `src/meter.rs`, `src/meter/`, meter tests |
-| Contract macro | `bloodlust-macros/src/`, `tests/ui/contract/` |
+| Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
-| Analysis | `checker/src/{lib,policy,graph,report}.rs`, `checker/tests/golden/` |
-| Command | `checker/src/command.rs`, `checker/src/command/`, command tests |
-| Shared, one owner at a time | Every `Cargo.toml` and `Cargo.lock`, `src/lib.rs`, `tests/public_api.rs`, `justfile`, this page |
+| Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
+| Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |
+| Analysis and formats | `checker/src/{policy,graph,report}.rs`, `checker/tests/graph_analysis.rs`, `checker/tests/golden/` |
+| Command | `checker/src/command.rs`, `checker/src/command/`, `checker/tests/command_protocol.rs` |
+| Consumers and their expected results | [`fixtures/`](../fixtures/README.md), `checker/tests/e2e_matrix.rs`, `checker/tests/e2e_matrix/` |
 
-## Reuse and provenance
+## Related projects
 
-These are source inspections. The projects were not run. Nothing below is vendored or copied, and the linked revisions are the evidence for each decision.
+No code, rule table or test of these projects is copied or vendored. The links point to the revisions that were read. The projects were not run.
 
-| Project and source | Finding and decision |
-|---|---|
-| [Blood](https://github.com/anomalyco/blood/blob/67d5fc5544d606ba549f95094c9b3bbce744d7a6/LICENSE) and [Bloodshot](https://github.com/anomalyco/bloodshot/blob/d3585dc2473cb2bb86b89c405bec1aa82001fc01/LICENSE), MIT | Use the behavior and examples above as requirements. Build original Rust fixtures. No runtime or FFI dependency. |
-| Candor, [manifest](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/Cargo.toml#L1-L30), MIT OR Apache-2.0 | The [stable collector](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/crates/candor-scan/src/collector.rs#L184-L240) reasons about source and dispatch. The [Dylint pass](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/src/lib.rs#L129-L219) and [shared propagation](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/crates/candor-classify/src/propagate.rs) distinguish effect and uncertainty facts. Use its classification cases for comparison. Its broad path taxonomy, report format and source inference are a poor fit for a small instance graph with destructor edges. Do not treat an unrecognized path as harmless. |
-| Stillpath, [Apache-2.0](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/LICENSE), [pin](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/rust-toolchain.toml) | Closest design. Its [driver](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/main.rs#L68-L128) encodes dependency MIR, its [walker](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/mir_walk.rs#L900-L978) resolves instances and drops, and its [search](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/analysis.rs#L609-L770) tracks witnesses and unknowns. Reuse the approach and pin. The [unpublished binary](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/Cargo.toml) has [alloc, panic and block rules](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/builtin.rs#L8-L41). Adding I/O, clocks and our evidence contract would require changing its internals. Build one focused driver. Do not fork an entire compiler tool or run two analyzers. |
-| [Sovereign SDK lint](https://github.com/Sovereign-Labs/sdk-lints/blob/a15729d955b11dda1e088789da1f6bf9e34143a3/src/lib.rs#L48-L105) | Looks for optimized MIR drops and nested marked fields outside cleanup blocks. A forgotten value need not have a drop. [Manifest](https://github.com/Sovereign-Labs/sdk-lints/blob/a15729d955b11dda1e088789da1f6bf9e34143a3/Cargo.toml) has an SSH test dependency. Its public endpoint returned 404. No license declaration in the manifest or license file in the [tree](https://github.com/Sovereign-Labs/sdk-lints/tree/a15729d955b11dda1e088789da1f6bf9e34143a3). No permission to reuse code confirmed. Do not copy it. |
-| [Humpty Dumpty source](https://github.com/Manishearth/humpty_dumpty/blob/4dbef10a38424eb85c79843a3666ee096c043078/src/lib.rs#L1-L58), [MPL-2.0 manifest](https://github.com/Manishearth/humpty_dumpty/blob/4dbef10a38424eb85c79843a3666ee096c043078/Cargo.toml) | Historical compiler plugin with a block visitor and removed plugin features. No port. |
-| [linear_type 0.8.0](https://docs.rs/crate/linear_type/0.8.0/source/src/lib.rs#343) and [drop_bomb 0.1.6](https://docs.rs/crate/drop_bomb/0.1.6/source/src/lib.rs#110), both MIT OR Apache-2.0 in the published manifests | An armed drop can panic. Both account for an already panicking thread. Forgetting a value skips the destructor. A debug bomb can disappear in release. Neither forces a specific terminal choice. Skip both. |
-| [generativity 1.2.1](https://docs.rs/crate/generativity/1.2.1/source/src/lib.rs), MIT OR Apache-2.0 | Its invariant lifetime representation explains how to separate scopes. A higher-ranked closure provides the fresh lifetime here. Use standard `PhantomData` directly. No unsafe lifetime construction or dependency needed. |
-| [allocation-counter 0.8.1](https://docs.rs/crate/allocation-counter/0.8.1/source/src/allocator.rs) and [measure](https://docs.rs/crate/allocation-counter/0.8.1/source/src/lib.rs#156), MIT/Apache-2.0 | Installs a global System wrapper and uses a fixed thread-local stack. The pop follows the user closure. Our user chooses the allocator and must recover after unwind. |
-| [assert_no_alloc 1.1.2](https://docs.rs/crate/assert_no_alloc/1.1.2/source/src/lib.rs), BSD-1-Clause, and [stats_alloc 0.1.10](https://docs.rs/crate/stats_alloc/0.1.10/source/src/lib.rs), MIT | The former has a System wrapper and release-disable option. The latter wraps an allocator with shared atomic counts. Neither provides our thread-local nested limits and release behavior. Implement only the accounting adapter, delegate storage to the chosen allocator. |
-| [Cackle 0.2.0](https://docs.rs/crate/cackle/0.2.0/source/src/checker.rs), MIT OR Apache-2.0 | Its symbol graph and package API permissions can complement an application policy. They do not express a per-frame contract. Keep it independent. |
+| Project | License | Relation |
+|---|---|---|
+| [Blood](https://github.com/anomalyco/blood/blob/67d5fc5544d606ba549f95094c9b3bbce744d7a6/LICENSE) and [Bloodshot](https://github.com/anomalyco/bloodshot/blob/d3585dc2473cb2bb86b89c405bec1aa82001fc01/LICENSE) | MIT | The language and the renderer whose services, budgets and linear types inspired this crate. The mechanisms here are different |
+| [Stillpath](https://github.com/akamoyoo/stillpath/tree/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410) | [Apache-2.0](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/LICENSE) | Closest design. It also [encodes dependency MIR](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/main.rs#L68-L128), [resolves instances and drops](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/mir_walk.rs#L900-L978) and [searches for witnesses](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/analysis.rs#L609-L770). It checks allocation, panics and blocking, not services. Bloodlust pins the same compiler |
+| [Candor](https://github.com/tombaldwin/candor-rust/tree/1df5d579dd6a324631b39c7147cdda6e198357c2) | [MIT OR Apache-2.0](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/Cargo.toml#L1-L30) | Also separates effects from uncertainty. It [infers them from source](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/crates/candor-scan/src/collector.rs#L184-L240) with a broader set of effects |
+| [Cackle 0.2.0](https://docs.rs/crate/cackle/0.2.0/source/src/checker.rs) | MIT OR Apache-2.0 | Permissions for whole packages, taken from symbols. It complements contracts for single functions |
+| [Sovereign SDK lints](https://github.com/Sovereign-Labs/sdk-lints/blob/a15729d955b11dda1e088789da1f6bf9e34143a3/src/lib.rs#L48-L105) | None found | Reports drops of marked types. A forgotten value has no drop to report, so Bloodlust requires a receipt instead |
+| [Humpty Dumpty](https://github.com/Manishearth/humpty_dumpty/blob/4dbef10a38424eb85c79843a3666ee096c043078/src/lib.rs#L1-L58) | [MPL-2.0](https://github.com/Manishearth/humpty_dumpty/blob/4dbef10a38424eb85c79843a3666ee096c043078/Cargo.toml) | Early compiler plugin for linear types, built on compiler features that no longer exist |
+| [linear_type 0.8.0](https://docs.rs/crate/linear_type/0.8.0/source/src/lib.rs#343) and [drop_bomb 0.1.6](https://docs.rs/crate/drop_bomb/0.1.6/source/src/lib.rs#110) | MIT OR Apache-2.0 | Panic when a value is dropped too early. Forgetting the value avoids the panic, and the compiler reports neither |
+| [generativity 1.2.1](https://docs.rs/crate/generativity/1.2.1/source/src/lib.rs) | MIT OR Apache-2.0 | Unique lifetimes as a library. `linear::run` gets one from its closure and needs no unsafe code |
+| [allocation-counter 0.8.1](https://docs.rs/crate/allocation-counter/0.8.1/source/src/allocator.rs) | MIT/Apache-2.0 | Counts per thread in front of the system allocator. `Counting` wraps the allocator that the application chose, and restores its state after a panic |
+| [assert_no_alloc 1.1.2](https://docs.rs/crate/assert_no_alloc/1.1.2/source/src/lib.rs) and [stats_alloc 0.1.10](https://docs.rs/crate/stats_alloc/0.1.10/source/src/lib.rs) | BSD-1-Clause and MIT | The first can be switched off in release builds. The second counts for all threads together |
 
-The published archives were checked for the versioned Rust packages. The `linear_type` archive declares its license in Cargo metadata but contains no license text. Before importing any code, check the exact grant and keep the required notices.
+[Rules and limits](rules-and-limits.md#dependencies-and-licenses) lists the crates that Bloodlust does depend on.
