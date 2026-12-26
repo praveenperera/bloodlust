@@ -17,6 +17,10 @@ pinned := pin_env + " cargo +" + pin_channel
 # a missing toolchain is an error, rustup must not answer with another one or install it
 export RUSTUP_AUTO_INSTALL := "0"
 
+# recipes run in parallel, and executing a file that was just written can then fail with "Text file busy".
+# `[script]` lets bash read the file instead, so no recipe may start with `#!`
+set script-interpreter := ["bash", "-euo", "pipefail"]
+
 default:
     @just --list
 
@@ -33,9 +37,8 @@ _fmt mode:
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} fmt --all --manifest-path measure/Cargo.toml -- {{ mode }}; fi
 
 # the checker uses its own compiler when that is installed, stable formats it the same way
+[script]
 _fmt-checker mode="":
-    #!/usr/bin/env bash
-    set -euo pipefail
     if [[ -d "{{ pin_home }}/toolchains" ]]; then
         just _pin-check
         set -x
@@ -84,9 +87,8 @@ _stable-consumers: _stable-check
     cargo +{{ stable }} build --manifest-path fixtures/Cargo.toml --workspace --locked
 
 # fail when `+stable` is another channel, or when nightly features are unlocked on it
+[script]
 _stable-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
     if [[ -n "${RUSTC_BOOTSTRAP:-}" ]]; then
         echo "error: RUSTC_BOOTSTRAP unlocks nightly features, unset it" >&2
         exit 1
@@ -98,9 +100,8 @@ _stable-check:
     fi
 
 # keep compiler crates and checker dependencies out of what a user of the library builds
+[script]
 _stable-graph: _stable-check
-    #!/usr/bin/env bash
-    set -euo pipefail
     # a dependency is normal when its kind is null, on whatever platform
     names=$(cargo +{{ stable }} metadata --locked --all-features --format-version 1 | jq -er '
         (.packages | map({key: .id, value: .name}) | from_entries) as $names
@@ -117,18 +118,16 @@ _stable-graph: _stable-check
     echo "normal dependency graph of bloodlust:" $names
 
 # write the licenses of all locked dependencies into the documentation
+[script]
 licenses:
-    #!/usr/bin/env bash
-    set -euo pipefail
     table=$(mktemp)
     trap 'rm -f "$table"' EXIT
     just _licenses-table > "$table"
     sed -i -e '/^<!-- licenses:start -->$/,/^<!-- licenses:end -->$/{//!d}' \
         -e "/^<!-- licenses:start -->\$/r $table" docs/rules-and-limits.md
 
+[script]
 _licenses-check: _stable-check
-    #!/usr/bin/env bash
-    set -euo pipefail
     documented=$(sed -n '/^<!-- licenses:start -->$/,/^<!-- licenses:end -->$/{//!p}' docs/rules-and-limits.md)
     if ! diff <(echo "$documented") <(just _licenses-table); then
         echo "error: the dependency table is outdated, run \`just licenses\` and review the change" >&2
@@ -136,9 +135,8 @@ _licenses-check: _stable-check
     fi
 
 # read every lockfile through Cargo, so that each license is the one its package declares
+[script]
 _licenses-table:
-    #!/usr/bin/env bash
-    set -euo pipefail
     workspaces=(. checker fixtures)
     if [[ -f measure/Cargo.toml ]]; then
         workspaces+=(measure)
@@ -171,9 +169,8 @@ _licenses-table:
     ' "${workspaces[@]/#./root}"
 
 # run the examples of the README, and check links and rule names of every page
+[script]
 _docs-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
     library() {
         jq -ers --arg name "$1" 'first(.[] | select(.reason == "compiler-artifact" and .target.name == $name
@@ -228,9 +225,8 @@ pin-install:
     @just _pin-check
 
 # fail unless the pinned checker toolchain is installed in its private home
+[script]
 _pin-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
     if [[ ! -d "{{ pin_home }}/toolchains" ]]; then
         echo "error: {{ pin_channel }} is not installed in {{ pin_home }}, run \`just pin-install\`" >&2
         exit 1
@@ -246,9 +242,8 @@ checker: _stable-check _pin-check && _checker-matrix _positive
     {{ pinned }} build --manifest-path checker/Cargo.toml --all-features --locked
 
 # run all tests, and require proof that the matrix of consumers ran completely
+[script]
 _checker-matrix:
-    #!/usr/bin/env bash
-    set -euo pipefail
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     {{ pinned }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
@@ -261,9 +256,8 @@ _checker-matrix:
 _positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
 # require a pass with exactly the reviewed contracts and nothing unknown
+[script]
 _judge package target directory:
-    #!/usr/bin/env bash
-    set -euo pipefail
     output=$(cargo +{{ stable }} metadata --manifest-path checker/Cargo.toml --no-deps --format-version 1 | jq -er .target_directory)
     report=$(mktemp)
     trap 'rm -f "$report"' EXIT
@@ -282,9 +276,8 @@ _judge package target directory:
 [parallel]
 downstream: (_downstream "dev") (_downstream "release")
 
+[script]
 _downstream profile: _stable-check
-    #!/usr/bin/env bash
-    set -euo pipefail
     consumer() {
         cargo +{{ stable }} "$1" --manifest-path fixtures/Cargo.toml --profile {{ profile }} --locked "${@:2}"
     }
@@ -325,9 +318,8 @@ _downstream profile: _stable-check
 miri: _miri-check
     cargo +{{ miri_channel }} miri test --test meter_miri --locked
 
+[script]
 _miri-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
     commit=$(rustc "+{{ miri_channel }}" -vV | sed -n 's/^commit-hash: //p')
     if [[ "$commit" != "{{ miri_commit }}" ]]; then
         echo "error: expected {{ miri_channel }} at {{ miri_commit }}, found ${commit:-none}" >&2
@@ -336,9 +328,8 @@ _miri-check:
     cargo "+{{ miri_channel }}" miri --version
 
 # measure overhead on a quiet, fixed host, which is never part of CI
+[script]
 measure: _stable-check
-    #!/usr/bin/env bash
-    set -euo pipefail
     if [[ ! -f measure/Cargo.toml ]]; then
         echo "error: measure/Cargo.toml does not exist, so there is nothing to measure" >&2
         exit 1
@@ -346,9 +337,8 @@ measure: _stable-check
     cargo +{{ stable }} run --manifest-path measure/Cargo.toml --release --locked -- --out _scratch/measure-out
 
 # package every published crate, then install and use the packages the way a reader of the README does
+[script]
 package: _stable-check _pin-check
-    #!/usr/bin/env bash
-    set -euo pipefail
     root=$PWD
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
@@ -392,9 +382,8 @@ package: _stable-check _pin-check
     fi
 
 # fail unless every published crate and the changelog have the version of a tag such as v0.1.0
+[script]
 release-check $tag:
-    #!/usr/bin/env bash
-    set -euo pipefail
     version=${tag#v}
     versions=$(for manifest in Cargo.toml checker/Cargo.toml; do
         cargo +{{ stable }} metadata --manifest-path "$manifest" --no-deps --locked --format-version 1
@@ -412,9 +401,8 @@ release-check $tag:
     echo "$tag: {{ published }}"
 
 # a release waits for CI, so CI has to run every recipe of `accept`
+[script]
 _ci-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
     accepted=$(just --dump --dump-format json | jq -er '.recipes.accept.dependencies[].recipe' | sort)
     if ! diff <(echo "$accepted") <(sed -n 's/^ *- recipe: //p' .github/workflows/ci.yml | sort); then
         echo "error: ci.yml does not run exactly the recipes of \`just accept\`" >&2
