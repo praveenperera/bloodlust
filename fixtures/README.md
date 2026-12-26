@@ -14,6 +14,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `conditional-growth` | A contract that holds on one path only |
 | `fixed-storage` | Vectors and boxes on fixed storage without the heap. Its program has allocators that only look like fixed storage |
+| `cache-key` | Cache keys of a proxy. Lists of different types and a batch of results share one `Scratch` buffer. Its program has the mistakes that undo this |
 | `stable-only-violation` | A broken contract that stable Rust builds and runs |
 | `static-matrix/clean` | Contracts that hold |
 | `static-matrix/effects` | Contracts that each reach one forbidden operation |

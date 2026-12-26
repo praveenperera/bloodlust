@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "bounded-transform",
+    "cache-key",
     "clock-control",
     "conditional-growth",
     "exporter",

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "package": "cache-key",
+  "target": {"kind": "lib", "name": "cache_key"},
+  "features": [],
+  "roots": [
+    {"path": "crate::cache_key", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::batch_keys", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

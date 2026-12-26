@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 bloodlust = { path = ".." }
+bump-scope = "3.0.4"
+cache-key = { path = "../fixtures/cache-key" }
 color-eyre = "0.6"
 mimalloc = "0.1"
 rustix = { version = "1", features = ["thread", "time"] }
