@@ -4,8 +4,8 @@ use std::{fs::File, path::Path, process::Command};
 
 use bloodlust_measure::{
     stats::{self, Spread},
-    storage::{Kind, Load, OPERATIONS, REQUESTS},
-    worker::{Job, Plan, Request},
+    storage::{Kind, Load},
+    worker::{Job, Request},
 };
 use color_eyre::eyre::{OptionExt, Result, WrapErr, ensure};
 use serde::Serialize;
@@ -116,13 +116,7 @@ pub fn run(host: &Host, effort: Effort, out: &Path) -> Result<StorageResults> {
 /// Counts what two more passes add to a process, so that its start and its checks cancel out
 fn count(programs: &Programs, variant: Variant, job: Job) -> Result<f64> {
     let instructions = |passes| {
-        let plan = Plan {
-            workers: 1,
-            warmup: 0,
-            chunks: 1,
-            passes,
-        };
-        let request = serde_json::to_string(&Request::Measure { job, plan })?;
+        let request = serde_json::to_string(&Request::Repeat { job, passes })?;
         let cpu = quiet_cpus(1)?[0].to_string();
         let output = Command::new("taskset")
             .args(["--cpu-list", &cpu, "valgrind"])
@@ -136,18 +130,17 @@ fn count(programs: &Programs, variant: Variant, job: Job) -> Result<f64> {
         let (_, count) = report
             .split_once("Collected : ")
             .ok_or_eyre("valgrind reported no count")?;
-        Ok(count
+        let completed = String::from_utf8(output.stdout)?.trim().parse::<u64>()?;
+        let count = count
             .lines()
             .next()
             .unwrap_or_default()
             .trim()
-            .parse::<u64>()?)
-    };
-    let operations = match job {
-        Job::Storage(Load::Keys, _) => REQUESTS,
-        _ => OPERATIONS,
+            .parse::<u64>()?;
+        Ok((completed, count))
     };
     let (one, three) = (instructions(1)?, instructions(3)?);
+    ensure!(one.0 > 0 && three.0 == 3 * one.0, "a pass was left out");
 
-    Ok(three.saturating_sub(one) as f64 / (2 * operations) as f64)
+    Ok(three.1.saturating_sub(one.1) as f64 / (three.0 - one.0) as f64)
 }

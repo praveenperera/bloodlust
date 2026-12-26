@@ -88,6 +88,14 @@ fn every_storage_holds_the_reference_lists() {
 }
 
 #[test]
+fn a_repeated_job_counts_every_pass() {
+    let request = r#"{"kind":"repeat","job":{"storage":["list","fixed-try"]},"passes":3}"#;
+    let output = Command::new(PLAIN).arg(request).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"768\n");
+}
+
+#[test]
 fn a_variant_refuses_work_that_it_does_not_have() {
     // a copy under a limit of zero could only be measured by weakening the contract
     let output = ask(ZERO, r#""copy""#, 1);

@@ -11,7 +11,7 @@ use std::{hint::black_box, marker::PhantomData};
 use color_eyre::eyre::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub use keys::{KeysWorkload, REQUESTS, Targets};
+pub use keys::{KeysWorkload, Targets};
 pub use stores::{BumpScope, FixedOrdinary, FixedTry, Fresh, Reused};
 
 use crate::{
@@ -29,7 +29,7 @@ pub const VALUES: usize = 1024;
 pub const GROUPS: usize = 16;
 
 /// Inputs in one pass of [`ListWorkload`] and [`GroupsWorkload`]
-pub const OPERATIONS: usize = 256;
+const OPERATIONS: usize = 256;
 
 /// What the lists are for
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

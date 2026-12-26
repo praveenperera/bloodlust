@@ -9,7 +9,7 @@ use super::Store;
 use crate::{noise, worker::Workload};
 
 /// Requests in one pass
-pub const REQUESTS: usize = 1024;
+const REQUESTS: usize = 1024;
 
 /// Requests in one batch
 const BATCH: usize = 16;
