@@ -67,7 +67,12 @@ fn both_protocols_export_the_reference_bytes_and_outcomes() {
 #[test]
 fn every_storage_holds_the_reference_lists() {
     for program in [PLAIN, SYSTEM] {
-        for (load, operations) in [("keys", 1024), ("list", 256), ("groups", 256)] {
+        for (load, operations) in [
+            ("keys", 1024),
+            ("list", 256),
+            ("known", 256),
+            ("groups", 256),
+        ] {
             for kind in [
                 "fresh",
                 "reused",

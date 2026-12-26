@@ -108,9 +108,9 @@ fn name((variant, job): (Variant, Job)) -> &'static str {
         (Variant::Plain, Job::Storage(_, kind)) => match kind {
             Kind::Fresh => "New lists, against itself",
             Kind::Reused => "Cleared and reused lists",
-            Kind::FixedOrdinary => "`Scratch` with `push`",
-            Kind::FixedTry => "`Scratch` with `try_push`",
-            Kind::BumpScope => "`bump-scope` with `push`",
+            Kind::FixedOrdinary => "`Scratch`, ordinary methods",
+            Kind::FixedTry => "`Scratch`, `try_` methods",
+            Kind::BumpScope => "`bump-scope`",
         },
         (Variant::Plain, _) => "Plain against itself",
         (Variant::Effects, _) => "`effects()` only",

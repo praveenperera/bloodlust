@@ -61,7 +61,8 @@ impl Effort {
             Job::ExportDirect | Job::ExportScoped => (192, 128),
             Job::Empty => (96, 64),
             Job::Storage(Load::Keys, _) => (192, 1),
-            Job::Storage(Load::List | Load::Groups, _) => (192, 2),
+            Job::Storage(Load::List | Load::Groups, _) => (192, 4),
+            Job::Storage(Load::Known, _) => (192, 16),
         };
 
         match self {

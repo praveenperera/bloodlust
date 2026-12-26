@@ -68,6 +68,7 @@ pub fn run(host: &Host, effort: Effort, out: &Path) -> Result<StorageResults> {
             (Load::Keys, 1),
             (Load::Keys, 4),
             (Load::List, 1),
+            (Load::Known, 1),
             (Load::Groups, 1),
         ] {
             matchups.extend(CANDIDATES.map(|(variant, kind)| Matchup {
@@ -85,7 +86,7 @@ pub fn run(host: &Host, effort: Effort, out: &Path) -> Result<StorageResults> {
 
     let mut instructions = Vec::new();
     if effort == Effort::Full {
-        for load in [Load::Keys, Load::List, Load::Groups] {
+        for load in [Load::Keys, Load::List, Load::Known, Load::Groups] {
             for (variant, kind) in CANDIDATES {
                 let job = Job::Storage(load, kind);
                 let counts = (0..COUNTS)

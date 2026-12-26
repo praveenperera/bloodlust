@@ -43,6 +43,12 @@ fn append<A: Allocator>(mut list: Vec<u32, A>, values: &[u32], mut done: impl Fn
 }
 
 #[inline(always)]
+fn collect<A: Allocator>(mut list: Vec<u32, A>, values: &[u32], mut done: impl FnMut(&[u32])) {
+    list.extend(values.iter().copied());
+    done(&list);
+}
+
+#[inline(always)]
 fn append_to_groups<A: Allocator>(groups: &mut [Vec<u32, A>; GROUPS], values: &[u32]) {
     for value in values {
         groups[group(*value)].push(*value);
@@ -74,6 +80,11 @@ impl Store for Fresh {
     #[inline(never)]
     fn list((): &mut (), values: &[u32], done: impl FnMut(&[u32])) {
         append(Vec::new(), values, done);
+    }
+
+    #[inline(never)]
+    fn known((): &mut (), values: &[u32], done: impl FnMut(&[u32])) {
+        collect(Vec::new(), values, done);
     }
 
     #[inline(never)]
@@ -121,6 +132,13 @@ impl Store for Reused {
         for value in values {
             state.list.push(*value);
         }
+        done(&state.list);
+    }
+
+    #[inline(never)]
+    fn known(state: &mut Self, values: &[u32], mut done: impl FnMut(&[u32])) {
+        state.list.clear();
+        state.list.extend(values.iter().copied());
         done(&state.list);
     }
 
@@ -174,6 +192,11 @@ impl Store for FixedOrdinary {
     }
 
     #[inline(never)]
+    fn known(buffer: &mut Buffer, values: &[u32], done: impl FnMut(&[u32])) {
+        collect(Vec::new_in(&Scratch::new(buffer)), values, done);
+    }
+
+    #[inline(never)]
     fn groups(buffer: &mut Buffer, values: &[u32], each: impl FnMut(&[u32])) {
         new_groups(&Scratch::new(buffer), values, each);
     }
@@ -220,6 +243,12 @@ impl Store for FixedTry {
     }
 
     #[inline(never)]
+    fn known(buffer: &mut Buffer, values: &[u32], mut done: impl FnMut(&[u32])) {
+        let space = Scratch::new(buffer);
+        done(&space.try_collect(values.iter().copied()).expect(FITS));
+    }
+
+    #[inline(never)]
     fn groups(buffer: &mut Buffer, values: &[u32], mut each: impl FnMut(&[u32])) {
         let space = Scratch::new(buffer);
         let mut groups = array::from_fn::<_, GROUPS, _>(|_| Vec::new_in(&space));
@@ -251,6 +280,12 @@ impl Store for BumpScope {
     #[inline(never)]
     fn list(bump: &mut Self::State, values: &[u32], done: impl FnMut(&[u32])) {
         append(Vec::new_in(&*bump), values, done);
+        bump.reset();
+    }
+
+    #[inline(never)]
+    fn known(bump: &mut Self::State, values: &[u32], done: impl FnMut(&[u32])) {
+        collect(Vec::new_in(&*bump), values, done);
         bump.reset();
     }
 

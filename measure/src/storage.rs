@@ -39,6 +39,8 @@ pub enum Load {
     Keys,
     /// One list that grows at the end of the buffer
     List,
+    /// One list whose length is known before the first value
+    Known,
     /// Many lists that grow in turn
     Groups,
 }
@@ -73,10 +75,11 @@ pub fn tasks() -> Vec<Task> {
     .collect()
 }
 
-fn tasks_in<S: Store + 'static>(kind: Kind) -> [Task; 3] {
+fn tasks_in<S: Store + 'static>(kind: Kind) -> [Task; 4] {
     [
         Task::new::<KeysWorkload<S>>(Job::Storage(Load::Keys, kind)),
-        Task::new::<ListWorkload<S>>(Job::Storage(Load::List, kind)),
+        Task::new::<ListWorkload<S, false>>(Job::Storage(Load::List, kind)),
+        Task::new::<ListWorkload<S, true>>(Job::Storage(Load::Known, kind)),
         Task::new::<GroupsWorkload<S>>(Job::Storage(Load::Groups, kind)),
     ]
 }
@@ -94,6 +97,9 @@ pub trait Store {
 
     /// Appends one value after another to one list
     fn list(state: &mut Self::State, values: &[u32], done: impl FnMut(&[u32]));
+
+    /// Makes one list from an iterator that knows its length
+    fn known(state: &mut Self::State, values: &[u32], done: impl FnMut(&[u32]));
 
     /// Appends each value to the list of its group, all in one pass
     fn groups(state: &mut Self::State, values: &[u32], each: impl FnMut(&[u32]));
@@ -129,13 +135,24 @@ impl<S: Store> ValuesState<S> {
 }
 
 /// One list for each operation, the best case for storage with a cursor
-pub struct ListWorkload<S>(PhantomData<S>);
+///
+/// `KNOWN` says whether the length is known in advance
+pub struct ListWorkload<S, const KNOWN: bool>(PhantomData<S>);
 
-impl<S: Store> ListWorkload<S> {
+impl<S: Store, const KNOWN: bool> ListWorkload<S, KNOWN> {
+    #[inline(always)]
+    fn list(store: &mut S::State, values: &[u32], done: impl FnMut(&[u32])) {
+        if KNOWN {
+            S::known(store, values, done);
+        } else {
+            S::list(store, values, done);
+        }
+    }
+
     fn check(state: &mut ValuesState<S>, expected: &[u32], operation: usize) -> Result<()> {
         let mut lists = 0;
         let mut equal = true;
-        S::list(&mut state.store, &state.inputs[operation], |list| {
+        Self::list(&mut state.store, &state.inputs[operation], |list| {
             lists += 1;
             equal &= list == expected;
         });
@@ -148,7 +165,7 @@ impl<S: Store> ListWorkload<S> {
     }
 }
 
-impl<S: Store> Workload for ListWorkload<S> {
+impl<S: Store, const KNOWN: bool> Workload for ListWorkload<S, KNOWN> {
     const OPERATIONS: u64 = OPERATIONS as u64;
     type State = ValuesState<S>;
 
@@ -157,7 +174,7 @@ impl<S: Store> Workload for ListWorkload<S> {
     }
 
     fn once(state: &mut Self::State) {
-        S::list(&mut state.store, &state.inputs[0], |list| {
+        Self::list(&mut state.store, &state.inputs[0], |list| {
             black_box(list);
         });
     }
@@ -165,7 +182,7 @@ impl<S: Store> Workload for ListWorkload<S> {
     fn pass(state: &mut Self::State) -> u64 {
         let mut completed = 0;
         for input in &state.inputs {
-            S::list(&mut state.store, black_box(input), |list| {
+            Self::list(&mut state.store, black_box(input), |list| {
                 black_box(list);
                 completed += 1;
             });
