@@ -105,12 +105,7 @@ pub(super) fn analyze(
 
     let mut command = toolchain.cargo();
     command
-        .args([
-            "check",
-            "-Zchecksum-freshness",
-            "--locked",
-            "--manifest-path",
-        ])
+        .args(["check", "--locked", "--manifest-path"])
         .arg(&selection.manifest_path)
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
@@ -155,7 +150,9 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
-    if reusable && let Err(error) = cache.publish() {
+    if let Some(deps) = reusable
+        && let Err(error) = cache.publish(&unit.workspace, &deps)
+    {
         super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
     }
 
@@ -166,21 +163,30 @@ pub(super) fn analyze(
 fn built_features(
     unit: &SelectedUnit,
     messages: &Path,
-) -> Result<(FeatureSet, bool), AnalysisError> {
+) -> Result<(FeatureSet, Option<Vec<Artifact>>), AnalysisError> {
     let file = File::open(messages).map_err(at(messages))?;
     let mut is_finished = false;
-    let mut reusable = true;
+    let mut reusable = Some(Vec::new());
     let mut artifacts = Vec::new();
     for message in Message::parse_stream(BufReader::new(file)) {
         match message.map_err(at(messages))? {
             Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
                 artifacts.push(artifact);
             }
+            Message::CompilerArtifact(artifact)
+                if !unit.registry.contains(&artifact.package_id) =>
+            {
+                if let Some(deps) = &mut reusable {
+                    deps.push(artifact);
+                }
+            }
             // a local script can write outside OUT_DIR, where Cargo cannot verify its output
             Message::BuildScriptExecuted(script) => {
-                reusable &= unit.registry.contains(&script.package_id)
+                if !unit.registry.contains(&script.package_id) {
+                    reusable = None;
+                }
             }
-            Message::TextLine(_) => reusable = false,
+            Message::TextLine(_) => reusable = None,
             Message::BuildFinished(finished) => is_finished = finished.success,
             _ => {}
         }

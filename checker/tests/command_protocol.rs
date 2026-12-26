@@ -507,7 +507,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
         "cargo metadata --format-version 1 --locked --filter-platform {HOST} --manifest-path Cargo.toml\n"
     )));
     assert!(calls.contains(&format!(
-        "cargo check -Zchecksum-freshness --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
+        "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));

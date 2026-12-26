@@ -110,6 +110,7 @@ pub(super) struct SelectedUnit {
     pub(super) resolved_features: FeatureSet,
     /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) registry: HashSet<PackageId>,
+    pub(super) workspace: std::path::PathBuf,
 }
 
 impl SelectedUnit {
@@ -223,6 +224,7 @@ impl SelectedUnit {
             },
             cargo_target: cargo_target.clone(),
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
+            workspace: metadata.workspace_root.clone().into_std_path_buf(),
             registry: metadata
                 .packages
                 .iter()

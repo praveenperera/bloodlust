@@ -236,7 +236,7 @@ fn dependency_mix(profile: Profile) -> Vec<Control> {
     let checked = check_fixture(selection, profile);
     for (build, stderr, action) in [
         ("pinned", &baseline, "Compiling"),
-        ("checker", &checked.stderr, "Checking"),
+        ("checker", &checked.stderr, "Compiling"),
     ] {
         assert!(
             stderr.contains(&format!("{action} thiserror v2.0.21")),
