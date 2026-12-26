@@ -14,10 +14,12 @@ const IDLE: &str = env!("CARGO_BIN_EXE_idle");
 const ZERO: &str = env!("CARGO_BIN_EXE_zero");
 const BUDGET: &str = env!("CARGO_BIN_EXE_budget");
 const NESTED: &str = env!("CARGO_BIN_EXE_nested");
+const SYSTEM: &str = env!("CARGO_BIN_EXE_system");
 
+/// Asks for a job, which is given as JSON
 fn ask(program: &str, job: &str, workers: u32) -> Output {
     let plan = format!(r#"{{"workers":{workers},"warmup":1,"chunks":2,"passes":1}}"#);
-    let request = format!(r#"{{"kind":"measure","job":"{job}","plan":{plan}}}"#);
+    let request = format!(r#"{{"kind":"measure","job":{job},"plan":{plan}}}"#);
 
     Command::new(program).arg(request).output().unwrap()
 }
@@ -41,31 +43,49 @@ fn assert_completes(program: &str, job: &str, workers: u32, operations: u64) {
 #[test]
 fn every_variant_draws_the_reference_frames() {
     for program in [PLAIN, EFFECTS, IDLE, ZERO, BUDGET, NESTED] {
-        assert_completes(program, "frame", 1, 512);
-        assert_completes(program, "frame-inline", 1, 512);
+        assert_completes(program, r#""frame""#, 1, 512);
+        assert_completes(program, r#""frame-inline""#, 1, 512);
     }
-    assert_completes(NESTED, "frame", 4, 512);
+    assert_completes(NESTED, r#""frame""#, 4, 512);
 }
 
 #[test]
 fn every_variant_copies_and_counts_exactly() {
     for program in [PLAIN, IDLE, BUDGET, NESTED] {
-        assert_completes(program, "copy", 1, 4096);
+        assert_completes(program, r#""copy""#, 1, 4096);
     }
-    assert_completes(NESTED, "copy", 4, 4096);
+    assert_completes(NESTED, r#""copy""#, 4, 4096);
 }
 
 #[test]
 fn both_protocols_export_the_reference_bytes_and_outcomes() {
-    for job in ["export-direct", "export-scoped"] {
+    for job in [r#""export-direct""#, r#""export-scoped""#] {
         assert_completes(PLAIN, job, 1, 256);
+    }
+}
+
+#[test]
+fn every_storage_holds_the_reference_lists() {
+    for program in [PLAIN, SYSTEM] {
+        for (load, operations) in [("keys", 1024), ("list", 256), ("groups", 256)] {
+            for kind in [
+                "fresh",
+                "reused",
+                "fixed-ordinary",
+                "fixed-try",
+                "bump-scope",
+            ] {
+                let job = format!(r#"{{"storage":["{load}","{kind}"]}}"#);
+                assert_completes(program, &job, 1, operations);
+            }
+        }
     }
 }
 
 #[test]
 fn a_variant_refuses_work_that_it_does_not_have() {
     // a copy under a limit of zero could only be measured by weakening the contract
-    let output = ask(ZERO, "copy", 1);
+    let output = ask(ZERO, r#""copy""#, 1);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }

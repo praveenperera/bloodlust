@@ -4,6 +4,7 @@ use std::{fmt::Write as _, fs, path::Path};
 
 use bloodlust_measure::{
     stats::{Comparison, Estimate, Spread},
+    storage::Kind,
     worker::Job,
 };
 use color_eyre::eyre::Result;
@@ -11,8 +12,11 @@ use serde::Serialize;
 
 use super::{
     builds::{BuildResults, CostSpread, Size},
-    runtime::{Layout, MatchupResult, RuntimeResults, Variant},
+    runtime::{Layout, Matchup, MatchupResult, RuntimeResults, Variant},
+    storage::{Instructions, StorageResults},
 };
+
+const MATCHUP_HEADER: &str = "| Candidate | Baseline CPU ns/op | Candidate CPU ns/op | CPU overhead [95% CI] | Added CPU ns/op [95% CI] | Overhead of the median chunk [95% CI] | Throughput change [95% CI] |";
 
 /// Writes one indented JSON file
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -60,10 +64,7 @@ pub fn runtime_tables(results: &RuntimeResults) -> String {
                 &mut text,
                 &format!("### {title}, {workers} worker{plural}\n"),
             );
-            line(
-                &mut text,
-                "| Candidate | Baseline CPU ns/op | Candidate CPU ns/op | CPU overhead [95% CI] | Added CPU ns/op [95% CI] | Overhead of the median chunk [95% CI] | Throughput change [95% CI] |",
-            );
+            line(&mut text, MATCHUP_HEADER);
             line(&mut text, "|---|---|---|---|---|---|---|");
             for row in rows {
                 line(&mut text, &matchup_row(row));
@@ -98,18 +99,30 @@ pub fn runtime_tables(results: &RuntimeResults) -> String {
     text
 }
 
-fn matchup_row(result: &MatchupResult) -> String {
-    let (variant, job) = result.matchup.candidate;
-    let name = match (variant, job) {
+/// Names a program and its workload in the group of its baseline
+fn name((variant, job): (Variant, Job)) -> &'static str {
+    match (variant, job) {
         (Variant::Plain, Job::ExportDirect) => "Direct against itself",
         (Variant::Plain, Job::ExportScoped) => "Scoped",
+        (Variant::System, _) => "New lists, system allocator",
+        (Variant::Plain, Job::Storage(_, kind)) => match kind {
+            Kind::Fresh => "New lists, against itself",
+            Kind::Reused => "Cleared and reused lists",
+            Kind::FixedOrdinary => "`Scratch` with `push`",
+            Kind::FixedTry => "`Scratch` with `try_push`",
+            Kind::BumpScope => "`bump-scope` with `push`",
+        },
         (Variant::Plain, _) => "Plain against itself",
         (Variant::Effects, _) => "`effects()` only",
         (Variant::Idle, _) => "Idle wrapper",
         (Variant::Zero, _) => "`no_alloc`",
         (Variant::Budget, _) => "`budget(...)`",
         (Variant::Nested, _) => "Nested guards",
-    };
+    }
+}
+
+fn matchup_row(result: &MatchupResult) -> String {
+    let name = name(result.matchup.candidate);
     let MatchupResult {
         cpu_ns,
         typical_cpu_ns,
@@ -126,6 +139,55 @@ fn matchup_row(result: &MatchupResult) -> String {
         percent(&typical_cpu_ns.overhead_percent),
         percent(&per_second.overhead_percent),
     )
+}
+
+/// Renders the storage part, one table for each load, number of workers and layout
+pub fn storage_tables(results: &StorageResults) -> String {
+    let mut text = String::new();
+    for group in results.matchups.chunk_by(|left, right| {
+        let key = |result: &MatchupResult| {
+            let Matchup {
+                baseline,
+                workers,
+                layout,
+                ..
+            } = result.matchup;
+            (baseline.1, workers, layout)
+        };
+        key(left) == key(right)
+    }) {
+        let Matchup {
+            baseline: (_, job),
+            workers,
+            layout,
+            ..
+        } = group[0].matchup;
+        line(
+            &mut text,
+            &format!("### {job:?}, {workers} workers, {layout:?}\n"),
+        );
+        line(&mut text, MATCHUP_HEADER);
+        line(&mut text, "|---|---|---|---|---|---|---|");
+        for row in group {
+            line(&mut text, &matchup_row(row));
+        }
+        text.push('\n');
+    }
+
+    line(&mut text, "### Instructions for each operation\n");
+    line(&mut text, "| Load | Storage | Instructions |");
+    line(&mut text, "|---|---|---|");
+    for Instructions { candidate, count } in &results.instructions {
+        let Job::Storage(load, _) = candidate.1 else {
+            continue;
+        };
+        line(
+            &mut text,
+            &format!("| {load:?} | {} | {} |", name(*candidate), spread(count)),
+        );
+    }
+
+    text
 }
 
 /// Renders the build part

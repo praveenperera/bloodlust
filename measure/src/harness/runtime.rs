@@ -12,6 +12,7 @@ use std::{
 
 use bloodlust_measure::{
     stats::{self, Comparison, Spread},
+    storage::Load,
     worker::{ChunkTimes, Job, Measured, Plan, Request},
 };
 use color_eyre::eyre::{OptionExt, Result, WrapErr, ensure};
@@ -59,6 +60,8 @@ impl Effort {
             Job::Copy => (192, 8),
             Job::ExportDirect | Job::ExportScoped => (192, 128),
             Job::Empty => (96, 64),
+            Job::Storage(Load::Keys, _) => (192, 1),
+            Job::Storage(Load::List | Load::Groups, _) => (192, 2),
         };
 
         match self {
@@ -94,16 +97,19 @@ pub enum Variant {
     Budget,
     /// Two guards around each other
     Nested,
+    /// No wrapper and no contracts, on the allocator of the operating system
+    System,
 }
 
 impl Variant {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Plain,
         Self::Effects,
         Self::Idle,
         Self::Zero,
         Self::Budget,
         Self::Nested,
+        Self::System,
     ];
 
     /// Returns the name of its program
@@ -115,6 +121,7 @@ impl Variant {
             Self::Zero => "zero",
             Self::Budget => "budget",
             Self::Nested => "nested",
+            Self::System => "system",
         }
     }
 }
@@ -150,7 +157,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    const ALL: [Self; 3] = [Self::Aligned, Self::AlignedLoops, Self::Default];
+    pub const ALL: [Self; 3] = [Self::Aligned, Self::AlignedLoops, Self::Default];
 
     const fn flags(self) -> &'static str {
         match self {
@@ -302,29 +309,13 @@ pub struct RuntimeResults {
 
 /// Measures every matchup and appends each process to `runtime.jsonl` as soon as it ends
 pub fn run(host: &Host, effort: Effort, out: &Path) -> Result<RuntimeResults> {
-    let programs = Programs::build(host)?;
+    let programs = Programs::build(host, &Layout::ALL)?;
     let mut raw = File::create(out.join("runtime.jsonl"))?;
 
-    let mut results = Vec::new();
-    for matchup in matchups()
+    let matchups = matchups()
         .into_iter()
-        .filter(|matchup| effort.covers(matchup))
-    {
-        let result = run_matchup(&programs, matchup, effort, &mut raw)
-            .wrap_err_with(|| format!("{matchup:?} failed"))?;
-        eprintln!(
-            "{:?} {:?} with {} workers, {:?}: {:+.2}% [{:+.2}, {:+.2}]",
-            matchup.candidate.0,
-            matchup.candidate.1,
-            matchup.workers,
-            matchup.layout,
-            result.cpu_ns.overhead_percent.median,
-            result.cpu_ns.overhead_percent.low,
-            result.cpu_ns.overhead_percent.high,
-        );
-        results.push(result);
-    }
-
+        .filter(|matchup| effort.covers(matchup));
+    let results = run_matchups(&programs, matchups, effort, &mut raw)?;
     let startup_control_ms = compare_startup(&programs, Variant::Plain, effort, &mut raw)?;
     let startup_ms = compare_startup(&programs, Variant::Zero, effort, &mut raw)?;
     let prepare_ns = measure_preparation(&programs, effort, &mut raw)?;
@@ -336,6 +327,33 @@ pub fn run(host: &Host, effort: Effort, out: &Path) -> Result<RuntimeResults> {
         prepare_ns,
         programs_sha256: programs.hashes()?,
     })
+}
+
+/// Runs one matchup after another and shows each result as soon as it is known
+pub fn run_matchups(
+    programs: &Programs,
+    matchups: impl IntoIterator<Item = Matchup>,
+    effort: Effort,
+    raw: &mut File,
+) -> Result<Vec<MatchupResult>> {
+    matchups
+        .into_iter()
+        .map(|matchup| {
+            let result = run_matchup(programs, matchup, effort, raw)
+                .wrap_err_with(|| format!("{matchup:?} failed"))?;
+            eprintln!(
+                "{:?} {:?} with {} workers, {:?}: {:+.2}% [{:+.2}, {:+.2}]",
+                matchup.candidate.0,
+                matchup.candidate.1,
+                matchup.workers,
+                matchup.layout,
+                result.cpu_ns.overhead_percent.median,
+                result.cpu_ns.overhead_percent.low,
+                result.cpu_ns.overhead_percent.high,
+            );
+            Ok(result)
+        })
+        .collect()
 }
 
 /// Runs AB, BA, AB, BA and so on, so that drift hits both sides equally often
@@ -371,6 +389,7 @@ impl Side {
     }
 }
 
+/// Runs all pairs of one matchup and appends each process to `raw`
 fn run_matchup(
     programs: &Programs,
     matchup: Matchup,
@@ -489,15 +508,22 @@ fn measure_preparation(programs: &Programs, effort: Effort, raw: &mut File) -> R
     stats::spread(medians).ok_or_eyre("no process ran")
 }
 
-/// Directory with the worker programs of this revision, one below it for each layout
-struct Programs(PathBuf);
+/// Worker programs of this revision
+pub struct Programs {
+    /// Parent of one directory for each layout
+    directory: PathBuf,
+    layouts: &'static [Layout],
+}
 
 impl Programs {
-    /// Builds all workers in every layout with the release profile
-    fn build(host: &Host) -> Result<Self> {
-        let programs = Self(host.repository.join("measure/target/workers"));
-        for layout in Layout::ALL {
-            let directory = programs.0.join(layout.directory());
+    /// Builds all workers in some layouts with the release profile
+    pub fn build(host: &Host, layouts: &'static [Layout]) -> Result<Self> {
+        let programs = Self {
+            directory: host.repository.join("measure/target/workers"),
+            layouts,
+        };
+        for layout in layouts {
+            let directory = programs.directory.join(layout.directory());
             let status = Command::new(host.stable.program("cargo"))
                 .args([
                     "build",
@@ -518,8 +544,9 @@ impl Programs {
         Ok(programs)
     }
 
-    fn program(&self, layout: Layout, variant: Variant) -> PathBuf {
-        self.0
+    /// Returns the path of one program
+    pub fn program(&self, layout: Layout, variant: Variant) -> PathBuf {
+        self.directory
             .join(layout.directory())
             .join("release")
             .join(variant.name())
@@ -561,10 +588,12 @@ impl Programs {
         text(&mut self.command(layout, variant, cpus, request)?)
     }
 
-    fn hashes(&self) -> Result<String> {
-        let programs = Layout::ALL
-            .into_iter()
-            .flat_map(|layout| Variant::ALL.map(|variant| self.program(layout, variant)));
+    /// Returns the hash of each program
+    pub fn hashes(&self) -> Result<String> {
+        let programs = self
+            .layouts
+            .iter()
+            .flat_map(|layout| Variant::ALL.map(|variant| self.program(*layout, variant)));
 
         text(Command::new("sha256sum").args(programs))
     }

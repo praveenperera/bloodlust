@@ -18,6 +18,8 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::storage::{Kind, Load};
+
 /// What a program does with the allocation requests of its measured functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accounting {
@@ -86,6 +88,8 @@ pub enum Job {
     ExportScoped,
     /// Calls that do nothing, for diagnosis only
     Empty,
+    /// Lists of unknown length in one kind of storage
+    Storage(Load, Kind),
 }
 
 /// Amount of work for one process
