@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/praveenperera/bloodlust/master/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/praveenperera/bloodlust/master/assets/logo.svg" alt="Bloodlust logo: a bat shaped like a check mark" width="420">
+  </picture>
+</p>
+
 # Bloodlust
 
 Bloodlust lets a Rust function state what it may do, and then checks it.
