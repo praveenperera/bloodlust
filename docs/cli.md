@@ -152,7 +152,7 @@ A `note` below a contract is no problem and does not change the status. `aborts 
 ## What a run does
 
 1. Refuses conflicting environment variables, then verifies the compiler and starts the driver once.
-2. Runs `cargo metadata --locked` to find the package and target.
+2. Runs `cargo metadata --locked` for the host to find the package and target. If the target depends directly on `bloodlust`, its version must match the checker.
 3. Runs `cargo build --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
 4. Accepts the driver report only when the build succeeded, Cargo compiled the target in this run, and the run ID, package, target, features, profile, host, compiler and rule version all match.
 5. Compares the contracts with the expectation file, writes the result and removes the private directory.

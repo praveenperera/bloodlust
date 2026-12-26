@@ -33,7 +33,9 @@ A frame that only allocates for some inputs passes at run time until such an inp
 
 The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 5, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-Rules for the standard library apply only to definitions in `core`, `alloc` or `std` loaded from the pinned compiler’s sysroot. The meter rules require a verified build of `bloodlust` at the same version as the checker. A different version, an edited runtime or a missing record gets no exemption. The checker follows the body of an operation without a rule. If the body is unavailable, the result is unknown.
+Rules for the standard library apply only to definitions in `core`, `alloc` or `std` loaded from the pinned compiler’s sysroot.
+
+If the selected package depends directly on `bloodlust`, the version must match the checker, even if the package uses a different name for the library. Other dependencies can use a different version. The meter rules apply only to a verified build of the matching version. A different version, an edited runtime or a missing record gets no exemption. The checker follows the body of an operation without a rule. If the body is unavailable, the result is unknown.
 
 - **Yes** under Allocation means that the operation can request heap storage, not that it always does
 - **Followed** means that the rule states what is known and the body is visited as well, because it can run your code, such as a path conversion, a clone or a destructor

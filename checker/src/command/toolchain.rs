@@ -93,7 +93,7 @@ pub enum ToolchainError {
 /// Exact toolchain that the driver was written for
 #[derive(Debug, Deserialize)]
 pub(super) struct Pin {
-    channel: String,
+    pub(super) channel: String,
     pub(super) commit: CompilerCommit,
     pub(super) host: HostTriple,
 }

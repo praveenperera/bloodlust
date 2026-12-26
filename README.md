@@ -29,6 +29,8 @@ RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-fea
 
 `--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. Only the driver build needs access to unstable compiler interfaces.
 
+To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
+
 ### Features
 
 | Feature | Gives you | Also builds |
