@@ -36,10 +36,12 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 ### Guard and expansion
 
-A contract with a budget expands to this shape. A contract without one gets no guard.
+A contract with a budget expands to this shape. A contract without one gets the first statement and no guard.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
+    #[cfg(any())]
+    const _: &str = "bloodlust contract";
     let __bloodlust_guard = ::bloodlust::__private::enter_budget(
         ::bloodlust::Limits::NONE,
         ::core::concat!(::core::module_path!(), "::", "draw"),
@@ -57,8 +59,9 @@ fn draw(/* unchanged */) -> Output {
 | `budget(bytes = b)` | `Limits::bytes(b)` |
 | `budget(allocations = n, bytes = b)` | `Limits::both(n, b)` |
 
+- The first statement tells a second contract that the function already has one. Attributes are expanded one after the other, and a macro cannot resolve the name under which another one was imported. The compiler removes the statement before it resolves names, runs lints or generates code, and it declares no name.
 - Both names use mixed-site hygiene, so the body cannot see them. The guard has a real name, because `_` would drop it at once.
-- Inner attributes of the body, such as `#![allow(...)]`, move in front of the guard. The rest of the body is passed on without being parsed.
+- Inner attributes of the body, such as `#![allow(...)]`, move in front of these statements. The rest of the body is passed on without being parsed.
 - The body must be bound to a local. If the original statements simply follow the guard, a temporary in the tail expression of an edition 2021 function drops after the guard closes. With the binding it drops inside the window in both 2021 and 2024.
 - The binding has no type when the return type contains `impl Trait`, which is not allowed there, or a type macro, which can expand to it.
 - A body that never returns makes the generated tail unreachable. `#[allow(unreachable_code)]` covers that tail only, so the compiler does not blame the user for it. The body keeps its own warnings.

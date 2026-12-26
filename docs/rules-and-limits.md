@@ -251,7 +251,7 @@ A contract needs a synchronous, safe, free function with the Rust ABI and a body
 - Methods, associated functions and trait functions
 - Type and const parameters, trait bounds and `impl Trait` arguments
 - `async fn`, `const fn`, `unsafe fn`, variadic functions and other ABIs
-- More than one contract on a function
+- More than one contract on a function, under whatever name the attribute was imported
 
 Put a small concrete function around the code that you want to check. It can call generic helpers, methods and closures.
 
