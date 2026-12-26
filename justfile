@@ -488,6 +488,13 @@ _ci-check:
 accept: fmt-check clippy stable features checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
 
+# install every compiler needed to build the driver archive
+[script]
+driver-toolchains: pin-install
+    for release in $(jq -r '.additional[].channel' checker/toolchain-pin.json); do
+        RUSTUP_HOME={{ quote(pin_home) }} rustup toolchain install "$release" --profile minimal --no-self-update --component rustc-dev,rust-src,llvm-tools
+    done
+
 # install the C headers and libraries for the Linux release baseline
 driver-sysroot:
     bash checker/dist/glibc.sh _scratch/driver-glibc
@@ -501,4 +508,6 @@ driver-archive: _pin-check
 driver-consumer: driver-archive
     test_home=$(mktemp -d)
     trap 'rm -rf "$test_home"' EXIT
-    {{ pin_env }} bash checker/dist/test.sh "$test_home/clean"
+    for release in $(jq -r '.channel,.additional[].channel' checker/toolchain-pin.json); do
+        {{ pin_env }} bash checker/dist/test.sh "$test_home/$release" "$release"
+    done

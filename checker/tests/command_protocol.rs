@@ -7,7 +7,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, Permissions},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -1109,9 +1109,11 @@ fn both_commands_explain_a_library_mismatch_before_building() {
         assert!(outcome.stderr.contains(&format!(
             "cargo update -p bloodlust@0.0.9 --precise {CHECKER_VERSION}"
         )));
-        assert!(outcome.stderr.contains(
-            "https://crates.io/crates/bloodlust-checker/0.0.9"
-        ));
+        assert!(
+            outcome
+                .stderr
+                .contains("https://crates.io/crates/bloodlust-checker/0.0.9")
+        );
         assert!(outcome.stdout.is_empty());
     }
     assert!(!setup.calls().contains("cargo build"));
@@ -1333,18 +1335,6 @@ fn the_toolchain_is_found_in_each_documented_place() {
         explicit.path(&rustc).to_str().unwrap()
     );
 
-    let mut rustup_home = Setup::new("find-rustup-home");
-    let home = rustup_home.path("rustup");
-    rustup_home.env("BLOODLUST_PIN_HOME", "");
-    rustup_home.env("RUSTUP_HOME", home);
-    rustup_home.check().complete(0);
-
-    let mut user_home = Setup::new("find-user-home");
-    fs::create_dir_all(user_home.path("home")).unwrap();
-    symlink(user_home.path("rustup"), user_home.path("home/.rustup")).unwrap();
-    user_home.env("BLOODLUST_PIN_HOME", "");
-    user_home.check().complete(0);
-
     // a proxy on PATH leads to the toolchain itself
     let mut proxy = Setup::new("find-path");
     let rustc = proxy.sysroot().join("bin/rustc");
@@ -1354,6 +1344,7 @@ fn the_toolchain_is_found_in_each_documented_place() {
     );
     let path = format!("{}:/usr/bin:/bin", proxy.path("proxy").display());
     proxy.env("BLOODLUST_PIN_HOME", "");
+    proxy.env("RUSTUP_HOME", proxy.path("rustup"));
     proxy.env("PATH", path);
     proxy.check().complete(0);
     assert_eq!(proxy.build_env("RUSTC").unwrap(), rustc.to_str().unwrap());

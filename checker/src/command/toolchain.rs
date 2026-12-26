@@ -1,6 +1,7 @@
-//! Discovery and verification of the pinned toolchain and the driver
+//! Match the project compiler to a reviewed release and its driver
 
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs, io,
@@ -22,6 +23,7 @@ use crate::policy::{CompilerCommit, HostTriple};
 const PIN: &str = include_str!("../../toolchain-pin.json");
 
 const DRIVER_NAME: &str = "bloodlust-driver";
+const ARCHIVE: Option<&str> = option_env!("BLOODLUST_DRIVERS");
 
 /// Installation guide, by address because an installed command has no copy of it
 const GUIDE: &str = "https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md";
@@ -50,8 +52,10 @@ pub enum ToolchainError {
     #[error("`{PIN_CARGO}` needs `{PIN_RUSTC}`")]
     CargoWithoutCompiler,
     /// The compiler is not the pinned one
-    #[error("`{}` is not the pinned compiler: expected {field} {expected}, found {found}", rustc.display())]
+    #[error("unsupported Rust {release} at `{}`: expected {field} {expected}, found {found}. Select an official reviewed release or install a matching Bloodlust archive, see {GUIDE}", rustc.display())]
     WrongCompiler {
+        /// Reported release
+        release: String,
         /// Compiler that was asked
         rustc: PathBuf,
         /// Property that differs
@@ -63,9 +67,14 @@ pub enum ToolchainError {
     },
     /// The driver is not installed
     #[error(
-        "`{DRIVER_NAME}` was not found next to cargo-bloodlust or on PATH. Build it with the pinned toolchain, see {GUIDE}"
+        "missing {DRIVER_NAME} for Rust {0}. Install the matching Bloodlust archive, see {GUIDE}"
     )]
-    MissingDriver,
+    MissingDriver(String),
+    /// A driver or one of its compiler libraries could not start
+    #[error(
+        "cannot start the driver for Rust {0}. Reinstall rustc and the matching Bloodlust archive, see {GUIDE}"
+    )]
+    DriverProbe(String, #[source] Box<Self>),
     /// A release command must only start the driver it was built to use
     #[error("wrong or damaged driver at `{}` for Rust {channel}. Reinstall the matching Bloodlust archive, see {GUIDE}", path.display())]
     DriverMismatch {
@@ -98,11 +107,32 @@ pub(super) struct Pin {
     pub(super) host: HostTriple,
 }
 
-impl Pin {
-    pub(super) fn load() -> Result<Self, ToolchainError> {
+/// The primary release is also used for development and for explicit isolated installs
+#[derive(Deserialize)]
+struct Releases {
+    #[serde(flatten)]
+    primary: Pin,
+    additional: Vec<Pin>,
+}
+
+impl Releases {
+    fn load() -> Result<Self, ToolchainError> {
         serde_json::from_str(PIN).map_err(ToolchainError::InvalidPin)
     }
 
+    fn select(self, rustc: &Path, version: &str) -> Result<Pin, ToolchainError> {
+        let release = version_field(version, "release");
+        let pin = self
+            .additional
+            .into_iter()
+            .find(|pin| Some(pin.channel.as_str()) == release)
+            .unwrap_or(self.primary);
+        pin.verify(rustc, version)?;
+        Ok(pin)
+    }
+}
+
+impl Pin {
     /// Returns `rustc` of the pin below a rustup home, when it is installed there
     fn rustc_in(&self, home: &Path) -> Option<PathBuf> {
         let toolchain = format!("{}-{}", self.channel, self.host);
@@ -114,6 +144,7 @@ impl Pin {
     /// Fails unless `version`, the output of `rustc -Vv`, describes this pin
     fn verify(&self, rustc: &Path, version: &str) -> Result<(), ToolchainError> {
         let expected = [
+            ("release", self.channel.as_str()),
             ("commit-hash", self.commit.as_str()),
             ("host", self.host.as_str()),
         ];
@@ -121,6 +152,9 @@ impl Pin {
             let found = version_field(version, field);
             if found != Some(expected) {
                 return Err(ToolchainError::WrongCompiler {
+                    release: version_field(version, "release")
+                        .unwrap_or("unknown")
+                        .to_owned(),
                     rustc: rustc.to_owned(),
                     field,
                     expected: expected.to_owned(),
@@ -146,8 +180,8 @@ pub(super) struct Toolchain {
 impl Toolchain {
     /// Finds the pinned compiler, proves its identity, then finds Cargo and the driver
     pub(super) fn discover(run: &RunDirectory, deadline: Deadline) -> Result<Self, ToolchainError> {
-        let pin = Pin::load()?;
-        let source = CompilerSource::find(&pin)?;
+        let releases = Releases::load()?;
+        let source = CompilerSource::find(&releases)?;
         let candidate = absolute("rustc", source.rustc())?;
 
         let ask = |program, command: &mut Command| -> Result<String, ToolchainError> {
@@ -163,7 +197,7 @@ impl Toolchain {
         };
 
         let version = ask("rustc", Command::new(&candidate).arg("-Vv"))?;
-        pin.verify(&candidate, &version)?;
+        let pin = releases.select(&candidate, &version)?;
         let sysroot = ask(
             "rustc",
             Command::new(&candidate).args(["--print", "sysroot"]),
@@ -184,7 +218,7 @@ impl Toolchain {
         }
 
         let toolchain = Self {
-            driver: find_driver()?,
+            driver: find_driver(&pin)?,
             pin,
             rustc,
             cargo,
@@ -197,7 +231,9 @@ impl Toolchain {
         let mut probe = Command::new(&toolchain.driver);
         probe.arg(&toolchain.rustc).arg("-vV");
         toolchain.apply(&mut probe);
-        let version = ask(DRIVER_NAME, &mut probe)?;
+        let version = ask(DRIVER_NAME, &mut probe).map_err(|error| {
+            ToolchainError::DriverProbe(toolchain.pin.channel.clone(), Box::new(error))
+        })?;
         if toolchain.pin.verify(&toolchain.driver, &version).is_err() {
             return Err(ToolchainError::BrokenDriver(toolchain.driver));
         }
@@ -207,12 +243,15 @@ impl Toolchain {
 
     fn verify_driver(&self) -> Result<(), ToolchainError> {
         // source installs build both binaries together and have no distribution digest
-        if let Some(expected) = option_env!("BLOODLUST_DRIVER_SHA256") {
+        if let Some(manifest) = ARCHIVE {
+            let drivers: BTreeMap<&str, &str> =
+                serde_json::from_str(manifest).map_err(ToolchainError::InvalidPin)?;
             let bytes = fs::read(&self.driver).map_err(|source| ToolchainError::Resolve {
                 tool: DRIVER_NAME,
                 source,
             })?;
-            if format!("{:x}", Sha256::digest(bytes)) != expected {
+            let digest = format!("{:x}", Sha256::digest(bytes));
+            if drivers.get(self.pin.commit.as_str()) != Some(&digest.as_str()) {
                 return Err(ToolchainError::DriverMismatch {
                     path: self.driver.clone(),
                     channel: self.pin.channel.clone(),
@@ -238,6 +277,7 @@ impl Toolchain {
         }
 
         command
+            .env_remove("RUSTC_BOOTSTRAP")
             .env("RUSTC", &self.rustc)
             .env("CARGO", &self.cargo)
             .env("SYSROOT", &self.sysroot)
@@ -261,7 +301,8 @@ enum CompilerSource {
 }
 
 impl CompilerSource {
-    fn find(pin: &Pin) -> Result<Self, ToolchainError> {
+    fn find(releases: &Releases) -> Result<Self, ToolchainError> {
+        let pin = &releases.primary;
         let not_installed = |searched: String| ToolchainError::NotInstalled {
             channel: pin.channel.clone(),
             searched,
@@ -283,20 +324,31 @@ impl CompilerSource {
         if let Some(home) = environment::var(PIN_HOME).map(PathBuf::from) {
             return pin
                 .rustc_in(&home)
+                .or_else(|| {
+                    releases
+                        .additional
+                        .iter()
+                        .find_map(|pin| pin.rustc_in(&home))
+                })
                 .map(Self::Home)
                 .ok_or_else(|| not_installed(format!("`{}`", home.display())));
         }
 
-        let home = environment::var("RUSTUP_HOME")
+        // consulting installed toolchains first would bypass rust-toolchain.toml
+        environment::var("RUSTC")
             .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".rustup")));
-        if let Some(rustc) = home.and_then(|home| pin.rustc_in(&home)) {
-            return Ok(Self::Home(rustc));
-        }
-
-        search_path("rustc")
+            .map_or_else(
+                || search_path("rustc"),
+                |path| {
+                    if path.is_file() {
+                        Some(path)
+                    } else {
+                        search_path(&path)
+                    }
+                },
+            )
             .map(Self::SearchPath)
-            .ok_or_else(|| not_installed(format!("`{PIN_HOME}`, the rustup home or PATH")))
+            .ok_or_else(|| not_installed(format!("`{PIN_HOME}`, RUSTC or PATH")))
     }
 
     fn rustc(&self) -> &Path {
@@ -306,7 +358,7 @@ impl CompilerSource {
     }
 }
 
-fn find_driver() -> Result<PathBuf, ToolchainError> {
+fn find_driver(pin: &Pin) -> Result<PathBuf, ToolchainError> {
     if let Some(driver) = environment::var(DRIVER).map(PathBuf::from) {
         return if driver.is_file() {
             absolute(DRIVER_NAME, &driver)
@@ -315,23 +367,27 @@ fn find_driver() -> Result<PathBuf, ToolchainError> {
         };
     }
 
+    let name = match ARCHIVE {
+        Some(_) => format!("{DRIVER_NAME}-{}", pin.commit),
+        None => DRIVER_NAME.to_owned(),
+    };
     let sibling = env::current_exe()
         .map_err(|source| ToolchainError::Resolve {
             tool: "cargo-bloodlust",
             source,
         })?
-        .with_file_name(DRIVER_NAME);
+        .with_file_name(&name);
     let driver = Some(sibling)
         .filter(|driver| driver.is_file())
-        .or_else(|| search_path(DRIVER_NAME))
-        .ok_or(ToolchainError::MissingDriver)?;
+        .or_else(|| search_path(&name))
+        .ok_or_else(|| ToolchainError::MissingDriver(pin.channel.clone()))?;
 
     absolute(DRIVER_NAME, &driver)
 }
 
-fn search_path(tool: &str) -> Option<PathBuf> {
+fn search_path(tool: impl AsRef<Path>) -> Option<PathBuf> {
     env::split_paths(&environment::var("PATH")?)
-        .map(|directory| directory.join(tool))
+        .map(|directory| directory.join(&tool))
         .find(|candidate| candidate.is_file())
 }
 
@@ -351,13 +407,15 @@ fn version_field<'a>(version: &'a str, field: &str) -> Option<&'a str> {
 mod tests {
     use std::path::Path;
 
-    use super::{Pin, ToolchainError};
+    use super::{Releases, ToolchainError};
 
     #[test]
     fn only_the_exact_compiler_matches_the_pin() {
-        let pin = Pin::load().unwrap();
+        let pin = Releases::load().unwrap().primary;
         let version = |commit: &str, host: &str| {
-            format!("rustc 1.101.0\nbinary: rustc\ncommit-hash: {commit}\nhost: {host}\n")
+            format!(
+                "rustc 1.101.0\nbinary: rustc\nrelease: 1.101.0\ncommit-hash: {commit}\nhost: {host}\n"
+            )
         };
         let verify = |version: String| pin.verify(Path::new("rustc"), &version);
         let commit = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";

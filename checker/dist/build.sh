@@ -8,11 +8,6 @@ export RUSTC_WRAPPER=""
 pin=checker/toolchain-pin.json
 channel=$(jq -er .channel "$pin")
 host=$(jq -er .host "$pin")
-compiler=$(rustc +"$channel" -vV)
-grep -Fx "host: $host" <<<"$compiler"
-grep -Fx "release: $channel" <<<"$compiler"
-grep -Fx "commit-hash: $(jq -er .commit "$pin")" <<<"$compiler"
-sysroot=$(rustc +"$channel" --print sysroot)
 cargo_pin=(cargo +"$channel")
 manifest=(--locked --manifest-path checker/Cargo.toml)
 metadata=$("${cargo_pin[@]}" metadata "${manifest[@]}" --format-version 1)
@@ -22,22 +17,33 @@ out=$(jq -er .target_directory <<<"$metadata")
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/licenses"
-RUSTC_BOOTSTRAP=bloodlust_driver "${cargo_pin[@]}" build "${manifest[@]}" --release --all-features --bin bloodlust-driver
-cp "$out/release/bloodlust-driver" "$stage/bin/"
 digest() { sha256sum "$1" | cut -d' ' -f1; }
-driver=$(digest "$stage/bin/bloodlust-driver")
-BLOODLUST_DRIVER_SHA256=$driver "${cargo_pin[@]}" build "${manifest[@]}" --release --bin cargo-bloodlust
+jq -er '[., .additional[]] | .[] | [.channel,.commit,.host] | @tsv' "$pin" > "$stage/releases"
+while IFS=$'\t' read -r release commit platform; do
+    [[ $platform == "$host" ]]
+    compiler=$(rustc +"$release" -vV)
+    grep -Fx "host: $host" <<<"$compiler"
+    grep -Fx "release: $release" <<<"$compiler"
+    grep -Fx "commit-hash: $commit" <<<"$compiler"
+    sysroot=$(rustc +"$release" --print sysroot)
+    RUSTC_BOOTSTRAP=bloodlust_driver cargo +"$release" build "${manifest[@]}" --release --all-features --bin bloodlust-driver
+    driver="$stage/bin/bloodlust-driver-$commit"
+    cp "$out/release/bloodlust-driver" "$driver"
+    library=$(readelf -d "$driver" | sed -n 's/.*Shared library: \[\(librustc_driver-.*\.so\)\]/\1/p')
+    [[ -n "$library" && -f "$sysroot/lib/$library" ]]
+    jq -n --arg rustc "$compiler" --arg commit "$commit" --arg library "$library" \
+        --arg library_hash "$(digest "$sysroot/lib/$library")" --arg driver "$(digest "$driver")" \
+        '{rustc:$rustc, commit:$commit, library:$library, library_sha256:$library_hash, driver_sha256:$driver}' >> "$stage/drivers"
+    mkdir "$stage/licenses/rust-$release"
+    cp -r "$sysroot/share/doc/rust/"{COPYRIGHT-library.html,licenses} "$stage/licenses/rust-$release/"
+done < "$stage/releases"
+drivers=$(jq -cs 'map({key:.commit,value:.driver_sha256}) | from_entries' "$stage/drivers")
+BLOODLUST_DRIVERS=$drivers "${cargo_pin[@]}" build "${manifest[@]}" --release --bin cargo-bloodlust
 cp "$out/release/cargo-bloodlust" "$stage/bin/"
-library=$(readelf -d "$stage/bin/bloodlust-driver" | sed -n 's/.*Shared library: \[\(librustc_driver-.*\.so\)\]/\1/p')
-[[ -n "$library" && -f "$sysroot/lib/$library" ]]
-jq -n --arg version "$version" --argjson rules "$rules" --arg rustc "$compiler" \
-    --arg host "$host" --arg commit "$(jq -er .commit "$pin")" --arg library "$library" \
-    --arg library_hash "$(digest "$sysroot/lib/$library")" --arg driver "$driver" \
+jq -s --arg version "$version" --argjson rules "$rules" --arg host "$host" \
     --arg command "$(digest "$stage/bin/cargo-bloodlust")" \
-    '{checker:$version, rules:$rules, rustc:$rustc, commit:$commit, host:$host,
-      library:$library, library_sha256:$library_hash, driver_sha256:$driver, command_sha256:$command}' > "$stage/manifest.json"
+    '{checker:$version, rules:$rules, host:$host, drivers:., command_sha256:$command}' "$stage/drivers" > "$stage/manifest.json"
 cp LICENSE "$stage/"
-cp -r "$sysroot/share/doc/rust/"{COPYRIGHT-library.html,licenses} "$stage/licenses/"
 # include upstream notices even for crates with a choice of licenses
 dependencies=$("${cargo_pin[@]}" tree "${manifest[@]}" --prefix none --edges normal | awk '{print $1, $2}' | sort -u)
 jq -r '.packages[] | select(.source) | [.name, .version, .manifest_path] | @tsv' <<<"$metadata" > "$stage/packages"
@@ -57,7 +63,7 @@ for binary in "$stage"/bin/*; do
     echo "$binary requires $newest"
     printf "%s\n" "$newest" GLIBC_2.17 | sort -VC
 done
-archive="bloodlust-$version-rust-$channel-$host.tar.gz"
+archive="bloodlust-$version-$host.tar.gz"
 tar -czf "$out/$archive" -C "$stage" bin licenses LICENSE manifest.json
 (cd "$out" && sha256sum "$archive" > "$archive.sha256")
 echo "$out/$archive"

@@ -164,13 +164,16 @@ fn read_attributes(
 
 /// Returns the item of an attribute in the tool namespace
 fn tool_attribute(attribute: &Attribute) -> Option<&AttrItem> {
-    match attribute {
-        Attribute::Tool(item) => {
-            let namespace = item.path.segments.first()?;
-            (namespace.as_str() == tool()).then_some(&**item)
-        }
-        Attribute::Parsed(_) | Attribute::DeriveHelper(_) => None,
-    }
+    #[cfg(version("1.101"))]
+    let Attribute::Tool(item) = attribute else {
+        return None;
+    };
+    #[cfg(not(version("1.101")))]
+    let Attribute::Unparsed(item) = attribute else {
+        return None;
+    };
+    let namespace = item.path.segments.first()?;
+    (namespace.as_str() == tool()).then_some(&**item)
 }
 
 fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {

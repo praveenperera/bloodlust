@@ -6,9 +6,9 @@ A pass covers what the compiler can follow statically. A positive allocation bud
 
 ## Requirements
 
-The checker uses the private compiler interfaces of **Rust 1.101.0 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
+The checker uses the private compiler interfaces of **Rust 1.101.0 or 1.100.1 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
 
-Keep the checker and the library on the same version. For a [binary distribution](driver-releases.md), verify the archive against the trusted release checksum, unpack it into an empty directory and add its `bin` directory to `PATH`. Keep both programs together. The command checks the driver against a checksum built into the command.
+Keep the checker and the library on the same version. For a [binary distribution](driver-releases.md), verify the archive against the trusted release checksum, unpack it into an empty directory and add its `bin` directory to `PATH`. Keep the command and the drivers together. The release, host and full commit from the project compiler select the driver. The command checks the driver against a checksum built into the command.
 
 To build the pair from this repository, install the compiler's development files and LLVM linker support first.
 
@@ -176,8 +176,8 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 | Message | What to do |
 |---|---|
 | `the pinned toolchain ... was not found` | Install it as shown in [Requirements](#requirements) and set `BLOODLUST_PIN_HOME` |
-| `is not the pinned compiler` | The `rustc` that was found has another commit or host. Point `BLOODLUST_PIN_HOME` at the right one |
-| `bloodlust-driver was not found` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
+| `unsupported Rust` | Select an official supported compiler or install a release of the checker for your project compiler |
+| `missing bloodlust-driver` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
 | `bloodlust-driver failed with exit status: 127` | The driver cannot load its compiler library. Build it with the pinned toolchain |
 | `wrapper conflict` or `flag conflict` | Unset the variable for this command, for example `env -u RUSTC_WRAPPER cargo bloodlust ...` |
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |

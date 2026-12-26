@@ -39,6 +39,10 @@ use bloodlust_checker::{
         ReportError,
     },
 };
+#[cfg(version("1.101"))]
+use rustc_driver::compiler_entrypoint;
+#[cfg(not(version("1.101")))]
+use rustc_driver::run_compiler as compiler_entrypoint;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
@@ -155,7 +159,7 @@ fn compile(
     );
     rustc_driver::install_ctrlc_handler();
     Ok(rustc_driver::catch_with_exit_code(|| {
-        rustc_driver::compiler_entrypoint(&args, callbacks);
+        compiler_entrypoint(&args, callbacks);
     }))
 }
 

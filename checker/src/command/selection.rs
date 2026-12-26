@@ -135,10 +135,7 @@ impl SelectedUnit {
         Self::find(selection, &metadata)
     }
 
-    fn find(
-        selection: &Selection,
-        metadata: &Metadata,
-    ) -> Result<Self, SelectionError> {
+    fn find(selection: &Selection, metadata: &Metadata) -> Result<Self, SelectionError> {
         let name = &selection.package;
         let packages = metadata
             .workspace_packages()

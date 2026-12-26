@@ -2,5 +2,20 @@
   "channel": "1.101.0",
   "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
   "host": "x86_64-unknown-linux-gnu",
-  "components": ["rustc-dev", "llvm-tools", "rust-src", "cargo", "rust-std", "clippy", "rustfmt"]
+  "components": [
+    "rustc-dev",
+    "llvm-tools",
+    "rust-src",
+    "cargo",
+    "rust-std",
+    "clippy",
+    "rustfmt"
+  ],
+  "additional": [
+    {
+      "channel": "1.100.1",
+      "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+      "host": "x86_64-unknown-linux-gnu"
+    }
+  ]
 }

@@ -4,9 +4,9 @@ A prebuilt driver matched to your stable release uses the private compiler inter
 
 ## Build and check an archive
 
-From a checkout with the [development components](pin-upgrade.md) installed, run `just driver-sysroot` once, then `just driver-consumer`. This builds both programs, then runs the fixture matrix in a fresh home with a minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
+From a checkout with the [development components](pin-upgrade.md) installed for all releases (`just driver-toolchains`), run `just driver-sysroot` once, then `just driver-consumer`. This builds the command and drivers, then runs the fixture matrix in a fresh home for each minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
 
-The archive in `checker/target` includes the two executables, a manifest, the Apache-2.0 license, Rust's library notices and the licenses of the linked dependencies. The manifest records the full compiler version, host, commit, compiler library name and SHA-256, checker and rules versions, and SHA-256 of each binary.
+The archive in `checker/target` includes one command and a driver per reviewed compiler, a manifest, the Apache-2.0 license, Rust's library notices and the licenses of the linked dependencies. The manifest records the full compiler version, host, commit, compiler library name and SHA-256, checker and rules versions, and SHA-256 of each binary.
 
 Verify the archive checksum through a trusted release channel before extracting it. A checksum sent alongside an archive protects against a damaged download. Anyone who can replace both files can change the checksum too. The installed command has a separate check on its driver. The driver digest is compiled into the command after the driver is built. Replacing the driver alone fails before it runs.
 
@@ -33,3 +33,9 @@ bash checker/dist/compare.sh 62 checker/dist/nightly-to-1.101.moves \
 ```
 
 Supply the expected number of records, both absolute `rust-src` library directories and both absolute project roots. Each row in the moves file gives a library path, the old line and the new line separated by spaces. Start with an empty file on a new release. Review each move in context. The tool requires the two lines to have identical text. It compares complete records including duplicates, except for run and compiler IDs, installation paths, project roots and those reviewed moves. Check the compiler IDs against the release manifest separately. A changed finding, unknown, graph size, column or witness still fails the comparison.
+
+## Match the project
+
+The command asks the project's `rustc` for its release, full commit and host. A rustup proxy on `PATH` respects the project's toolchain file. The command uses the Cargo and standard library of that installation. It requires the file `bloodlust-driver-<commit>` beside the command or on `PATH` and verifies its digest. Install the whole archive to switch between supported projects without reinstalling the checker. A local build from source has an unversioned driver for its build compiler only.
+
+The primary release in the registry is the default for development in an explicitly selected `BLOODLUST_PIN_HOME`. The other reviewed releases are listed in `additional`. Leave this override unset to use normal project selection.

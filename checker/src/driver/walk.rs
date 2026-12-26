@@ -11,6 +11,10 @@ use bloodlust_checker::{
     report::Assumption,
 };
 use rustc_attr_ir::lang_items::LangItem;
+#[cfg(version("1.101"))]
+use rustc_middle::ty::GenericArgs;
+#[cfg(not(version("1.101")))]
+use rustc_middle::ty::GenericArgsRef as GenericArgs;
 use rustc_middle::{
     mir::Body,
     ty::{
@@ -296,7 +300,7 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    fn resolve(&self, def_id: DefId, args: ty::GenericArgs<'tcx>) -> Callee<'tcx> {
+    fn resolve(&self, def_id: DefId, args: GenericArgs<'tcx>) -> Callee<'tcx> {
         let env = TypingEnv::fully_monomorphized();
         match Instance::try_resolve(self.tcx, env, def_id, args) {
             Ok(Some(instance)) => match instance.def {

@@ -159,7 +159,7 @@ impl Workspace {
             inspect: Some(inspect),
             result: None,
         };
-        rustc_driver::compiler_entrypoint(&args, &mut callbacks);
+        super::compiler_entrypoint(&args, &mut callbacks);
         if let Unit::Runtime(candidate) = callbacks.unit {
             candidate.record().unwrap();
         }
@@ -2027,6 +2027,9 @@ fn no_panic_of_alloc_hides_the_error_handler() {
             "alloc::alloc::__alloc_error_handler::__rdl_alloc_error_handler",
             "alloc::alloc::handle_alloc_error::ct_error",
             "alloc::raw_vec::capacity_overflow",
+            #[cfg(not(version("1.101")))]
+            "alloc::sync::panic_arc_overflow",
+            #[cfg(version("1.101"))]
             "alloc::rcs::arc::panic_arc_overflow",
             "alloc::vec::Vec::insert_mut::assert_failed",
             "alloc::vec::Vec::remove::assert_failed",

@@ -312,7 +312,8 @@ pub fn stable_cargo(target: &Path) -> Command {
     if env::var_os("BLOODLUST_TEST_CONSUMER").is_some() {
         let cargo = pinned_cargo();
         let mut command = clean_command(&cargo);
-        command.env("RUSTC", cargo.with_file_name("rustc"))
+        command
+            .env("RUSTC", cargo.with_file_name("rustc"))
             .env_remove("BLOODLUST_PIN_HOME")
             .env("CARGO_TARGET_DIR", target)
             .env("CARGO_BUILD_BUILD_DIR", target);
@@ -358,7 +359,16 @@ fn pin_home() -> PathBuf {
 }
 
 fn pinned_cargo() -> PathBuf {
-    let pin = serde_json::from_str::<Value>(PIN).unwrap();
+    let pins = serde_json::from_str::<Value>(PIN).unwrap();
+    let pin = match env::var("BLOODLUST_TEST_COMMIT") {
+        Ok(commit) if pins["commit"] != commit => pins["additional"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["commit"] == commit)
+            .unwrap(),
+        _ => &pins,
+    };
     let text = |field: &str| pin[field].as_str().unwrap().to_owned();
     let toolchain = format!("{}-{}", text("channel"), text("host"));
 
@@ -496,7 +506,10 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             let output = driver.output().unwrap();
             let stderr = String::from_utf8(output.stderr).unwrap();
             if name == "tools" {
-                assert!(!output.status.success() && stderr.contains("E0554"), "{stderr}");
+                assert!(
+                    !output.status.success() && stderr.contains("E0554"),
+                    "{stderr}"
+                );
                 assert!(!report.exists());
                 continue;
             }
@@ -517,6 +530,13 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
 
 /// Use the unpacked pair when testing a binary distribution outside the build tree
 fn binary(built: &str) -> PathBuf {
+    if built == DRIVER
+        && let Ok(commit) = env::var("BLOODLUST_TEST_COMMIT")
+    {
+        return repository()
+            .join("bin")
+            .join(format!("bloodlust-driver-{commit}"));
+    }
     let path = Path::new(built);
     match env::var_os("BLOODLUST_TEST_CONSUMER") {
         Some(_) => repository().join("bin").join(path.file_name().unwrap()),
