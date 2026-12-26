@@ -9,7 +9,7 @@ Bloodlust is a stable library with an attribute macro, and a separate command th
 | `fixtures/` | Current stable, and the pin during a check | Independent consumers with their own lockfile |
 | `measure/` | Current stable | Overhead measurements behind [Performance](performance.md) |
 
-The root workspace excludes the others. What a user of the library builds never contains a compiler crate or a checker dependency, and `just stable` fails when that changes. All packages are unpublished and declare no license.
+The root workspace excludes the others. What a user of the library builds never contains a compiler crate or a checker dependency, and `just stable` fails when that changes. The packages of `/` and `checker/` are published under Apache-2.0. The packages of `fixtures/` and `measure/` cannot be published, and `just stable` enforces that split.
 
 The formats below are contracts between the parts. A change to one has to reach every part that it names in the same commit. Raise its schema version when old data would be misread.
 

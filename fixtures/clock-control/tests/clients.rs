@@ -54,7 +54,14 @@ fn a_client_cannot_construct_the_host_clock() {
 /// Checks an independent package that depends on this one
 fn check(name: &str, expression: &str) -> Output {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("clock-client-{name}"));
+    // both profiles can run at the same time
+    let profile = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("clock-client-{profile}-{name}"));
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("Cargo.toml"),
