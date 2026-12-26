@@ -18,7 +18,10 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{Kind, Load};
+use crate::{
+    steps::Charge,
+    storage::{Kind, Load},
+};
 
 /// What a program does with the allocation requests of its measured functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +93,8 @@ pub enum Job {
     Empty,
     /// Lists of unknown length in one kind of storage
     Storage(Load, Kind),
+    /// ASCII word scan with explicit work charges
+    Steps(Charge),
 }
 
 /// Amount of work for one process

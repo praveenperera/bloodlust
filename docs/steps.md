@@ -114,22 +114,9 @@ instruction count. A recursive call still needs stack space.
 
 ## Cost in a parser
 
-In the example's ASCII word scan, one tick per byte added a median **0.143 ns
-per byte** across 20 pairs of runs. The 95% bootstrap interval for the paired
-difference was 0.082 to 0.187 ns. The median percentage increase was 51%.
-For each pair, we calculated `100 × (checked time / plain time − 1)`,
-then took the median of those 20 percentages.
-The release build inlined the tick. The loop tested
-for exhaustion, decremented a register and stored the new balance.
-
-Each process ran 512 warm-up scans, then parsed 16,383 ASCII letters and a space 4,096
-times on one core of a shared Ryzen 9 9950X with Rust 1.101.0. Both variants
-returned the same word. The checked run spent exactly 67,108,864 steps.
-Pair order alternated. The plain scan took a median 0.292 ns per byte
-(range 0.198 to 0.391). The checked scan took 0.408 (0.307 to 0.596).
-For 20 pairs of plain scans, the interval for the difference was −0.019 to
-0.022 ns. These figures apply to this input and build. When a whole record
-is one unit, charge once per record.
+The [work budget comparison](performance.md#work-budgets) runs the same
+word scan with a tick per byte, a tick per word and no tick. Charging per
+word leaves the length of a single word outside the work limit.
 
 ## Verify the accounting
 

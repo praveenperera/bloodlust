@@ -1,6 +1,6 @@
 # Performance
 
-What a contract and fixed storage cost at run time, and what a contract costs at build time. Measured on one machine on December 26, 2026.
+What contracts, work budgets and fixed storage cost at run time, and what a contract costs at build time. Measured on one machine on December 26, 2026.
 
 - **A guard costs about 12 ns per call, and two nested guards about 23 ns.** On a function that takes 2 µs, that is too small to separate from noise. On a function that only copies a few hundred bytes, it is 2.5 times the original time.
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
@@ -14,7 +14,7 @@ What a contract and fixed storage cost at run time, and what a contract costs at
 
 ## Method
 
-Every comparison uses two programs from the same source and release profile, with the same `mimalloc`. They differ only in their contracts and in the `Counting` wrapper. The comparisons of storage work differently, and their programs and workloads are in [their own section](#lists-in-fixed-storage).
+The contract comparisons use two programs from the same source and release profile, with the same `mimalloc`. They differ only in their contracts and in the `Counting` wrapper. [Work budgets](#work-budgets) and [fixed storage](#lists-in-fixed-storage) have separate workloads.
 
 | Program | Wrapper | Contract |
 |---|---|---|
@@ -207,6 +207,24 @@ These findings come from the machine code of the measured programs.
 - Test in the inlined part of the wrapper whether a measurement is active, and call the function only then. This should remove most of the idle cost.
 - Store the depth, requests and bytes in separate fields, so that a guard copies less.
 - Allow the compiler to inline the usual path of entering and leaving a guard.
+
+## Work budgets
+
+The [word scan](../measure/src/steps.rs) reads 16,383 ASCII letters and one
+space. One operation returns the word before the space. The same worker runs
+the plain scan, a scan with one [step](steps.md) per byte including the
+space, and a scan that charges one step before the whole word.
+
+Each pass scans the same warm input 256 times. Each process checks every
+returned word against the input with the final space removed. The exact
+charges per pass are 0, 4,194,304 and 256. The worker also checks that the
+comparison rejects a word with the space attached and a count off by one.
+
+Run just this part with the following command.
+
+```sh
+cargo run --manifest-path measure/Cargo.toml --release --locked -- --only steps --out target/steps
+```
 
 ## Lists in fixed storage
 
@@ -466,6 +484,6 @@ cargo run --manifest-path measure/Cargo.toml --release --locked -- --out target/
 
 The full study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
 
-`--quick` runs every program once in a few seconds. It shows that everything works and measures nothing. `--only runtime`, `--only storage` and `--only builds` run one part. Only the storage part needs `valgrind`.
+`--quick` checks the workers with short runs and skips instruction counts and build measurements. To measure one part, use `--only runtime`, `--only steps`, `--only storage` or `--only builds`. The steps and storage parts need `valgrind`.
 
-The output directory receives `environment.json`, every process in `runtime.jsonl`, `storage.jsonl` and `builds.jsonl`, the statistics in `runtime-summary.json`, `storage-summary.json` and `builds-summary.json`, and the tables in `summary.md`.
+The output directory receives `environment.json` and the tables in `summary.md`. Each part writes its own samples and statistics, for example `steps.jsonl` and `steps-summary.json`.

@@ -2,6 +2,10 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## 0.3.0
+
+- The `steps` feature, on by default, adds `Steps` to limit work, lend part of a budget and return `StepsExhausted` when a charge does not fit
+
 ## 0.2.0
 
 Lists and boxes without the heap.

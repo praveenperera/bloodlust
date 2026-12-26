@@ -4,6 +4,7 @@ use std::{fmt::Write as _, fs, path::Path};
 
 use bloodlust_measure::{
     stats::{Comparison, Estimate, Spread},
+    steps::Charge,
     storage::Kind,
     worker::Job,
 };
@@ -12,8 +13,8 @@ use serde::Serialize;
 
 use super::{
     builds::{BuildResults, CostSpread, Size},
+    counted::{CountedResults, Instructions},
     runtime::{Layout, Matchup, MatchupResult, RuntimeResults, Variant},
-    storage::{Instructions, StorageResults},
 };
 
 const MATCHUP_HEADER: &str = "| Candidate | Baseline CPU ns/op | Candidate CPU ns/op | CPU overhead [95% CI] | Added CPU ns/op [95% CI] | Overhead of the median chunk [95% CI] | Throughput change [95% CI] |";
@@ -104,6 +105,8 @@ fn name((variant, job): (Variant, Job)) -> &'static str {
     match (variant, job) {
         (Variant::Plain, Job::ExportDirect) => "Direct against itself",
         (Variant::Plain, Job::ExportScoped) => "Scoped",
+        (Variant::Plain, Job::Steps(Charge::Byte)) => "One tick per byte",
+        (Variant::Plain, Job::Steps(Charge::Word)) => "One tick per word",
         (Variant::System, _) => "New lists, system allocator",
         (Variant::Plain, Job::Storage(_, kind)) => match kind {
             Kind::Fresh => "New lists, against itself",
@@ -141,8 +144,8 @@ fn matchup_row(result: &MatchupResult) -> String {
     )
 }
 
-/// Renders the storage part, one table for each load, number of workers and layout
-pub fn storage_tables(results: &StorageResults) -> String {
+/// Renders one table for each load, number of workers and layout
+pub fn counted_tables(results: &CountedResults) -> String {
     let mut text = String::new();
     for group in results.matchups.chunk_by(|left, right| {
         let key = |result: &MatchupResult| {
@@ -162,9 +165,14 @@ pub fn storage_tables(results: &StorageResults) -> String {
             layout,
             ..
         } = group[0].matchup;
+        let title = match job {
+            Job::Steps(_) => "ASCII word scan".to_owned(),
+            _ => format!("{job:?}"),
+        };
+        let plural = if workers == 1 { "" } else { "s" };
         line(
             &mut text,
-            &format!("### {job:?}, {workers} workers, {layout:?}\n"),
+            &format!("### {title}, {workers} worker{plural}, {layout:?}\n"),
         );
         line(&mut text, MATCHUP_HEADER);
         line(&mut text, "|---|---|---|---|---|---|---|");
@@ -174,19 +182,25 @@ pub fn storage_tables(results: &StorageResults) -> String {
         text.push('\n');
     }
 
+    if results.instructions.is_empty() {
+        return text;
+    }
     line(&mut text, "### Instructions for each operation\n");
-    line(&mut text, "| Load | Storage | Instructions |");
+    line(&mut text, "| Load | Candidate | Instructions |");
     line(&mut text, "|---|---|---|");
     for Instructions { candidate, count } in &results.instructions {
-        let Job::Storage(load, _) = candidate.1 else {
-            continue;
+        let load = match candidate.1 {
+            Job::Storage(load, _) => format!("{load:?}"),
+            Job::Steps(_) => "Word".to_owned(),
+            job => format!("{job:?}"),
         };
         line(
             &mut text,
-            &format!("| {load:?} | {} | {} |", name(*candidate), spread(count)),
+            &format!("| {load} | {} | {} |", name(*candidate), spread(count)),
         );
     }
 
+    text.push('\n');
     text
 }
 
