@@ -1629,6 +1629,30 @@ const COPIES: &str = r#"
     #[root] fn array(a: ALLOC) { let mut v = Vec::new_in(a); v.extend([1, 2, 3]); }
 "#;
 
+/// Operations that end the program without storage, because they cannot return an error
+const CAN_ABORT: &[&str] = &[
+    "with_capacity_in",
+    "push",
+    "extend",
+    "extend_filtered",
+    "extend_from_slice",
+    "extend_from_within",
+    "append",
+    "reserve",
+    "reserve_exact",
+    "insert",
+    "resize",
+    "resize_with",
+    "box_new_in",
+    "write",
+    "shrink",
+    "into_boxed_slice",
+    "clone",
+    "clone_box",
+    "split_off",
+    "array",
+];
+
 /// Allocator without a size, whose storage is a static
 const HANDLE: &str = r#"
     struct Storage(UnsafeCell<[MaybeUninit<u8>; 64]>);
@@ -1671,7 +1695,10 @@ fn fixed_storage_is_no_heap_storage() {
             "#![feature(allocator_ext)]\n{FIXED}{HANDLE}{operations}{copies}"
         )));
         for path in checked.paths() {
-            checked.root(path).assert(&[], false, &[]);
+            let root = checked.root(path);
+            root.assert(&[], false, &[]);
+            let name = path.strip_prefix("crate::").unwrap();
+            assert_eq!(root.may_exhaust(), CAN_ABORT.contains(&name), "{path}");
         }
         assert_eq!(checked.paths().len(), 42);
     }
@@ -1703,6 +1730,25 @@ fn hidden_sources_behind_an_allocator_are_found() {
         &[UnknownReason::DynamicDispatch],
     );
     assert_all("Foreign", &[], false, &[UnknownReason::RawFfi]);
+}
+
+#[test]
+fn heap_storage_next_to_fixed_storage_is_found() {
+    let checked = analyze(&marked(&format!(
+        r#"#![feature(allocator_ext)]
+        {FIXED}
+        #[root] fn sort(v: &mut Vec<u32, Bump<'_>>) {{ v.sort() }}
+        #[root] fn sort_by_cached_key(v: &mut Vec<u32, Bump<'_>>) {{ v.sort_by_cached_key(|x| !*x) }}
+        #[root] fn to_vec(v: &Vec<u32, Bump<'_>>) -> Vec<u32> {{ v.to_vec() }}
+        #[root] fn collect(v: Vec<u32, Bump<'_>>) -> Vec<u32> {{ v.into_iter().collect() }}
+        #[root] fn boxed(v: &mut Vec<Box<u32>, Bump<'_>>) {{ v.push(Box::new(1)) }}
+        #[root] fn splice(v: &mut Vec<u32, Bump<'_>>, w: &[u32]) {{ v.splice(..1, w.iter().filter(|x| **x > 1).copied()); }}
+        "#
+    )));
+    for path in checked.paths() {
+        checked.root(path).assert(&[], true, &[]);
+    }
+    assert_eq!(checked.paths().len(), 6);
 }
 
 #[test]
@@ -1751,24 +1797,24 @@ fn every_method_of_an_allocator_is_followed() {
 
 #[test]
 fn a_name_does_not_make_an_allocator_the_heap() {
-    let checked = analyze(&marked(&format!(
+    let checked = analyze(&marked(
         r#"
-        mod alloc {{ pub mod alloc {{
-            pub trait Allocator {{}}
+        mod alloc { pub mod alloc {
+            pub trait Allocator {}
             #[derive(Clone, Copy)] pub struct Global;
-            unsafe impl std::alloc::Allocator for Global {{
-                fn allocate(&self, _: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, std::alloc::AllocError> {{ Err(std::alloc::AllocError) }}
-                unsafe fn deallocate(&self, _: std::ptr::NonNull<u8>, _: std::alloc::Layout) {{}}
-            }}
-        }} }}
+            unsafe impl std::alloc::Allocator for Global {
+                fn allocate(&self, _: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, std::alloc::AllocError> { Err(std::alloc::AllocError) }
+                unsafe fn deallocate(&self, _: std::ptr::NonNull<u8>, _: std::alloc::Layout) {}
+            }
+        } }
         use std::alloc::Global as Fixed;
         type Fake = crate::alloc::alloc::Global;
-        #[root] fn fake(v: &mut Vec<u32, Fake>) {{ v.push(1) }}
-        #[root] fn fake_box() {{ let _b = Box::new_in(1, crate::alloc::alloc::Global); }}
-        #[root] fn renamed(v: &mut Vec<u32, Fixed>) {{ v.push(1) }}
-        #[root] fn renamed_box() {{ let _b = Box::new_in(1, Fixed); }}
-        "#
-    )));
+        #[root] fn fake(v: &mut Vec<u32, Fake>) { v.push(1) }
+        #[root] fn fake_box() { let _b = Box::new_in(1, crate::alloc::alloc::Global); }
+        #[root] fn renamed(v: &mut Vec<u32, Fixed>) { v.push(1) }
+        #[root] fn renamed_box() { let _b = Box::new_in(1, Fixed); }
+        "#,
+    ));
     checked.root("crate::fake").assert(&[], false, &[]);
     checked.root("crate::fake_box").assert(&[], false, &[]);
     checked.root("crate::renamed").assert(&[], true, &[]);
