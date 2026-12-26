@@ -362,7 +362,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 1,
+        "rules_version": 2,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
@@ -437,7 +437,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     setup.env("LD_LIBRARY_PATH", "/inherited");
     setup.env("CARGO_TARGET_DIR", "/shared/target");
     setup.env("CARGO_BUILD_BUILD_DIR", "/shared/build");
-    setup.env("BLOODLUST_EMIT_MARKERS", "0");
+    setup.env("BLOODLUST_EMIT_MARKERS", "1");
     setup.check().complete(0);
 
     let driver = setup.path("driver/bloodlust-driver");
@@ -449,7 +449,8 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     assert_eq!(env("CARGO_BUILD_RUSTC_WRAPPER"), driver);
     assert_eq!(env("RUSTC_WORKSPACE_WRAPPER"), "");
     assert_eq!(env("CARGO_INCREMENTAL"), "0");
-    assert_eq!(env("BLOODLUST_EMIT_MARKERS"), "1");
+    // only the driver knows which unit is judged, so Cargo and its build scripts get no request
+    assert_eq!(setup.build_env("BLOODLUST_EMIT_MARKERS"), None);
     assert_eq!(env("RUSTUP_AUTO_INSTALL"), "0");
     assert_eq!(env("RUSTC"), format!("{sysroot}/bin/rustc"));
     assert_eq!(env("CARGO"), format!("{sysroot}/bin/cargo"));
@@ -805,8 +806,8 @@ fn reports_of_another_build_are_refused() {
         (
             "rules",
             "/rules_version",
-            json!(2),
-            "rules version 2 does not match",
+            json!(3),
+            "rules version 3 does not match",
         ),
         ("verdict", "/verdict", json!("fail"), "derived field"),
         ("count", "/stats/roots", json!(4), "derived field"),

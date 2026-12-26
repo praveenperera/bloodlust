@@ -7,7 +7,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process,
+    process::{self, Command},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -26,7 +26,7 @@ use rustc_middle::ty::TyCtxt;
 use super::{
     Analysis, DriverError, build_graph, rules,
     walk::ExpansionLimits,
-    wrapper::{self, CargoUnit, Unit, UnitOptions},
+    wrapper::{self, CargoUnit, Compile, Invocation, Unit, UnitOptions},
 };
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -1438,6 +1438,37 @@ fn only_the_requested_unit_is_selected() {
 
     let options = UnitOptions::parse(&[OsString::from(HOST)]).unwrap();
     assert!(Unit::classify(&options, &CargoUnit::default(), None).is_err());
+}
+
+#[test]
+fn markers_are_requested_together_with_the_flags_that_accept_them() {
+    let invocation = Invocation {
+        rustc: OsString::from("/pin/rustc"),
+        args: vec![OsString::from("--crate-name=frame_demo")],
+    };
+    let compile = Compile {
+        flags: wrapper::target_flags(Some("frame-demo")),
+        selected: None,
+    };
+    let registers_tool = |command: &Command| {
+        command
+            .get_args()
+            .any(|arg| arg == "-Zcrate-attr=register_tool(bloodlust_check)")
+    };
+    let request = |command: &Command| {
+        let mut envs = command.get_envs();
+        let (_, value) = envs.find(|(name, _)| *name == "BLOODLUST_EMIT_MARKERS")?;
+        Some(value.map(ToOwned::to_owned))
+    };
+
+    let target = invocation.command(Some(&compile));
+    assert!(registers_tool(&target));
+    assert_eq!(request(&target), Some(Some(OsString::from("1"))));
+
+    // the inherited value is removed, not merely left alone
+    let host = invocation.command(None);
+    assert!(host.get_args().eq(["--crate-name=frame_demo"]));
+    assert_eq!(request(&host), Some(None));
 }
 
 #[test]

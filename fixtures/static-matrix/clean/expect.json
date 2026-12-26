@@ -11,6 +11,7 @@
     {"path": "crate::permitted_clock", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
     {"path": "crate::closed_file", "effects": ["fs"], "allocation": {"kind": "none"}},
     {"path": "crate::harmless_names", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::borrowed_parameter", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::borrowed_parameter", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::shared_dependency", "effects": [], "allocation": {"kind": "none"}}
   ]
 }

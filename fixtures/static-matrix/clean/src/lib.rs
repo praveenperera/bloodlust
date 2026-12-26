@@ -105,11 +105,20 @@ pub fn borrowed_parameter(values: &[u32]) -> usize {
     values.len()
 }
 
+/// Phase that the build script got from the function that [`shared_dependency`] calls
+pub const BUILD_PHASE: &str = env!("BUILD_PHASE");
+
+/// Calls a contract of a crate that the build script uses too
+#[contract(effects(), no_alloc)]
+pub fn shared_dependency() -> u64 {
+    clock_control::fixed()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use super::{Length, Scheduled, is_even, operator, time};
+    use super::{BUILD_PHASE, Length, Scheduled, is_even, operator, time};
     use matrix_support::Animate;
 
     #[test]
@@ -118,6 +127,7 @@ mod tests {
         assert_eq!(Scheduled(start).start(), start);
         assert_eq!(operator(Length(1), 41), 42);
         assert_eq!([is_even(4), is_even(7)], [true, false]);
+        assert_eq!(BUILD_PHASE, clock_control::fixed().to_string());
         assert_eq!(time::now(3) + u32::from(time::read(b"a")), 100);
     }
 }

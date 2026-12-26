@@ -10,7 +10,7 @@ use std::{
 
 use bloodlust_checker::{
     policy::{CompilerCommit, InvalidValue, TargetKind},
-    report::{DriverRequest, REQUEST_ENV},
+    report::{DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 use thiserror::Error;
 
@@ -54,7 +54,7 @@ pub struct Invocation {
 /// What to do with an invocation
 #[derive(Debug)]
 pub enum Unit {
-    /// Probe or host unit, which the wrapped compiler must see unchanged
+    /// Probe or host unit, which the wrapped compiler gets unchanged and without markers
     Forward,
     /// Real target unit
     Target(Compile),
@@ -97,6 +97,21 @@ impl Invocation {
         };
 
         Ok((Self { rustc, args }, unit))
+    }
+
+    /// Builds the command that replaces this process
+    ///
+    /// A marker only compiles where the flags register its tool, so both are always set together.
+    /// A forwarded unit has neither, whatever the caller's environment asks for
+    pub fn command(&self, compile: Option<&Compile>) -> Command {
+        let mut command = Command::new(&self.rustc);
+        command.args(&self.args);
+        match compile {
+            Some(compile) => command.args(&compile.flags).env(EMIT_MARKERS_ENV, "1"),
+            None => command.env_remove(EMIT_MARKERS_ENV),
+        };
+
+        command
     }
 
     /// Returns the arguments with the program name that rustc expects first

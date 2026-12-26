@@ -115,6 +115,8 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
 
+The driver sets the variable, together with the flags that register the `bloodlust_check` tool. It does so for target units only, and removes the variable from every other unit. So a contract in a crate that a build script or a procedural macro uses compiles without a marker, also when the same crate is a dependency of the target. The command removes the variable before it starts Cargo, so a value of the caller has no influence.
+
 One marker is added to the function. The instrumented body stays the same in both builds.
 
 ```text
@@ -143,7 +145,7 @@ The macro writes fields in this order and services in the order of the `service`
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-The driver registers the `bloodlust_check` tool for units that emit markers. Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
+Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
 
 ## Checker
 
@@ -182,9 +184,9 @@ Cargo starts the driver instead of `rustc`. The driver treats an invocation in o
 
 | Invocation | Treatment |
 |---|---|
-| Version and print probes, and host units such as build scripts and procedural macros | Forwarded unchanged |
-| Every other target unit | Forwarded with additional flags |
-| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags, then analyzed |
+| Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
+| Every other target unit | Forwarded with additional flags and the request for markers |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags and request, then analyzed |
 
 The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions. The driver also registers the `bloodlust_check` tool and stamps each crate with the name of its Cargo package. The stamp identifies the runtime. A crate or module that is merely called `bloodlust` gets no exemption.
 
@@ -259,7 +261,7 @@ The command runs the pinned Cargo once per check. It sets these variables, whate
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
 | `CARGO_INCREMENTAL` | `0` |
-| `BLOODLUST_EMIT_MARKERS` | `1` |
+| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it for each target unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
 It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.

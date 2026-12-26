@@ -31,7 +31,7 @@ A frame that only allocates for some inputs passes at run time until such an inp
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 1, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 2, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
 
@@ -283,6 +283,7 @@ An unknown that can affect services always fails its contract. The current rules
 - The checker runs on `x86_64-unknown-linux-gnu` and checks that target only
 - One run checks one library or binary with one feature set and profile. Tests, examples, benchmarks and procedural macros cannot be selected
 - Contracts in dependencies are followed when they are called, but not listed. Check each package that declares contracts
+- Code that runs during the build is not judged. That covers build scripts, procedural macros and every crate that they use. A crate that is also a dependency of the target is followed there
 - The runtime is tested on the same target. Targets without native thread locals are untested
 
 ## Troubleshooting

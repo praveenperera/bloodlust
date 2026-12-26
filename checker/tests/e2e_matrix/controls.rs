@@ -368,6 +368,7 @@ pub const CASES: &[Case] = &[
             holds("crate::closed_file", Area::Positive),
             holds("crate::harmless_names", Area::Positive),
             holds("crate::borrowed_parameter", Area::Positive),
+            holds("crate::shared_dependency", Area::Positive),
         ],
     ),
     case(
