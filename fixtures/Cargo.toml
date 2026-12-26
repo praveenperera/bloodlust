@@ -5,6 +5,7 @@ members = [
     "clock-control",
     "conditional-growth",
     "exporter",
+    "feature-selection",
     "fixed-storage",
     "frame-demo",
     "frame-renderer",

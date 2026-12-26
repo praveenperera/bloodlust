@@ -17,11 +17,20 @@ struct Model {
 
 impl Model {
     fn push(&mut self, id: usize, byte: u8) -> Result<(), u8> {
-        let list = &mut self.lists[id];
-        let extra = if self.owner.last() == Some(&Some(id)) {
+        let len = self.lists[id].len();
+        let reserved = self
+            .owner
+            .iter()
+            .filter(|&&entry| entry == Some(id))
+            .count();
+        let extra = if len < reserved {
+            0
+        } else if len == 0 || self.owner.last() == Some(&Some(id)) {
             1
+        } else if self.owner.len() + 2 * len <= CAPACITY {
+            2 * len
         } else {
-            list.len() + 1
+            len + 1
         };
         if self.owner.len() + extra > CAPACITY {
             return Err(byte);
