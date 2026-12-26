@@ -1,0 +1,71 @@
+name: Proofs
+
+# the proofs need tools that `just accept` does not, so they have their own workflow
+on:
+  push:
+    branches: [master]
+    paths:
+      - "src/scratch.rs"
+      - "src/scratch/**"
+      - "tests/scratch_trace.rs"
+      - "proofs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "justfile"
+      - ".github/workflows/proofs.yml"
+  pull_request:
+    paths:
+      - "src/scratch.rs"
+      - "src/scratch/**"
+      - "tests/scratch_trace.rs"
+      - "proofs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "justfile"
+      - ".github/workflows/proofs.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # a runner has four cores, slower than those of a desktop computer
+  PROVE_JOBS: 4
+  PROVE_TIMEOUT: 900
+
+jobs:
+  prove:
+    name: prove ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [code, model, mutations]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install Kani
+        if: matrix.part != 'model'
+        run: |
+          version=$(sed -n 's/^kani_version=//p' proofs/prove.sh)
+          cargo +stable install --locked kani-verifier --version "$version"
+          cargo kani setup
+      - name: Install Lean
+        if: matrix.part != 'code'
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: just prove ${{ matrix.part }}
+        run: just prove ${{ matrix.part }}
