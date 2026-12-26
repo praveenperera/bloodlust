@@ -332,6 +332,10 @@ _miri-check:
     fi
     cargo "+{{ miri_channel }}" miri --version
 
+# prove the scratch allocator, which needs Kani and Lean and is no part of `accept`
+prove part="all": _stable-check
+    proofs/prove.sh {{ part }}
+
 # measure overhead on a quiet, fixed host, which is never part of CI
 [script]
 measure: _stable-check
