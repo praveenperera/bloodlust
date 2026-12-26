@@ -3,6 +3,9 @@
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
 
+#[path = "constants.rs"]
+mod constants;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -14,13 +17,15 @@ use bloodlust_checker::{
 };
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
-        SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Location, Operand, Rvalue,
+        SourceInfo, SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
+        visit::Visitor,
     },
     ty::{self, EarlyBinder, Instance, TyCtxt, TypeFoldable, adjustment::PointerCoercion},
 };
 use rustc_span::{Span, Spanned};
 
+use self::constants::Constants;
 use super::{
     caller::Context,
     rules::{Coverage, UNKNOWN_DIMENSION},
@@ -83,6 +88,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     pub fn run(&mut self, body: &Body<'tcx>) -> Result<(), CapReached> {
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
+        let mut constants = Constants::default();
         while let Some(block) = pending.pop_front() {
             let data = &body.basic_blocks[block];
             let path = if data.is_cleanup {
@@ -90,13 +96,33 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             } else {
                 EdgePath::Normal
             };
-            for statement in &data.statements {
+            for (statement_index, statement) in data.statements.iter().enumerate() {
                 if !self.is_reviewed(body, statement.source_info.scope) {
+                    if self.context != Context::Concrete {
+                        constants.visit_statement(
+                            statement,
+                            Location {
+                                block,
+                                statement_index,
+                            },
+                        );
+                        constants.link(self, path)?;
+                    }
                     self.statement(body, &statement.kind, statement.source_info, path)?;
                 }
             }
             let terminator = data.terminator();
             if !self.is_reviewed(body, terminator.source_info.scope) {
+                if self.context != Context::Concrete {
+                    constants.visit_terminator(
+                        terminator,
+                        Location {
+                            block,
+                            statement_index: data.statements.len(),
+                        },
+                    );
+                    constants.link(self, path)?;
+                }
                 self.terminator(body, terminator, path)?;
             }
             for successor in terminator.successors() {
@@ -209,7 +235,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     _,
                 ),
                 operand,
-                _,
+                target,
             ) if self.formatting != Formatting::Ordinary || self.context != Context::Concrete => {
                 if self.formatting != Formatting::Ordinary {
                     self.formatting = Formatting::FoundCallback;
@@ -223,6 +249,12 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     ),
                 };
                 let site = self.walker.locate(info.span);
+                if self.context != Context::Concrete {
+                    let result = self
+                        .instantiate(*target)
+                        .map(|ptr| ptr.fn_sig(self.walker.tcx));
+                    self.callback_result(result, path, site.clone())?;
+                }
                 self.link(callee, EdgeKind::Call, path, site)
             }
             Rvalue::Cast(
@@ -262,13 +294,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 | CastKind::Subtype,
                 ..,
             ) => Ok(()),
-            Rvalue::Use(operand, _) | Rvalue::Repeat(operand, _) => {
-                self.constant_callback(body, operand, path)
-            }
-            Rvalue::Aggregate(_, operands) => operands
-                .iter()
-                .try_for_each(|operand| self.constant_callback(body, operand, path)),
-            Rvalue::Ref(..)
+            Rvalue::Use(..)
+            | Rvalue::Repeat(..)
+            | Rvalue::Aggregate(..)
+            | Rvalue::Ref(..)
             | Rvalue::RawPtr(..)
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
@@ -277,30 +306,6 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             | Rvalue::WrapUnsafeBinder(..)
             | Rvalue::Reborrow(..) => Ok(()),
         }
-    }
-
-    /// A named pointer constant has no reification cast in the body that passes it on
-    fn constant_callback(
-        &mut self,
-        body: &Body<'tcx>,
-        operand: &Operand<'tcx>,
-        path: EdgePath,
-    ) -> Result<(), CapReached> {
-        if self.context != Context::Concrete
-            && let Operand::Constant(constant) = operand
-            && constant.const_.ty().is_fn_ptr()
-        {
-            let site = self.walker.locate(constant.span);
-            let callee = match self.constant_function(body, operand) {
-                Some(instance) => Callee::Known(instance),
-                None => Callee::Unresolved(
-                    UnknownReason::HandedOver,
-                    format!("constant {}", constant.const_),
-                ),
-            };
-            self.link(callee, EdgeKind::Call, path, site)?;
-        }
-        Ok(())
     }
 
     fn terminator(
@@ -372,9 +377,6 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         site: Option<SourceLocation>,
     ) -> Result<(), CapReached> {
         let callee = self.callee(body, func);
-        for arg in args {
-            self.constant_callback(body, &arg.node, path)?;
-        }
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
             && rule.coverage == Coverage::ExceptArguments
@@ -439,6 +441,30 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
             _ => None,
         }
+    }
+
+    /// A recipient can discard the result of a pointer or vtable call
+    fn callback_result(
+        &mut self,
+        signature: Option<ty::PolyFnSig<'tcx>>,
+        path: EdgePath,
+        site: Option<SourceLocation>,
+    ) -> Result<(), CapReached> {
+        let Some(signature) = signature else {
+            self.unknown(
+                UnknownReason::HandedOver,
+                "callback result".to_owned(),
+                site,
+            );
+            return Ok(());
+        };
+        let output = self
+            .walker
+            .tcx
+            .instantiate_bound_regions_with_erased(signature)
+            .output();
+        let glue = self.walker.resolve_glue(self.context, output);
+        self.link(glue, EdgeKind::Drop, path, site)
     }
 
     /// Records a resolved call as an edge and an unresolved one as an unknown

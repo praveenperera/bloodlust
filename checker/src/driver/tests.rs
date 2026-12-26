@@ -2393,6 +2393,57 @@ fn handed_implementations_include_trait_arguments_and_generic_methods() {
 }
 
 #[test]
+fn handed_storage_follows_allocations_and_detects_mutable_slots() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        fn pure() {}
+        struct Node { f: fn(), next: &'static Node }
+        static FIRST: Node = Node { f: pure, next: &SECOND };
+        static SECOND: Node = Node { f: host, next: &FIRST };
+        static CLEAN: Node = Node { f: pure, next: &CLEAN };
+        static MUTABLE: std::sync::Mutex<fn()> = std::sync::Mutex::new(pure);
+        static INITIAL: std::sync::Mutex<fn()> = std::sync::Mutex::new(host);
+        static DATA: std::sync::Mutex<u32> = std::sync::Mutex::new(5);
+        struct Job;
+        impl Drop for Job { fn drop(&mut self) { host(); } }
+        static JOB: Job = Job;
+        static TABLE: &dyn Sync = &JOB;
+        static PLAIN: &dyn Sync = &1u8;
+        fn helper() -> &'static dyn Sync { TABLE }
+        trait Input { const OPS: Option<[fn(); 2]>; const ID: Option<usize>; }
+        trait Sink { fn take<T>(&self, t: T); }
+        #[root] fn cyclic<R: Sink>(r: &R) { r.take(&FIRST); }
+        #[root] fn mutable<R: Sink>(r: &R) { r.take(&MUTABLE); }
+        #[root] fn initial<R: Sink>(r: &R) { r.take(&INITIAL); }
+        #[root] fn vtable<R: Sink>(r: &R) { r.take(helper()); }
+        #[root] fn opaque<R: Sink + Input>(r: &R) { r.take(R::OPS); }
+        #[root] fn clean<R: Sink + Input>(r: &R) {
+            r.take(&CLEAN); r.take(&DATA); r.take(R::ID); r.take(PLAIN);
+        }
+    "#,
+    ));
+    checked
+        .root("crate::cyclic<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::mutable<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+    checked.root("crate::initial<R>").assert(
+        &[Service::Clock],
+        false,
+        &[UnknownReason::HandedOver],
+    );
+    checked
+        .root("crate::vtable<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::opaque<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[test]
 fn handed_interfaces_follow_gats_supertraits_and_cycles() {
     let checked = analyze(&marked(
         r#"

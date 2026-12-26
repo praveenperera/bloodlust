@@ -231,6 +231,8 @@ For example, `Extend::extend` accepts an `IntoIterator`. Its `IntoIter` type imp
 
 A function pointer or trait object created in a generic function or its helpers can reach caller code inside another value. The driver follows the function or the methods available through the object's vtable at the coercion. Closed helpers reached from generic definitions are therefore kept separate from the same helpers reached from concrete roots.
 
+For constant operands the driver follows pointers in the evaluated allocations, including other statics and the method and drop entries of vtables. It visits each allocation once per operand, so cycles terminate. For a mutable static it checks the initializer and also reports `handed-over` if the value can hold code. When evaluation depends on a parameter, the driver checks whether the type can hold code by walking its fields. This leaves ordinary data such as `Option<usize>` outside the callback check.
+
 For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
 
 A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.

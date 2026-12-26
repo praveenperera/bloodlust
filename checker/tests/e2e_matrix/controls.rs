@@ -573,6 +573,13 @@ pub const CASES: &[Case] = &[
                         ),
                         finding(
                             "BL201",
+                            "handed-over",
+                            &["sort_unstable"],
+                            "constant core::slice::sort::unstable::quicksort::partition",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                        finding(
+                            "BL201",
                             "function-pointer",
                             &["sort_unstable"],
                             "call through",
