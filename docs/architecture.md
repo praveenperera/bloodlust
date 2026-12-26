@@ -348,6 +348,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 |---|---|
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
 | Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
+| Proofs of the scratch allocator | `src/scratch/proofs.rs`, `src/scratch/proofs/`, `proofs/`, described in [Verification](verification.md) |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |

@@ -229,6 +229,7 @@ Bloodlust does not show that a function is deterministic, free of panics, free o
 - [Command reference](docs/cli.md): options, exit status, files and setup errors
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
+- [Verification](docs/verification.md): what is proven about the scratch allocator
 - [Architecture](docs/architecture.md): how the parts work together
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler
