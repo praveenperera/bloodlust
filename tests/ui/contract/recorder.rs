@@ -48,6 +48,16 @@ pub mod __private {
 
     use super::{Limits, record};
 
+    /// Same call as the real one
+    #[doc(hidden)]
+    #[macro_export]
+    macro_rules! __bloodlust_guard {
+        ($constructor:ident $(($($limit:literal),+))?, $name:expr) => {
+            $crate::__private::enter_budget($crate::Limits::$constructor $(($($limit),+))?, $name)
+        };
+    }
+    pub use __bloodlust_guard as guard;
+
     pub struct BudgetGuard;
 
     impl Drop for BudgetGuard {

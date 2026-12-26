@@ -214,6 +214,7 @@ impl Consumer {
             "Cargo.toml",
             "Cargo.lock",
             "src",
+            "examples",
             "bloodlust-macros",
             "fixtures",
         ] {

@@ -3,6 +3,9 @@
 //! The consumer is a package of its own, built once with unwinding and once with
 //! `-C panic=abort`. It uses the profile of this test, so a release run also covers release builds
 
+// its consumers use the default features, whatever this package is tested with
+#![cfg(feature = "default")]
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -74,6 +77,13 @@ publish = false
 
 [lib]
 path = '{ROOT}/src/lib.rs'
+
+[features]
+default = ["contract", "budget", "linear", "scratch"]
+contract = []
+budget = []
+linear = []
+scratch = []
 
 [dependencies]
 bloodlust-macros = {{ path = '{ROOT}/bloodlust-macros' }}

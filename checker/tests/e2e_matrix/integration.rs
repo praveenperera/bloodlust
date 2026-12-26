@@ -10,18 +10,19 @@ use serde_json::json;
 
 use crate::{
     Control,
-    controls::{Area, DEMO_WITH_CLOCK, RENDERER, RENDERER_WITH_CLOCK},
-    harness::{Consumer, Profile, TempDir, fixtures, stable_cargo},
+    controls::{Area, DEMO_WITH_CLOCK, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED},
+    harness::{Consumer, Profile, TempDir, fixtures, refuse_fixture, stable_cargo},
 };
 
 /// Runs one sequence and returns a control for each of its steps
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 3] = [
+pub const JOBS: [(&str, Sequence); 4] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
+    ("limit without a guard", limit_without_guard),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -163,6 +164,29 @@ fn edited_example(profile: Profile) -> Vec<Control> {
         control(profile, "example with a clock in its helper"),
         control(profile, "example without its attribute"),
     ]
+}
+
+/// Checks a limit on a library without its `budget` feature, which must say what is missing
+fn limit_without_guard(profile: Profile) -> Vec<Control> {
+    let refused = refuse_fixture(UNGUARDED, profile);
+    let stderr = &refused.stderr;
+    assert_eq!(refused.status, Some(2), "{stderr}");
+    assert!(
+        refused.message.contains("no contract was judged"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        stderr.contains("need the `budget` feature of `bloodlust`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("feature-selection/src/lib.rs"), "{stderr}");
+
+    vec![Control {
+        profile,
+        area: Area::Features,
+        name: "limit without a guard".to_owned(),
+    }]
 }
 
 fn assert_success(output: &Output, stdout: &str) {
