@@ -168,3 +168,22 @@ fn a_middle_gap_can_be_split_and_rejoined_while_both_neighbors_live() {
         ([11; 2], [22; 3], [55; 7])
     );
 }
+
+#[test]
+fn debug_shows_only_capacity_usage_and_peak() {
+    #[derive(Debug)]
+    struct Context<'a>(&'a Scratch<'a>);
+
+    let mut bytes = [MaybeUninit::new(0xab); 8];
+    let root = Scratch::new(&mut bytes);
+    drop(root.try_box([42_u8; 3]).unwrap());
+    let _live = root.try_box(17_u8).unwrap();
+    let context = Context(&root);
+    assert_eq!(context.0.used(), 1);
+    assert_eq!(
+        format!("{context:?}"),
+        "Context(Scratch { capacity: 8, used: 1, peak: 3 })"
+    );
+    let _siblings = std::array::from_fn::<_, 4, _>(|_| root.scope_with_limit(1).unwrap());
+    assert_eq!(root.scope().unwrap_err(), ScratchFull);
+}
