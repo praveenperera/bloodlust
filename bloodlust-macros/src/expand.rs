@@ -1,0 +1,372 @@
+//! Expansion of a contract into a guarded function and an optional marker
+
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+};
+
+use proc_macro_crate::{FoundCrate, crate_name};
+use proc_macro2::{Ident, Literal, Span, TokenStream};
+use quote::{quote, quote_spanned};
+use syn::{Error, Result, ReturnType};
+
+use crate::{
+    function::{Body, Function, Item, fits_binding},
+    policy::{Allocation, Budget, Policy},
+};
+
+/// Whether the checker asked for marker attributes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Markers {
+    Emit,
+    Omit,
+}
+
+impl Markers {
+    /// Reads the request from the environment of the compiler process
+    pub fn from_environment() -> Self {
+        env::var_os("BLOODLUST_EMIT_MARKERS").into()
+    }
+}
+
+impl From<Option<OsString>> for Markers {
+    fn from(value: Option<OsString>) -> Self {
+        // any other value must leave an ordinary build without a marker
+        if value.as_deref() == Some(OsStr::new("1")) {
+            Self::Emit
+        } else {
+            Self::Omit
+        }
+    }
+}
+
+/// Finds the name that the calling crate gave to `bloodlust`
+pub fn runtime_crate() -> Result<TokenStream> {
+    // hygiene of the definition site keeps the path global even in an edition 2015 crate
+    let span = Span::mixed_site();
+    let name = match crate_name("bloodlust") {
+        // integration tests and examples get this answer too, and they need the extern name
+        Ok(FoundCrate::Itself) => "bloodlust".to_owned(),
+        Ok(FoundCrate::Name(name)) => name,
+        Err(error) => {
+            return Err(Error::new(
+                Span::call_site(),
+                format!("a budget needs `bloodlust` as a direct dependency: {error}"),
+            ));
+        }
+    };
+    let name = Ident::new(&name, span);
+
+    Ok(quote_spanned!(span=> ::#name))
+}
+
+/// Expands one contract, and keeps the item next to the errors when it is rejected
+pub fn contract(
+    args: TokenStream,
+    item: TokenStream,
+    markers: Markers,
+    runtime_crate: impl FnOnce() -> Result<TokenStream>,
+) -> TokenStream {
+    let policy = syn::parse2::<Policy>(args);
+    let parsed = match syn::parse2::<Item>(item.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => return reject(&error, &item),
+    };
+
+    let expansion = match (policy, Function::try_from(&parsed)) {
+        (Ok(policy), Ok(function)) => instrument(policy.allocation, item, function, runtime_crate)
+            .map(|function| {
+                let marker = match markers {
+                    Markers::Emit => Some(marker(&policy)),
+                    Markers::Omit => None,
+                };
+                quote!(#marker #function)
+            }),
+        (Err(mut error), Err(other)) => {
+            error.combine(other);
+            Err(error)
+        }
+        (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
+    };
+
+    // callers of a rejected function should not report that it is missing
+    expansion.unwrap_or_else(|error| reject(&error, &parsed.into_uncontracted()))
+}
+
+fn reject(error: &Error, item: &TokenStream) -> TokenStream {
+    let error = error.to_compile_error();
+
+    quote!(#error #item)
+}
+
+/// Adds the budget guard, or returns the original item when it has no budget
+fn instrument(
+    allocation: Allocation,
+    item: TokenStream,
+    function: Function,
+    runtime_crate: impl FnOnce() -> Result<TokenStream>,
+) -> Result<TokenStream> {
+    // hides both locals from the body while other names still resolve at the call
+    let span = Span::mixed_site();
+    let limits = match allocation {
+        Allocation::Unlimited => return Ok(item),
+        Allocation::None => quote_spanned!(span=> NONE),
+        Allocation::Limited(budget) => {
+            let allocations = budget.allocations().map(Literal::u64_unsuffixed);
+            let bytes = budget.bytes().map(Literal::u64_unsuffixed);
+            match budget {
+                Budget::Allocations(_) => quote_spanned!(span=> requests(#allocations)),
+                Budget::Bytes(_) => quote_spanned!(span=> bytes(#bytes)),
+                Budget::Both { .. } => quote_spanned!(span=> both(#allocations, #bytes)),
+            }
+        }
+    };
+
+    let Function {
+        attributes,
+        visibility,
+        signature,
+        body: Body {
+            inner_attributes,
+            block,
+        },
+    } = function;
+    let runtime = runtime_crate()?;
+    let name = signature.ident.to_string();
+    let annotation = match &signature.output {
+        ReturnType::Default => quote_spanned!(span=> : ()),
+        ReturnType::Type(_, output) if fits_binding(output) => quote_spanned!(span=> : #output),
+        ReturnType::Type(..) => TokenStream::new(),
+    };
+
+    // the binding drops temporaries of an edition 2021 tail expression inside the window, and the
+    // lint would blame the user for the generated tail of a body that never returns
+    let guarded = quote_spanned! {span=>
+        {
+            #(#inner_attributes)*
+            let __bloodlust_guard = #runtime::__private::enter_budget(
+                #runtime::Limits::#limits,
+                ::core::concat!(::core::module_path!(), "::", #name),
+            );
+            let __bloodlust_result #annotation = #block;
+            #[allow(unreachable_code)]
+            __bloodlust_result
+        }
+    };
+
+    Ok(quote!(#(#attributes)* #visibility #signature #guarded))
+}
+
+/// Describes the contract to the checker in marker schema 1
+fn marker(policy: &Policy) -> TokenStream {
+    let span = Span::mixed_site();
+    let services = policy
+        .services
+        .iter()
+        .map(|service| Ident::new(service.name(), span));
+    let (kind, budget) = match policy.allocation {
+        Allocation::Unlimited => ("unlimited", None),
+        Allocation::None => ("none", None),
+        Allocation::Limited(budget) => ("limited", Some(budget)),
+    };
+    let allocations = budget.and_then(Budget::allocations).map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> , allocations = #limit)
+    });
+    let bytes = budget.and_then(Budget::bytes).map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> , bytes = #limit)
+    });
+
+    quote_spanned! {span=>
+        #[bloodlust_check::v1(
+            schema = 1,
+            effects(#(#services),*),
+            alloc = #kind #allocations #bytes
+        )]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    use super::{Markers, contract};
+
+    /// Contract arguments and the exact marker for each, shared with the end-to-end tests
+    const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v1.golden");
+
+    /// Drops the spacing between tokens, which depends on how a stream was built
+    fn compact(tokens: &TokenStream) -> String {
+        tokens.to_string().split_whitespace().collect()
+    }
+
+    fn tokens(source: &str) -> TokenStream {
+        source.parse().expect("test tokens are balanced")
+    }
+
+    fn expand(args: &str, item: &str, markers: Markers) -> String {
+        compact(&contract(tokens(args), tokens(item), markers, || {
+            Ok(quote!(::renamed))
+        }))
+    }
+
+    #[track_caller]
+    fn assert_expansion(args: &str, item: &str, expected: &str) {
+        assert_eq!(
+            expand(args, item, Markers::Omit),
+            compact(&tokens(expected))
+        );
+    }
+
+    #[test]
+    fn effects_alone_leave_the_item_unchanged() {
+        let item = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8 { #![allow(unused)] x }";
+        assert_expansion("effects(clock, fs)", item, item);
+    }
+
+    #[test]
+    fn each_budget_selects_its_limits() {
+        let cases = [
+            ("no_alloc", "NONE"),
+            ("budget(allocations = 4)", "requests(4)"),
+            ("budget(bytes = 4096)", "bytes(4096)"),
+            ("budget(bytes = 4_096, allocations = 4)", "both(4, 4096)"),
+            ("budget(allocations = 0, bytes = 0)", "both(0, 0)"),
+            (
+                "budget(bytes = 18446744073709551615)",
+                "bytes(18446744073709551615)",
+            ),
+        ];
+
+        for (clause, limits) in cases {
+            assert_expansion(
+                &format!("effects(), {clause}"),
+                "/// Draws\n#[must_use] pub fn draw(x: u8) -> u8 { #![allow(unused)] return x; }",
+                &format!(
+                    "/// Draws\n#[must_use] pub fn draw(x: u8) -> u8 {{
+                        #![allow(unused)]
+                        let __bloodlust_guard = ::renamed::__private::enter_budget(
+                            ::renamed::Limits::{limits},
+                            ::core::concat!(::core::module_path!(), \"::\", \"draw\"),
+                        );
+                        let __bloodlust_result: u8 = {{ return x; }};
+                        #[allow(unreachable_code)]
+                        __bloodlust_result
+                    }}"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_nameable_return_type_is_repeated() {
+        let cases = [
+            ("", ": ()"),
+            ("-> !", ": !"),
+            ("-> Result<Vec<u8>, !>", ": Result<Vec<u8>, !>"),
+            ("-> impl Iterator<Item = u8>", ""),
+            ("-> Result<(u8, impl Copy), String>", ""),
+            ("-> Option<hidden![]>", ""),
+        ];
+
+        for (output, annotation) in cases {
+            assert_expansion(
+                "effects(), no_alloc",
+                &format!("fn f() {output} {{ body() }}"),
+                &format!(
+                    "fn f() {output} {{
+                        let __bloodlust_guard = ::renamed::__private::enter_budget(
+                            ::renamed::Limits::NONE,
+                            ::core::concat!(::core::module_path!(), \"::\", \"f\"),
+                        );
+                        let __bloodlust_result {annotation} = {{ body() }};
+                        #[allow(unreachable_code)]
+                        __bloodlust_result
+                    }}"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn markers_match_the_golden_schema_and_change_nothing_else() {
+        let cases: Vec<_> = GOLDEN
+            .lines()
+            .filter(|line| !line.starts_with("//"))
+            .map(|line| line.split_once(" => ").expect("golden line has two sides"))
+            .collect();
+        assert_eq!(cases.len(), 10);
+
+        for (args, marker) in cases {
+            let item = "#[inline] fn f() -> u8 { 1 }";
+            let body = expand(args, item, Markers::Omit);
+            assert!(!body.contains("bloodlust_check"));
+
+            let marker = compact(&tokens(marker));
+            assert_eq!(expand(args, item, Markers::Emit), marker + &body);
+        }
+    }
+
+    #[test]
+    fn only_the_exact_value_requests_markers() {
+        let request = |value: &str| Markers::from(Some(OsString::from(value)));
+
+        assert_eq!(request("1"), Markers::Emit);
+        assert_eq!(Markers::from(None), Markers::Omit);
+        for value in ["", "0", "01", "1 ", "true"] {
+            assert_eq!(request(value), Markers::Omit, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_item_is_kept_without_contracts_or_markers() {
+        let expansion = expand(
+            "effects(), no_alloc",
+            "#[inline] #[bloodlust::contract(effects())] async fn f() {}",
+            Markers::Emit,
+        );
+
+        assert_eq!(expansion.matches("compile_error").count(), 2);
+        assert!(expansion.ends_with(&compact(&tokens("#[inline] async fn f() {}"))));
+        assert!(!expansion.contains("bloodlust_check"));
+    }
+
+    #[test]
+    fn unsupported_items_name_their_problem() {
+        let cases = [
+            ("fn f();", "with a body"),
+            ("fn f(x: u8, ...) {}", "variadic"),
+            ("extern fn f() {}", "Rust ABI"),
+            ("fn f() -> Self { todo!() }", "associated function"),
+            ("fn f(self: Box<Self>) {}", "a method"),
+            ("fn f(x: Option<impl Copy>) {}", "`impl Trait` argument"),
+            ("fn f() where String: Clone {}", "trait bounds"),
+            ("const X: fn() = f;", "needs a free function"),
+            ("unsafe impl Send for X {}", "needs a free function"),
+            ("extern \"C\" { fn f(); }", "needs a free function"),
+            ("mod m { fn f() {} }", "needs a free function"),
+            (
+                "#[bloodlust_check::v1(schema = 1)] fn f() {}",
+                "multiple contracts",
+            ),
+        ];
+
+        for (item, expected) in cases {
+            let expansion = expand("effects()", item, Markers::Omit);
+            assert_eq!(expansion.matches("compile_error").count(), 1, "{expansion}");
+            let expected: String = expected.split_whitespace().collect();
+            assert!(expansion.contains(&expected), "`{item}` gave `{expansion}`");
+        }
+
+        for item in [
+            "extern \"Rust\" fn f() {}",
+            "fn f<'a: 'b, 'b>(x: &'a u8, y: &'b u8) where 'a: 'b {}",
+        ] {
+            assert_expansion("effects()", item, item);
+        }
+    }
+}
