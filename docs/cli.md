@@ -4,7 +4,7 @@
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
-A check stops after Rust type checking and contract analysis. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function is instantiated.
+A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
 
 ## Requirements
 

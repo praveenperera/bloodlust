@@ -450,6 +450,7 @@ fn passing_run_is_complete() {
     assert_eq!(report.verdict(), Verdict::Pass);
     assert_eq!(report.roots().len(), 3);
     assert!(outcome.stderr.contains("pass crate::draw"));
+    assert!(outcome.stderr.contains("check code generation and linking"));
     assert!(outcome.stderr.contains("only checked when the code runs"));
     assert!(outcome.stderr.contains("assumes: panic-machinery"));
     assert!(

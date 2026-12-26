@@ -458,3 +458,40 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
         }
     }
 }
+
+#[test]
+fn a_bad_constant_reached_from_a_contract_is_a_build_error() {
+    let project = Consumer::new("instance");
+    project.edit(
+        "frame-renderer/src/main.rs",
+        "    scene::paint(sample, texture, pixels);",
+        "    fn require<const N: usize>() { const { assert!(N > 0) } }
+    require::<0>();
+    scene::paint(sample, texture, pixels);",
+    );
+    let result = project.root.path("failed.json");
+    let output = clean_command(Path::new(COMMAND))
+        .env("BLOODLUST_CACHE_DIR", project.root.path("cache"))
+        .args(["check", "--manifest-path"])
+        .arg(project.fixtures().join("Cargo.toml"))
+        .args([
+            "-p",
+            "frame-renderer",
+            "--bin",
+            "frame-renderer",
+            "--expect",
+        ])
+        .arg(project.fixtures().join("frame-renderer/expect.json"))
+        .arg("--json")
+        .arg(&result)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("E0080") && stderr.contains("N > 0"),
+        "{stderr}"
+    );
+    let result: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(result["result"], "tool-failure");
+}

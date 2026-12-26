@@ -12,9 +12,9 @@ use bloodlust_checker::{
 };
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
-    mir::Body,
+    mir::{Body, interpret::ErrorHandled},
     ty::{
-        self, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
+        self, EarlyBinder, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
         print::{with_no_visible_paths, with_resolve_crate_name},
     },
 };
@@ -201,6 +201,21 @@ impl<'tcx> Walker<'tcx> {
             }
             Err(BodyGap::Missing(reason)) => return opaque(known(), reason),
         };
+
+        // metadata skips rustc's monomorphization pass. Use the same required constants
+        // and evaluator for concrete instances reached by a contract
+        let env = TypingEnv::fully_monomorphized();
+        for operand in body.required_consts.iter().flatten() {
+            if let Ok(value) = instance.try_instantiate_mir_and_normalize_erasing_regions(
+                self.tcx,
+                env,
+                EarlyBinder::bind(self.tcx, operand.const_),
+            ) && let Err(error @ ErrorHandled::Reported(..)) =
+                value.eval(self.tcx, env, operand.span)
+            {
+                error.emit_note(self.tcx);
+            }
+        }
 
         let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
         let mut visit = BodyVisit::new(self, instance);
