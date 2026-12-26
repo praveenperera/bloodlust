@@ -2,6 +2,7 @@
 /target
 /_scratch
 /checker/target
+/proofs/checker/target
 /fixtures/target
 *.rs.bk
 .DS_Store
