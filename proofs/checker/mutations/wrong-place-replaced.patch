@@ -1,0 +1,12 @@
+property: complete places
+fails in: add
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1330,5 +1330,5 @@
+             if let Some(&index) = self.spans.get(&site.span) {
+                 if choice.length < self.choices[index].length {
+-                    self.choices[index] = choice;
++                    self.choices[0] = choice;
+                 }
+                 #[cfg(verus_only)]
