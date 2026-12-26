@@ -103,6 +103,14 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
+    /// Uses the root environment even inside a generic helper or a supplied callback
+    pub fn env(&self, context: Context) -> ty::TypingEnv<'tcx> {
+        match context {
+            Context::Concrete | Context::Helper => ty::TypingEnv::fully_monomorphized(),
+            Context::Generic(root) => self.callers[&root].env,
+        }
+    }
+
     /// Describes everything that the marked items can reach
     pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
         for item in items {
@@ -236,7 +244,7 @@ impl<'tcx> Walker<'tcx> {
             InstanceKind::Shim(ShimKind::DropGlue(id, Some(ty)))
                 if ty.has_non_region_param() && !ty.is_coroutine() =>
             {
-                generated = build_drop_shim(self.tcx, id, Some(ty), context.env(self.tcx));
+                generated = build_drop_shim(self.tcx, id, Some(ty), self.env(context));
                 Ok(&generated)
             }
             _ => self.body_of(instance, context),
@@ -375,7 +383,7 @@ impl<'tcx> Walker<'tcx> {
         if self.tcx.is_lang_item(def_id, LangItem::DropGlue) {
             return self.resolve_glue(context, args.type_at(0));
         }
-        let env = context.env(self.tcx);
+        let env = self.env(context);
         match Instance::try_resolve(self.tcx, env, def_id, args) {
             Ok(Some(instance)) => match instance.def {
                 InstanceKind::Virtual(..) => Callee::Unresolved(
@@ -432,7 +440,7 @@ impl<'tcx> Walker<'tcx> {
         let Some(glue) = tcx.lang_items().get(LangItem::DropGlue) else {
             return missing();
         };
-        let env = context.env(tcx);
+        let env = self.env(context);
         if let Context::Generic(root) = context
             && (matches!(ty.kind(), ty::Param(_))
                 || self.callers[&root].projection(tcx, env, ty).is_some())

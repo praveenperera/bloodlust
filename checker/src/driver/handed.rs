@@ -1,9 +1,9 @@
 //! Code that a caller-selected implementation can use through its arguments
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use bloodlust_checker::graph::{EdgeKind, UnknownReason};
-use rustc_middle::ty::{self, GenericArgs, Instance, TraitRef, Ty};
+use rustc_middle::ty::{self, GenericArgs, Instance, TraitRef, Ty, TyCtxt};
 use rustc_span::def_id::DefId;
 
 use super::{Callee, Context, Walker, printed_path};
@@ -23,7 +23,7 @@ impl<'tcx> Walker<'tcx> {
     pub fn handed(&mut self, root: DefId, method: DefId, args: GenericArgs<'tcx>) -> Links<'tcx> {
         let tcx = self.tcx;
         let context = Context::Generic(root);
-        let env = context.env(tcx);
+        let env = self.env(context);
         let mut links = Vec::new();
         let signature = tcx.fn_sig(method).instantiate(tcx, args);
         match tcx.try_normalize_erasing_regions(env, signature) {
@@ -70,85 +70,142 @@ impl<'tcx> Walker<'tcx> {
                 Err(_) => links.push(missing(format!("bounds of {ty}"))),
             }
         }
-        let mut seen = HashSet::new();
-        for clause in bounds {
-            let Some(bound) = clause.as_trait_clause() else {
-                continue;
-            };
-            let bound = tcx.instantiate_bound_regions_with_erased(bound);
-            if bound.polarity != ty::ClausePolarity::Positive {
-                continue;
-            }
-            for reference in inherited(tcx, env, bound.trait_ref) {
-                let Some(reference) = reference else {
-                    links.push(missing(format!("supertrait of {}", bound.trait_ref)));
-                    continue;
-                };
-                if seen.insert(reference) && !self.callers[&root].supplies(tcx, env, reference) {
-                    self.interface(context, reference, false, &mut links);
-                }
-            }
-        }
+        let traits = bounds
+            .into_iter()
+            .filter_map(|clause| positive(tcx, clause));
+        self.interfaces(context, traits, Access::Bound, &mut links);
         links
     }
 
-    /// Links the implementation of each method available through a bound or a vtable
-    fn interface(
+    /// Each associated type gives the recipient a further interface, possibly cyclic
+    fn interfaces(
         &mut self,
         context: Context,
-        reference: TraitRef<'tcx>,
-        object: bool,
+        traits: impl IntoIterator<Item = TraitRef<'tcx>>,
+        access: Access,
         links: &mut Links<'tcx>,
     ) {
         let tcx = self.tcx;
-        let id = reference.def_id;
-        for item in tcx
-            .associated_items(id)
-            .in_definition_order()
-            .filter(|item| item.is_fn())
-        {
-            let method = item.def_id;
-            if object && !tcx.own_existential_vtable_entries(id).contains(&method) {
-                continue;
-            }
-            let args = match context {
-                Context::Generic(root) => self
-                    .callers
-                    .get_mut(&root)
-                    .unwrap()
-                    .callback_args(tcx, reference, method),
-                // vtable methods have no type or const parameters of their own
-                _ => reference
-                    .args
-                    .extend_to(tcx, method, |_, _| tcx.lifetimes.re_erased.into()),
-            };
-            let callee = self.resolve(context, method, args);
-            if matches!(callee, Callee::Unresolved(..)) {
-                links.push(missing(format!("{reference}::{}", tcx.item_name(method))));
-            } else {
-                links.push((EdgeKind::Call, callee));
-                // a callback can return a value whose destructor runs in the recipient
-                let result = tcx.fn_sig(method).instantiate(tcx, args);
-                match tcx.try_normalize_erasing_regions(context.env(tcx), result) {
-                    Ok(signature) => {
-                        let output = tcx
-                            .instantiate_bound_regions_with_erased(signature)
-                            .output();
-                        links.push((EdgeKind::Drop, self.resolve_glue(context, output)));
+        let mut seen = HashSet::new();
+        let mut pending =
+            VecDeque::from_iter(traits.into_iter().map(|reference| (reference, access, 0)));
+        while let Some((bound, access, depth)) = pending.pop_front() {
+            let env = self.env(context);
+            for reference in inherited(tcx, env, bound) {
+                let Some(reference) = reference else {
+                    links.push(missing(format!("supertrait of {bound}")));
+                    continue;
+                };
+                if !seen.insert((reference, access)) {
+                    continue;
+                }
+                // a recursive type can change its argument at every step and never repeat
+                if depth >= 32
+                    || seen.len() > 1024
+                    || reference
+                        .args
+                        .iter()
+                        .flat_map(|a| a.walk())
+                        .nth(1024)
+                        .is_some()
+                {
+                    links.push(missing(format!(
+                        "associated types of {}",
+                        printed_path(tcx, reference.def_id)
+                    )));
+                    return;
+                }
+                let supplied = matches!(context, Context::Generic(root) if self.callers[&root].supplies(tcx, env, reference));
+                let traversal = self.rules.slice_traversal(env, reference);
+                for item in tcx.associated_items(reference.def_id).in_definition_order() {
+                    let id = item.def_id;
+                    if item.is_fn() {
+                        if traversal && Some(id) != tcx.lang_items().next_fn() {
+                            continue;
+                        }
+                        if supplied && access == Access::Bound {
+                            continue;
+                        }
+                        if access == Access::Object
+                            && !tcx
+                                .own_existential_vtable_entries(reference.def_id)
+                                .contains(&id)
+                        {
+                            continue;
+                        }
+                    } else if !item.is_type() {
+                        continue;
                     }
-                    Err(_) => links.push(missing(format!(
-                        "return of {reference}::{}",
-                        tcx.item_name(method)
-                    ))),
+                    let args = match context {
+                        Context::Generic(root) => self
+                            .callers
+                            .get_mut(&root)
+                            .unwrap()
+                            .callback_args(tcx, reference, id),
+                        _ if tcx.generics_of(id).own_requires_monomorphization() => {
+                            links.push(missing(format!("parameters of {}", printed_path(tcx, id))));
+                            continue;
+                        }
+                        _ => reference
+                            .args
+                            .extend_to(tcx, id, |_, _| tcx.lifetimes.re_erased.into()),
+                    };
+                    if item.is_fn() {
+                        self.callback(context, reference, id, args, links);
+                        continue;
+                    }
+                    let env = self.env(context);
+                    let clauses = tcx.item_bounds(id).instantiate(tcx, args);
+                    match tcx.try_normalize_erasing_regions(env, clauses) {
+                        Ok(clauses) => pending.extend(
+                            clauses
+                                .iter()
+                                .filter_map(|clause| positive(tcx, clause))
+                                .map(|next| (next, Access::Bound, depth + 1)),
+                        ),
+                        Err(_) => {
+                            links.push(missing(format!("bounds of {}", printed_path(tcx, id))))
+                        }
+                    }
                 }
             }
         }
     }
 
+    fn callback(
+        &self,
+        context: Context,
+        reference: TraitRef<'tcx>,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+        links: &mut Links<'tcx>,
+    ) {
+        let tcx = self.tcx;
+        let callee = self.resolve(context, method, args);
+        if matches!(callee, Callee::Unresolved(..)) {
+            links.push(missing(format!("{reference}::{}", tcx.item_name(method))));
+        } else {
+            links.push((EdgeKind::Call, callee));
+            // a callback can return a value whose destructor runs in the recipient
+            let result = tcx.fn_sig(method).instantiate(tcx, args);
+            match tcx.try_normalize_erasing_regions(self.env(context), result) {
+                Ok(signature) => {
+                    let output = tcx
+                        .instantiate_bound_regions_with_erased(signature)
+                        .output();
+                    links.push((EdgeKind::Drop, self.resolve_glue(context, output)));
+                }
+                Err(_) => links.push(missing(format!(
+                    "return of {reference}::{}",
+                    tcx.item_name(method)
+                ))),
+            }
+        }
+    }
     /// A coercion can hide the target inside another value before it leaves this body
     pub fn object(&mut self, context: Context, source: Ty<'tcx>, target: Ty<'tcx>) -> Links<'tcx> {
         let tcx = self.tcx;
-        let env = context.env(tcx);
+        let env = self.env(context);
         let (from, to) = match (source.kind(), target.kind()) {
             (ty::Ref(_, a, _) | ty::RawPtr(a, _), ty::Ref(_, b, _) | ty::RawPtr(b, _)) => (*a, *b),
             _ => match (source.boxed_ty(), target.boxed_ty()) {
@@ -167,12 +224,7 @@ impl<'tcx> Walker<'tcx> {
         if let Some(principal) = predicates.principal() {
             let bound =
                 tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, from));
-            for reference in inherited(tcx, env, bound) {
-                match reference {
-                    Some(reference) => self.interface(context, reference, true, &mut links),
-                    None => links.push(missing(format!("supertrait of {bound}"))),
-                }
-            }
+            self.interfaces(context, [bound], Access::Object, &mut links);
         }
         links
     }
@@ -184,4 +236,15 @@ impl<'tcx> Walker<'tcx> {
             _ => self.resolve_type(context, ty),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Access {
+    Bound,
+    Object,
+}
+
+fn positive<'tcx>(tcx: TyCtxt<'tcx>, clause: ty::Clause<'tcx>) -> Option<TraitRef<'tcx>> {
+    let bound = tcx.instantiate_bound_regions_with_erased(clause.as_trait_clause()?);
+    (bound.polarity == ty::ClausePolarity::Positive).then_some(bound.trait_ref)
 }

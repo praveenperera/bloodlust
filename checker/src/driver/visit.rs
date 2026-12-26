@@ -433,7 +433,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let tcx = self.walker.tcx;
         let value = self
             .instantiate(constant.const_)?
-            .try_eval_scalar(tcx, self.context.env(tcx))?;
+            .try_eval_scalar(tcx, self.walker.env(self.context))?;
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
@@ -522,7 +522,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.instance
             .try_instantiate_mir_and_normalize_erasing_regions(
                 tcx,
-                self.context.env(tcx),
+                self.walker.env(self.context),
                 EarlyBinder::bind(tcx, value),
             )
             .ok()

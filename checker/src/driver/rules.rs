@@ -1112,6 +1112,43 @@ impl<'tcx> RuleBook<'tcx> {
         self.origin(def_id.krate) == Origin::Standard && self.definition_key(def_id) == path
     }
 
+    /// On the pinned library, a slice traversal and its maps can invoke the stored
+    /// mappers through `next`, folds or unchecked access. With primitive items they
+    /// have no further user operations except those the recipient supplies itself
+    pub fn slice_traversal(
+        &self,
+        env: ty::TypingEnv<'tcx>,
+        mut reference: ty::TraitRef<'tcx>,
+    ) -> bool {
+        let tcx = self.tcx;
+        if !tcx.is_lang_item(reference.def_id, LangItem::Iterator) {
+            return false;
+        }
+        let Some(item) = tcx.get_diagnostic_item(rustc_span::sym::IteratorItem) else {
+            return false;
+        };
+        loop {
+            let ty::Adt(adt, args) = *reference.self_ty().kind() else {
+                return false;
+            };
+            let projection =
+                Ty::new_projection_from_args(tcx, ty::IsRigid::No, item, reference.args);
+            let Ok(output) =
+                tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(projection))
+            else {
+                return false;
+            };
+            if !output.peel_refs().is_primitive() {
+                return false;
+            }
+            if !self.is_definition(adt.did(), "core::iter::adapters::map::Map") {
+                return self.is_definition(adt.did(), "core::slice::iter::Iter")
+                    || self.is_definition(adt.did(), "core::slice::iter::IterMut");
+            }
+            reference = ty::TraitRef::new(tcx, reference.def_id, [args.type_at(0)]);
+        }
+    }
+
     /// Matches the conversion of a bare descriptor into a handle
     ///
     /// The type of the new handle would otherwise state a service that the descriptor never had

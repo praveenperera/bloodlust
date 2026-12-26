@@ -43,6 +43,8 @@ For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick`
 
 The function remains responsible for the code it gives to the caller. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
 
+The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Sorting a generic slice can still give an unknown because the standard library uses private traits and a function pointer that depends on the element type.
+
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 
 The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.

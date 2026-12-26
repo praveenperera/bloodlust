@@ -9,8 +9,8 @@ use bloodlust_checker::{policy::RootPath, report::CallerOperation};
 use rustc_middle::{
     traits::{CodegenObligationError, ImplSource},
     ty::{
-        self, EarlyBinder, GenericArgs, TraitRef, Ty, TyCtxt, TypeFoldable, TypeVisitableExt,
-        TypingEnv, print::with_no_trimmed_paths,
+        self, CallerBoundsIterator, EarlyBinder, GenericArgs, TraitRef, Ty, TyCtxt, TypeFoldable,
+        TypeVisitableExt, TypingEnv, print::with_no_trimmed_paths,
     },
 };
 use rustc_span::{Symbol, def_id::DefId};
@@ -27,20 +27,12 @@ pub enum Context {
     Generic(DefId),
 }
 
-impl Context {
-    /// Uses the root's assumptions even when resolving a call inside a helper
-    pub fn env(self, tcx: TyCtxt<'_>) -> TypingEnv<'_> {
-        match self {
-            Self::Concrete | Self::Helper => TypingEnv::fully_monomorphized(),
-            Self::Generic(root) => TypingEnv::post_analysis(tcx, root),
-        }
-    }
-}
-
 /// Explicit bounds and the operations that depend on them, for a single root
 pub struct Caller<'tcx> {
     /// Unique path of the annotated definition
     pub path: RootPath,
+    /// Root assumptions plus the types and sizedness of fresh parameters
+    pub env: TypingEnv<'tcx>,
     /// Distinct operations encountered in this context
     pub operations: BTreeSet<CallerOperation>,
     required: HashSet<TraitRef<'tcx>>,
@@ -76,6 +68,7 @@ impl<'tcx> Caller<'tcx> {
         });
         Self {
             path,
+            env,
             operations: BTreeSet::new(),
             required,
             display_args,
@@ -91,12 +84,14 @@ impl<'tcx> Caller<'tcx> {
         reference: TraitRef<'tcx>,
         method: DefId,
     ) -> GenericArgs<'tcx> {
-        reference.args.extend_to(tcx, method, |param, _| {
+        let mut added_param = false;
+        let args = reference.args.extend_to(tcx, method, |param, _| {
             if matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
                 return tcx.lifetimes.re_erased.into();
             }
             *self.callback_params.entry(param.def_id).or_insert_with(|| {
                 let mut fresh = param.clone();
+                added_param = true;
                 fresh.index = self.display_args.len() as u32;
                 fresh.name =
                     Symbol::intern(&format!("{}::{}", tcx.def_path_str(method), param.name));
@@ -104,7 +99,32 @@ impl<'tcx> Caller<'tcx> {
                 self.display_args = tcx.mk_args_from_iter(self.display_args.iter().chain([arg]));
                 arg
             })
-        })
+        });
+        if added_param {
+            // canonicalization needs const types and GAT normalization needs sizedness
+            let existing = self.env.param_env.caller_bounds().all_clauses(tcx);
+            let types = tcx
+                .clauses_of(method)
+                .instantiate_own(tcx, args)
+                .filter_map(|(clause, _)| {
+                    let clause = clause.skip_norm_wip();
+                    match clause.kind().skip_binder() {
+                        ty::ClauseKind::ConstArgHasType(..) => Some(clause),
+                        ty::ClauseKind::Trait(bound)
+                            if tcx.lang_items().sized_trait() == Some(bound.trait_ref.def_id)
+                                && self
+                                    .callback_params
+                                    .values()
+                                    .any(|p| p.as_type() == Some(bound.self_ty())) =>
+                        {
+                            Some(clause)
+                        }
+                        _ => None,
+                    }
+                });
+            self.env.param_env = ty::ParamEnv::new(tcx, existing.iter().chain(types));
+        }
+        args
     }
 
     /// Uses the inventory's parameter names only for presentation, never for resolution

@@ -2391,3 +2391,125 @@ fn handed_implementations_include_trait_arguments_and_generic_methods() {
     }
     checked.root("crate::clean<R>").assert(&[], false, &[]);
 }
+
+#[test]
+fn handed_interfaces_follow_gats_supertraits_and_cycles() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        trait First { type Next: Second; }
+        trait Start: First {}
+        trait Second { type Last<T, const N: usize>: Last; }
+        trait Last { fn run(); }
+        struct Middle<T>(T);
+        impl<T: Last> Second for Middle<T> { type Last<U, const N: usize> = T; }
+        struct Task<T>(T);
+        impl<T: Last> First for Task<T> { type Next = Middle<T>; }
+        impl<T: Last> Start for Task<T> {}
+        struct Bad;
+        struct Good;
+        impl Last for Bad { fn run() { host(); } }
+        impl Last for Good { fn run() {} }
+        trait Repeat { type Next: Repeat; }
+        impl Repeat for Good { type Next = Good; }
+        struct Grow<T>(T);
+        impl<T> Repeat for Grow<T> { type Next = Grow<Grow<T>>; }
+        trait Run {
+            fn start<T: Start>(&self, task: T);
+            fn repeat<T: Repeat>(&self, task: T);
+        }
+        #[root] fn deep<R: Run>(r: &R) { r.start(Task(Bad)); }
+        #[root] fn clean<R: Run>(r: &R) { r.start(Task(Good)); r.repeat(Good); }
+        #[root] fn growing<R: Run>(r: &R) { r.repeat(Grow(())); }
+    "#,
+    ));
+    checked
+        .root("crate::deep<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+    checked
+        .root("crate::growing<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn handed_custom_iterators_can_run_code_outside_next() {
+    let checked = analyze(&marked(
+        r#"
+        struct Items;
+        impl Iterator for Items {
+            type Item = u8;
+            fn next(&mut self) -> Option<u8> { None }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                std::time::Instant::now();
+                (0, None)
+            }
+        }
+        #[root] fn extend<E: Extend<u8>>(out: &mut E) { out.extend(Items); }
+    "#,
+    ));
+    let root = checked.root("crate::extend<E>");
+    assert!(root.services().contains(&Service::Clock), "{}", root.dump());
+}
+
+#[test]
+fn handed_generic_callbacks_keep_const_parameter_types() {
+    let checked = analyze(&marked(
+        r#"
+        trait Run { fn send<T: Job>(&self, t: T); }
+        trait Job { fn execute<const N: usize>(&self); }
+        struct Bad;
+        struct Good;
+        trait Act { fn act(); }
+        impl<const N: usize> Act for [u8; N] { fn act() { std::time::Instant::now(); } }
+        impl<const N: usize> Act for [u16; N] { fn act() {} }
+        impl Job for Bad { fn execute<const N: usize>(&self) { <[u8; N]>::act(); } }
+        impl Job for Good { fn execute<const N: usize>(&self) { <[u16; N]>::act(); } }
+        #[root] fn bad<R: Run>(r: &R) { r.send(Bad); }
+        #[root] fn clean<R: Run>(r: &R) { r.send(Good); }
+    "#,
+    ));
+    checked
+        .root("crate::bad<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[test]
+fn handed_trait_objects_and_returned_implementations() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        struct Bad;
+        struct Good;
+        impl std::fmt::Display for Bad {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { host(); Ok(()) }
+        }
+        impl std::fmt::Display for Good {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }
+        }
+        trait Run {
+            fn make<F: Fn() -> D, D: std::fmt::Display>(&self, f: F);
+            fn show(&self, x: &dyn std::fmt::Display);
+            fn hrtb<F: for<'a> Fn(&'a u8) -> &'a dyn Fn()>(&self, f: F);
+            fn store(&self, f: impl Fn() + 'static);
+        }
+        #[root] fn made<R: Run>(r: &R) { r.make(|| Bad); }
+        #[root] fn shown<R: Run>(r: &R) { r.show(&Bad); }
+        #[root] fn returned<R: Run>(r: &R) { r.hrtb(|_| &host); }
+        #[root] fn stored<R: Run>(r: &R) { r.store(host); }
+        #[root] fn clean<R: Run>(r: &R) {
+            r.make(|| Good);
+            r.show(&Good);
+            r.hrtb(|_| &|| ());
+            r.store(|| ());
+        }
+    "#,
+    ));
+    for name in ["made", "shown", "returned", "stored"] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
