@@ -133,7 +133,9 @@ impl Violation {
         if forbids_allocation && inferred.may_allocate {
             violations.insert(Self::PotentialAllocation {});
         }
-        for unknown in &inferred.unknowns {
+
+        let unknowns = inferred.unknowns.iter();
+        for unknown in unknowns {
             if forbids_allocation || unknown.dimension != UnknownDimension::Allocation {
                 violations.insert(Self::Unknown { unknown: *unknown });
             }

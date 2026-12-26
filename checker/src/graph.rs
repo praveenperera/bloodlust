@@ -5,7 +5,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    mem,
     num::{NonZeroU32, NonZeroU64},
 };
 
@@ -407,10 +406,10 @@ impl GraphBuilder {
     ///
     /// Fails when the node is foreign or already described
     pub fn describe(&mut self, node: NodeId, body: NodeBody) -> Result<(), GraphError> {
-        let (label, slot) = self
-            .nodes
-            .get_mut(node.0)
-            .ok_or(GraphError::ForeignNode(node.0))?;
+        if node.0 >= self.nodes.len() {
+            return Err(GraphError::ForeignNode(node.0));
+        }
+        let (label, slot) = &mut self.nodes[node.0];
         if slot.is_some() {
             return Err(GraphError::DescribedTwice(label.clone()));
         }
@@ -494,12 +493,14 @@ fn propagate(nodes: &[Node]) -> Vec<Inferred> {
         queue.push_back(index);
     }
     let mut is_queued = vec![true; nodes.len()];
+
     while let Some(callee) = queue.pop_front() {
         is_queued[callee] = false;
         let summary = summaries[callee].clone();
         for &caller in &callers[callee] {
             let has_grown = absorb(&mut summaries[caller], &summary);
-            if has_grown && !mem::replace(&mut is_queued[caller], true) {
+            if has_grown && !is_queued[caller] {
+                is_queued[caller] = true;
                 queue.push_back(caller);
             }
         }
@@ -521,8 +522,13 @@ fn callers(nodes: &[Node]) -> Vec<Vec<usize>> {
 }
 
 fn local_facts(node: &Node) -> Inferred {
-    let mut facts = Inferred::default();
-    for source in node.sources() {
+    let mut facts = Inferred {
+        effects: ServiceSet::EMPTY,
+        may_allocate: false,
+        unknowns: BTreeSet::new(),
+    };
+    let sources = node.sources();
+    for source in &sources {
         match source.fact {
             Fact::Service(service) => {
                 facts.effects.insert(service);
@@ -547,7 +553,8 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
     let mut has_grown = effects != caller.effects || may_allocate != caller.may_allocate;
     caller.effects = effects;
     caller.may_allocate = may_allocate;
-    for unknown in &callee.unknowns {
+    let unknowns = callee.unknowns.iter();
+    for unknown in unknowns {
         if caller.unknowns.insert(*unknown) {
             has_grown = true;
         }
@@ -558,18 +565,23 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
 
 fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
     let reach = Reach::from_entry(nodes, root.entry);
+    let inferred = inferred.clone();
+    let violations = Violation::all(root.contract, &inferred);
+    let listed = violations.iter();
+
     let mut findings = Vec::new();
-    for violation in &Violation::all(root.contract, inferred) {
+    for violation in listed {
         findings.push(reach.finding(*violation));
     }
+    let exhaustion = reach.evidence(Fact::MayExhaust);
 
     RootReport::new(
         root.path.clone(),
         root.contract,
-        inferred.clone(),
+        inferred,
         reach.rule_hits(),
         findings,
-        reach.evidence(Fact::MayExhaust),
+        exhaustion,
     )
     .expect("there is one finding for each violation of the same facts")
 }
@@ -600,7 +612,8 @@ impl<'a> Reach<'a> {
         let mut position = 0;
         while let Some(visit) = visits.get(position) {
             for edge in nodes[visit.node].edges() {
-                if !mem::replace(&mut is_seen[edge.callee.0], true) {
+                if !is_seen[edge.callee.0] {
+                    is_seen[edge.callee.0] = true;
                     visits.push(Visit {
                         node: edge.callee.0,
                         arrival: Some((position, edge)),
@@ -646,7 +659,8 @@ impl<'a> Reach<'a> {
         let mut count = 0_u64;
         let mut witnesses = Vec::new();
         for (position, visit) in self.visits.iter().enumerate() {
-            for source in &self.nodes[visit.node].sources() {
+            let sources = self.nodes[visit.node].sources();
+            for source in &sources {
                 if source.fact == fact {
                     count = count.saturating_add(1);
                     if witnesses.len() < MAX_WITNESSES {
@@ -679,7 +693,7 @@ impl<'a> Reach<'a> {
 
         Witness {
             steps,
-            operation: source.operation.to_owned(),
+            operation: source.operation.clone(),
             rule: source.rule.cloned(),
             site: source.site.cloned(),
         }
