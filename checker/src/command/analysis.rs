@@ -45,7 +45,12 @@ pub enum AnalysisError {
     StaleReport,
     /// Cargo or a compiler failed
     #[error("the build failed, so no contract was judged")]
-    Build(#[source] ProcessError),
+    Build {
+        /// Original failure of Cargo
+        source: ProcessError,
+        /// First errors reported by rustc during this build
+        diagnostics: Option<crate::report::CompilerErrors>,
+    },
     /// Cargo exited successfully without saying that the build finished
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
@@ -110,7 +115,7 @@ pub(super) fn analyze(
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
         .args(["--target", toolchain.pin.host.as_str()])
-        .arg("--message-format=json-render-diagnostics")
+        .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
@@ -126,8 +131,12 @@ pub(super) fn analyze(
     }
     let cache =
         Build::acquire(&mut command, toolchain, run, deadline).map_err(AnalysisError::Cache)?;
-    process::run("cargo check", &mut command, &messages_path, deadline)
-        .map_err(AnalysisError::Build)?;
+    process::run("cargo check", &mut command, &messages_path, deadline).map_err(|source| {
+        AnalysisError::Build {
+            source,
+            diagnostics: super::diagnostics::failure(&messages_path),
+        }
+    })?;
 
     let (features, reusable) = built_features(unit, &messages_path)?;
 
@@ -170,6 +179,7 @@ fn built_features(
     let mut artifacts = Vec::new();
     for message in Message::parse_stream(BufReader::new(file)) {
         match message.map_err(at(messages))? {
+            Message::CompilerMessage(event) => super::diagnostics::render(&event.message),
             Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
                 artifacts.push(artifact);
             }

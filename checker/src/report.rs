@@ -1086,6 +1086,30 @@ impl From<InventoryMismatches> for Vec<InventoryMismatch> {
     }
 }
 
+/// Rust compiler diagnostics from a failed build, in Cargo message order
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerErrors {
+    /// First errors, with at most five entries
+    pub errors: Vec<CompilerError>,
+    /// Additional errors omitted from the report
+    pub remaining: usize,
+}
+
+/// One error reported by rustc
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerError {
+    /// Cargo package in which compilation failed
+    pub package_id: String,
+    /// Rust error code, when rustc supplies one
+    pub code: Option<String>,
+    /// Primary location, when the error refers to source text
+    pub location: Option<SourceLocation>,
+    /// Diagnostic text without terminal formatting
+    pub message: String,
+}
+
 /// Content of the file written by `--json`
 ///
 /// `result` separates a judged target from a run that never produced a judgment
@@ -1114,6 +1138,9 @@ pub enum CheckReport {
         schema: ReportSchema,
         /// Explanation for people
         message: String,
+        /// Compiler errors when a build failed with diagnostics
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnostics: Option<CompilerErrors>,
     },
 }
 

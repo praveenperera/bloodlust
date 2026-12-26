@@ -510,7 +510,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     )));
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
-         --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
+         --message-format=json --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));
 }

@@ -12,6 +12,7 @@
 mod analysis;
 mod arguments;
 mod cache;
+mod diagnostics;
 mod environment;
 mod output;
 mod process;
@@ -401,6 +402,10 @@ fn record_failure(json: &Path, error: CommandError) -> CommandError {
     let report = CheckReport::ToolFailure {
         schema: ReportSchema,
         message: explain(&error),
+        diagnostics: match &error {
+            CommandError::Analysis(AnalysisError::Build { diagnostics, .. }) => diagnostics.clone(),
+            _ => None,
+        },
     };
 
     match write_result(json, &report) {

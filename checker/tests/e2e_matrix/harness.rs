@@ -678,3 +678,44 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
     .unwrap();
     assert!(run("456", true).contains(&"scene".to_owned()));
 }
+
+#[test]
+fn build_errors_have_source_locations_and_count_omissions() {
+    let project = Consumer::new("compile-errors");
+    let mut source = "fn main() {\n".to_owned();
+    for _ in 0..7 {
+        source.push_str("    let _: u32 = true;\n");
+    }
+    source.push_str("}\n");
+    project.write("frame-renderer/src/main.rs", &source);
+    let result = project.root.path("errors.json");
+    let output = start(
+        clean_command(Path::new(COMMAND)),
+        &project.fixtures(),
+        crate::controls::RENDERER.selection,
+        Profile::Dev,
+        &result,
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[E0308]"), "{stderr}");
+    let report: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(report["result"], "tool-failure");
+    let diagnostics = &report["diagnostics"];
+    assert_eq!(diagnostics["remaining"], 2, "{report}");
+    let errors = diagnostics["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 5);
+    for (i, error) in errors.iter().enumerate() {
+        assert_eq!(error["code"], "E0308");
+        assert_eq!(error["message"], "mismatched types");
+        let at = &error["location"];
+        assert!(
+            at["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("frame-renderer/src/main.rs")
+        );
+        assert_eq!(at["line"], i + 2);
+        assert_eq!(at["column"], 18);
+    }
+}

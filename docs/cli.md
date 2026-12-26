@@ -119,7 +119,7 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 |---|---|---|
 | `complete` | `schema`, `report` | 0 or 1, by `report.verdict` |
 | `inventory-mismatch` | `schema`, `mismatches`, `report` | 2 |
-| `tool-failure` | `schema`, `message` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
 ```json
 {
@@ -133,6 +133,8 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 `report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
+
+When rustc reports errors, `diagnostics.errors` lists the first five in Cargo order. Each entry has `package_id`, `message`, `code` and `location`. The location gives `file`, `line` and `column` starting at one. A missing code or location is `null`. The number of other errors is `diagnostics.remaining`. The terminal still shows the full diagnostics.
 
 A result from an earlier run is removed before a new check starts, so an interrupted run leaves no old result behind.
 
