@@ -84,3 +84,15 @@ fn component_closure() {
         assert_eq!(result, Count::Finite(peak));
     }
 }
+
+#[kani::proof]
+fn normal_charge() {
+    let proven = any_count();
+    let limit: u64 = kani::any();
+    let actual = proven.clone().guarded(limit);
+    match proven {
+        Count::Finite(n) => assert_eq!(actual, Count::Finite(if n < limit { n } else { limit })),
+        Count::Overflow | Count::Repeated(()) => assert_eq!(actual, Count::Finite(limit)),
+        Count::Unknown(()) => assert_eq!(actual, Count::Unknown(())),
+    }
+}

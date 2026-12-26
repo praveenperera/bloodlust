@@ -2,26 +2,32 @@
 -- A value at or above the cutoff carries no numeric claim
 def cutoff : Nat := 2^64
 
-def covers (parent cost left right : Nat) : Bool :=
-  decide (parent ≥ cutoff ∨ cost + left + right ≤ parent)
+def covers (parent cost left right cap : Nat) : Bool :=
+  decide (parent ≥ cutoff ∨ cost + min left cap + right ≤ parent)
 
 -- Zero is an empty child. A production has up to two children
-inductive Trace (rule : Nat → Nat → Nat → Nat → Prop) : Nat → Nat → Prop where
+-- Only a completed guarded call carries a cap below cutoff
+inductive Trace (rule : Nat → Nat → Nat → Nat → Nat → Prop) : Nat → Nat → Prop where
   | empty : Trace rule 0 0
-  | step {p c l r x y} : rule p c l r → Trace rule l x → Trace rule r y →
+  | step {p c l r cap x y} : rule p c l r cap → Trace rule l x → Trace rule r y →
+    (cap < cutoff → x ≤ cap) →
     Trace rule p (c + x + y)
 
-theorem upperBound {rule : Nat → Nat → Nat → Nat → Prop} (value : Nat → Nat)
-    (localBound : ∀ p c l r, rule p c l r → covers (value p) c (value l) (value r) = true)
+theorem upperBound {rule : Nat → Nat → Nat → Nat → Nat → Prop} (value : Nat → Nat)
+    (localBound : ∀ p c l r cap, rule p c l r cap → covers (value p) c (value l) (value r) cap = true)
     {p n} (path : Trace rule p n) (finite : value p < cutoff) : n ≤ value p := by
   induction path with
   | empty => exact Nat.zero_le _
-  | @step p c l r x y prod _ _ left right =>
-    have h := localBound p c l r prod
+  | @step p c l r cap x y prod _ _ guard left right =>
+    have h := localBound p c l r cap prod
     simp only [covers, decide_eq_true_eq] at h
-    have lfin : value l < cutoff := by omega
+    have lhs : x ≤ min (value l) cap := by
+      by_cases smaller : value l ≤ cap
+      · specialize left (by omega)
+        omega
+      · specialize guard (by omega)
+        omega
     have rfin : value r < cutoff := by omega
-    specialize left lfin
     specialize right rfin
     omega
 
@@ -68,8 +74,8 @@ def main : IO Unit := do
       let some n := token.toNat? | throw (IO.userError "invalid number")
       pure n
     match row with
-    | [0, p, c, l, r] =>
-      unless covers p c l r do throw (IO.userError s!"bound failed {row}")
+    | [0, p, c, l, r, cap] =>
+      unless covers p c l r cap do throw (IO.userError s!"bound failed {row}")
       counts := counts + 1
     | [1, a, b] =>
       unless keeps a b do throw (IO.userError s!"unknown lost {row}")

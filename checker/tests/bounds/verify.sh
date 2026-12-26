@@ -16,7 +16,7 @@ prove() { kani tests/bounds/kani.rs "$@"; }
 
 echo 'Kani proof of production count arithmetic and component decisions, arbitrary u64 inputs, opaque evidence'
 prove --output-format terse | tee "$temp/kani"
-grep -Fq '3 successfully verified harnesses, 0 failures, 3 total' "$temp/kani"
+grep -Fq '4 successfully verified harnesses, 0 failures, 4 total' "$temp/kani"
 echo 'Lean model proof for all finite derivations and walks, assuming local certificates and accurate input'
 lean --version
 replay | tee "$temp/replay"
@@ -33,6 +33,7 @@ mutant() {
     local name=$1 module=$2 edit=$3 evidence=$4
     shift 4
     local source=src/bounds/$module.rs
+    if [[ $module == bounds ]]; then source=src/bounds.rs; fi
     sed "$edit" "$root/checker/$source" > "$source"
     if cmp -s "$root/checker/$source" "$source"; then
         echo "mutation did not apply for $name" >&2
@@ -66,3 +67,6 @@ mutant 'Lean bound replay' count 's/cost.add(Bound::Finite(1))/cost.add(Bound::F
 mutant 'Lean unknown replay' steps 's/=> Self::Unknown(reason),/=> Self::Acyclic,/' 'unknown lost' replay
 mutant 'Lean cycle replay' steps 's/if !path.charged {/if path.charged {/' 'cycle missed' replay
 mutant 'reverse component order' scc 's/order.into_iter().rev()/order/' 'graph 2,' graphs
+mutant 'take the higher normal charge' algebra 's/proven.min(limit)/proven.max(limit)/' "$failure" paths
+mutant 'report prefixes on normal return' bounds 's/Returns::Possible(counts(Exit::Return.at(i)))/Returns::Possible(counts(Exit::Prefix.at(i)))/' "$failure" paths
+mutant 'Kani guarded minimum' algebra 's/proven.min(limit)/proven.max(limit)/' 'VERIFICATION:- FAILED' prove --output-format terse --harness normal_charge

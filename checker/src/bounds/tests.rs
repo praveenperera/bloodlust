@@ -70,7 +70,8 @@ fn replay(flow: &Flow<'_>, out: &mut impl Write) {
             });
             for path in paths {
                 let parent = number(solution.at(var));
-                let left = path.call.map_or(0, |v| {
+                let left = path.call.map_or(0, |v| number(solution.at(v)));
+                let cap = path.call.map_or(CUTOFF, |v| {
                     let owner = program.blocks[block(v)].0.function;
                     if metric == Metric::Allocation
                         && v == Exit::Return.at(block(v))
@@ -78,15 +79,18 @@ fn replay(flow: &Flow<'_>, out: &mut impl Write) {
                     {
                         return u128::from(limit);
                     }
-                    number(solution.at(v))
+                    CUTOFF
                 });
                 let right = path.next.map_or(0, |v| number(solution.at(v)));
-                writeln!(out, "0 {parent} {local} {left} {right}").unwrap();
+                writeln!(out, "0 {parent} {local} {left} {right} {cap}").unwrap();
+                let missing = |v| u8::from(matches!(solution.at(v), Bound::Unknown(_)));
+                let site = flow.unknown(block(var), Fact::Count(metric)).is_some();
+                writeln!(out, "1 {} {}", missing(var), u8::from(site)).unwrap();
+                for child in path.call.into_iter().chain(path.next) {
+                    writeln!(out, "1 {} {}", missing(var), missing(child)).unwrap();
+                }
             }
         }
-        flags(flow, out, Fact::Count(metric), |i| {
-            matches!(solution.at(Exit::Prefix.at(i)), Bound::Unknown(_))
-        });
     }
     flags(flow, out, Fact::Steps, |i| {
         matches!(analysis.steps.summary(i), Steps::Unknown(_))
