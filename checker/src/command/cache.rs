@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, DirBuilder, File, TryLockError},
     io,
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
@@ -21,6 +22,37 @@ use super::{
 use crate::policy::RunId;
 
 const DIRECTORY: &str = "BLOODLUST_CACHE_DIR";
+
+/// Session identifiers can differ between invocations of the same build. They still
+/// reach Cargo, which tracks env! and rerun-if-env-changed in the crates that use them
+fn session_variable(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    matches!(
+        name,
+        "_" | "SHLVL"
+            | "OLDPWD"
+            | "WINDOWID"
+            | "TMUX"
+            | "TMUX_PANE"
+            | "TERM_SESSION_ID"
+            | "WT_SESSION"
+            | "WEZTERM_PANE"
+            | "ITERM_SESSION_ID"
+            | "CODEX_THREAD_ID"
+            | "BLOODLUST_BUILD_SLOT"
+            | "GITHUB_RUN_ID"
+            | "GITHUB_RUN_NUMBER"
+            | "GITHUB_RUN_ATTEMPT"
+            | "CI_JOB_ID"
+            | "CI_PIPELINE_ID"
+            | "CI_PIPELINE_IID"
+            | "BUILD_ID"
+            | "BUILD_NUMBER"
+    ) || name.starts_with("SSH_")
+        || name.starts_with("HOMEBASED_")
+}
 
 /// Inputs that rustc actually read, including modules and files outside the package
 #[derive(Serialize, Deserialize)]
@@ -191,6 +223,9 @@ impl Build {
         let mut environment = env::vars_os().collect::<Vec<_>>();
         environment.sort_unstable();
         for (key, value) in environment {
+            if session_variable(&key) {
+                continue;
+            }
             field(&mut context, key.as_bytes());
             field(&mut context, value.as_bytes());
         }

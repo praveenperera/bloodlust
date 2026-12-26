@@ -579,3 +579,39 @@ fn runtime_records_do_not_survive_manifest_or_dependency_edits() {
         assert_ne!(new.metadata().unwrap().len(), 0);
     }
 }
+
+#[test]
+fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
+    let project = Consumer::new("terminal");
+    project.edit(
+        "scene/src/lib.rs",
+        "pixel[2] = sample;",
+        "let _ = env!(\"CI_JOB_ID\"); pixel[2] = sample;",
+    );
+    let run = |pane, job, task| {
+        let result = project.check_with_env(
+            crate::controls::RENDERER.selection,
+            Profile::Dev,
+            [
+                ("TMUX_PANE", pane),
+                ("CI_JOB_ID", job),
+                ("HOMEBASED_TASK_ID", task),
+            ],
+        );
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let mut built = result
+            .stderr
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                matches!(words.next(), Some("Checking" | "Compiling"))
+                    .then(|| words.next().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>();
+        built.sort();
+        built
+    };
+    assert!(run("%1", "123", "a").contains(&"scene".to_owned()));
+    assert_eq!(run("%2", "123", "b"), ["frame-renderer"]);
+    assert_eq!(run("%2", "456", "b"), ["frame-renderer", "scene"]);
+}

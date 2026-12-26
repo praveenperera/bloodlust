@@ -1776,6 +1776,18 @@ fn a_compiler_driver_or_build_environment_change_starts_clean() {
     let mut setup = cached_setup("environment");
     assert_cache(&setup, "cold");
     assert_cache(&setup, "warm");
+    for (key, value) in [
+        ("SHLVL", "2"),
+        ("_", "/usr/bin/cargo"),
+        ("OLDPWD", "/tmp"),
+        ("TMUX_PANE", "%42"),
+        ("SSH_TTY", "/dev/pts/3"),
+        ("HOMEBASED_TASK_ID", "second"),
+        ("CI_JOB_ID", "123"),
+    ] {
+        setup.env(key, value);
+    }
+    assert_cache(&setup, "warm");
     setup.env("CODEGEN_MODE", "clock");
     assert_cache(&setup, "cold");
     assert_cache(&setup, "warm");

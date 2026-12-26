@@ -186,7 +186,9 @@ Each selection keeps one build. Changing the working directory, package, target,
 rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
 ```
 
-Before reuse, the checker verifies the compiler, Cargo, both checker binaries, the environment, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When a source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build. A changed environment, an interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after a build script from outside crates.io runs. Such scripts can leave files outside the directory Cargo tracks.
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, the environment, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When a source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build. An interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after any build script from outside crates.io runs, including the selected package’s own script. Such scripts can write to other crates outside the directory Cargo tracks.
+
+A change in the caller’s environment starts a fresh build, except for session and job identifiers. The [list of exceptions](../checker/src/command/cache.rs) includes shell settings such as `SHLVL`, terminal identifiers such as `TMUX_PANE` and job identifiers such as `CI_JOB_ID`. Cargo still receives them and rebuilds crates that track a changed variable through `env!`, `option_env!` or `cargo::rerun-if-env-changed`. Build scripts and macros must declare their inputs to Cargo or rustc.
 
 ## Environment and Cargo configuration
 
