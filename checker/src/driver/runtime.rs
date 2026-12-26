@@ -1,8 +1,8 @@
 //! Provenance of the library that supplies the reviewed budget guards
 
 use std::{
-    fs::{self, File},
-    io,
+    fs::File,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -78,44 +78,61 @@ fn reviewed(tcx: TyCtxt<'_>) -> Option<()> {
 /// Outputs of a matching Cargo library whose sources rustc has read
 #[derive(Debug, Default)]
 pub struct Candidate {
-    outputs: Vec<PathBuf>,
+    outputs: Vec<Pending>,
+}
+
+/// Holds the record closed to readers from before metadata emission until the build finishes
+#[derive(Debug)]
+struct Pending {
+    path: PathBuf,
+    record: File,
+}
+
+impl Pending {
+    fn new(path: PathBuf) -> io::Result<Self> {
+        // Cargo can start a consumer as soon as rustc reports the metadata file
+        let record = File::create(record_path(&path))?;
+        record.lock()?;
+        Ok(Self { path, record })
+    }
 }
 
 impl Callbacks for Candidate {
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
-        if tcx.dcx().has_errors().is_none() {
-            self.inspect(tcx);
+        if tcx.dcx().has_errors().is_none()
+            && reviewed(tcx).is_some()
+            && let Err(error) = self.prepare(tcx)
+        {
+            tcx.dcx()
+                .err(format!("cannot prepare runtime identity: {error}"));
+            return Compilation::Stop;
         }
         Compilation::Continue
     }
 }
 
 impl Candidate {
-    /// Uses the compiler's actual inputs and outputs, even for a renamed dependency
-    fn inspect(&mut self, tcx: TyCtxt<'_>) {
-        if reviewed(tcx).is_none() {
-            return;
-        }
-
+    fn prepare(&mut self, tcx: TyCtxt<'_>) -> io::Result<()> {
         let outputs = tcx.output_filenames(());
         if outputs.outputs.contains_key(&OutputType::Metadata)
             && let OutFileName::Real(path) = outputs.path(OutputType::Metadata)
         {
-            self.outputs.push(path);
+            self.outputs.push(Pending::new(path)?);
         }
         if outputs.outputs.contains_key(&OutputType::Exe)
             && let [kind] = tcx.crate_types()
             && let OutFileName::Real(path) =
                 out_filename(tcx.sess, *kind, outputs, tcx.crate_name(LOCAL_CRATE))
         {
-            self.outputs.push(path);
+            self.outputs.push(Pending::new(path)?);
         }
+        Ok(())
     }
 
     /// Records only completed artifacts, beside the files Cargo can reuse
     pub fn record(self) -> io::Result<()> {
-        for path in self.outputs {
-            fs::write(record_path(&path), identity(&path)?)?;
+        for Pending { path, mut record } in self.outputs {
+            record.write_all(identity(&path)?.as_bytes())?;
         }
         Ok(())
     }
@@ -130,21 +147,22 @@ fn identity(path: &Path) -> io::Result<String> {
     Ok(format!("bloodlust {} {hash}", env!("CARGO_PKG_VERSION")))
 }
 
+fn matches_record(path: &Path) -> io::Result<bool> {
+    let record = File::open(record_path(path))?;
+    record.lock_shared()?;
+    Ok(io::read_to_string(record)? == identity(path)?)
+}
+
 /// Requires a matching record for every artifact rustc loaded for this crate
 pub fn verified<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> bool {
     let mut paths = paths.peekable();
-    paths.peek().is_some()
-        && paths.all(|path| {
-            let Ok(record) = fs::read_to_string(record_path(path)) else {
-                return false;
-            };
-            identity(path).is_ok_and(|expected| record == expected)
-        })
+    paths.peek().is_some() && paths.all(|path| matches!(matches_record(path), Ok(true)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn reviewed_runtime_sources_match_the_library() {

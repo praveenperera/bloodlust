@@ -188,7 +188,17 @@ impl Workspace {
             is_inlined: false,
         };
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib.rs");
-        self.compile_file(Path::new(root), &source, features, |_| ());
+        let metadata = self.metadata("bloodlust");
+        self.compile_file(Path::new(root), &source, features, |_| {
+            // a pipelined consumer must find the lock before rustc can announce metadata
+            assert!(!metadata.exists());
+            let record = fs::File::open(metadata.with_added_extension("bloodlust")).unwrap();
+            assert!(matches!(
+                record.try_lock_shared(),
+                Err(fs::TryLockError::WouldBlock)
+            ));
+        });
+        assert!(runtime::verified([&metadata].into_iter()));
     }
 }
 
@@ -1195,7 +1205,6 @@ fn only_the_verified_runtime_artifact_is_reviewed() {
     workspace.runtime(&["budget"]);
     // an old record at the same path must not grant a replacement crate an exemption
     let path = workspace.metadata("bloodlust");
-    assert!(runtime::verified([&path].into_iter()));
     workspace.dependency("bloodlust", "impostor", fake);
     assert!(!runtime::verified([&path].into_iter()));
     analyze_with(&workspace, &consumer, &["bloodlust"])
