@@ -96,6 +96,22 @@ const CONSUMERS: &[Consumer] = &[
         "#,
     },
     Consumer {
+        name: "only-steps",
+        features: &["steps"],
+        program: r#"
+            use bloodlust::{Steps, StepsExhausted};
+            fn main() {
+                let mut steps = Steps::new(3);
+                let result = steps.lend(2, |part| {
+                    part.tick()?;
+                    part.tick_n(2)
+                });
+                assert_eq!(result, Err(StepsExhausted));
+                assert_eq!((steps.used(), steps.remaining()), (1, 2));
+            }
+        "#,
+    },
+    Consumer {
         name: "limited-scratch",
         features: &["contract", "budget", "scratch"],
         program: r#"

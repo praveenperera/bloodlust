@@ -9,6 +9,8 @@ pub mod empty;
 pub mod export;
 pub mod frame;
 pub mod stats;
+pub mod steps;
+pub mod storage;
 pub mod worker;
 
 /// Produces the fixed pseudorandom sequence behind every input

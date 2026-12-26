@@ -8,7 +8,7 @@ use std::{array::IntoIter, mem::MaybeUninit};
 use bloodlust::{
     __private::{BudgetGuard, enter_budget},
     CollectResult, Counting, Excess, Limits, Rejected, Run, Scratch, ScratchFull, ScratchVecExt,
-    SetupError, check,
+    SetupError, Steps, StepsExhausted, check,
     linear::{self, Abort, Closed, Open, Outcome, Resource},
     prepare_thread,
 };
@@ -90,6 +90,19 @@ fn meter_signatures_are_stable() {
         } => (value, Some(excess)),
     };
     let _: fn(Run<u8>) -> (u8, Option<Excess>) = value;
+}
+
+#[test]
+fn the_same_helper_accepts_a_budget_or_a_loan() {
+    fn spend(steps: &mut Steps<'_>) -> Result<(), StepsExhausted> {
+        steps.tick()?;
+        steps.tick_n(2)
+    }
+
+    let mut steps: Steps<'static> = Steps::new(5_u64);
+    assert_eq!(steps.lend(2_u64, spend), Err(StepsExhausted));
+    assert_eq!(spend(&mut steps), Ok(()));
+    assert_eq!((steps.used(), steps.remaining()), (4_u64, 1_u64));
 }
 
 #[test]

@@ -5,6 +5,8 @@ pin_channel := `jq -er .channel checker/toolchain-pin.json`
 pin_commit := `jq -er .commit checker/toolchain-pin.json`
 miri_channel := "nightly-2026-08-21"
 miri_commit := "8925ea358a0f265ca61026aadc7ecc506c545cbe"
+steps_kani_version := "0.68.0"
+steps_cbmc_version := "6.11.0"
 
 # the packages on crates.io, no other package may be publishable
 published := "bloodlust-macros bloodlust bloodlust-checker"
@@ -32,6 +34,7 @@ fmt-check: (_fmt "--check")
 
 _fmt mode:
     cargo +{{ stable }} fmt --all -- {{ mode }}
+    rustfmt +{{ stable }} --edition 2024 {{ mode }} src/steps/proofs.rs tests/ui/steps.rs
     cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml -- {{ mode }}
     @just _fmt-checker {{ mode }}
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} fmt --all --manifest-path measure/Cargo.toml -- {{ mode }}; fi
@@ -79,6 +82,7 @@ _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} run --locked --example frame_budget
     cargo +{{ stable }} run --locked --example system_allocator
     cargo +{{ stable }} run --locked --example scratch_intersection
+    cargo +{{ stable }} run --locked --example steps
     RUSTDOCFLAGS="-D warnings" cargo +{{ stable }} doc --workspace --no-deps --locked
 
 _stable-release: _stable-check
@@ -91,8 +95,8 @@ _stable-consumers: _stable-check
 [parallel]
 features: _features-selected _features-docs
 
-# each feature alone, none, and the two pairs that work together
-feature_sets := "none contract budget linear scratch contract,budget budget,scratch"
+# each feature alone, none, and the pairs that work together
+feature_sets := "none contract budget linear scratch steps contract,budget budget,scratch steps,scratch"
 
 [script]
 _features-selected: _stable-check _features-manifest
@@ -113,7 +117,7 @@ _features-manifest: _stable-check
           elif $features["bloodlust-macros"] != {} then
             error("bloodlust-macros has features, which could disagree with those of the library")
           else true end' > /dev/null
-    for set in none budget,linear,scratch; do
+    for set in none budget,linear,scratch,steps; do
         tree=$(cargo +{{ stable }} tree --locked --no-default-features --features "${set/#none/}" --edges normal,build --prefix none)
         if [[ $(wc -l <<< "$tree") != 1 ]]; then
             echo "error: without \`contract\`, the features $set still build: $tree" >&2
@@ -141,6 +145,8 @@ _features-docs: _pin-check
     budget fn.check.html
     linear linear/index.html
     scratch struct.Scratch.html
+    steps struct.Steps.html
+    steps struct.StepsExhausted.html
     PAGES
 
     rm -rf "$pages"
@@ -232,7 +238,7 @@ _licenses-table:
             | "| `\($crate.name)` | \($crate.version) | \($crate.license // error("\($crate.name) declares no license")) | \($workspaces | map($use[.] // "") | join(" | ")) |")
     ' "${workspaces[@]/#./root}"
 
-# run the examples of the README and the scratch memory guide, and check links and rule names of every page
+# run the guide examples and check links and rule names on every page
 [script]
 _docs-check:
     artifacts=$(cargo +{{ stable }} build --lib --examples --locked --message-format=json)
@@ -244,7 +250,7 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    for page in README.md docs/scratch-memory.md; do
+    for page in README.md docs/scratch-memory.md docs/steps.md; do
         output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
             --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
         echo "$output"
@@ -319,7 +325,7 @@ _checker-matrix:
     fi
 
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "matrix-clean" "--lib" "static-matrix/clean")
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "cache-key" "--lib" "cache-key") (_judge "matrix-clean" "--lib" "static-matrix/clean")
 
 # require a pass with exactly the reviewed contracts and nothing unknown
 [script]
@@ -376,15 +382,17 @@ _downstream profile: _stable-check
     done
     expect "copied 16 bytes" -p bounded-transform
     expect "2 matches, 0 requests, 0 bytes" -p scratch-memory
+    expect "3 keys and 1 refused in 2 batches, 0 heap requests, 400 of 768 bytes" -p cache-key
     expect "[3, 3, 8, 9, 10, 11, 12, 1]" -p fixed-storage
     expect "appended 0 bytes" -p conditional-growth
     expect "5 bytes" -p stable-only-violation -- fixtures/stable-only-violation/tests/five-bytes.txt
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# check the meter and scratch with Miri, including its default leak checks
+# check the meter, scratch, steps and a consumer of scratch with Miri, including its default leak checks
 miri: _miri-check
-    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --locked
+    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --test steps --test steps_scratch --locked
+    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --manifest-path fixtures/Cargo.toml -p cache-key --test memory --locked
 
 [script]
 _miri-check:
@@ -394,6 +402,59 @@ _miri-check:
         exit 1
     fi
     cargo "+{{ miri_channel }}" miri --version
+
+# prove all step transitions and require a counterexample for each injected fault
+[script]
+prove-steps:
+    command -v kani >/dev/null || { echo "error: install Kani to prove Steps" >&2; exit 1; }
+    versions=$(kani --version 2>&1)
+    if ! grep -Fxq 'Kani Rust Verifier {{ steps_kani_version }} (standalone)' <<< "$versions" ||
+        ! grep -Fxq 'CBMC {{ steps_cbmc_version }}' <<< "$versions"; then
+        echo "error: expected Kani {{ steps_kani_version }} with CBMC {{ steps_cbmc_version }}, found $versions" >&2
+        exit 1
+    fi
+    echo "Steps: one transition from any valid u64 balance, including every loan size and spend"
+    echo "Assumes Rust's borrowing and drop rules. Unwinding is tested separately with Miri."
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir "$tmp/steps"
+    cp src/steps/proofs.rs "$tmp/steps/"
+    cp src/steps.rs "$tmp/"
+    prove() {
+        kani "$tmp/steps/proofs.rs" --output-format terse "$@"
+    }
+    prove | tee "$tmp/log"
+    for name in steps_new steps_tick steps_batch steps_loan; do
+        grep -Fxq "Checking harness $name..." "$tmp/log"
+    done
+    grep -Fxq 'Complete - 4 successfully verified harnesses, 0 failures, 4 total.' "$tmp/log"
+    awk '/cover properties satisfied/ { if ($2 != $4) exit 1; n += $2 }
+         END { if (n != 9) exit 1 }' "$tmp/log"
+
+    # a compiler error or a different failed check does not count
+    reject() {
+        local name=$1 change=$2 check=$3
+        sed "$change" src/steps.rs > "$tmp/steps.rs"
+        if cmp -s src/steps.rs "$tmp/steps.rs"; then
+            echo "error: mutation for $name did not change the source: $change" >&2
+            exit 1
+        fi
+        if prove --harness "$name" --exact > "$tmp/log" 2>&1 ||
+            ! grep -Fxq "Verification failed for - $name" "$tmp/log" ||
+            ! grep -F 'Failed Checks:' "$tmp/log" | grep -Fq "$check"; then
+            cat "$tmp/log" >&2
+            echo "error: expected $name to reject $change for $check" >&2
+            exit 1
+        fi
+        echo "$name rejected $change ($check)"
+    }
+    reject steps_new 's/remaining: limit,/remaining: 0,/' 'exact charge'
+    reject steps_new 's/^        self.remaining$/        0/' 'conservation'
+    reject steps_tick 's/self.tick_n(1)/self.tick_n(0)/' 'single tick outcome'
+    reject steps_batch 's/ok_or(StepsExhausted)/ok_or_else(|| { self.remaining = 0; StepsExhausted })/' 'exact charge'
+    reject steps_batch 's/self.remaining = self.remaining.checked_sub(amount).ok_or(StepsExhausted)?;/self.remaining -= amount;/' 'overflow'
+    reject steps_loan 's/cap.min(self.remaining)/cap/' 'loan capped by parent and request'
+    reject steps_loan 's/self.part.used()/self.part.limit/' 'exact charge'
 
 # measure overhead on a quiet, fixed host, which is never part of CI
 [script]

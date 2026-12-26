@@ -18,6 +18,11 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    steps::Charge,
+    storage::{Kind, Load},
+};
+
 /// What a program does with the allocation requests of its measured functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accounting {
@@ -86,6 +91,10 @@ pub enum Job {
     ExportScoped,
     /// Calls that do nothing, for diagnosis only
     Empty,
+    /// Lists of unknown length in one kind of storage
+    Storage(Load, Kind),
+    /// ASCII word scan with explicit work charges
+    Steps(Charge),
 }
 
 /// Amount of work for one process
@@ -119,6 +128,13 @@ pub enum Request {
         /// Amount of work
         plan: Plan,
     },
+    /// Run a workload without a clock, for a tool that counts instructions
+    Repeat {
+        /// Workload to run
+        job: Job,
+        /// Passes after the checks
+        passes: u32,
+    },
 }
 
 /// Times of every chunk of one worker thread
@@ -147,6 +163,7 @@ pub struct Measured {
 pub struct Task {
     job: Job,
     run: fn(Plan, Accounting) -> Result<Measured>,
+    repeat: fn(u32, Accounting) -> Result<u64>,
 }
 
 impl Task {
@@ -155,6 +172,7 @@ impl Task {
         Self {
             job,
             run: measure::<W>,
+            repeat: repeat::<W>,
         }
     }
 }
@@ -167,6 +185,12 @@ impl Task {
 /// wrong
 pub fn serve(accounting: Accounting, tasks: &[Task]) -> Result<()> {
     let argument = env::args().nth(1).ok_or_eyre("missing request")?;
+    let find = |job| {
+        tasks
+            .iter()
+            .find(|task| task.job == job)
+            .ok_or_else(|| eyre!("this variant has no {job:?} workload"))
+    };
     match serde_json::from_str(&argument)? {
         Request::Startup => {
             if accounting == Accounting::Guarded {
@@ -180,12 +204,11 @@ pub fn serve(accounting: Accounting, tasks: &[Task]) -> Result<()> {
             println!("{}", serde_json::to_string(&times)?);
         }
         Request::Measure { job, plan } => {
-            let task = tasks
-                .iter()
-                .find(|task| task.job == job)
-                .ok_or_else(|| eyre!("this variant has no {job:?} workload"))?;
-            let measured = (task.run)(plan, accounting)?;
+            let measured = (find(job)?.run)(plan, accounting)?;
             println!("{}", serde_json::to_string(&measured)?);
+        }
+        Request::Repeat { job, passes } => {
+            println!("{}", (find(job)?.repeat)(passes, accounting)?);
         }
     }
 
@@ -317,6 +340,20 @@ fn work<W: Workload>(plan: Plan, accounting: Accounting, barrier: &Barrier) -> R
         completed,
         times,
     })
+}
+
+/// Runs the checks and then a number of passes, and returns the completed operations
+fn repeat<W: Workload>(passes: u32, accounting: Accounting) -> Result<u64> {
+    let plan = Plan {
+        workers: 1,
+        warmup: 0,
+        chunks: 1,
+        passes,
+    };
+    verify_setup::<W>(accounting)?;
+    let mut state = warm_state::<W>(plan, accounting)?;
+
+    Ok((0..passes).map(|_| W::pass(&mut state)).sum())
 }
 
 /// Loads the input, checks every output and total, then runs the untimed passes

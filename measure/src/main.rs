@@ -1,10 +1,10 @@
 //! Runs the overhead study and writes its raw data and summary
 //!
 //! ```text
-//! bloodlust-measure --out <dir> [--quick] [--only runtime|builds]
+//! bloodlust-measure --out <dir> [--quick] [--only runtime|storage|steps|builds]
 //! ```
 //!
-//! `--quick` runs two short pairs of each runtime comparison and no builds. It shows that the
+//! `--quick` runs one short pair of each runtime comparison and no builds. It shows that the
 //! harness works, and its numbers mean nothing
 
 mod harness;
@@ -14,12 +14,13 @@ use std::{env, ffi::OsString, fs, path::PathBuf};
 use color_eyre::eyre::{OptionExt, Result, bail};
 use mimalloc::MiMalloc;
 
-use crate::harness::{builds, host::Host, report, runtime};
+use crate::harness::{builds, counted, host::Host, report, runtime};
 
 #[global_allocator]
 static HEAP: MiMalloc = MiMalloc;
 
-const USAGE: &str = "usage: bloodlust-measure --out <dir> [--quick] [--only runtime|builds]";
+const USAGE: &str =
+    "usage: bloodlust-measure --out <dir> [--quick] [--only runtime|storage|steps|builds]";
 
 /// Parts of the study that this run covers
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,8 @@ enum Study {
     Full,
     Quick,
     Runtime,
+    Storage,
+    Steps,
     Builds,
 }
 
@@ -50,6 +53,8 @@ impl Arguments {
                 Some("--only") => {
                     match arguments.next().as_deref().and_then(|part| part.to_str()) {
                         Some("runtime") => Study::Runtime,
+                        Some("storage") => Study::Storage,
+                        Some("steps") => Study::Steps,
                         Some("builds") => Study::Builds,
                         _ => bail!(USAGE),
                     }
@@ -75,19 +80,29 @@ fn main() -> Result<()> {
     fs::create_dir_all(&out)?;
 
     // a missing pin fails here instead of after the long runtime part
-    let host = Host::inspect(study != Study::Quick && study != Study::Runtime)?;
+    let host = Host::inspect(matches!(study, Study::Full | Study::Builds))?;
     report::write_json(&out.join("environment.json"), &host.describe()?)?;
 
     let mut summary = String::new();
-    if study != Study::Builds {
-        let effort = if study == Study::Quick {
-            runtime::Effort::Quick
-        } else {
-            runtime::Effort::Full
-        };
+    let effort = if study == Study::Quick {
+        runtime::Effort::Quick
+    } else {
+        runtime::Effort::Full
+    };
+    if matches!(study, Study::Full | Study::Quick | Study::Runtime) {
         let results = runtime::run(&host, effort, &out)?;
         report::write_json(&out.join("runtime-summary.json"), &results)?;
         summary.push_str(&report::runtime_tables(&results));
+    }
+    if matches!(study, Study::Full | Study::Quick | Study::Storage) {
+        let results = counted::storage(&host, effort, &out)?;
+        report::write_json(&out.join("storage-summary.json"), &results)?;
+        summary.push_str(&report::counted_tables(&results));
+    }
+    if matches!(study, Study::Full | Study::Quick | Study::Steps) {
+        let results = counted::steps(&host, effort, &out)?;
+        report::write_json(&out.join("steps-summary.json"), &results)?;
+        summary.push_str(&report::counted_tables(&results));
     }
     if matches!(study, Study::Full | Study::Builds) {
         let results = builds::run(&host, &out)?;

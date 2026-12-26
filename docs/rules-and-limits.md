@@ -364,6 +364,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive |  | transitive |
 | `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `bump-scope` | 3.0.4 | MIT OR Apache-2.0 |  |  |  | direct |
 | `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo_metadata` | 0.23.1 | MIT |  | direct |  |  |

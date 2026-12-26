@@ -20,8 +20,14 @@
    just accept
    ```
 
-4. Commit, push `master` and wait until CI passes.
-5. Tag that commit.
+4. Run the [Steps accounting proofs](steps.md#verify-the-accounting) with Kani 0.68.0 and its bundled CBMC 6.11.0. CI runs this check separately on each release tag.
+
+   ```sh
+   just prove-steps
+   ```
+
+5. Commit, push `master` and wait until CI passes.
+6. Tag that commit.
 
    ```sh
    git tag v0.2.0

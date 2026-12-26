@@ -11,7 +11,7 @@ categories = ["development-tools", "memory-management", "rust-patterns"]
 include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [features]
-default = ["contract", "budget", "linear", "scratch"]
+default = ["contract", "budget", "linear", "scratch", "steps"]
 # the attribute, the only part with dependencies
 contract = ["dep:bloodlust-macros"]
 # measured calls, and the guard behind every limit of a contract
@@ -20,6 +20,8 @@ budget = []
 linear = []
 # fixed storage for vectors and boxes
 scratch = []
+# explicit work budgets
+steps = []
 
 [dependencies]
 # the expansion calls hidden items of this exact version of the library
@@ -39,6 +41,10 @@ required-features = ["linear"]
 [[example]]
 name = "scratch_intersection"
 required-features = ["contract", "budget", "scratch"]
+
+[[example]]
+name = "steps"
+required-features = ["steps"]
 
 [[example]]
 name = "system_allocator"
