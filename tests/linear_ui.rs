@@ -208,8 +208,8 @@ fn check(package: &str, options: &[&str]) -> Vec<(&'static str, Report)> {
         .current_dir(package)
         .env("CARGO_TARGET_DIR", format!("{package}/target"))
         .env("CARGO_BUILD_BUILD_DIR", format!("{package}/target"))
-        // flags such as `-D warnings` would add errors that say nothing about scopes
-        .env_remove("RUSTFLAGS")
+        // pass --verbose to rustc so long trait bounds stay expanded and deterministic
+        .env("RUSTFLAGS", "--verbose")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .output()
         .expect("cargo can be started");
