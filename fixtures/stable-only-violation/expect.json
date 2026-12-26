@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "package": "stable-only-violation",
+  "target": {"kind": "bin", "name": "stable-only-violation"},
+  "features": [],
+  "roots": [
+    {"path": "crate::load", "effects": [], "allocation": {"kind": "unlimited"}}
+  ]
+}

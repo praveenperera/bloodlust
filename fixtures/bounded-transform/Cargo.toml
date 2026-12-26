@@ -1,0 +1,13 @@
+[package]
+name = "bounded-transform"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bl = { package = "bloodlust", path = "../.." }
+mimalloc = "0.1"
+transform-dep = { path = "../transform-dep" }
+
+[lints]
+workspace = true

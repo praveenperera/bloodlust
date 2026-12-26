@@ -1,0 +1,16 @@
+[package]
+name = "scene"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[features]
+inject-fs = ["palette/inject-fs"]
+inject-clock = ["palette/inject-clock"]
+inject-alloc = ["palette/inject-alloc"]
+
+[dependencies]
+palette = { path = "../palette" }
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "conditional-growth"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bl = { package = "bloodlust", path = "../.." }
+mimalloc = "0.1"
+
+[lints]
+workspace = true

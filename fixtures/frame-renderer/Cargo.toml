@@ -1,0 +1,18 @@
+[package]
+name = "frame-renderer"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[features]
+inject-fs = ["scene/inject-fs"]
+inject-clock = ["scene/inject-clock"]
+inject-alloc = ["scene/inject-alloc"]
+
+[dependencies]
+bl = { package = "bloodlust", path = "../.." }
+mimalloc = "0.1"
+scene = { path = "../scene" }
+
+[lints]
+workspace = true

@@ -1,0 +1,926 @@
+//! Contracts of the fixtures with the exact judgment that each must get
+
+use std::{collections::BTreeSet, fs, path::Path};
+
+use serde_json::Value;
+
+use crate::{
+    Control,
+    harness::{
+        Checked, Consumer, Profile, Selection,
+        Target::{self, Bin, Lib},
+        check_fixture, fixtures,
+    },
+};
+
+/// Part of the acceptance plan that a control belongs to
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Area {
+    /// The three consumer exercises and the small demos
+    Downstream,
+    /// Neighbors of broken contracts that hold
+    Positive,
+    /// One operation of every service, and a second form where the plan asks for it
+    ServiceFamily,
+    /// Ways to reach an operation through a call
+    CallForm,
+    /// Ways to reach an operation through a destructor
+    Destructor,
+    /// Cycles
+    Recursion,
+    /// Contracts that call other contracts
+    Composition,
+    /// Names that imitate something else, and callbacks inside known operations
+    Deception,
+    /// Forms that cannot be judged completely
+    Incomplete,
+    /// Sequences of builds and runs
+    Integration,
+}
+
+/// One check and the judgment of every contract in its target
+pub struct Case {
+    pub selection: Selection,
+    roots: &'static [Root],
+}
+
+/// Contract with everything that must be wrong with it, which is nothing for a positive control
+pub struct Root {
+    path: &'static str,
+    area: Area,
+    findings: &'static [Finding],
+}
+
+/// Problem that must be reported, with its shortest path
+pub struct Finding {
+    code: &'static str,
+    /// Service, unknown reason or `allocation`
+    subject: &'static str,
+    /// Parts of the called functions, in calling order
+    via: &'static [&'static str],
+    /// Start of the operation at the end of the path
+    operation: &'static str,
+    /// File below `fixtures/` and text on the last line of the path that is in the fixtures
+    source: Option<(&'static str, &'static str)>,
+}
+
+const fn case(
+    package: &'static str,
+    target: Target,
+    features: &'static str,
+    expect: &'static str,
+    roots: &'static [Root],
+) -> Case {
+    Case {
+        selection: Selection {
+            package,
+            target,
+            features,
+            expect,
+        },
+        roots,
+    }
+}
+
+const fn holds(path: &'static str, area: Area) -> Root {
+    Root {
+        path,
+        area,
+        findings: &[],
+    }
+}
+
+const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) -> Root {
+    Root {
+        path,
+        area,
+        findings,
+    }
+}
+
+const fn finding(
+    code: &'static str,
+    subject: &'static str,
+    via: &'static [&'static str],
+    operation: &'static str,
+    source: (&'static str, &'static str),
+) -> Finding {
+    Finding {
+        code,
+        subject,
+        via,
+        operation,
+        source: Some(source),
+    }
+}
+
+const NOW: &str = "std::time::Instant::now";
+const PALETTE: &str = "palette/src/lib.rs";
+const EFFECTS: &str = "static-matrix/effects/src/lib.rs";
+const SUPPORT: &str = "static-matrix/support/src/lib.rs";
+const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
+const CLOCK: &str = "clock-control/src/lib.rs";
+
+/// Clock read in the fixtures at the line with `text`
+const fn clock(via: &'static [&'static str], file: &'static str, text: &'static str) -> Finding {
+    finding("BL101", "clock", via, NOW, (file, text))
+}
+
+const THROUGH_BOTH: &[&str] = &["scene::paint", "palette::shade"];
+const THROUGH_DRAW: &[&str] = &["frame_renderer::draw", "scene::paint", "palette::shade"];
+
+const fn hidden_fs(via: &'static [&'static str]) -> [Finding; 3] {
+    let source = (PALETTE, "std::fs::read(\"palette.bin\")");
+    [
+        finding("BL101", "fs", via, "std::fs::read", source),
+        finding("BL102", "allocation", via, "std::fs::read", source),
+        // the discarded error can hold a boxed `dyn Error` with any destructor
+        finding(
+            "BL201",
+            "dynamic-dispatch",
+            via,
+            "<core::io::error::CustomOwner as core::ops::drop::Drop>::drop",
+            source,
+        ),
+    ]
+}
+
+const fn hidden_clock(via: &'static [&'static str]) -> [Finding; 1] {
+    [finding(
+        "BL101",
+        "clock",
+        via,
+        "std::time::SystemTime::now",
+        (PALETTE, "std::time::SystemTime::now()"),
+    )]
+}
+
+const fn hidden_allocation(via: &'static [&'static str]) -> [Finding; 1] {
+    [finding(
+        "BL102",
+        "allocation",
+        via,
+        "alloc::raw_vec::RawVecInner::try_allocate_in",
+        (PALETTE, "vec![sample; 64]"),
+    )]
+}
+
+const DRAW_FS: &[Finding] = &hidden_fs(THROUGH_BOTH);
+const DRAW_AT_FS: &[Finding] = &hidden_fs(THROUGH_DRAW);
+const DRAW_CLOCK: &[Finding] = &hidden_clock(THROUGH_BOTH);
+const DRAW_AT_CLOCK: &[Finding] = &hidden_clock(THROUGH_DRAW);
+const DRAW_ALLOCATION: &[Finding] = &hidden_allocation(THROUGH_BOTH);
+const DRAW_AT_ALLOCATION: &[Finding] = &hidden_allocation(THROUGH_DRAW);
+
+/// Unchanged renderer, which must pass without any unknown operation
+pub const RENDERER: Case = case(
+    "frame-renderer",
+    Bin,
+    "",
+    "frame-renderer/expect.json",
+    &[
+        holds("crate::load_texture", Area::Downstream),
+        holds("crate::draw", Area::Downstream),
+        holds("crate::draw_at", Area::Downstream),
+    ],
+);
+
+/// Renderer after an edit of its palette, which no feature or expectation file announces
+pub const RENDERER_WITH_CLOCK: Case = case(
+    "frame-renderer",
+    Bin,
+    "",
+    "frame-renderer/expect.json",
+    &[
+        holds("crate::load_texture", Area::Integration),
+        breaks(
+            "crate::draw",
+            Area::Integration,
+            &[clock(THROUGH_BOTH, PALETTE, "Instant::now()")],
+        ),
+        breaks(
+            "crate::draw_at",
+            Area::Integration,
+            &[clock(THROUGH_DRAW, PALETTE, "Instant::now()")],
+        ),
+    ],
+);
+
+/// Public example after an edit of its helper
+pub const DEMO_WITH_CLOCK: Case = case(
+    "frame-demo",
+    Bin,
+    "",
+    "frame-demo/expect.json",
+    &[
+        breaks(
+            "crate::draw",
+            Area::Integration,
+            &[clock(
+                &["frame_demo::shade"],
+                "frame-demo/src/main.rs",
+                "Instant::now()",
+            )],
+        ),
+        holds("crate::host_time", Area::Integration),
+        holds("crate::copy_frame", Area::Integration),
+    ],
+);
+
+/// Every check of the static matrix
+pub const CASES: &[Case] = &[
+    case(
+        "frame-demo",
+        Bin,
+        "",
+        "frame-demo/expect.json",
+        &[
+            holds("crate::draw", Area::Downstream),
+            holds("crate::host_time", Area::Downstream),
+            holds("crate::copy_frame", Area::Downstream),
+        ],
+    ),
+    case(
+        "system-demo",
+        Bin,
+        "",
+        "system-demo/expect.json",
+        &[holds("crate::copy", Area::Downstream)],
+    ),
+    RENDERER,
+    case(
+        "frame-renderer",
+        Bin,
+        "inject-fs",
+        "frame-renderer/expect-inject-fs.json",
+        &[
+            holds("crate::load_texture", Area::Downstream),
+            breaks("crate::draw", Area::Downstream, DRAW_FS),
+            breaks("crate::draw_at", Area::Downstream, DRAW_AT_FS),
+        ],
+    ),
+    case(
+        "frame-renderer",
+        Bin,
+        "inject-clock",
+        "frame-renderer/expect-inject-clock.json",
+        &[
+            holds("crate::load_texture", Area::Downstream),
+            breaks("crate::draw", Area::Downstream, DRAW_CLOCK),
+            breaks("crate::draw_at", Area::Downstream, DRAW_AT_CLOCK),
+        ],
+    ),
+    case(
+        "frame-renderer",
+        Bin,
+        "inject-alloc",
+        "frame-renderer/expect-inject-alloc.json",
+        &[
+            holds("crate::load_texture", Area::Downstream),
+            breaks("crate::draw", Area::Downstream, DRAW_ALLOCATION),
+            breaks("crate::draw_at", Area::Downstream, DRAW_AT_ALLOCATION),
+        ],
+    ),
+    case(
+        "clock-control",
+        Lib,
+        "",
+        "clock-control/expect.json",
+        &[
+            holds("crate::fixed", Area::Downstream),
+            holds("crate::permitted", Area::Downstream),
+            breaks(
+                "crate::forbidden",
+                Area::Downstream,
+                &[finding(
+                    "BL101",
+                    "clock",
+                    &[
+                        "clock_control::sample::<clock_control::host::HostClock>",
+                        "<clock_control::host::HostClock as clock_control::Clock>::tick",
+                    ],
+                    "std::time::Instant::elapsed",
+                    (CLOCK, "self.0.elapsed()"),
+                )],
+            ),
+            breaks(
+                "crate::ambient",
+                Area::Downstream,
+                &[clock(&[], CLOCK, "Instant::now()")],
+            ),
+        ],
+    ),
+    case(
+        "bounded-transform",
+        Lib,
+        "",
+        "bounded-transform/expect.json",
+        &[
+            holds("crate::copy_bytes", Area::Downstream),
+            holds("crate::invert_into", Area::Downstream),
+        ],
+    ),
+    case(
+        "stable-only-violation",
+        Bin,
+        "",
+        "stable-only-violation/expect.json",
+        &[breaks(
+            "crate::load",
+            Area::Downstream,
+            &[finding(
+                "BL101",
+                "fs",
+                &[],
+                "std::fs::read",
+                ("stable-only-violation/src/main.rs", "fs::read(path)"),
+            )],
+        )],
+    ),
+    case(
+        "conditional-growth",
+        Bin,
+        "",
+        "conditional-growth/expect.json",
+        &[breaks(
+            "crate::append",
+            Area::Downstream,
+            &[finding(
+                "BL102",
+                "allocation",
+                &[],
+                "alloc::vec::Vec::push",
+                ("conditional-growth/src/main.rs", "output.push(*byte)"),
+            )],
+        )],
+    ),
+    case(
+        "matrix-clean",
+        Lib,
+        "",
+        "static-matrix/clean/expect.json",
+        &[
+            holds("crate::overridden_method", Area::Positive),
+            holds("crate::invoked_closure", Area::Positive),
+            holds("crate::operator_and_conversion", Area::Positive),
+            holds("crate::recursion_without_sink", Area::Positive),
+            holds("crate::permitted_clock", Area::Positive),
+            holds("crate::harmless_names", Area::Positive),
+            holds("crate::borrowed_parameter", Area::Positive),
+        ],
+    ),
+    case(
+        "matrix-effects",
+        Lib,
+        "",
+        "static-matrix/effects/expect.json",
+        EFFECT_ROOTS,
+    ),
+    case(
+        "matrix-incomplete",
+        Lib,
+        "",
+        "static-matrix/incomplete/expect.json",
+        INCOMPLETE_ROOTS,
+    ),
+];
+
+const EFFECT_ROOTS: &[Root] = &[
+    breaks(
+        "crate::direct_fs",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "fs",
+            &[],
+            "std::fs::read",
+            (EFFECTS, "fs::read(path)"),
+        )],
+    ),
+    breaks(
+        "crate::direct_clock",
+        Area::ServiceFamily,
+        &[clock(&[], EFFECTS, "Instant::now()")],
+    ),
+    breaks(
+        "crate::net_tcp",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "net",
+            &["matrix_effects::net_tcp::{closure#0}"],
+            "std::net::tcp::TcpStream::connect",
+            (EFFECTS, "TcpStream::connect("),
+        )],
+    ),
+    breaks(
+        "crate::net_udp",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "net",
+            &["matrix_effects::net_udp::{closure#0}"],
+            "std::net::udp::UdpSocket::bind",
+            (EFFECTS, "UdpSocket::bind("),
+        )],
+    ),
+    breaks(
+        "crate::stdio_print",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "stdio",
+            &[],
+            "std::io::stdio::_print",
+            (EFFECTS, "println!("),
+        )],
+    ),
+    breaks(
+        "crate::env_var",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "env",
+            &[],
+            "std::env::var",
+            (EFFECTS, "env::var("),
+        )],
+    ),
+    breaks(
+        "crate::process_spawn",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "process",
+            &[],
+            "std::process::Command::spawn",
+            (EFFECTS, "command.spawn()"),
+        )],
+    ),
+    breaks(
+        "crate::two_hop_fs",
+        Area::CallForm,
+        &[finding(
+            "BL101",
+            "fs",
+            &["matrix_support::settings", "matrix_support::load"],
+            "std::fs::read",
+            (SUPPORT, "std::fs::read(path)"),
+        )],
+    ),
+    breaks(
+        "crate::two_hop_clock",
+        Area::CallForm,
+        &[clock(
+            &["matrix_support::phase", "matrix_support::current"],
+            SUPPORT,
+            "Instant::now()",
+        )],
+    ),
+    // the real name is shown, never the alias
+    breaks(
+        "crate::function_alias",
+        Area::CallForm,
+        &[clock(
+            &["matrix_support::phase", "matrix_support::current"],
+            SUPPORT,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::reexport",
+        Area::CallForm,
+        &[clock(
+            &["matrix_support::phase", "matrix_support::current"],
+            SUPPORT,
+            "Instant::now()",
+        )],
+    ),
+    // a macro is reported where it is used
+    breaks(
+        "crate::macro_expansion",
+        Area::CallForm,
+        &[clock(&[], EFFECTS, "matrix_support::stamp!()")],
+    ),
+    breaks(
+        "crate::trait_default",
+        Area::CallForm,
+        &[clock(
+            &["<matrix_effects::Idle as matrix_support::Animate>::start"],
+            SUPPORT,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::trait_override",
+        Area::CallForm,
+        &[clock(
+            &[
+                "<matrix_effects::Looping as matrix_support::Animate>::start",
+                "matrix_effects::restart",
+            ],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    holds("crate::generic_fixed", Area::CallForm),
+    breaks(
+        "crate::generic_host",
+        Area::CallForm,
+        &[finding(
+            "BL101",
+            "clock",
+            &[
+                "matrix_effects::sample::<matrix_effects::HostClock>",
+                "<matrix_effects::HostClock as matrix_effects::Clock>::tick",
+            ],
+            "std::time::Instant::elapsed",
+            (EFFECTS, "self.0.elapsed()"),
+        )],
+    ),
+    breaks(
+        "crate::invoked_closure",
+        Area::CallForm,
+        &[clock(
+            &[
+                "matrix_effects::apply",
+                "matrix_effects::invoked_closure::{closure#0}",
+            ],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::overloaded_operator",
+        Area::CallForm,
+        &[clock(
+            &["<matrix_effects::Moment as core::ops::arith::Add<u32>>::add"],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::from_conversion",
+        Area::CallForm,
+        &[clock(
+            &[
+                "<u32 as core::convert::Into<matrix_effects::Moment>>::into",
+                "<matrix_effects::Moment as core::convert::From<u32>>::from",
+            ],
+            EFFECTS,
+            "Self(Instant::now())",
+        )],
+    ),
+    breaks(
+        "crate::nested_drop",
+        Area::Destructor,
+        &[clock(
+            &[
+                "drop of matrix_effects::Layer",
+                "drop of (u8, [matrix_effects::Timed; 2])",
+                "drop of matrix_effects::Timed",
+                "<matrix_effects::Timed as core::ops::drop::Drop>::drop",
+            ],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::allocating_parameter",
+        Area::Destructor,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[
+                "drop of matrix_effects::Allocating",
+                "<matrix_effects::Allocating as core::ops::drop::Drop>::drop",
+            ],
+            "alloc::boxed::Box::new",
+            (EFFECTS, "Box::new(7_u64)"),
+        )],
+    ),
+    breaks(
+        "crate::recursion_with_sink",
+        Area::Recursion,
+        &[clock(
+            &["matrix_effects::descend"],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    holds("crate::declared_leaf", Area::Composition),
+    breaks(
+        "crate::stricter_parent",
+        Area::Composition,
+        &[clock(
+            &["matrix_effects::declared_leaf"],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::deceptive_now",
+        Area::Deception,
+        &[clock(&["matrix_effects::now"], EFFECTS, "Instant::now()")],
+    ),
+    breaks(
+        "crate::deceptive_read",
+        Area::Deception,
+        &[finding(
+            "BL101",
+            "fs",
+            &["matrix_effects::read"],
+            "std::fs::read",
+            (EFFECTS, "fs::read(path)"),
+        )],
+    ),
+    breaks(
+        "crate::deceptive_bloodlust",
+        Area::Deception,
+        &[clock(
+            &["matrix_effects::bloodlust::meter::enter_budget"],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::callback_in_allocation",
+        Area::Deception,
+        &[clock(
+            &[
+                "to_vec",
+                "<matrix_effects::Copied as core::clone::Clone>::clone",
+            ],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+    // the file read itself is declared, so only the clock is wrong
+    breaks(
+        "crate::callback_in_conversion",
+        Area::Deception,
+        &[clock(
+            &[
+                "std::fs::read",
+                "<matrix_effects::Located<'_> as core::convert::AsRef<std::path::Path>>::as_ref",
+            ],
+            EFFECTS,
+            "Instant::now()",
+        )],
+    ),
+];
+
+const INCOMPLETE_ROOTS: &[Root] = &[
+    breaks(
+        "crate::dynamic_dispatch",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &[],
+            "dynamic call of <dyn matrix_incomplete::Shade",
+            (INCOMPLETE, "shader.shade()"),
+        )],
+    ),
+    breaks(
+        "crate::function_pointer",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through fn(u32) -> u32",
+            (INCOMPLETE, "shade(value)"),
+        )],
+    ),
+    breaks(
+        "crate::foreign_function",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "raw-ffi",
+            &[],
+            "matrix_incomplete::abs",
+            (INCOMPLETE, "abs(value)"),
+        )],
+    ),
+    breaks(
+        "crate::opaque_dependency",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &[],
+            "std::thread::functions::yield_now",
+            (INCOMPLETE, "thread::yield_now()"),
+        )],
+    ),
+    breaks(
+        "crate::task_spawn",
+        Area::Incomplete,
+        &[finding(
+            "BL202",
+            "task-spawn",
+            &[],
+            "std::thread::functions::spawn",
+            (INCOMPLETE, "thread::spawn("),
+        )],
+    ),
+    breaks(
+        "crate::inline_assembly",
+        Area::Incomplete,
+        &[finding(
+            "BL202",
+            "inline-assembly",
+            &[],
+            "inline assembly",
+            (INCOMPLETE, "asm!(\"nop\""),
+        )],
+    ),
+    breaks(
+        "crate::polled_future",
+        Area::Incomplete,
+        &[finding(
+            "BL202",
+            "coroutine",
+            &[],
+            "matrix_incomplete::ready::{closure#0}",
+            (INCOMPLETE, "ready()).poll("),
+        )],
+    ),
+    breaks(
+        "crate::Scene::unsupported_root",
+        Area::Incomplete,
+        &[Finding {
+            code: "BL202",
+            subject: "unsupported-root",
+            via: &[],
+            operation: "crate::Scene::unsupported_root (contract on associated function)",
+            source: None,
+        }],
+    ),
+    // a known violation never hides a missing fact, or the other way around
+    breaks(
+        "crate::forbidden_and_unknown",
+        Area::Incomplete,
+        &[
+            clock(&[], INCOMPLETE, "Instant::now()"),
+            finding(
+                "BL201",
+                "function-pointer",
+                &[],
+                "call through fn(u32) -> u32",
+                (INCOMPLETE, "shade(1)"),
+            ),
+        ],
+    ),
+];
+
+impl Case {
+    pub fn name(&self) -> String {
+        format!("{} [{}]", self.selection.package, self.selection.features)
+    }
+
+    /// Runs the check and compares every contract with its control
+    pub fn run(&self, profile: Profile) -> Vec<Control> {
+        let checked = check_fixture(self.selection, profile);
+        self.assert(&checked, &fixtures());
+
+        self.roots
+            .iter()
+            .map(|root| Control {
+                profile,
+                area: root.area,
+                name: format!("{} {}", self.name(), root.path),
+            })
+            .collect()
+    }
+
+    /// Runs the check on a copy, from an unrelated directory, and compares it like [`Self::run`]
+    pub fn run_copy(&self, consumer: &Consumer, profile: Profile) -> Checked {
+        let checked = consumer.check(self.selection, profile);
+        self.assert(&checked, &consumer.fixtures());
+
+        checked
+    }
+
+    /// Compares a finished check, whose sources are in `fixtures`
+    fn assert(&self, checked: &Checked, fixtures: &Path) {
+        let Checked {
+            status,
+            result,
+            stderr,
+        } = checked;
+        let name = self.name();
+        let broken = self.roots.iter().filter(|root| !root.findings.is_empty());
+        let broken = broken.count();
+        assert_eq!(*status, Some(i32::from(broken > 0)), "{name}\n{stderr}");
+        assert_eq!(result["result"], "complete", "{name}\n{stderr}");
+        assert_eq!(result["report"]["stats"]["failed_roots"], broken, "{name}");
+
+        let reports = result["report"]["roots"].as_array().unwrap();
+        let reported = reports
+            .iter()
+            .map(|report| report["path"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        let controlled = self
+            .roots
+            .iter()
+            .map(|root| root.path)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(controlled.len(), self.roots.len(), "{name} repeats a root");
+        assert_eq!(reports.len(), self.roots.len(), "{name}");
+        assert_eq!(reported, controlled, "{name}");
+
+        for root in self.roots {
+            let report = reports
+                .iter()
+                .find(|report| report["path"] == root.path)
+                .unwrap();
+            root.assert(report, fixtures);
+        }
+    }
+}
+
+impl Root {
+    fn assert(&self, report: &Value, fixtures: &Path) {
+        let path = self.path;
+        let found = report["findings"].as_array().unwrap();
+        let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
+        let actual = found.iter().map(describe).collect::<BTreeSet<_>>();
+        let expected = self
+            .findings
+            .iter()
+            .map(|finding| (finding.code.to_owned(), finding.subject.to_owned()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected, "{path}\n{report:#}");
+        assert_eq!(found.len(), self.findings.len(), "{path}");
+
+        if self.findings.is_empty() {
+            assert_eq!(report["verdict"], "pass", "{path}");
+            let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
+            assert!(unknowns.is_empty(), "{path}: {unknowns:?}");
+        } else {
+            assert_eq!(report["verdict"], "fail", "{path}");
+        }
+        for finding in self.findings {
+            let report = found
+                .iter()
+                .find(|report| describe(report) == (finding.code.into(), finding.subject.into()))
+                .unwrap();
+            finding.assert_witness(path, &report["witnesses"][0], fixtures);
+        }
+    }
+}
+
+impl Finding {
+    /// Follows the first witness, which is a shortest one
+    fn assert_witness(&self, root: &str, witness: &Value, fixtures: &Path) {
+        let steps = witness["steps"].as_array().unwrap();
+        let mut callees = steps.iter().map(|step| text(&step["callee"]));
+        for part in self.via {
+            assert!(
+                callees.any(|callee| callee.contains(part)),
+                "{root}: no {part} in order\n{witness:#}"
+            );
+        }
+        let operation = text(&witness["operation"]);
+        assert!(
+            operation.starts_with(self.operation),
+            "{root}: {operation} instead of {}",
+            self.operation
+        );
+
+        // library positions are absolute, those of a consumer are relative to its workspace
+        let sites = steps.iter().map(|step| &step["site"]);
+        let last = sites
+            .chain([&witness["site"]])
+            .rfind(|site| !site.is_null() && !text(&site["file"]).starts_with('/'));
+        match (self.source, last) {
+            (None, None) => {}
+            (Some((file, expected)), Some(site)) => {
+                assert_eq!(site["file"], file, "{root}\n{witness:#}");
+                let number = usize::try_from(site["line"].as_u64().unwrap()).unwrap();
+                let source = fs::read_to_string(fixtures.join(file)).unwrap();
+                let line = source.lines().nth(number - 1).unwrap();
+                assert!(line.contains(expected), "{root}: {file}:{number}: {line}");
+            }
+            (expected, last) => panic!("{root}: source {last:?} instead of {expected:?}"),
+        }
+    }
+}
+
+/// Names what a finding is about
+fn subject(finding: &Value) -> String {
+    let violation = &finding["violation"];
+    match violation["kind"].as_str().unwrap() {
+        "forbidden-service" => text(&violation["service"]),
+        "potential-allocation" => "allocation".to_owned(),
+        "unknown" => text(&violation["unknown"]["reason"]),
+        kind => panic!("violation {kind}"),
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap().to_owned()
+}

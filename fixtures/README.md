@@ -1,0 +1,30 @@
+# Consumers
+
+These packages use `bloodlust` the way another project would. They form their own workspace with their own lockfile, and most import the crate under another name.
+
+| Package | Shows |
+|---|---|
+| `frame-demo` | The small public example |
+| `system-demo` | Counting in front of the system allocator |
+| `frame-renderer`, `scene`, `palette` | A frame drawn through two crates without allocation. The `inject-*` features hide a file read, a clock read or an allocation behind a branch that ordinary samples never take |
+| `clock-control` | One generic helper with a fixed clock and with a private host clock |
+| `exporter` | A file that appears only after finish, and disappears after abort |
+| `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
+| `conditional-growth` | A contract that holds on one path only |
+| `stable-only-violation` | A broken contract that stable Rust builds and runs |
+| `static-matrix/clean` | Contracts that hold |
+| `static-matrix/effects` | Contracts that each reach one forbidden operation |
+| `static-matrix/incomplete` | Contracts that cannot be judged completely |
+
+Each `expect.json` is the reviewed inventory of one target. [`checker/tests/e2e_matrix/controls.rs`](../checker/tests/e2e_matrix/controls.rs) states which contracts must fail, with which code and through which calls.
+
+Run these from the repository root. The second one needs the pinned toolchain described in [`docs/cli.md`](../docs/cli.md#requirements), and an installed stable toolchain.
+
+```sh
+cargo test --manifest-path fixtures/Cargo.toml --workspace --locked
+
+RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path checker/Cargo.toml \
+  --all-features --test e2e_matrix --locked -- --nocapture
+```
+
+A new contract needs a row in its `expect.json`, a control in `controls.rs` and a higher count in `checker/tests/e2e_matrix.rs`. The matrix fails when one of them is missing.

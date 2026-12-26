@@ -1,0 +1,11 @@
+[package]
+name = "matrix-incomplete"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bl = { package = "bloodlust", path = "../../.." }
+
+[lints]
+workspace = true

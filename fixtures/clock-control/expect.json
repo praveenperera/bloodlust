@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "package": "clock-control",
+  "target": {"kind": "lib", "name": "clock_control"},
+  "features": [],
+  "roots": [
+    {"path": "crate::fixed", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::forbidden", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::permitted", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::ambient", "effects": [], "allocation": {"kind": "unlimited"}}
+  ]
+}

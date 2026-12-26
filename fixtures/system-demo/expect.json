@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "package": "system-demo",
+  "target": {"kind": "bin", "name": "system-demo"},
+  "features": [],
+  "roots": [
+    {"path": "crate::copy", "effects": [], "allocation": {"kind": "limited", "allocations": 1, "bytes": 64}}
+  ]
+}

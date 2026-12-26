@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "package": "bounded-transform",
+  "target": {"kind": "lib", "name": "bounded_transform"},
+  "features": [],
+  "roots": [
+    {"path": "crate::copy_bytes", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}},
+    {"path": "crate::invert_into", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

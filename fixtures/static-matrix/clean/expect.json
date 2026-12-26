@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "package": "matrix-clean",
+  "target": {"kind": "lib", "name": "matrix_clean"},
+  "features": [],
+  "roots": [
+    {"path": "crate::overridden_method", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::invoked_closure", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::operator_and_conversion", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::recursion_without_sink", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::permitted_clock", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::harmless_names", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::borrowed_parameter", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}

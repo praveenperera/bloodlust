@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "package": "matrix-incomplete",
+  "target": {"kind": "lib", "name": "matrix_incomplete"},
+  "features": [],
+  "roots": [
+    {"path": "crate::dynamic_dispatch", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::function_pointer", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::foreign_function", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::opaque_dependency", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::task_spawn", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::inline_assembly", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::polled_future", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::forbidden_and_unknown", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::Scene::unsupported_root", "effects": [], "allocation": {"kind": "unlimited"}}
+  ]
+}

@@ -1,6 +1,22 @@
 [workspace]
 resolver = "3"
-members = ["frame-demo"]
+members = [
+    "bounded-transform",
+    "clock-control",
+    "conditional-growth",
+    "exporter",
+    "frame-demo",
+    "frame-renderer",
+    "palette",
+    "scene",
+    "stable-only-violation",
+    "static-matrix/clean",
+    "static-matrix/effects",
+    "static-matrix/incomplete",
+    "static-matrix/support",
+    "system-demo",
+    "transform-dep",
+]
 
 [workspace.package]
 edition = "2024"
