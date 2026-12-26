@@ -15,6 +15,8 @@ mod flow;
 mod input;
 mod scc;
 mod steps;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
