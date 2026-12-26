@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "package": "fixed-storage",
+  "target": {"kind": "lib", "name": "fixed_storage"},
+  "features": [],
+  "roots": [
+    {"path": "crate::grow", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::rearrange", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::consume", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::boxed", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::try_append", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::through_handle", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::through_reference", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::named_like_the_heap", "effects": [], "allocation": {"kind": "none"}}
+  ]
+}
