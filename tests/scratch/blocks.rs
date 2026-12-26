@@ -133,3 +133,30 @@ fn zero_layouts_can_grow_and_shrink_back_to_zero() {
     }
     assert_eq!((scratch.used(), scratch.peak()), (0, 4));
 }
+
+#[test]
+fn failed_moves_preserve_both_blocks_and_shrinking_an_older_block_keeps_the_cursor() {
+    let mut storage = Aligned([MaybeUninit::uninit(); 128]);
+    let scratch = Scratch::new(&mut storage.0[1..9]);
+    let a = &scratch;
+    let old = layout(4, 1);
+    let ptr = a.allocate(old).unwrap().cast::<[u8; 4]>();
+    let neighbor = a.try_box([9_u8; 4]).unwrap();
+    // SAFETY: failed moves leave the four initialized bytes live. The final
+    // shrink consumes them and returns a block covering the first two bytes
+    unsafe {
+        ptr.write([1, 2, 3, 4]);
+        assert_eq!(a.grow(ptr.cast(), old, layout(5, 1)), Err(AllocError));
+        assert_eq!(a.shrink(ptr.cast(), old, layout(2, 64)), Err(AllocError));
+        assert_eq!(ptr.read(), [1, 2, 3, 4]);
+        let small = layout(2, 1);
+        let short = a.shrink(ptr.cast(), old, small).unwrap();
+        assert_eq!(short.cast::<u8>().addr(), ptr.addr());
+        assert_eq!(short.cast::<[u8; 2]>().read(), [1, 2]);
+        assert_eq!(scratch.remaining(), 0);
+        a.deallocate(short.cast(), small);
+    }
+    assert_eq!(*neighbor, [9; 4]);
+    drop(neighbor);
+    assert_eq!((scratch.used(), scratch.peak()), (0, 8));
+}

@@ -1,5 +1,7 @@
 //! Runs the same allocator, collections and scope tests on stable and under Miri
 
+#![cfg_attr(miri, feature(allocator_api))]
+
 use std::{
     alloc::System,
     hint::black_box,

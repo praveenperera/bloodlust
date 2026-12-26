@@ -136,3 +136,35 @@ fn owners_drop_and_scopes_return_on_all_exits() {
     );
     assert_eq!((drops.get(), root.remaining(), *outer), (9, 127, 7));
 }
+
+#[test]
+fn a_middle_gap_can_be_split_and_rejoined_while_both_neighbors_live() {
+    let mut storage = [MaybeUninit::uninit(); 12];
+    let root = Scratch::new(&mut storage);
+    let high = root.scope_with_limit(2).unwrap();
+    let middle = root.scope_with_limit(7).unwrap();
+    let low = root.scope_with_limit(3).unwrap();
+    let high_bytes = high.try_box([11_u8; 2]).unwrap();
+    let low_bytes = low.try_box([22_u8; 3]).unwrap();
+    drop(middle);
+
+    let first = root.scope_with_limit(4).unwrap();
+    let second = root.scope_with_limit(3).unwrap();
+    let left = first.try_box([33_u8; 4]).unwrap();
+    let right = second.try_box([44_u8; 3]).unwrap();
+    assert_eq!((*left, *right), ([33; 4], [44; 3]));
+    assert_eq!((root.used(), root.remaining()), (12, 0));
+    drop(left);
+    drop(first);
+    assert!(root.scope_with_limit(5).is_err());
+    drop(right);
+    drop(second);
+
+    let joined = root.scope().unwrap();
+    assert_eq!(joined.capacity(), 7);
+    let entire = joined.try_box([55_u8; 7]).unwrap();
+    assert_eq!(
+        (*high_bytes, *low_bytes, *entire),
+        ([11; 2], [22; 3], [55; 7])
+    );
+}
