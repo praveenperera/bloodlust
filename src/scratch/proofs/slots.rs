@@ -36,7 +36,7 @@ fn any_slots<const N: usize>() -> (Scopes<N>, Slots<N>, usize, usize) {
     let (cursor, capacity) = (kani::any(), kani::any());
     let scopes = Scopes::new(capacity);
     fill(&scopes);
-    let slots = ranges(&scopes);
+    let slots = ranges(&scopes, capacity);
     kani::assume(cursor <= capacity && ordered(&slots, cursor, capacity));
     (scopes, slots, cursor, capacity)
 }
@@ -76,7 +76,7 @@ fn place<const N: usize>(claim: Claim, _: Storage) {
         match claim {
             Claim::Refusal => {
                 assert!(!slot || limit.is_some_and(|bytes| bytes > room));
-                assert!(same(&ranges(&scopes), &before));
+                assert!(same(&ranges(&scopes, capacity), &before));
             }
             Claim::Reached => {
                 // a slot is free, but children or blocks have every byte
@@ -88,7 +88,7 @@ fn place<const N: usize>(claim: Claim, _: Storage) {
         }
         return;
     };
-    let after = ranges(&scopes);
+    let after = ranges(&scopes, capacity);
     let range = (span.start, span.end);
     let empty = range.0 == range.1;
     match claim {
@@ -132,7 +132,7 @@ fn remove<const N: usize>(claim: Claim, _: Storage) {
     kani::assume(before[index].is_some());
     scopes.release(before[index].unwrap().0);
 
-    let after = ranges(&scopes);
+    let after = ranges(&scopes, capacity);
     if claim == Claim::Slots {
         assert!(removed(&before, &after, index));
         assert!(ordered(&after, cursor, capacity));

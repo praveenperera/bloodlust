@@ -1,6 +1,6 @@
 //! Disjoint reservations from the high end of a buffer
 
-use std::cell::Cell;
+use std::{array::from_fn, cell::Cell};
 
 use super::ScratchFull;
 
@@ -14,40 +14,52 @@ impl Span {
     pub fn len(self) -> usize {
         self.end - self.start
     }
+
+    /// The empty range at `position`
+    const fn none(position: usize) -> Self {
+        Self {
+            start: position,
+            end: position,
+        }
+    }
 }
 
-/// Nonempty reservations in address order, with empty slots at the high end
+/// Nonempty reservations in address order, with free slots at the high end
 ///
-/// Slots live in the parent so even forgetting or moving a child leaves a complete
-/// map of the storage the parent cannot touch
+/// A free slot holds the empty range at the end of the buffer. So the first slot always starts
+/// where the cursor has to stop, and all slots are in order without a special case. Slots live
+/// in the parent so even forgetting or moving a child leaves a complete map of the storage the
+/// parent cannot touch
 pub(super) struct Scopes<const N: usize> {
-    pub(super) slots: [Cell<Option<Span>>; N],
+    pub(super) slots: [Cell<Span>; N],
     capacity: usize,
 }
 
 impl<const N: usize> Scopes<N> {
     pub fn new(capacity: usize) -> Self {
         Self {
-            slots: [const { Cell::new(None) }; N],
+            slots: from_fn(|_| Cell::new(Span::none(capacity))),
             capacity,
         }
     }
 
+    fn is_free(&self, span: Span) -> bool {
+        span.start == self.capacity
+    }
+
+    #[inline(always)]
     pub fn ceiling(&self) -> usize {
         self.slots
             .first()
-            .and_then(Cell::get)
-            .map_or(self.capacity, |s| s.start)
+            .map_or(self.capacity, |slot| slot.get().start)
     }
 
     // a smaller gap can be useful even when a larger one is free below it
     fn gap(&self, cursor: usize, request: Option<usize>) -> Span {
-        let mut best = Span {
-            start: cursor,
-            end: cursor,
-        };
+        let mut best = Span::none(cursor);
         let mut end = self.capacity;
-        for span in self.slots.iter().rev().filter_map(Cell::get) {
+        let spans = self.slots.iter().rev().map(Cell::get);
+        for span in spans.skip_while(|span| self.is_free(*span)) {
             let gap = Span {
                 start: span.end,
                 end,
@@ -72,12 +84,10 @@ impl<const N: usize> Scopes<N> {
         let gap = self.gap(cursor, request);
         let size = request.unwrap_or(gap.len());
         if size == 0 {
-            return Ok(Span {
-                start: gap.end,
-                end: gap.end,
-            });
+            return Ok(Span::none(gap.end));
         }
-        if size > gap.len() || !self.slots.last().is_some_and(|slot| slot.get().is_none()) {
+        let last = self.slots.last().map(Cell::get);
+        if size > gap.len() || !last.is_some_and(|span| self.is_free(span)) {
             return Err(ScratchFull);
         }
 
@@ -85,11 +95,11 @@ impl<const N: usize> Scopes<N> {
             start: gap.end - size,
             end: gap.end,
         };
-        let mut pending = Some(span);
+        let mut pending = span;
         for slot in &self.slots {
-            if slot.get().is_none_or(|old| old.start > span.start) {
+            if slot.get().start > pending.start {
                 pending = slot.replace(pending);
-                if pending.is_none() {
+                if self.is_free(pending) {
                     break;
                 }
             }
@@ -98,13 +108,19 @@ impl<const N: usize> Scopes<N> {
     }
 
     pub fn release(&self, start: usize) {
-        let mut next = None;
-        for slot in self.slots.iter().rev() {
-            match slot.get() {
-                Some(span) if span.start >= start => next = slot.replace(next),
-                Some(_) => break,
-                None => {}
+        let mut slots = self.slots.iter();
+        let Some(mut hole) = slots.find(|slot| slot.get().start == start) else {
+            return;
+        };
+        // every later range moves one slot down, up to the first free one
+        for slot in slots {
+            let span = slot.get();
+            hole.set(span);
+            if self.is_free(span) {
+                return;
             }
+            hole = slot;
         }
+        hole.set(Span::none(self.capacity));
     }
 }

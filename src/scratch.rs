@@ -79,8 +79,11 @@ pub struct Scratch<'buf, const SLOTS: usize = 4> {
     blocks: Cell<Blocks>,
     scopes: Scopes<SLOTS>,
     parent: Option<&'buf Scratch<'buf, SLOTS>>,
-    used: Cell<usize>,
-    peak: Cell<usize>,
+    /// Bytes that all descendants use
+    nested: Cell<usize>,
+    /// Highest use before the last time that bytes were given back. Only then can
+    /// the use at present stop being the highest, so nothing has to look at it before
+    settled: Cell<usize>,
 }
 
 impl<const SLOTS: usize> Debug for Scratch<'_, SLOTS> {
@@ -127,8 +130,8 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
             blocks: Cell::default(),
             scopes: Scopes::new(capacity),
             parent,
-            used: Cell::new(0),
-            peak: Cell::new(0),
+            nested: Cell::new(0),
+            settled: Cell::new(0),
         }
     }
 
@@ -147,13 +150,15 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
 
     /// Returns bytes consumed by blocks, padding and holes in this scope and its
     /// descendants. Unused capacity reserved for a child does not count
+    #[inline]
     pub fn used(&self) -> usize {
-        self.used.get()
+        self.blocks.get().end + self.nested.get()
     }
 
     /// Returns the highest [`used`](Self::used) since construction or reset
+    #[inline]
     pub fn peak(&self) -> usize {
-        self.peak.get()
+        self.settled.get().max(self.used())
     }
 
     /// Recovers the entire buffer and starts a new peak measurement
@@ -161,9 +166,10 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
     /// All outstanding borrows must end first. Resetting a child preserves its
     /// reservation and the peak of every ancestor
     pub fn reset(&mut self) {
-        self.release_usage(self.used());
-        self.peak.set(0);
+        self.return_from_ancestors(self.used());
         self.blocks.set(Blocks::default());
+        self.nested.set(0);
+        self.settled.set(0);
         self.scopes = Scopes::new(self.capacity);
     }
 
@@ -192,35 +198,35 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
     }
 
     // the steps of a box or a push are short, but at `opt-level` s and z they stay calls
-    // unless inlining is forced. Forcing it for `resize` would slow down `push`
-    #[inline(always)]
-    fn release_usage(&self, bytes: usize) {
-        let mut level = Some(self);
-        while let Some(scope) = level {
-            scope.used.set(scope.used() - bytes);
-            level = scope.parent;
-        }
-    }
+    // unless inlining is forced
 
+    /// Moves the cursor up to the end of `blocks`, `bytes` behind the present one
     #[inline(always)]
-    fn claim_usage(&self, bytes: usize) {
+    fn advance(&self, blocks: Blocks, bytes: usize) {
+        self.blocks.set(blocks);
         // disjoint reservations keep each total within its buffer length
-        let mut level = Some(self);
+        let mut level = self.parent;
         while let Some(scope) = level {
-            let used = scope.used() + bytes;
-            scope.used.set(used);
-            scope.peak.set(scope.peak().max(used));
+            scope.nested.set(scope.nested.get() + bytes);
             level = scope.parent;
         }
     }
 
+    /// Moves the cursor back to the end of `blocks`, `bytes` before the present one
     #[inline(always)]
-    fn commit(&self, blocks: Blocks) {
-        let old = self.blocks.replace(blocks);
-        if blocks.end < old.end {
-            self.release_usage(old.end - blocks.end);
-        } else if blocks.end > old.end {
-            self.claim_usage(blocks.end - old.end);
+    fn retreat(&self, blocks: Blocks, bytes: usize) {
+        self.settled.set(self.peak());
+        self.blocks.set(blocks);
+        self.return_from_ancestors(bytes);
+    }
+
+    #[inline(always)]
+    fn return_from_ancestors(&self, bytes: usize) {
+        let mut level = self.parent;
+        while let Some(scope) = level {
+            scope.settled.set(scope.peak());
+            scope.nested.set(scope.nested.get() - bytes);
+            level = scope.parent;
         }
     }
 }
@@ -230,12 +236,21 @@ impl<const SLOTS: usize> Drop for Scratch<'_, SLOTS> {
         if let Some(parent) = self.parent
             && self.capacity != 0
         {
-            parent.release_usage(self.used());
+            self.return_from_ancestors(self.used());
             parent
                 .scopes
                 .release(self.base.addr().get() - parent.base.addr().get());
         }
     }
+}
+
+/// Bytes from `address` to the next multiple of `align`
+///
+/// The mask also serves as the test for alignment. `is_multiple_of` would divide, because
+/// the compiler does not use that an alignment is a power of two
+#[inline(always)]
+fn padding(address: usize, align: usize) -> usize {
+    address.wrapping_neg() & (align - 1)
 }
 
 impl<const SLOTS: usize> Scratch<'_, SLOTS> {
@@ -244,22 +259,28 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
         if layout.size() == 0 {
             return Ok(NonNull::slice_from_raw_parts(layout.dangling_ptr(), 0));
         }
-        let blocks = self.blocks.get();
-        let address = self.base.addr().get() + blocks.end;
-        let padding = address.wrapping_neg() & (layout.align() - 1);
-        let start = blocks.end.checked_add(padding).ok_or(AllocError)?;
-        let end = start.checked_add(layout.size()).ok_or(AllocError)?;
-        if end > self.scopes.ceiling() {
+        self.place(layout, self.blocks.get().live + 1)
+    }
+
+    /// Puts a nonempty block at the cursor, after which `live` blocks are in use
+    #[inline(always)]
+    fn place(&self, layout: Layout, live: usize) -> Result<NonNull<[u8]>, AllocError> {
+        let end = self.blocks.get().end;
+        let padding = padding(self.base.addr().get() + end, layout.align());
+        // cannot overflow, a layout is at most isize::MAX when rounded up to its alignment
+        let bytes = padding + layout.size();
+        if bytes > self.scopes.ceiling() - end {
             return Err(AllocError);
         }
-        self.commit(Blocks {
-            end,
-            live: blocks.live + 1,
+        let blocks = Blocks {
+            end: end + bytes,
+            live,
             padding,
-        });
+        };
+        self.advance(blocks, bytes);
         // SAFETY: the cursor and padding place this aligned block after all live
         // blocks, and the ceiling check keeps its end inside unreserved storage
-        let ptr = unsafe { self.base.add(start) };
+        let ptr = unsafe { self.base.add(end + padding) };
         Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
     }
 
@@ -269,41 +290,71 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
         if layout.size() == 0 {
             return;
         }
-        let mut blocks = self.blocks.get();
-        blocks.live -= 1;
-        if blocks.live == 0 {
-            blocks = Blocks::default();
-        } else {
-            let start = ptr.addr().get() - self.base.addr().get();
-            if start + layout.size() == blocks.end {
-                blocks.end = start - blocks.padding;
-                blocks.padding = 0;
-            }
+        let Blocks { end, live, padding } = self.blocks.get();
+        if live == 1 {
+            self.retreat(Blocks::default(), end);
+            return;
         }
-        self.commit(blocks);
+        let start = ptr.addr().get() - self.base.addr().get();
+        let mut blocks = Blocks {
+            end,
+            live: live - 1,
+            padding,
+        };
+        if start + layout.size() == end {
+            blocks.end = start - padding;
+            blocks.padding = 0;
+            self.retreat(blocks, end - blocks.end);
+        } else {
+            self.blocks.set(blocks);
+        }
     }
 
-    /// Adds `bytes` to the live nonempty block that ends at the address `end`
+    /// Adds `bytes` to the live nonempty block between two positions in the buffer
     ///
     /// Returns false without any change when it is not the last block, or when
-    /// the bytes do not fit
+    /// the bytes do not fit. Both `end` and `bytes` are at most `isize::MAX`
     #[inline(always)]
     fn extend_last(&self, end: usize, bytes: usize) -> bool {
         let blocks = self.blocks.get();
-        let last = self.base.addr().get() + blocks.end == end;
-        if !last || bytes > self.scopes.ceiling() - blocks.end {
+        if end != blocks.end || end + bytes > self.scopes.ceiling() {
             return false;
         }
-        self.blocks.set(Blocks {
-            end: blocks.end + bytes,
+        let blocks = Blocks {
+            end: end + bytes,
             ..blocks
-        });
-        self.claim_usage(bytes);
+        };
+        self.advance(blocks, bytes);
         true
     }
 
-    /// Requires a live block from this allocator with its exact old layout
-    unsafe fn resize(
+    /// Moves a block to the cursor and gives up its old place, which stays behind as a hole
+    ///
+    /// # Safety
+    ///
+    /// The old block is nonempty and live, and both blocks have at least `kept` bytes. The new
+    /// layout is nonempty
+    #[inline(always)]
+    unsafe fn relocate(
+        &self,
+        ptr: NonNull<u8>,
+        kept: usize,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // one block goes and one comes. The old one cannot rewind the cursor, because the new
+        // one is behind it
+        let block = self.place(new, self.blocks.get().live)?;
+        // SAFETY: the caller supplies a live old block. Its bytes are untouched, and the new
+        // block is disjoint from it. Both cover the bytes to keep
+        unsafe {
+            ptr.as_ptr()
+                .copy_to_nonoverlapping(block.cast().as_ptr(), kept);
+        }
+        Ok(block)
+    }
+
+    /// Requires a live block from this allocator with its exact old layout, and no smaller new one
+    unsafe fn enlarge(
         &self,
         ptr: NonNull<u8>,
         old: Layout,
@@ -312,36 +363,50 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
         if old.size() == 0 {
             return self.allocate_block(new);
         }
+        let address = ptr.addr().get();
+        let start = address - self.base.addr().get();
+        if padding(address, new.align()) == 0 {
+            let end = start + old.size();
+            let newest = end == self.blocks.get().end;
+            if newest && !self.extend_last(end, new.size() - old.size()) {
+                return Err(AllocError);
+            }
+            if newest || new.size() == old.size() {
+                // SAFETY: the block now has its new size at the same place. Derive from the
+                // buffer for the full range
+                let block = unsafe { self.base.add(start) };
+                return Ok(NonNull::slice_from_raw_parts(block, new.size()));
+            }
+        }
+        // SAFETY: guaranteed by the caller, and no block that is larger is empty
+        unsafe { self.relocate(ptr, old.size(), new) }
+    }
+
+    /// Requires a live block from this allocator with its exact old layout, and no larger new one
+    unsafe fn reduce(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
         if new.size() == 0 {
             self.release_block(ptr, old);
             return Ok(NonNull::slice_from_raw_parts(new.dangling_ptr(), 0));
         }
-        let blocks = self.blocks.get();
-        let start = ptr.addr().get() - self.base.addr().get();
-        let newest = start + old.size() == blocks.end;
-        if ptr.addr().get().is_multiple_of(new.align()) && (newest || new.size() <= old.size()) {
-            if newest {
-                let end = start.checked_add(new.size()).ok_or(AllocError)?;
-                if end > self.scopes.ceiling() {
-                    return Err(AllocError);
-                }
-                self.commit(Blocks { end, ..blocks });
-            }
-            // SAFETY: the old block covers a shrink. Only the last block can
-            // extend, up to the ceiling. Derive from the buffer for the full range
-            let block = unsafe { self.base.add(start) };
-            return Ok(NonNull::slice_from_raw_parts(block, new.size()));
+        let address = ptr.addr().get();
+        if padding(address, new.align()) != 0 {
+            // SAFETY: guaranteed by the caller, and no block that is larger is empty
+            return unsafe { self.relocate(ptr, new.size(), new) };
         }
-
-        let block = self.allocate_block(new)?;
-        // SAFETY: the caller supplies a live old block. Allocation left it
-        // untouched and returned a disjoint block. Both cover the common prefix
-        unsafe {
-            ptr.as_ptr()
-                .copy_to_nonoverlapping(block.cast().as_ptr(), old.size().min(new.size()));
+        let (blocks, start) = (self.blocks.get(), address - self.base.addr().get());
+        let freed = old.size() - new.size();
+        if start + old.size() == blocks.end && freed != 0 {
+            let end = blocks.end - freed;
+            self.retreat(Blocks { end, ..blocks }, freed);
         }
-        self.release_block(ptr, old);
-        Ok(block)
+        // SAFETY: the old block covers the new one, which starts at the same place
+        let block = unsafe { self.base.add(start) };
+        Ok(NonNull::slice_from_raw_parts(block, new.size()))
     }
 }
 
@@ -370,7 +435,7 @@ unsafe impl<const SLOTS: usize> Allocator for &Scratch<'_, SLOTS> {
         new: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         // SAFETY: the caller supplies a live block and its fitting layout
-        unsafe { self.resize(ptr, old, new) }
+        unsafe { self.enlarge(ptr, old, new) }
     }
 
     unsafe fn grow_zeroed(
@@ -380,9 +445,9 @@ unsafe impl<const SLOTS: usize> Allocator for &Scratch<'_, SLOTS> {
         new: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         // SAFETY: the caller supplies a live block and its fitting layout
-        let block = unsafe { self.resize(ptr, old, new)? };
+        let block = unsafe { self.enlarge(ptr, old, new)? };
         if new.size() > old.size() {
-            // SAFETY: resize returned exactly the new size and preserved the
+            // SAFETY: the call returned exactly the new size and preserved the
             // prefix. The remaining suffix is writable and has not been exposed
             unsafe {
                 block
@@ -401,6 +466,6 @@ unsafe impl<const SLOTS: usize> Allocator for &Scratch<'_, SLOTS> {
         new: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         // SAFETY: the caller supplies a live block and its fitting layout
-        unsafe { self.resize(ptr, old, new) }
+        unsafe { self.reduce(ptr, old, new) }
     }
 }

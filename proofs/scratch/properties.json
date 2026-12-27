@@ -3,7 +3,8 @@
     {
       "name": "A new block has the requested size and alignment, starts at the first fitting address behind the cursor, and ends below every child",
       "kani": [
-        "blocks::allocate_"
+        "blocks::allocate_",
+        "paddings"
       ],
       "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
       "assumes": "the caller lends a buffer that does not wrap around the address space",
@@ -15,7 +16,8 @@
         "ignore-buffer-address",
         "ignore-children",
         "wrap-size",
-        "ignore-high-address-bit"
+        "ignore-high-address-bit",
+        "half-alignment"
       ]
     },
     {
@@ -56,7 +58,7 @@
         "blocks::empty_",
         "blocks::keep_",
         "blocks::move_",
-        "multiples_of_powers"
+        "paddings"
       ],
       "bounds": "any two layouts, any address and length of the buffer, checked with 1 slot",
       "assumes": "the caller resizes a live block with its own layout",
@@ -65,13 +67,16 @@
       ],
       "mutations": [
         "grow-in-the-middle",
-        "free-before-move"
+        "free-before-move",
+        "count-moved-block-twice",
+        "shrink-old-block"
       ]
     },
     {
       "name": "A list at the cursor gets longer without going through the allocator interface, exactly like a block that grows in place, and never into a child or over another block",
       "kani": [
-        "blocks::extend_"
+        "blocks::extend_",
+        "levels::count_extend"
       ],
       "bounds": "any block, count of bytes, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
       "assumes": "the block is live and nonempty",
@@ -81,7 +86,8 @@
       "mutations": [
         "extend-into-child",
         "extend-in-the-middle",
-        "extend-uncounted"
+        "extend-uncounted",
+        "extend-refuses-exact-fit"
       ]
     },
     {
@@ -95,7 +101,8 @@
       "lean": [],
       "mutations": [
         "copy-too-little",
-        "zero-too-little"
+        "zero-too-little",
+        "free-before-move"
       ]
     },
     {
@@ -141,13 +148,15 @@
       ],
       "mutations": [
         "release-wrong-slot",
-        "keep-child-use"
+        "keep-child-use",
+        "misplace-free-slot"
       ]
     },
     {
       "name": "Used, peak and remaining bytes are exact on every level, and a new or reset scope is empty",
       "kani": [
-        "levels::"
+        "levels::",
+        "blocks::free_"
       ],
       "bounds": "up to 3 ancestors, any counters, buffer up to 2^46 bytes",
       "assumes": "the borrow checker ends all borrows before a reset",
@@ -159,7 +168,9 @@
         "count-one-level",
         "forget-peak",
         "reset-keeps-children",
-        "remaining-ignores-children"
+        "remaining-ignores-children",
+        "forget-ancestor-peak",
+        "free-uncounted"
       ]
     },
     {
@@ -190,7 +201,7 @@
       "mutations": [
         "double-too-little",
         "own-too-much",
-        "grow-from-length"
+        "leave-last-value"
       ]
     },
     {
@@ -230,7 +241,8 @@
       "assumes": "a growth step does what the proofs of fallible growth show, for any state of the allocator",
       "lean": [],
       "mutations": [
-        "stop-when-full"
+        "stop-when-full",
+        "trust-the-hint"
       ]
     },
     {
@@ -251,74 +263,74 @@
     "ignore-buffer-address": {
       "file": "src/scratch.rs",
       "breaks": "blocks::allocate_1::Shape",
-      "from": "let address = self.base.addr().get() + blocks.end;",
-      "to": "let address = blocks.end;"
+      "from": "padding(self.base.addr().get() + end, layout.align())",
+      "to": "padding(end, layout.align())"
     },
     "ignore-high-address-bit": {
       "file": "src/scratch.rs",
       "breaks": "blocks::allocate_wide::Shape",
-      "from": "let padding = address.wrapping_neg() &",
-      "to": "let padding = (address & !(1 << 47)).wrapping_neg() &"
+      "from": "address.wrapping_neg() &",
+      "to": "(address & !(1 << 47)).wrapping_neg() &"
     },
     "ignore-children": {
       "file": "src/scratch.rs",
       "breaks": "blocks::allocate_1::Holds",
-      "replay": true,
-      "from": "if end > self.scopes.ceiling() {\n            return",
-      "to": "if end > self.capacity {\n            return"
+      "from": "if bytes > self.scopes.ceiling() - end {",
+      "to": "if bytes > self.capacity - end {",
+      "replay": true
     },
     "wrap-size": {
       "file": "src/scratch.rs",
       "breaks": "blocks::allocate_1::Cursor",
-      "from": "let end = start.checked_add(layout.size()).ok_or(AllocError)?;",
-      "to": "let end = start.wrapping_add(layout.size() & 0xffff_ffff);"
+      "from": "let bytes = padding + layout.size();",
+      "to": "let bytes = padding + (layout.size() & 0xffff_ffff);"
     },
     "refuse-exact-fit": {
       "file": "src/scratch.rs",
       "breaks": "blocks::refuse_1::Failure",
-      "replay": true,
-      "from": "if end > self.scopes.ceiling() {\n            return",
-      "to": "if end >= self.scopes.ceiling() {\n            return"
+      "from": "if bytes > self.scopes.ceiling() - end {",
+      "to": "if bytes >= self.scopes.ceiling() - end {",
+      "replay": true
     },
     "rewind-too-early": {
       "file": "src/scratch.rs",
       "breaks": "blocks::free_1::Apart",
-      "replay": true,
-      "from": "if blocks.live == 0 {",
-      "to": "if blocks.live <= 1 {"
+      "from": "if live == 1 {",
+      "to": "if live <= 2 {",
+      "replay": true
     },
     "rewind-old-block": {
       "file": "src/scratch.rs",
       "breaks": "blocks::free_1::Apart",
-      "replay": true,
-      "from": "if start + layout.size() == blocks.end {",
-      "to": "if start + layout.size() <= blocks.end && blocks.padding <= start {"
+      "from": "if start + layout.size() == end {",
+      "to": "if start + layout.size() <= end && padding <= start {",
+      "replay": true
     },
     "keep-padding": {
       "file": "src/scratch.rs",
       "breaks": "blocks::free_1::Cursor",
-      "replay": true,
-      "from": "                blocks.padding = 0;\n",
-      "to": ""
+      "from": "            blocks.padding = 0;\n",
+      "to": "",
+      "replay": true
     },
     "grow-in-the-middle": {
       "file": "src/scratch.rs",
       "breaks": "blocks::move_1::Apart",
-      "replay": true,
-      "from": "&& (newest || new.size() <= old.size())",
-      "to": ""
+      "from": "if newest || new.size() == old.size() {",
+      "to": "if new.size() >= old.size() {",
+      "replay": true
     },
     "free-before-move": {
       "file": "src/scratch.rs",
-      "breaks": "blocks::move_1::Apart",
-      "from": "        let block = self.allocate_block(new)?;\n",
-      "to": "        self.release_block(ptr, old);\n        let block = self.allocate_block(new)?;\n        self.blocks.set(Blocks { live: self.blocks.get().live + 1, ..self.blocks.get() });\n"
+      "breaks": "contents::bytes_move::Copied",
+      "from": "        let block = self.place(new, self.blocks.get().live)?;\n",
+      "to": "        let end = ptr.addr().get() - self.base.addr().get();\n        self.blocks.set(Blocks { end, ..self.blocks.get() });\n        let block = self.place(new, self.blocks.get().live)?;\n"
     },
     "copy-too-little": {
       "file": "src/scratch.rs",
       "breaks": "contents::bytes_move::Copied",
-      "from": "old.size().min(new.size()));",
-      "to": "old.size().min(new.size()) - 1);"
+      "from": "block.cast().as_ptr(), kept);",
+      "to": "block.cast().as_ptr(), kept - 1);"
     },
     "zero-too-little": {
       "file": "src/scratch.rs",
@@ -335,8 +347,8 @@
     "unordered-slots": {
       "file": "src/scratch/scopes.rs",
       "breaks": "slots::place_2::Slots",
-      "from": "old.start > span.start",
-      "to": "old.start < span.start"
+      "from": "slot.get().start > pending.start",
+      "to": "slot.get().start < pending.start"
     },
     "overbook-full-scope": {
       "file": "src/scratch/scopes.rs",
@@ -353,30 +365,30 @@
     "release-wrong-slot": {
       "file": "src/scratch/scopes.rs",
       "breaks": "slots::remove_2::Slots",
-      "replay": true,
-      "from": "span.start >= start",
-      "to": "span.start > start"
+      "from": "slot.get().start == start",
+      "to": "slot.get().start <= start",
+      "replay": true
     },
     "keep-child-use": {
       "file": "src/scratch.rs",
       "breaks": "reservations::release_1::Rest",
-      "replay": true,
-      "from": "            parent.release_usage(self.used());\n",
-      "to": ""
+      "from": "            self.return_from_ancestors(self.used());\n",
+      "to": "",
+      "replay": true
     },
     "count-one-level": {
       "file": "src/scratch.rs",
       "breaks": "levels::count_allocate::Used",
-      "replay": true,
-      "from": "            scope.peak.set(scope.peak().max(used));\n            level = scope.parent;",
-      "to": "            scope.peak.set(scope.peak().max(used));\n            level = None;"
+      "from": "scope.nested.set(scope.nested.get() + bytes);\n            level = scope.parent;",
+      "to": "scope.nested.set(scope.nested.get() + bytes);\n            level = None;",
+      "replay": true
     },
     "forget-peak": {
       "file": "src/scratch.rs",
-      "breaks": "levels::count_allocate::Peak",
-      "replay": true,
-      "from": "scope.peak.set(scope.peak().max(used));",
-      "to": "scope.peak.set(used);"
+      "breaks": "blocks::free_1::Counters",
+      "from": "self.settled.set(self.peak());",
+      "to": "self.settled.set(self.used());",
+      "replay": true
     },
     "reset-keeps-children": {
       "file": "src/scratch.rs",
@@ -395,15 +407,15 @@
     "change-before-failure": {
       "file": "src/scratch.rs",
       "breaks": "blocks::allocate_1::Failure",
-      "replay": true,
-      "from": "        if end > self.scopes.ceiling() {\n            return",
-      "to": "        if end > self.scopes.ceiling() {\n            self.peak.set(self.capacity);\n            return"
+      "from": "        if bytes > self.scopes.ceiling() - end {\n",
+      "to": "        if bytes > self.scopes.ceiling() - end {\n            self.settled.set(self.capacity);\n",
+      "replay": true
     },
     "double-too-little": {
       "file": "src/scratch/fallible.rs",
       "breaks": "values::reserve_bytes::Room",
-      "from": " && needed < 2 * capacity",
-      "to": ""
+      "from": "if needed < 2 * capacity && relocate",
+      "to": "if relocate"
     },
     "push-without-room": {
       "file": "src/scratch/fallible.rs",
@@ -420,44 +432,38 @@
     "extend-into-child": {
       "file": "src/scratch.rs",
       "breaks": "blocks::extend_1::Holds",
-      "from": "bytes > self.scopes.ceiling() - blocks.end",
-      "to": "bytes > self.capacity - blocks.end"
+      "from": "end + bytes > self.scopes.ceiling()",
+      "to": "end + bytes > self.capacity"
     },
     "extend-in-the-middle": {
       "file": "src/scratch.rs",
       "breaks": "blocks::extend_1::Apart",
-      "from": "if !last || bytes",
-      "to": "if blocks.live == 0 || bytes"
+      "from": "if end != blocks.end ||",
+      "to": "if blocks.live == 0 ||"
     },
     "extend-uncounted": {
       "file": "src/scratch.rs",
-      "breaks": "blocks::extend_1::Counters",
-      "from": "        self.claim_usage(bytes);\n",
-      "to": ""
+      "breaks": "levels::count_extend::Used",
+      "from": "        self.advance(blocks, bytes);\n        true",
+      "to": "        self.advance(blocks, 0);\n        true"
     },
     "own-too-much": {
       "file": "src/scratch/fallible.rs",
       "breaks": "values::reserve_bytes::Owned",
-      "from": "adopt(list, block, capacity + missing);",
-      "to": "adopt(list, block, capacity + missing + 1);"
-    },
-    "grow-from-length": {
-      "file": "src/scratch/fallible.rs",
-      "breaks": "values::reserve_bytes::Owned",
-      "from": "Layout::array::<T>(list.capacity())",
-      "to": "Layout::array::<T>(list.len())"
+      "from": "adopt(list, scratch.base.add(start), capacity + missing)",
+      "to": "adopt(list, scratch.base.add(start), capacity + missing + 1)"
     },
     "fill-past-end": {
       "file": "src/scratch/fallible.rs",
       "breaks": "lists::fill_byte::Counted",
-      "from": "for len in list.len()..list.capacity()",
-      "to": "for len in list.len()..=list.capacity()"
+      "from": "for len in start..start + count {",
+      "to": "for len in start..=start + count {"
     },
     "count-before-value": {
       "file": "src/scratch/fallible.rs",
       "breaks": "lists::fill_byte::Length",
-      "from": "        let Some(value) = values.next() else {\n            return;",
-      "to": "        let len = list.len();\n        unsafe { list.set_len(len + 1) };\n        let value = values.next();\n        unsafe { list.set_len(len) };\n        let Some(value) = value else {\n            return;"
+      "from": "        let Some(value) = values.next() else {\n            return false;",
+      "to": "        // SAFETY: a defect on purpose\n        unsafe { list.set_len(len + 1) };\n        let value = values.next();\n        unsafe { list.set_len(len) };\n        let Some(value) = value else {\n            return false;"
     },
     "overwrite-last": {
       "file": "src/scratch/fallible.rs",
@@ -468,8 +474,8 @@
     "stop-when-full": {
       "file": "src/scratch/fallible.rs",
       "breaks": "lists::extend_byte::Counted",
-      "from": "if self.len() < self.capacity() {",
-      "to": "if self.len() <= self.capacity() {"
+      "from": "if !unsafe { fill(self, &mut rest, spare) } {",
+      "to": "if !unsafe { fill(self, &mut rest, spare) } || self.len() == self.capacity() {"
     },
     "slice-without-room": {
       "file": "src/scratch/fallible.rs",
@@ -482,6 +488,64 @@
       "breaks": "lists::slice_byte::Length",
       "from": "        self.spare_capacity_mut()[..values.len()].write_clone_of_slice(values);\n",
       "to": "        for value in values {\n            let _ = self.try_push(value.clone());\n        }\n"
+    },
+    "half-alignment": {
+      "file": "src/scratch.rs",
+      "breaks": "paddings",
+      "from": "& (align - 1)",
+      "to": "& ((align - 1) >> 1)"
+    },
+    "count-moved-block-twice": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::move_1::Cursor",
+      "from": "self.place(new, self.blocks.get().live)?",
+      "to": "self.place(new, self.blocks.get().live + 1)?",
+      "replay": true
+    },
+    "shrink-old-block": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::keep_1::Cursor",
+      "from": "if start + old.size() == blocks.end && freed != 0 {",
+      "to": "if freed != 0 {",
+      "replay": true
+    },
+    "misplace-free-slot": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::remove_2::Slots",
+      "from": "hole.set(Span::none(self.capacity));",
+      "to": "hole.set(Span::none(start));"
+    },
+    "free-uncounted": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::count_free::Used",
+      "from": "self.retreat(blocks, end - blocks.end);",
+      "to": "self.retreat(blocks, 0);",
+      "replay": true
+    },
+    "forget-ancestor-peak": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::count_free::Peak",
+      "from": "            scope.settled.set(scope.peak());\n",
+      "to": "",
+      "replay": true
+    },
+    "extend-refuses-exact-fit": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::extend_1::Failure",
+      "from": "end + bytes > self.scopes.ceiling()",
+      "to": "end + bytes >= self.scopes.ceiling()"
+    },
+    "leave-last-value": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::reserve_bytes::Moved",
+      "from": "scratch.relocate(block, list.len() * size_of::<T>(), layout)",
+      "to": "scratch.relocate(block, list.len().saturating_sub(1) * size_of::<T>(), layout)"
+    },
+    "trust-the-hint": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::extend_byte::Counted",
+      "from": "if reserve(self, promised).is_ok() && !unsafe",
+      "to": "let _ = reserve(self, promised);\n        if !unsafe"
     }
   }
 }

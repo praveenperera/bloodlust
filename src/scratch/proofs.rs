@@ -18,7 +18,7 @@ use std::{alloc::alloc, mem::ManuallyDrop, num::NonZero};
 use recorded::{COPIES, FILLS};
 
 use super::{
-    Allocator, Blocks, Layout, MaybeUninit, NonNull, Scratch,
+    Allocator, Blocks, Layout, MaybeUninit, NonNull, Scratch, padding,
     scopes::{Scopes, Span},
 };
 
@@ -102,19 +102,21 @@ fn any_layout() -> Layout {
     layout.unwrap()
 }
 
-/// Replaces a division that solvers are slow at, `multiples_of_powers` proves that they agree
-fn is_multiple_of_power(address: usize, align: usize) -> bool {
-    assert!(align.is_power_of_two());
-    address & (align - 1) == 0
-}
-
+/// The bytes in front of the next aligned address, for every address and alignment
+///
+/// This also shows that there are none exactly when the address is aligned
 #[kani::proof]
 #[kani::unwind(65)]
-fn multiples_of_powers() {
+fn paddings() {
     let address: usize = kani::any();
     for shift in 0..usize::BITS {
         let align = 1 << shift;
-        assert!(address.is_multiple_of(align) == is_multiple_of_power(address, align));
+        let bytes = padding(address, align);
+        // a multiple of a power of two has zeros in its low bits
+        assert!(
+            bytes < align && (address.wrapping_add(bytes) << (usize::BITS - 1 - shift)) << 1 == 0
+        );
+        assert!((bytes == 0) == (address & (align - 1) == 0));
     }
 }
 
@@ -156,25 +158,29 @@ fn same<const N: usize>(left: &Slots<N>, right: &Slots<N>) -> bool {
     same
 }
 
-fn ranges<const N: usize>(scopes: &Scopes<N>) -> Slots<N> {
+/// The range in each slot, where a free slot has the empty one at the end of the buffer
+///
+/// Any other empty range stays visible, and [`ordered`] rejects it
+fn ranges<const N: usize>(scopes: &Scopes<N>, capacity: usize) -> Slots<N> {
     let mut slots = [None; N];
     let mut i = 0;
     while i < N {
-        slots[i] = scopes.slots[i].get().map(|span| (span.start, span.end));
+        let Span { start, end } = scopes.slots[i].get();
+        slots[i] = (start != capacity || end != capacity).then_some((start, end));
         i += 1;
     }
     slots
 }
 
-/// Puts any range or none into each slot
+/// Puts any range or none into each slot of new scopes
 fn fill<const N: usize>(scopes: &Scopes<N>) {
     let mut i = 0;
     while i < N {
         if kani::any() {
-            scopes.slots[i].set(Some(Span {
+            scopes.slots[i].set(Span {
                 start: kani::any(),
                 end: kani::any(),
-            }));
+            });
         }
         i += 1;
     }
@@ -239,9 +245,9 @@ impl<const N: usize> State<N> {
             end,
             live,
             padding,
-            slots: ranges(&scratch.scopes),
-            used: scratch.used.get(),
-            peak: scratch.peak.get(),
+            slots: ranges(&scratch.scopes, scratch.capacity),
+            used: scratch.used(),
+            peak: scratch.peak(),
         }
     }
 
@@ -278,6 +284,15 @@ impl<const N: usize> State<N> {
     }
 }
 
+/// Any use by descendants and any highest use so far, as long as they fit into the buffer
+fn any_counters<const N: usize>(scratch: &Scratch<'_, N>) {
+    let end = scratch.blocks.get().end;
+    kani::assume(end <= scratch.capacity);
+    let nested = kani::any_where(|&nested| nested <= scratch.capacity - end);
+    scratch.nested.set(nested);
+    scratch.settled.set(kani::any());
+}
+
 /// Puts a new scope into an arbitrary state that satisfies the invariant
 fn any_scratch<'a, const N: usize>(
     storage: Storage,
@@ -290,8 +305,7 @@ fn any_scratch<'a, const N: usize>(
         padding: kani::any(),
     });
     fill(&scratch.scopes);
-    scratch.used.set(kani::any());
-    scratch.peak.set(kani::any());
+    any_counters(&scratch);
     let state = State::of(&scratch);
     kani::assume(state.holds(scratch.capacity));
     // blocks are nonempty and disjoint, see `BlocksIn.length_le` in the Lean model
@@ -345,7 +359,6 @@ macro_rules! prove {
             $(
                 #[kani::proof]
                 #[kani::unwind($loops)]
-                #[kani::stub(usize::is_multiple_of, is_multiple_of_power)]
                 #[$extra]
                 fn $claim() {
                     let reached = matches!(Claim::$claim, Claim::Reached);

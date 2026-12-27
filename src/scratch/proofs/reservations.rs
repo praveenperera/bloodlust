@@ -114,7 +114,7 @@ fn release<const N: usize>(claim: Claim, storage: Storage) {
 
     // SAFETY: the range is inside the buffer
     let child = Scratch::empty(unsafe { base.add(range.0) }, len(range), Some(&*parent));
-    child.used.set(kani::any());
+    any_counters(&child);
     let used = child.used();
     // the use of the other children fits into their own ranges, see `usedBy` in the Lean model
     let others: usize = kani::any();
