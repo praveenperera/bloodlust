@@ -3,6 +3,7 @@
 use std::{
     alloc::{Allocator, Global},
     array,
+    marker::PhantomData,
     mem::MaybeUninit,
 };
 
@@ -11,13 +12,13 @@ use bump_scope::Bump;
 use cache_key::{KeyError, WORK};
 
 use super::{
-    BUFFER, FITS, GROUPS, Ordinary, Store, group,
+    BUFFER, FITS, GROUPS, Method, Ordinary, Store, group,
     keys::{Lists, Targets, build_key, is_tracking, request},
 };
 
 /// Builds one key after another in new lists, and passes them on when the batch is complete
 #[inline(always)]
-fn batch<L: Allocator + Copy, K: Allocator + Copy>(
+fn batch<M: Method<L> + Method<K>, L: Allocator + Copy, K: Allocator + Copy>(
     lists: L,
     keys: K,
     targets: &Targets,
@@ -26,8 +27,7 @@ fn batch<L: Allocator + Copy, K: Allocator + Copy>(
     let mut batch = Vec::with_capacity_in(targets.len(), keys);
     for target in targets {
         let mut key = Vec::new_in(keys);
-        let built =
-            build_key::<Ordinary, _, _>(&mut Lists::new_in(lists), &mut key, request(target));
+        let built = build_key::<M, _, _>(&mut Lists::new_in(lists), &mut key, request(target));
         batch.push(built.map(|()| key));
     }
     for key in &batch {
@@ -36,61 +36,76 @@ fn batch<L: Allocator + Copy, K: Allocator + Copy>(
 }
 
 #[inline(always)]
-fn append<A: Allocator>(mut list: Vec<u32, A>, values: &[u32], mut done: impl FnMut(&[u32])) {
+fn append<M: Method<A>, A: Allocator>(
+    mut list: Vec<u32, A>,
+    values: &[u32],
+    mut done: impl FnMut(&[u32]),
+) {
     for value in values {
-        list.push(*value);
+        M::push(&mut list, *value);
     }
     done(&list);
 }
 
 #[inline(always)]
-fn collect<A: Allocator>(mut list: Vec<u32, A>, values: &[u32], mut done: impl FnMut(&[u32])) {
-    list.extend(values.iter().copied());
+fn collect<M: Method<A>, A: Allocator>(
+    mut list: Vec<u32, A>,
+    values: &[u32],
+    mut done: impl FnMut(&[u32]),
+) {
+    M::extend(&mut list, values.iter().copied());
     done(&list);
 }
 
 #[inline(always)]
-fn append_to_groups<A: Allocator>(groups: &mut [Vec<u32, A>; GROUPS], values: &[u32]) {
+fn append_to_groups<M: Method<A>, A: Allocator>(
+    groups: &mut [Vec<u32, A>; GROUPS],
+    values: &[u32],
+) {
     for value in values {
-        groups[group(*value)].push(*value);
+        M::push(&mut groups[group(*value)], *value);
     }
 }
 
 #[inline(always)]
-fn new_groups<A: Allocator + Copy>(storage: A, values: &[u32], mut each: impl FnMut(&[u32])) {
+fn new_groups<M: Method<A>, A: Allocator + Copy>(
+    storage: A,
+    values: &[u32],
+    mut each: impl FnMut(&[u32]),
+) {
     let mut groups = array::from_fn::<_, GROUPS, _>(|_| Vec::new_in(storage));
-    append_to_groups(&mut groups, values);
+    append_to_groups::<M, _>(&mut groups, values);
     for group in &groups {
         each(group);
     }
 }
 
-/// New lists from the global allocator for every operation
-pub struct Fresh;
+/// New lists from the global allocator for every operation, filled with the methods `M`
+pub struct Fresh<M>(PhantomData<M>);
 
-impl Store for Fresh {
+impl<M: Method<Global>> Store for Fresh<M> {
     type State = ();
 
     fn state() {}
 
     #[inline(never)]
     fn keys((): &mut (), targets: &Targets, each: impl FnMut(Option<&[u8]>)) {
-        batch(Global, Global, targets, each);
+        batch::<M, _, _>(Global, Global, targets, each);
     }
 
     #[inline(never)]
     fn list((): &mut (), values: &[u32], done: impl FnMut(&[u32])) {
-        append(Vec::new(), values, done);
+        append::<M, _>(Vec::new(), values, done);
     }
 
     #[inline(never)]
     fn known((): &mut (), values: &[u32], done: impl FnMut(&[u32])) {
-        collect(Vec::new(), values, done);
+        collect::<M, _>(Vec::new(), values, done);
     }
 
     #[inline(never)]
     fn groups((): &mut (), values: &[u32], each: impl FnMut(&[u32])) {
-        new_groups(Global, values, each);
+        new_groups::<M, _>(Global, values, each);
     }
 }
 
@@ -148,7 +163,7 @@ impl Store for Reused {
         for group in &mut state.groups {
             group.clear();
         }
-        append_to_groups(&mut state.groups, values);
+        append_to_groups::<Ordinary, _>(&mut state.groups, values);
         for group in &state.groups {
             each(group);
         }
@@ -190,17 +205,17 @@ impl Store for FixedOrdinary {
 
     #[inline(never)]
     fn list(buffer: &mut Buffer, values: &[u32], done: impl FnMut(&[u32])) {
-        append(Vec::new_in(&Scratch::new(buffer)), values, done);
+        append::<Ordinary, _>(Vec::new_in(&Scratch::new(buffer)), values, done);
     }
 
     #[inline(never)]
     fn known(buffer: &mut Buffer, values: &[u32], done: impl FnMut(&[u32])) {
-        collect(Vec::new_in(&Scratch::new(buffer)), values, done);
+        collect::<Ordinary, _>(Vec::new_in(&Scratch::new(buffer)), values, done);
     }
 
     #[inline(never)]
     fn groups(buffer: &mut Buffer, values: &[u32], each: impl FnMut(&[u32])) {
-        new_groups(&Scratch::new(buffer), values, each);
+        new_groups::<Ordinary, _>(&Scratch::new(buffer), values, each);
     }
 }
 
@@ -273,25 +288,25 @@ impl Store for BumpScope {
 
     #[inline(never)]
     fn keys(bump: &mut Self::State, targets: &Targets, each: impl FnMut(Option<&[u8]>)) {
-        batch(&*bump, &*bump, targets, each);
+        batch::<Ordinary, _, _>(&*bump, &*bump, targets, each);
         bump.reset();
     }
 
     #[inline(never)]
     fn list(bump: &mut Self::State, values: &[u32], done: impl FnMut(&[u32])) {
-        append(Vec::new_in(&*bump), values, done);
+        append::<Ordinary, _>(Vec::new_in(&*bump), values, done);
         bump.reset();
     }
 
     #[inline(never)]
     fn known(bump: &mut Self::State, values: &[u32], done: impl FnMut(&[u32])) {
-        collect(Vec::new_in(&*bump), values, done);
+        collect::<Ordinary, _>(Vec::new_in(&*bump), values, done);
         bump.reset();
     }
 
     #[inline(never)]
     fn groups(bump: &mut Self::State, values: &[u32], each: impl FnMut(&[u32])) {
-        new_groups(&*bump, values, each);
+        new_groups::<Ordinary, _>(&*bump, values, each);
         bump.reset();
     }
 }

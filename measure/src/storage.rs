@@ -52,8 +52,10 @@ pub enum Load {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    /// [`Fresh`]
+    /// [`Fresh`], with ordinary methods
     Fresh,
+    /// [`Fresh`], with a request before every value that can fail
+    FreshTry,
     /// [`Reused`]
     Reused,
     /// [`FixedOrdinary`]
@@ -64,6 +66,8 @@ pub enum Kind {
     BumpScope,
     /// [`Retained`] on the [`Heap`], with ordinary methods
     RetainedHeap,
+    /// [`Retained`] on the [`Heap`], with a request before every value that can fail
+    RetainedHeapTry,
     /// [`Retained`] in [`Fixed`] storage, with ordinary methods
     RetainedFixed,
     /// [`Retained`] in [`Fixed`] storage, with the methods that return an error
@@ -73,12 +77,14 @@ pub enum Kind {
 /// Returns every load in every kind of storage
 pub fn tasks() -> Vec<Task> {
     [
-        tasks_in::<Fresh>(Kind::Fresh),
+        tasks_in::<Fresh<Ordinary>>(Kind::Fresh),
+        tasks_in::<Fresh<Reserving>>(Kind::FreshTry),
         tasks_in::<Reused>(Kind::Reused),
         tasks_in::<FixedOrdinary>(Kind::FixedOrdinary),
         tasks_in::<FixedTry>(Kind::FixedTry),
         tasks_in::<BumpScope>(Kind::BumpScope),
         tasks_in::<Retained<Heap, Ordinary>>(Kind::RetainedHeap),
+        tasks_in::<Retained<Heap, Reserving>>(Kind::RetainedHeapTry),
         tasks_in::<Retained<Fixed, Ordinary>>(Kind::RetainedFixed),
         tasks_in::<Retained<Fixed, Fallible>>(Kind::RetainedFixedTry),
     ]
@@ -148,6 +154,27 @@ impl<A: Allocator> Method<A> for Ordinary {
 
     #[inline(always)]
     fn extend<T>(list: &mut Vec<T, A>, values: impl Iterator<Item = T>) {
+        list.extend(values);
+    }
+}
+
+/// `try_reserve` before `push` and `extend`, which is how a list on the heap returns an error
+pub struct Reserving;
+
+impl<A: Allocator> Method<A> for Reserving {
+    #[inline(always)]
+    fn push<T>(list: &mut Vec<T, A>, value: T) {
+        if list.try_reserve(1).is_err() {
+            panic!("{FITS}");
+        }
+        list.push(value);
+    }
+
+    #[inline(always)]
+    fn extend<T>(list: &mut Vec<T, A>, values: impl Iterator<Item = T>) {
+        if list.try_reserve(values.size_hint().0).is_err() {
+            panic!("{FITS}");
+        }
         list.extend(values);
     }
 }

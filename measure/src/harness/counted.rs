@@ -23,9 +23,10 @@ const LAYOUTS: &[Layout] = &[Layout::Aligned, Layout::Default];
 const COUNTS: usize = 3;
 
 /// Every program and storage that is compared with the first one
-const CANDIDATES: [(Variant, Kind); 6] = [
+const CANDIDATES: [(Variant, Kind); 7] = [
     (Variant::Plain, Kind::Fresh),
     (Variant::System, Kind::Fresh),
+    (Variant::Plain, Kind::FreshTry),
     (Variant::Plain, Kind::Reused),
     (Variant::Plain, Kind::FixedOrdinary),
     (Variant::Plain, Kind::FixedTry),
@@ -33,8 +34,9 @@ const CANDIDATES: [(Variant, Kind); 6] = [
 ];
 
 /// Vectors that every operation uses again, compared with those on the heap
-const RETAINED: [Kind; 3] = [
+const RETAINED: [Kind; 4] = [
     Kind::RetainedHeap,
+    Kind::RetainedHeapTry,
     Kind::RetainedFixed,
     Kind::RetainedFixedTry,
 ];
