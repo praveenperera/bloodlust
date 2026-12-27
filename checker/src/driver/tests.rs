@@ -3196,3 +3196,135 @@ fn generic_sized_receiver_selects_the_final_blanket_body() {
         .root("crate::maybe_object<T>")
         .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
 }
+
+#[test]
+fn handed_storage_respects_shared_borrows_and_tracks_mutable_targets() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{cell::{RefCell, RefMut}, collections::VecDeque, fmt::Write, rc::Rc, sync::{Mutex, MutexGuard}};
+        struct Late;
+        impl Drop for Late { fn drop(&mut self) { std::time::Instant::now(); } }
+        type Slot = Option<Late>;
+        struct Guard<'a, T> { pub inner: &'a mut T }
+        trait Sink {
+            fn take<T>(&self, value: T);
+            fn write(&self, writer: &mut dyn Write);
+        }
+        #[root] fn slot<S: Sink>(s: &S, x: &mut Slot) { s.take(x); }
+        #[root] fn list<S: Sink>(s: &S, x: &mut Vec<Late>) { s.take(x); }
+        #[root] fn queue<S: Sink>(s: &S, x: &mut VecDeque<Late>) { s.take(x); }
+        #[root] fn boxed<S: Sink>(s: &S, x: &mut Box<Slot>) { s.take(x); }
+        #[root] fn slice<S: Sink>(s: &S, x: &mut [Slot]) { s.take(x); }
+        #[root] fn cell<S: Sink>(s: &S, x: &Rc<RefCell<Slot>>) { s.take(x); }
+        #[root] fn mutex<S: Sink>(s: &S, x: &Mutex<Slot>) { s.take(x); }
+        #[root] fn guard<S: Sink>(s: &S, x: &mut MutexGuard<'_, Slot>) { s.take(x); }
+        #[root] fn borrow<S: Sink>(s: &S, x: RefMut<'_, Slot>) { s.take(x); }
+        #[root] fn field<S: Sink>(s: &S, x: &mut Slot) { s.take(([Guard { inner: x }],)); }
+        #[root] fn nested<S: Sink>(s: &S, x: &Vec<RefCell<Slot>>) { s.take(x); }
+        #[root] fn either<S: Sink>(s: &S, a: &Slot, b: &mut Slot) { s.take((a, b)); }
+        #[root] fn raw<S: Sink>(s: &S, x: *mut Slot) { s.take(x); }
+        #[root] fn closure<F: Fn(&mut Slot)>(f: F, x: &mut Slot) { f(x); }
+        #[root] fn clean<S: Sink>(s: &S, x: &Slot, y: &mut Vec<u32>, z: &mut String, v: &Vec<Late>, w: &mut dyn Write) {
+            s.take(x); s.take(y); s.take(z); s.take(v); s.write(w);
+        }
+        #[root] fn object<S: Sink>(s: &S, x: &mut Box<dyn Write>) { s.take(x); }
+        #[root] fn caller<S: Sink, T>(s: &S, x: &mut T) { s.take(x); }
+        "#,
+    ));
+    for name in [
+        "slot", "list", "queue", "boxed", "slice", "cell", "mutex", "guard", "borrow", "field",
+        "nested", "either", "raw",
+    ] {
+        checked
+            .root(&format!("crate::{name}<S>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked
+        .root("crate::closure<F>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::object<S>")
+        .assert(&[], false, &[UnknownReason::DynamicDispatch]);
+    checked.root("crate::caller<S, T>").assert(&[], false, &[]);
+    let reports = checked.0.reports();
+    let report = reports
+        .iter()
+        .find(|r| r.path().as_str() == "crate::caller<S, T>")
+        .unwrap();
+    let CheckScope::Generic { through_caller } = report.scope() else {
+        panic!()
+    };
+    assert!(through_caller.contains(&CallerOperation::Drop("T".to_owned())));
+}
+
+#[test]
+fn handed_callback_results_can_lend_storage_without_a_capture() {
+    let checked = analyze(&marked(
+        r#"
+        struct Late;
+        impl Drop for Late { fn drop(&mut self) { std::time::Instant::now(); } }
+        type Slot = Option<Late>;
+        type Callback = fn(&mut Slot) -> &mut Slot;
+        fn identity(x: &mut Slot) -> &mut Slot { x }
+        const CALLBACK: Callback = identity;
+        struct Maker;
+        trait Lend {
+            type Item;
+            fn get<'a>(&self, x: &'a mut Self::Item) -> &'a mut Self::Item;
+        }
+        impl Lend for Maker {
+            type Item = Slot;
+            fn get<'a>(&self, x: &'a mut Slot) -> &'a mut Slot { x }
+        }
+        static OBJECT: &(dyn Lend<Item=Slot> + Sync) = &Maker;
+        trait Sink {
+            fn take<T>(&self, value: T);
+            fn callback<F: FnMut(&mut Slot) -> &mut Slot>(&self, f: F);
+            fn loan<T: Lend>(&self, l: T);
+            fn supplied<'a, T: 'a, I: Iterator<Item=&'a mut Option<T>>>(&self, i: I);
+        }
+        #[root] fn function<S: Sink>(s: &S) { s.callback(identity); }
+        #[root] fn pointer<S: Sink>(s: &S) { s.take(identity as Callback); }
+        #[root] fn constant<S: Sink>(s: &S) { s.take(CALLBACK); }
+        #[root] fn associated<S: Sink>(s: &S) { s.loan(Maker); }
+        #[root] fn object<S: Sink>(s: &S) { s.take(&Maker as &dyn Lend<Item=Slot>); }
+        #[root] fn table<S: Sink>(s: &S) { s.take(OBJECT); }
+        #[root] fn item<'a, S: Sink, I: Iterator<Item=&'a mut Slot>>(s: &S, i: I) { s.supplied(i); }
+        #[root] fn extend<'a, E: Extend<&'a mut Slot>>(out: &mut E, xs: &'a mut [Slot]) { out.extend(xs.iter_mut()); }
+        "#,
+    ));
+    for name in [
+        "function",
+        "pointer",
+        "constant",
+        "associated",
+        "object",
+        "table",
+    ] {
+        checked
+            .root(&format!("crate::{name}<S>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    for path in ["crate::item<S, I>", "crate::extend<E>"] {
+        let root = checked.root(path);
+        assert!(root.services().contains(&Service::Clock), "{}", root.dump());
+    }
+}
+
+#[test]
+fn handed_recursive_storage_distinguishes_cycles_from_unbounded_growth() {
+    let checked = analyze(&marked(
+        r#"
+        struct Node { next: *const Node }
+        struct Growing<T> { value: T, next: *const Growing<(T,)> }
+        trait Sink { fn take<T>(&self, t: T); }
+        #[root] fn cycle<S: Sink>(s: &S, x: &mut Node) { s.take(x); }
+        #[root] fn growing<S: Sink>(s: &S, x: &mut Growing<u8>) { s.take(x); }
+    "#,
+    ));
+    checked.root("crate::cycle<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::growing<S>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}

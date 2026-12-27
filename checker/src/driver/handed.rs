@@ -1,5 +1,8 @@
 //! Code that a caller-selected implementation can use through its arguments
 
+#[path = "lent.rs"]
+mod lent;
+
 use std::collections::{HashSet, VecDeque};
 
 use bloodlust_checker::graph::{EdgeKind, UnknownReason};
@@ -30,7 +33,7 @@ impl<'tcx> Walker<'tcx> {
             Ok(signature) => {
                 let signature = tcx.instantiate_bound_regions_with_erased(signature);
                 for &input in signature.inputs() {
-                    links.push((EdgeKind::Drop, self.resolve_glue(context, input)));
+                    links.extend(self.recipient_drops(context, input));
                 }
             }
             Err(_) => links.push(missing(format!(
@@ -155,6 +158,22 @@ impl<'tcx> Walker<'tcx> {
                         continue;
                     }
                     let env = self.env(context);
+                    // the recipient can obtain a known item even when the caller
+                    // supplies the producer itself, as with I: Iterator<Item = &mut X>
+                    if supplied && access == Access::Bound {
+                        let projected =
+                            Ty::new_projection_from_args(tcx, ty::IsRigid::No, id, args);
+                        match tcx.try_normalize_erasing_regions(
+                            env,
+                            ty::Unnormalized::new_wip(projected),
+                        ) {
+                            Ok(ty) if ty != projected => {
+                                links.extend(self.recipient_drops(context, ty))
+                            }
+                            Ok(_) => {}
+                            Err(_) => links.push(missing(format!("associated type {projected}"))),
+                        }
+                    }
                     let clauses = tcx.item_bounds(id).instantiate(tcx, args);
                     match tcx.try_normalize_erasing_regions(env, clauses) {
                         Ok(clauses) => pending.extend(
@@ -212,7 +231,7 @@ impl<'tcx> Walker<'tcx> {
                     let output = tcx
                         .instantiate_bound_regions_with_erased(signature)
                         .output();
-                    links.push((EdgeKind::Drop, self.resolve_glue(context, output)));
+                    links.extend(self.recipient_drops(context, output));
                 }
                 Err(_) => links.push(missing(format!(
                     "return of {reference}::{}",
@@ -239,7 +258,7 @@ impl<'tcx> Walker<'tcx> {
         if from.is_trait() {
             return Vec::new();
         }
-        let mut links = vec![(EdgeKind::Drop, self.resolve_glue(context, from))];
+        let mut links = self.recipient_drops(context, from);
         if let Some(principal) = predicates.principal() {
             let bound =
                 tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, from));

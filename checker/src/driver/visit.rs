@@ -654,8 +654,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             .tcx
             .instantiate_bound_regions_with_erased(signature)
             .output();
-        let glue = self.walker.resolve_glue(self.context, output);
-        self.link(glue, EdgeKind::Drop, path, site)
+        for (kind, callee) in self.walker.recipient_drops(self.context, output) {
+            self.link(callee, kind, path, site.clone())?;
+        }
+        Ok(())
     }
 
     /// Records a resolved call as an edge and an unresolved one as an unknown

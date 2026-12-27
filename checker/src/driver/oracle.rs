@@ -192,3 +192,86 @@ fn oracle_generic_contracts_cover_the_work_of_their_inputs() {
     }
     assert_eq!(count, 225);
 }
+
+/// Each recipient can overwrite, clear, replace or take a vector. The generic
+/// signature gives it no operation on the elements except destruction
+const LOANS: &str = r#"
+    use std::cell::RefCell;
+    struct Token;
+    impl Drop for Token { fn drop(&mut self) { ACTION } }
+    struct Field<'a, X>(&'a mut Vec<X>);
+    trait Loan { type Target; fn get(self) -> Self::Target; }
+    impl<'a, X> Loan for Field<'a, X> {
+        type Target = &'a mut Vec<X>;
+        fn get(self) -> Self::Target { self.0 }
+    }
+    trait Use {
+        fn direct<X>(&self, x: &mut Vec<X>);
+        fn cell<X>(&self, x: &RefCell<Vec<X>>);
+        fn field<X>(&self, x: Field<'_, X>);
+        fn callback<'a, X: 'a>(&self, f: impl FnMut() -> &'a mut Vec<X>);
+        fn associated<'a, X: 'a>(&self, f: impl Loan<Target=&'a mut Vec<X>>);
+    }
+    struct Recipient;
+    fn change<X>(target: &mut Vec<X>) { CHANGE }
+    impl Use for Recipient {
+        fn direct<X>(&self, x: &mut Vec<X>) { change(x); }
+        fn cell<X>(&self, x: &RefCell<Vec<X>>) { change(&mut x.borrow_mut()); }
+        fn field<X>(&self, x: Field<'_, X>) { change(x.0); }
+        fn callback<'a, X: 'a>(&self, mut f: impl FnMut() -> &'a mut Vec<X>) { change(f()); }
+        fn associated<'a, X: 'a>(&self, f: impl Loan<Target=&'a mut Vec<X>>) { change(f.get()); }
+    }
+"#;
+
+#[test]
+fn oracle_lent_values_include_the_destructors_run_by_replacement() {
+    let mut count = 0;
+    for (action, services, allocates) in [
+        ("", &[][..], false),
+        ("std::time::Instant::now();", &[Service::Clock][..], false),
+        ("std::hint::black_box(Box::new(1u8));", &[][..], true),
+    ] {
+        let mut source = String::new();
+        let mut cases = Vec::new();
+        for (use_kind, operation) in [
+            ("overwrite", "*target = Vec::new();"),
+            ("clear", "target.clear();"),
+            ("replace", "drop(std::mem::replace(target, Vec::new()));"),
+            ("take", "drop(std::mem::take(target));"),
+        ] {
+            writeln!(source, "mod {use_kind} {{").unwrap();
+            source.push_str(&LOANS.replace("ACTION", action).replace("CHANGE", operation));
+            for (route, input, body) in [
+                ("direct", "&mut Vec<Token>", "r.direct(x)"),
+                ("cell", "&RefCell<Vec<Token>>", "r.cell(x)"),
+                ("field", "&mut Vec<Token>", "r.field(Field(x))"),
+                (
+                    "callback",
+                    "&mut Vec<Token>",
+                    "let mut x = Some(x); r.callback(|| x.take().unwrap())",
+                ),
+                ("associated", "&mut Vec<Token>", "r.associated(Field(x))"),
+            ] {
+                writeln!(
+                    source,
+                    "
+                    #[root] fn {route}<R: Use>(r: &R, x: {input}) {{ {body} }}
+                    #[root] fn use_{route}(x: {input}) {{ {route}(&Recipient, x); }}
+                "
+                )
+                .unwrap();
+                cases.push((use_kind, route));
+            }
+            source.push('}');
+        }
+        let checked = analyze(&marked(&source));
+        for (usage, route) in cases {
+            let definition = checked.root(&format!("crate::{usage}::{route}<R>"));
+            let concrete = checked.root(&format!("crate::{usage}::use_{route}"));
+            concrete.assert(services, allocates, &[]);
+            definition.assert(services, allocates, &[]);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 60);
+}

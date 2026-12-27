@@ -11,6 +11,8 @@ const COMPARE: Operation = Operation::Call("<K as std::cmp::PartialEq>::eq");
 const BUILD: Operation = Operation::Call("<S as std::hash::BuildHasher>::hash_one");
 const KEY: Operation = Operation::Drop("K");
 const VALUE: Operation = Operation::Drop("V");
+const HASHER: Operation = Operation::Drop("std::hash::Hash::hash::H");
+const SLICE_HASHER: Operation = Operation::Drop("std::hash::Hash::hash_slice::H");
 
 const fn heap(line: &'static str) -> Finding {
     finding(
@@ -57,7 +59,7 @@ macro_rules! controls {
             generic(storage(breaks("crate::generic::with_builder<K, V, S>", Area::Maps, &[
                 finding("BL201", "handed-over", &["insert", "Hash for &K"],
                     "<std::hash::Hash::hash::H as std::hash::Hasher>", (GENERIC, "map.insert"))
-            ]), true), &[COMPARE, HASH, BUILD, KEY, VALUE]),
+            ]), true), &[COMPARE, HASH, BUILD, KEY, VALUE, HASHER, SLICE_HASHER]),
             generic(storage(holds("crate::generic::insert<K, V>", Area::Maps), true),
                 &[COMPARE, HASH, KEY, VALUE]),
             generic(storage(breaks("crate::generic::reserve<K, V>", Area::Maps, &[
