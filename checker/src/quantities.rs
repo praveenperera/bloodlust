@@ -1,5 +1,10 @@
 //! Static results for normal returns and for arbitrary execution prefixes
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+#[cfg(verus_only)]
+pub mod proof;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,6 +16,12 @@ use crate::{
 /// A transfer or operation in a compiler body
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Position {
     /// Name of the function instance
     pub function: String,
@@ -21,6 +32,12 @@ pub struct Position {
 /// Why the checker cannot supply a number, or the number it proved
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Count {
     /// No input can exceed this number
     Finite {
@@ -48,6 +65,12 @@ pub enum Count {
 /// Upper bounds for a single class of executions
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Counts {
     /// Heap requests, including requests for growth
     pub allocations: Count,
@@ -60,6 +83,12 @@ pub struct Counts {
 /// Source operation, independent of generated memory traffic
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Movement {
     /// Duplicate the buffer and keep the original usable
     Copy {
@@ -73,6 +102,12 @@ pub enum Movement {
 /// An operation reachable through a chain of helpers
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Operation {
     /// Buffer and reason for counting it
     pub movement: Movement,
@@ -85,6 +120,13 @@ pub struct Operation {
 /// Findings derived from the contract and the all-prefix counts
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
+#[cfg_attr(verus_only, derive(StructuralEq))]
 pub struct BoundFindings {
     /// The copy clause failed or could not be established
     pub copies: Option<DiagnosticCode>,
@@ -94,8 +136,10 @@ pub struct BoundFindings {
     pub creation: Option<DiagnosticCode>,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl BoundFindings {
     /// Whether every requested check passed
+    #[cfg_attr(verus_only, verus_spec(pass => ensures pass == self.clear()))]
     pub const fn is_empty(&self) -> bool {
         self.copies.is_none() && self.steps.is_none() && self.creation.is_none()
     }
@@ -104,6 +148,12 @@ impl BoundFindings {
 /// Results from compiler control flow, separate from the service graph
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Quantities {
     /// Only the service graph was analyzed
     Unchecked {},
@@ -122,8 +172,13 @@ pub enum Quantities {
     },
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Quantities {
     /// Judge only the requested clauses. A proven bound above a runtime limit is advisory
+    #[cfg_attr(verus_only, verus_spec(found => ensures
+        found == self.required_findings(contract),
+        found.clear() <==> self.satisfies(contract),
+    ))]
     pub const fn findings(&self, contract: Contract) -> BoundFindings {
         let copies = match (contract.copies, self) {
             (None, _) => None,

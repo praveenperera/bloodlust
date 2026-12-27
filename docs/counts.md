@@ -19,7 +19,7 @@ One logical copy duplicates buffer contents and leaves the source usable. Each c
 
 | Operation | Count |
 |---|---|
-| Slice `copy_from_slice`, `clone_from_slice`, `copy_within`, vector `extend_from_slice`, `extend_from_within`, string `push_str` | One per call |
+| Slice `copy_from_slice`, `clone_from_slice`, `copy_within`, vector `extend_from_slice`, `extend_from_within`, `extend` with borrowed elements, string `push_str` | One per call |
 | Slice `to_vec`, `to_vec_in`, slice or string `to_owned`, string slice `to_string` | One per call |
 | Cloning a vector, string or boxed slice | One per buffer |
 | Explicit raw pointer copies in application code | One per call |
@@ -27,7 +27,11 @@ One logical copy duplicates buffer contents and leaves the source usable. Each c
 
 A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
 
-Every contract lists copy sites with a path from the root. Look for a buffer inside a derived clone, `Cow::into_owned`, `resize` with vector elements and `cloned().collect()`. An operation with no copy review gives an unknown copy count. This does not change service or allocation findings.
+Every contract lists copy sites with a path from the root. Look for a buffer inside a derived clone, `Cow::into_owned`, `resize` with vector elements and `cloned().collect()`. The checker follows the compiler's control flow through ordinary calls. A rule that replaces code without a copy review gives an unknown copy count. This does not change service or allocation findings.
+
+For an explicit raw transfer the checker charges the application call. Inside the standard library it checks which operation owns the transfer. For example, the raw transfer inside slice `to_vec` is part of that copy. The shift inside vector `remove` is a relocation. A transfer without such a review, for example inside slice `repeat`, gives an unknown count. Extending a vector from another vector consumes the source. Extending it from borrowed elements leaves the source usable.
+
+The checker counts operations in the compiler representation. It cannot recognize a new buffer algorithm from its intent, for example a series of scalar assignments that duplicates a buffer.
 
 ## Measured controls
 

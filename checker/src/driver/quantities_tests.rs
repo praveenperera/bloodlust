@@ -184,3 +184,98 @@ fn transfers_survive_mir_optimization() {
 mod charges;
 #[path = "copies_tests.rs"]
 mod copies;
+
+#[test]
+fn a_shared_instance_preserves_each_method_table() {
+    let roots = reports(analyze(&marked(
+        r#"
+        trait Draw { fn draw(&self, b: &[u8]); }
+        struct Quiet;
+        struct Copying;
+        impl Draw for Quiet { fn draw(&self, _: &[u8]) {} }
+        impl Draw for Copying { fn draw(&self, b: &[u8]) { drop(b.to_vec()); } }
+        fn helper(d: &dyn Draw, b: &[u8]) { d.draw(b); }
+        #[root] fn quiet(b: &[u8]) { helper(&Quiet,b); }
+        #[root] fn copying(b: &[u8]) { helper(&Copying,b); }
+        #[root] fn both(b: &[u8]) { helper(&Copying,b); helper(&Quiet,b); }
+    "#,
+    )));
+    for (name, maximum) in [("quiet", 0), ("copying", 1), ("both", 1)] {
+        let Quantities::Checked { prefixes, .. } = result(&roots, name) else {
+            panic!()
+        };
+        assert_eq!(prefixes.allocations, Count::Finite { maximum }, "{name}");
+        assert_eq!(prefixes.copies, Count::Finite { maximum }, "{name}");
+    }
+}
+
+#[test]
+fn callbacks_keep_their_costs_and_missing_reviews() {
+    let roots = reports(analyze(&marked(
+        r#"
+        struct Tail;
+        impl Drop for Tail { fn drop(&mut self) { drop(Box::new(1)); } }
+        #[root] fn once(o:&std::sync::Once) {
+            let t=Tail;
+            o.call_once(move || {drop(t);drop(Box::new(2));});
+        }
+        #[root] fn caught() { drop(std::panic::catch_unwind(||Box::new(1))); }
+        #[root] fn lazy() {
+            static L:std::sync::LazyLock<Box<u8>>=std::sync::LazyLock::new(||Box::new(2));
+            std::hint::black_box(&*L);
+        }
+    "#,
+    )));
+    for name in ["once", "caught", "lazy"] {
+        let Quantities::Checked { prefixes, .. } = result(&roots, name) else {
+            panic!()
+        };
+        assert!(
+            matches!(prefixes.copies, Count::Unknown { .. }),
+            "{name}: {prefixes:?}"
+        );
+        assert!(
+            matches!(
+                prefixes.allocations,
+                Count::Unknown { .. } | Count::Finite { maximum: 1.. }
+            ),
+            "{name}: {prefixes:?}"
+        );
+    }
+    assert!(matches!(
+        allocations(&roots, "once").0,
+        Count::Finite { maximum: 2.. }
+    ));
+}
+
+#[test]
+fn cpu_detection_is_specific_to_the_reviewed_library() {
+    let roots = reports(analyze(
+        r#"
+        mod std_detect { pub mod detect {pub mod cache {
+            pub fn detect_and_initialize(a:&[u8])->Vec<u8> {a.to_vec()}
+        }}}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        fn native() -> bool {std::arch::is_x86_feature_detected!("avx2")}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        fn local(a:&[u8])->Vec<u8> {std_detect::detect::cache::detect_and_initialize(a)}
+    "#,
+    ));
+    for root in &roots {
+        let native = root.path().as_str().ends_with("native");
+        let Quantities::Checked { prefixes, .. } = root.bounds() else {
+            panic!()
+        };
+        let expected = Count::Finite {
+            maximum: u64::from(!native),
+        };
+        assert_eq!(prefixes.allocations, expected);
+        assert_eq!(prefixes.copies, expected);
+        assert_eq!(
+            root.verdict() == bloodlust_checker::report::Verdict::Pass,
+            native,
+            "{root:?}"
+        );
+    }
+    assert_eq!(roots.len(), 2);
+}

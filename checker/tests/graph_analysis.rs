@@ -4,18 +4,22 @@
 //! anything. It walks from one root at a time and reads its rules from the documentation
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
     num::NonZeroU32,
 };
 
 use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
-        ReviewedLeaf, Root, SourceLocation, Unknown, UnknownDimension, UnknownReason, analyze,
+        Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
+        UnknownReason, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, RootReport, Verdict, Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, MAX_WITNESSES, RootReport, Verdict,
+        Violation, Witness,
     },
 };
 use serde_json::{Value, from_str, from_value, to_value};
@@ -44,15 +48,108 @@ mod oracle {
     #[derive(Debug, Default, PartialEq, Eq)]
     pub struct Evidence {
         pub sources: u64,
-        /// Lengths of the shortest paths to the nearest three sources, in ascending order
         pub lengths: Vec<usize>,
     }
 
-    impl Evidence {
-        fn add(&mut self, distance: usize) {
-            self.sources += 1;
-            self.lengths.push(distance);
+    #[derive(Debug)]
+    struct ExpectedPlace {
+        site: Option<SourceLocation>,
+        length: usize,
+        names: BTreeSet<String>,
+    }
+
+    /// Enumerates each edit independently, walking forwards again from every library call
+    fn places(graph: &Graph, entry: usize, fact: Fact) -> Vec<ExpectedPlace> {
+        let mut places = Vec::<ExpectedPlace>::new();
+        let mut by_id = BTreeMap::<PlaceId, usize>::new();
+        let mut add = |site: Option<&Site>, name: &str, length| {
+            let index = match site {
+                Some(site) => *by_id.entry(site.id).or_insert(places.len()),
+                None => places.len(),
+            };
+            if index == places.len() {
+                places.push(ExpectedPlace {
+                    site: site.map(|site| site.location.clone()),
+                    length,
+                    names: BTreeSet::new(),
+                });
+            }
+            let place = &mut places[index];
+            if length < place.length {
+                place.length = length;
+                place.names.clear();
+            }
+            if length == place.length {
+                place.names.insert(name.to_owned());
+            }
+        };
+
+        for (index, prefix) in distances(graph, entry, false) {
+            let node = &graph.nodes()[index];
+            if node.owner != Owner::Local {
+                continue;
+            }
+            let observations = match &node.body {
+                NodeBody::Analyzed { observations, .. } => observations.as_slice(),
+                NodeBody::Opaque { known, .. } => known,
+                NodeBody::Reviewed(_) => &[],
+            };
+            for (i, (found, end)) in facts(node).into_iter().enumerate() {
+                if found == fact {
+                    add(
+                        observations.get(i).and_then(|o| o.site.as_ref()),
+                        &end.operation,
+                        prefix,
+                    );
+                }
+            }
+            for edge in edges(node) {
+                let callee = edge.callee.index();
+                if graph.nodes()[callee].owner == Owner::Local {
+                    continue;
+                }
+                let suffix = distances(graph, callee, true)
+                    .into_iter()
+                    .filter(|(n, _)| {
+                        facts(&graph.nodes()[*n])
+                            .iter()
+                            .any(|(found, _)| *found == fact)
+                    })
+                    .map(|(_, distance)| distance)
+                    .min();
+                if let Some(length) = suffix {
+                    add(
+                        edge.site.as_ref(),
+                        &graph.nodes()[callee].label,
+                        prefix + 1 + length,
+                    );
+                }
+            }
         }
+        places
+    }
+
+    pub fn check_places(graph: &Graph, entry: usize, fact: Fact, evidence: &super::Evidence) {
+        let mut remaining = places(graph, entry, fact);
+        assert_eq!(evidence.sources().get(), remaining.len() as u64);
+        for witness in evidence.witnesses() {
+            let (name, site) = witness.at_place();
+            let matched = remaining
+                .iter()
+                .position(|p| {
+                    p.site.as_ref() == site
+                        && p.names.contains(name)
+                        && p.length == witness.steps.len()
+                })
+                .unwrap_or_else(|| {
+                    panic!("unexpected place {witness:#?}, remaining {remaining:#?}")
+                });
+            remaining.swap_remove(matched);
+        }
+        assert_eq!(
+            remaining.len(),
+            (evidence.sources().get() as usize).saturating_sub(MAX_WITNESSES)
+        );
     }
 
     pub fn judge(graph: &Graph, root: &Root) -> Expected {
@@ -63,12 +160,12 @@ mod oracle {
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
         let mut exhaustion = None::<Evidence>;
 
-        for (node, distance) in distances(graph, root.entry.index()) {
+        for (node, _) in distances(graph, root.entry.index(), false) {
             let node = &graph.nodes()[node];
             for (fact, _) in facts(node) {
                 let violation = match fact {
                     Fact::MayExhaust => {
-                        exhaustion.get_or_insert_default().add(distance);
+                        exhaustion.get_or_insert_default();
                         continue;
                     }
                     Fact::Service(service) => {
@@ -84,7 +181,7 @@ mod oracle {
                         Violation::Unknown { unknown }
                     }
                 };
-                evidence.entry(violation).or_default().add(distance);
+                evidence.entry(violation).or_default();
             }
             for rule in rules(node) {
                 *rule_hits.entry(rule.to_string()).or_default() += 1;
@@ -92,9 +189,17 @@ mod oracle {
         }
 
         evidence.retain(|violation, _| is_violated(root.contract, *violation));
-        for entry in evidence.values_mut().chain(&mut exhaustion) {
-            entry.lengths.sort_unstable();
-            entry.lengths.truncate(3);
+        for (fact, entry) in evidence
+            .iter_mut()
+            .map(|(v, e)| (fact(*v), e))
+            .chain(exhaustion.iter_mut().map(|e| (Fact::MayExhaust, e)))
+        {
+            let places = places(graph, root.entry.index(), fact);
+            entry.sources = places.len() as u64;
+            if places.len() <= MAX_WITNESSES {
+                entry.lengths = places.iter().map(|p| p.length).collect();
+                entry.lengths.sort_unstable();
+            }
         }
 
         Expected {
@@ -108,13 +213,16 @@ mod oracle {
     }
 
     /// Finds reachable nodes by depth-first search and lowers distances until none improves
-    fn distances(graph: &Graph, entry: usize) -> BTreeMap<usize, usize> {
+    fn distances(graph: &Graph, entry: usize, external_only: bool) -> BTreeMap<usize, usize> {
         let mut distances = BTreeMap::from([(entry, 0)]);
         let mut stack = vec![entry];
         while let Some(node) = stack.pop() {
             let next = distances[&node] + 1;
             for edge in edges(&graph.nodes()[node]) {
                 let callee = edge.callee.index();
+                if external_only && graph.nodes()[callee].owner == Owner::Local {
+                    continue;
+                }
                 if distances.get(&callee).is_none_or(|known| next < *known) {
                     distances.insert(callee, next);
                     stack.push(callee);
@@ -128,7 +236,7 @@ mod oracle {
     fn is_violated(contract: Contract, violation: Violation) -> bool {
         let is_zero = match contract.allocation {
             AllocationPolicy::Unlimited => false,
-            AllocationPolicy::None => true,
+            AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
             AllocationPolicy::Limited(limits) => {
                 limits.allocations() == Some(0) || limits.bytes() == Some(0)
             }
@@ -155,6 +263,7 @@ mod oracle {
     /// Lists the facts of a node with the rest of a witness that ends there
     pub fn facts(node: &Node) -> Vec<(Fact, Witness)> {
         let at_node = |rule: Option<&RuleId>| Witness {
+            place: 0,
             steps: Vec::new(),
             operation: node.label.clone(),
             rule: rule.cloned(),
@@ -165,10 +274,11 @@ mod oracle {
                 .iter()
                 .map(|observation| {
                     let end = Witness {
+                        place: 0,
                         steps: Vec::new(),
                         operation: observation.operation.clone(),
                         rule: observation.rule.clone(),
-                        site: observation.site.clone(),
+                        site: observation.site.as_ref().map(|s| s.location.clone()),
                     };
                     (observation.fact, end)
                 })
@@ -226,15 +336,20 @@ mod oracle {
     /// Returns whether the witness follows real edges to a real source of the fact
     pub fn is_real(graph: &Graph, entry: NodeId, fact: Fact, witness: &Witness) -> bool {
         let mut ends = BTreeSet::from([entry.index()]);
-        for step in &witness.steps {
+        for (index, step) in witness.steps.iter().enumerate() {
             ends = ends
                 .into_iter()
+                .filter(|&node| {
+                    index < witness.place
+                        || (graph.nodes()[node].owner == Owner::Local) == (index == witness.place)
+                })
                 .flat_map(|node| edges(&graph.nodes()[node]))
                 .filter(|edge| {
                     graph.nodes()[edge.callee.index()].label == step.callee
+                        && graph.nodes()[edge.callee.index()].owner == step.owner
                         && edge.kind == step.kind
                         && edge.path == step.path
-                        && edge.site == step.site
+                        && edge.site.as_ref().map(|site| &site.location) == step.site.as_ref()
                 })
                 .map(|edge| edge.callee.index())
                 .collect();
@@ -242,8 +357,13 @@ mod oracle {
 
         let mut end = witness.clone();
         end.steps.clear();
+        end.place = 0;
 
         ends.into_iter()
+            .filter(|&node| {
+                (graph.nodes()[node].owner == Owner::Local)
+                    == (witness.place == witness.steps.len())
+            })
             .any(|node| facts(&graph.nodes()[node]).contains(&(fact, end.clone())))
     }
 }
@@ -286,6 +406,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
             .map(|finding| (oracle::fact(finding.violation()), finding.evidence()))
             .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)));
         for (fact, evidence) in explained {
+            oracle::check_places(graph, root.entry.index(), fact, evidence);
             for witness in evidence.witnesses() {
                 assert!(
                     oracle::is_real(graph, root.entry, fact, witness),
@@ -323,7 +444,13 @@ fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
 fn summary(evidence: &Evidence) -> oracle::Evidence {
     oracle::Evidence {
         sources: evidence.sources().get(),
-        lengths: lengths(evidence.witnesses()),
+        lengths: if evidence.sources().get() > MAX_WITNESSES as u64 {
+            Vec::new()
+        } else {
+            let mut lengths = lengths(evidence.witnesses());
+            lengths.sort_unstable();
+            lengths
+        },
     }
 }
 
@@ -357,11 +484,14 @@ fn operations(witnesses: &[Witness]) -> Vec<&str> {
         .collect()
 }
 
-fn site(line: u32, column: u32) -> SourceLocation {
-    SourceLocation {
-        file: "src/main.rs".to_owned(),
-        line: NonZeroU32::new(line).unwrap(),
-        column: NonZeroU32::new(column).unwrap(),
+fn site(line: u32, column: u32) -> Site {
+    Site {
+        id: PlaceId(line as usize * 100 + column as usize),
+        location: SourceLocation {
+            file: "src/main.rs".to_owned(),
+            line: NonZeroU32::new(line).unwrap(),
+            column: NonZeroU32::new(column).unwrap(),
+        },
     }
 }
 
@@ -417,7 +547,7 @@ struct Sketch(GraphBuilder);
 
 impl Sketch {
     fn node(&mut self, label: &str) -> NodeId {
-        self.0.intern(label)
+        self.0.intern(label, Owner::Local)
     }
 
     fn describe(&mut self, node: NodeId, body: NodeBody) {
@@ -513,7 +643,12 @@ fn a_chain_reports_every_step_of_the_path() {
             .iter()
             .map(|step| (step.kind, step.path, step.site.clone()))
             .collect::<Vec<_>>();
-        assert_eq!(found, steps);
+        assert_eq!(
+            found,
+            steps
+                .clone()
+                .map(|(kind, path, site)| (kind, path, site.map(|s| s.location)))
+        );
         assert_eq!(witness.operation, "std::fs::read");
         assert_eq!(witness.rule, Some(rule("fs::read")));
         assert_eq!(witness.site, None);
@@ -614,12 +749,138 @@ fn many_sources_keep_the_exact_count_and_the_nearest_examples() {
     let reports = sketch.check();
     let finding = &reports[0].findings()[0];
     assert_eq!(finding.sources().get(), 7);
-    assert_eq!(lengths(finding.witnesses()), [1, 1, 2]);
+    assert_eq!(lengths(finding.witnesses()), [1, 1, 2, 2, 2, 2, 2]);
     assert_eq!(
         operations(finding.witnesses()),
-        ["near read 0", "near read 1", "far read 0"]
+        [
+            "near read 0",
+            "near read 1",
+            "far read 0",
+            "far read 1",
+            "far read 2",
+            "far read 3",
+            "far read 4"
+        ]
     );
     assert_eq!(reports[0].rule_hits()[&rule("clock::instant-now")].get(), 7);
+}
+
+#[test]
+fn a_back_edge_cannot_blame_the_library_for_a_callback() {
+    let mut sketch = Sketch::default();
+    let [root, callback] = ["root", "callback"].map(|n| sketch.node(n));
+    let [apply, cycle, clock] =
+        ["apply", "cycle", "clock"].map(|n| sketch.0.intern(n, Owner::Dependency));
+    sketch.calls(root, &[apply, apply]);
+    sketch.calls(apply, &[cycle, callback]);
+    sketch.calls(cycle, &[apply]);
+    sketch.analyzed(
+        callback,
+        vec![],
+        vec![Edge {
+            site: Some(site(8, 5)),
+            ..call(clock)
+        }],
+    );
+    sketch.analyzed(
+        clock,
+        vec![observe(Fact::Service(Service::Clock), "now")],
+        vec![],
+    );
+    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+
+    let reports = sketch.check();
+    let evidence = reports[0].findings()[0].evidence();
+    assert_eq!(evidence.sources().get(), 1);
+    let witness = &evidence.witnesses()[0];
+    assert_eq!(callees(witness), ["apply", "callback", "clock"]);
+    assert_eq!(witness.place, 2);
+    assert_eq!(witness.at_place(), ("clock", Some(&site(8, 5).location)));
+}
+
+#[test]
+fn repeated_places_take_the_shortest_complete_route() {
+    let mut sketch = Sketch::default();
+    let [root, a, b] = ["root", "helper<A>", "helper<B>"].map(|n| sketch.node(n));
+    let [far, near, now] = ["far", "near", "now"].map(|n| sketch.0.intern(n, Owner::Dependency));
+    sketch.calls(root, &[a, b]);
+    let invoke = |callee| Edge {
+        site: Some(site(12, 2)),
+        ..call(callee)
+    };
+    sketch.analyzed(a, vec![], vec![invoke(far)]);
+    sketch.analyzed(b, vec![], vec![invoke(near), invoke(near)]);
+    sketch.calls(far, &[far, near]);
+    sketch.calls(near, &[far, now]);
+    sketch.analyzed(now, vec![clock("read")], vec![]);
+    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+
+    let reports = sketch.check();
+    let finding = &reports[0].findings()[0];
+    assert_eq!(finding.sources().get(), 1);
+    assert_eq!(
+        callees(&finding.witnesses()[0]),
+        ["helper<B>", "near", "now"]
+    );
+}
+
+#[test]
+fn a_normal_drop_wins_a_tie_in_either_order() {
+    for reverse in [false, true] {
+        let mut sketch = Sketch::default();
+        let root = sketch.node("draw");
+        let sink = sketch.0.intern("drop of Guard", Owner::Dependency);
+        let mut edges = [EdgePath::Cleanup, EdgePath::Normal].map(|path| Edge {
+            callee: sink,
+            kind: EdgeKind::Drop,
+            path,
+            site: Some(site(13, 1)),
+        });
+        if reverse {
+            edges.reverse();
+        }
+        sketch.analyzed(root, vec![], edges.into());
+        sketch.analyzed(sink, vec![clock("now")], vec![]);
+        sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+        let reports = sketch.check();
+        let finding = &reports[0].findings()[0];
+        assert_eq!(finding.sources().get(), 1);
+        assert_eq!(finding.witnesses()[0].steps[0].path, EdgePath::Normal);
+    }
+}
+
+#[test]
+fn distinct_calls_to_one_operation_survive_both_limits() {
+    let mut sketch = Sketch::default();
+    let root = sketch.node("root");
+    let sink = sketch.0.intern("dependency", Owner::Dependency);
+    let edges = (1..=40)
+        .map(|line| Edge {
+            site: Some(site(line, 1)),
+            ..call(sink)
+        })
+        .collect();
+    sketch.analyzed(root, vec![], edges);
+    sketch.analyzed(
+        sink,
+        vec![
+            clock("read"),
+            clock("read again"),
+            observe(Fact::MayExhaust, "abort"),
+        ],
+        vec![],
+    );
+    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+    let reports = sketch.check();
+    for evidence in [
+        reports[0].findings()[0].evidence(),
+        reports[0].exhaustion().unwrap(),
+    ] {
+        let wire = to_value(evidence).unwrap();
+        assert_eq!(wire["sources"], 40);
+        assert_eq!(wire["omitted"], 24);
+        assert_eq!(wire["witnesses"][15]["steps"][0]["site"]["line"], 16);
+    }
 }
 
 #[test]
@@ -803,6 +1064,7 @@ fn a_missing_allocation_fact_only_matters_under_a_zero_limit() {
         (limited(None, Some(0)), Verdict::Fail),
         (limited(Some(1), Some(0)), Verdict::Fail),
         (AllocationPolicy::None, Verdict::Fail),
+        (AllocationPolicy::StaticOnly, Verdict::Fail),
     ];
 
     let mut sketch = Sketch::default();
@@ -903,7 +1165,9 @@ fn the_golden_report_is_reproduced() {
         rule: Some(rule("alloc::slice-to-vec")),
         ..observe(Fact::MayAllocate, "<[u8]>::to_vec")
     };
-    let exhausted = sketch.node("alloc::raw_vec::handle_error");
+    let exhausted = sketch
+        .0
+        .intern("alloc::raw_vec::handle_error", Owner::StandardLibrary);
     sketch.analyzed(copy, vec![growth], vec![call(exhausted)]);
     sketch.describe(
         exhausted,
@@ -925,6 +1189,61 @@ fn the_golden_report_is_reproduced() {
     assert_eq!(to_value(report).unwrap(), original);
 }
 
+/// Lists every variant of an enum, and does not compile when one is missing
+macro_rules! every {
+    ($name:ident: $($variant:ident),+ $(,)?) => {{
+        let _ = |value: $name| match value {
+            $($name::$variant => (),)+
+        };
+        [$($name::$variant),+]
+    }};
+}
+
+/// The proofs of the analysis assume that these derived orders are total, and that only equal
+/// values compare as equal
+#[test]
+fn derived_orders_are_lawful() {
+    fn check<T: Ord + Copy + Debug>(values: &[T]) {
+        for (i, a) in values.iter().enumerate() {
+            for (k, b) in values.iter().enumerate() {
+                assert_eq!(a == b, i == k, "{a:?} {b:?}");
+                assert_eq!(a.cmp(b) == Ordering::Equal, i == k, "{a:?} {b:?}");
+                assert_eq!(a.partial_cmp(b), Some(a.cmp(b)), "{a:?} {b:?}");
+                assert_eq!(a.cmp(b), b.cmp(a).reverse(), "{a:?} {b:?}");
+                for c in values {
+                    let is_ordered = a <= b && b <= c;
+                    assert!(!is_ordered || a <= c, "{a:?} {b:?} {c:?}");
+                }
+            }
+        }
+    }
+
+    let dimensions = every!(UnknownDimension: Effects, Allocation, Both);
+    let reasons = every!(UnknownReason:
+        FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric,
+        UnmodeledIntrinsic, InlinedCallLoss, ExpansionCap, MissingDropGlue, InlineAssembly,
+        UnsupportedShim, Coroutine, TaskSpawn, TlsInit, UnsupportedOperation, UnsupportedRoot,
+    );
+    let unknowns = reasons
+        .iter()
+        .flat_map(|reason| dimensions.map(|dimension| unknown(*reason, dimension)))
+        .collect::<Vec<_>>();
+    let violations = every!(Service: Fs, Net, Stdio, Clock, Env, Process)
+        .into_iter()
+        .map(|service| Violation::ForbiddenService { service })
+        .chain([Violation::PotentialAllocation {}])
+        .chain(
+            unknowns
+                .iter()
+                .map(|unknown| Violation::Unknown { unknown: *unknown }),
+        )
+        .collect::<Vec<_>>();
+
+    assert_eq!((unknowns.len(), violations.len()), (48, 55));
+    check(&unknowns);
+    check(&violations);
+}
+
 /// Small deterministic generator (SplitMix64), so a failure always repeats
 struct Random(u64);
 
@@ -943,7 +1262,7 @@ impl Random {
         values[self.below(values.len())]
     }
 
-    fn site(&mut self) -> Option<SourceLocation> {
+    fn site(&mut self) -> Option<Site> {
         (self.below(3) > 0).then(|| site(self.below(90) as u32 + 1, self.below(9) as u32 + 1))
     }
 
@@ -991,6 +1310,7 @@ impl Random {
         let allocation = self.pick(&[
             AllocationPolicy::Unlimited,
             AllocationPolicy::None,
+            AllocationPolicy::StaticOnly,
             limited(Some(2), None),
             limited(Some(0), Some(8)),
         ]);
@@ -1005,8 +1325,23 @@ impl Random {
 
     fn graph(&mut self) -> Graph {
         let mut sketch = Sketch::default();
+        let mut locals = Vec::new();
         let nodes = (0..=self.below(9))
-            .map(|_| sketch.node(self.pick(&["draw", "shade", "load"])))
+            .map(|i| {
+                let local = i == 0 || self.below(2) == 0;
+                let owner = if local {
+                    Owner::Local
+                } else {
+                    Owner::Dependency
+                };
+                let node = sketch
+                    .0
+                    .intern(self.pick(&["draw", "shade", "load"]), owner);
+                if local {
+                    locals.push(node);
+                }
+                node
+            })
             .collect::<Vec<_>>();
         for node in &nodes {
             let body = match self.below(8) {
@@ -1035,7 +1370,7 @@ impl Random {
             sketch.describe(*node, body);
         }
         for n in 0..=self.below(3) {
-            let (contract, entry) = (self.contract(), self.pick(&nodes));
+            let (contract, entry) = (self.contract(), self.pick(&locals));
             sketch.root(&format!("crate::root{n}"), contract, entry);
         }
 
@@ -1047,7 +1382,7 @@ impl Random {
 fn generated_graphs_agree_with_the_reference() {
     let mut random = Random(2026);
     let mut passed = 0;
-    let mut truncated = 0;
+    let mut many_places = 0;
     let mut distant = 0;
     let mut exhausted = 0;
     let mut seen = BTreeSet::new();
@@ -1058,21 +1393,16 @@ fn generated_graphs_agree_with_the_reference() {
             let is_noted = report.exhaustion().is_some();
             exhausted += usize::from(is_noted && report.verdict() == Verdict::Pass);
             for finding in report.findings() {
-                truncated += usize::from(finding.sources().get() > 3);
+                many_places += usize::from(finding.sources().get() > 3);
                 distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
-
-                let mut shown = operations(finding.witnesses());
-                shown.retain(|operation| operation.starts_with("operation "));
-                let distinct = shown.iter().collect::<BTreeSet<_>>().len();
-                assert_eq!(distinct, shown.len(), "{finding:#?}");
             }
         }
     }
 
     // agreement means little if the generator stops producing these cases
     assert!(
-        passed > 100 && truncated > 100 && distant > 100 && exhausted > 100,
-        "{passed} {truncated} {distant} {exhausted}"
+        passed > 100 && many_places > 100 && distant > 100 && exhausted > 100,
+        "{passed} {many_places} {distant} {exhausted}"
     );
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),

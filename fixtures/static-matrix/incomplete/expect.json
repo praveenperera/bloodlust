@@ -4,6 +4,7 @@
   "target": {"kind": "lib", "name": "matrix_incomplete"},
   "features": [],
   "roots": [
+    {"path": "crate::cycles", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::dynamic_dispatch", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::function_pointer", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::foreign_function", "effects": [], "allocation": {"kind": "unlimited"}},

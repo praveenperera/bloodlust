@@ -15,6 +15,7 @@ mod policy;
 /// ```text
 /// #[contract(effects(<service>, ...))]
 /// #[contract(effects(<service>, ...), no_alloc)]
+/// #[contract(effects(<service>, ...), no_alloc(static))]
 /// #[contract(effects(<service>, ...), no_copy)]
 /// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>))]
@@ -30,10 +31,12 @@ mod policy;
 /// borrow with named lifetimes, but it cannot have type or const parameters or `impl Trait`
 /// arguments
 ///
-/// `no_alloc` and heap limits need the `budget` feature of `bloodlust`, which is on by default.
-/// Without it they are a compile error, so no limit is ever accepted and then not enforced
+/// Choose one allocation clause. Both forms of `no_alloc` ask `cargo bloodlust check` to reject
+/// possible heap requests. Only the checker enforces `no_alloc(static)`. It needs just the
+/// `contract` feature and adds no run-time guard, even with all features enabled
 ///
-/// On stable Rust the macro checks the syntax and enforces heap limits at run time.
+/// Plain `no_alloc` and heap limits add run-time guards. They need the `budget` feature of
+/// `bloodlust`, which is on by default. Without it they are a compile error.
 /// Use `cargo bloodlust check` for services, copies and `steps`. The `steps` clause requires
 /// every cycle to spend from a step budget supplied by the caller or a loan from that budget
 ///

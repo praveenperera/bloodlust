@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     process,
 };
@@ -21,9 +22,15 @@ pub(super) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut temporary = name.to_owned();
     temporary.push(format!(".{}.tmp", process::id()));
     let temporary = directory.join(temporary);
+    // a private Cargo configuration must stay private across an edit
+    let mode = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => metadata.permissions().mode() & 0o777,
+        _ => 0o666,
+    };
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(&temporary)?;
 
     let result = fill(file, content).and_then(|()| fs::rename(&temporary, path));

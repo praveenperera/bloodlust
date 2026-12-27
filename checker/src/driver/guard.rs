@@ -85,7 +85,7 @@ impl Guard {
                 };
                 value.const_.try_to_scalar_int()?.to_u64()
             }
-            Definition::Copy(_) => return None,
+            Definition::Copy(_) | Definition::Parameter(_) | Definition::Unsize(..) => return None,
         };
         let mut writes = 0;
         let mut escaped = false;

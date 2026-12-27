@@ -23,22 +23,39 @@ A contract does not say that a function is deterministic, free of panics, free o
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
 | `effects(...)` | Syntax only | Every service that the function can reach must be declared |
-| No budget | No claim | Allocation is reported in the result file, but never judged |
-| `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
+| No allocation clause | No claim | Allocation is reported in the result file, but never judged |
+| `no_alloc(static)` | Syntax only, no guard | The function must never request heap storage |
+| `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | The function must never request heap storage |
 | Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
+Choose `no_alloc(static)` for a library whose callers use their own allocator or cannot prepare each thread. Run the checker for each build you rely on. Choose plain `no_alloc` when you also need to catch a heap request during execution. Both forms allow fixed storage, and both fail the check if the checker cannot resolve an allocation.
+
+The choice applies to one function. A guarded caller counts requests made inside a `no_alloc(static)` function. A guarded callee still needs `Counting` and a prepared thread, even when its caller uses `no_alloc(static)`.
+
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 6, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 7, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
+Rules for the standard library apply only to definitions in `core`, `alloc`, `std` or `std_detect` loaded from the pinned compiler’s sysroot.
+
+If the selected package depends directly on `bloodlust`, the version must match the checker, even if the package uses a different name for the library. Other dependencies can use a different version.
+
+The meter rules require a [verified build](architecture.md#driver) of the matching version. The checker verifies the runtime’s source files, edition and dependencies. Only the `bloodlust_macros` procedural macro crate can come from outside the pinned compiler’s sysroot. A different version, an edited runtime, a substituted dependency or a missing record gets no exemption. The checker follows the body of an operation without a rule. If the body is unavailable, the result is unknown.
 
 - **Yes** under Allocation means that the operation can request heap storage, not that it always does
 - **Followed** means that the rule states what is known and the body is visited as well, because it can run your code, such as a path conversion, a clone or a destructor
+
+### Trait objects and hash tables
+
+The checker can follow a call through `&dyn Trait` or `&mut dyn Trait` when it can trace the reference to one conversion from a concrete type. It follows copies and reborrows. A direct helper call can carry the concrete type of one such argument. The checker follows the selected method, including a closure that implements `Fn` or `FnMut`.
+
+For example, `HashMap::get` and `HashSet::contains` can pass `effects(), no_alloc` with integer keys. The checker follows the key's hashing and equality checks. It reports a clock read or allocation in either one.
+
+Build the table outside the contract and pass it in for lookups. Creating a table with the default hasher needs a random seed from code the checker cannot inspect. Growing a table stays unknown even under `effects()` alone. The compiler omits the bodies of two error handlers, and cleanup during rehashing can call a destructor through a stored function pointer. Keep operations that can grow the table, including `insert` and `entry`, outside the contract.
 
 ### Clock
 
@@ -61,30 +78,40 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 | `fs::file-open` | `File::open` | `fs` | yes | yes |
 | `fs::file-create` | `File::create`, `File::create_new` | `fs` | yes | yes |
 | `fs::open-options-open` | `OpenOptions::open` | `fs` | yes | yes |
-| `fs::metadata` | `fs::metadata`, `fs::symlink_metadata`, `Path::exists`, `Path::is_file`, `Path::is_dir` | `fs` | yes | generic forms |
-| `fs::read-dir` | `fs::read_dir` | `fs` | yes | yes |
+| `fs::metadata` | `std::fs::exists`, metadata and symlink metadata, `Path` existence and file type checks | `fs` | yes | generic forms |
+| `fs::read-dir` | `fs::read_dir` and advancing the iterator | `fs` | yes | yes |
 | `fs::create-dir` | `fs::create_dir`, `fs::create_dir_all` | `fs` | yes | yes |
 | `fs::remove` | `fs::remove_file`, `fs::remove_dir`, `fs::remove_dir_all` | `fs` | yes | yes |
 | `fs::rename` | `fs::rename` | `fs` | yes | yes |
 | `fs::copy` | `fs::copy` | `fs` | yes | yes |
-| `fs::handle-io` | [Stream methods](#stream-methods) of `File` and `Dir` | `fs` | by method | no |
-| `fs::handle-drop` | Dropping a `File` or `Dir` | `fs` | no | no |
+| `fs::handle-io` | [Stream methods](#stream-methods) of `File`, positioned I/O, file locks, sync, length, times, permissions, handle copies, directory handle and entry queries | `fs` | by method | no |
+| `fs::handle-drop` | Dropping a `File`, `Dir`, `ReadDir` or `DirEntry` | `fs` | no | no |
+| `fs::path` | Hard and symbolic links, reading links, canonical paths, rename without replacement, permissions, times, ownership, root changes, FIFOs and paths relative to a directory handle | `fs` | yes | generic forms |
+| `fs::media-dirs` | Unix media directory lookup reads the user configuration file | `fs`, `env` | yes | no |
+| `alloc::path-copy` | `DirEntry::path`, `file_name`, copying, normalizing or changing a path and advancing `SplitPaths` | none | yes | no |
 
 ### Network
 
 | Rule | Operations | Service | Allocation | Followed |
 |---|---|---|---|---|
-| `net::tcp-connect` | `TcpStream::connect`, `TcpStream::connect_timeout` | `net` | yes | own address types |
-| `net::tcp-bind` | `TcpListener::bind` | `net` | yes | own address types |
-| `net::tcp-accept` | `TcpListener::accept` | `net` | yes | no |
-| `net::udp-bind` | `UdpSocket::bind` | `net` | yes | own address types |
-| `net::udp-connect` | `UdpSocket::connect` | `net` | yes | own address types |
-| `net::udp-send` | `UdpSocket::send`, `UdpSocket::send_to` | `net` | yes | own address types |
-| `net::udp-receive` | `UdpSocket::recv`, `UdpSocket::recv_from` | `net` | yes | no |
+| `net::tcp-connect` | `TcpStream::connect`, `connect_timeout` | `net`, also `clock` for the timeout | name lookup | own address types |
+| `net::tcp-bind` | `TcpListener::bind` | `net` | name lookup | own address types |
+| `net::tcp-accept` | `TcpListener::accept`, advancing `Incoming` or `IntoIncoming` | `net` | no | no |
+| `net::udp-bind` | `UdpSocket::bind` | `net` | name lookup | own address types |
+| `net::udp-connect` | `UdpSocket::connect` | `net` | name lookup | own address types |
+| `net::udp-send` | `UdpSocket::send`, `UdpSocket::send_to` | `net` | name lookup | own address types |
+| `net::udp-receive` | `UdpSocket::recv`, `UdpSocket::recv_from` | `net` | no | no |
 | `net::handle-io` | [Stream methods](#stream-methods) of TCP, UDP and Unix sockets | `net` | by method | no |
 | `net::handle-drop` | Dropping a TCP, UDP or Unix socket | `net` | no | no |
+| `net::hostname` | Host name of this machine | `net` | yes | no |
+| `net::socket` | Addresses, cloning, shutdown, peeking, multicast membership, socket options and errors | `net` | no | no |
+| `net::unix` | Unix stream, listener and datagram creation, connections, accept, advancing `Incoming`, options, addresses, credentials and I/O including ancillary data | `net` | no | the path's `AsRef<Path>` conversion and destructor |
+| `net::resolve` | `ToSocketAddrs` on text or a host and port | `net` | yes | no |
+| `support::numeric-address` | Parsing ASCII addresses and `ToSocketAddrs` on socket addresses, IP and port pairs and socket address slices | none | no | no |
 
 The C library resolves a host name, and the files and requests that this needs count as `net`. Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of them count as standard addresses. Any other address type is followed, because resolving it runs its own code.
+
+If `HOME` is unset or empty, `env::home_dir` and `HomeDirs::xdg` can look up the user in the system account database. This lookup can read files or contact a local name service. Both forms count as `fs` in addition to `env`.
 
 ### Standard streams
 
@@ -93,12 +120,15 @@ The C library resolves a host name, and the files and requests that this needs c
 | `stdio::stdin` | `io::stdin` | `stdio` | yes | no |
 | `stdio::stdout` | `io::stdout` | `stdio` | yes | no |
 | `stdio::stderr` | `io::stderr` | `stdio` | no | no |
-| `stdio::lock` | `lock` of all three | `stdio` | no | no |
+| `stdio::lock` | `lock` of all three and `Stdin::lines` | `stdio` | no | no |
 | `stdio::read-line` | `Stdin::read_line` | `stdio` | yes | no |
 | `stdio::print` | `print!`, `println!` | `stdio` | yes | formatted values |
 | `stdio::eprint` | `eprint!`, `eprintln!` | `stdio` | yes | formatted values |
 | `stdio::handle-io` | [Stream methods](#stream-methods) of the streams and their locks | `stdio` | by method | no |
 | `stdio::handle-drop` | Dropping a stream or its lock | `stdio` | no | no |
+| `stdio::take-fd` | Unix `StdioExt::take_fd` opens `/dev/null` and replaces the stream | `fs`, `stdio` | yes | no |
+| `stdio::replace-fd` | Unix `set_fd` and `replace_fd` | `stdio` | no | argument conversion. Closing an untyped descriptor gives `raw-ffi` |
+| `support::stream-copy` | `io::copy` between two known stream handles | both handles | no | other readers or writers |
 
 ### Environment and processes
 
@@ -106,16 +136,21 @@ The C library resolves a host name, and the files and requests that this needs c
 |---|---|---|---|---|
 | `env::var` | `env::var` | `env` | yes | yes |
 | `env::var-os` | `env::var_os` | `env` | yes | yes |
-| `env::vars` | `env::vars`, `env::vars_os` | `env` | yes | no |
+| `env::vars` | `env::vars`, `env::vars_os`, `Command::get_resolved_envs` | `env` | yes | no |
 | `env::args` | `env::args`, `env::args_os` | `env` | yes | no |
-| `env::current-dir` | `env::current_dir` | `env` | yes | no |
+| `env::current-dir` | `env::current_dir`, `set_current_dir`, `path::absolute`, `Path::absolute` | `env` | yes | generic forms |
 | `env::temp-dir` | `env::temp_dir` | `env` | yes | no |
 | `env::current-exe` | `env::current_exe` | `env` | yes | no |
+| `env::home-dir` | `env::home_dir` and Unix `HomeDirs::xdg` | `env`, `fs` | yes | no |
+| `env::change` | Set and remove variables | `env` | yes | generic forms |
+| `process::id` | Process and parent IDs | `process` | no | no |
+| `process::child` | Send signals, kill, wait and collect output | `process` | collecting output | no |
+| `process::exec` | Replace the calling process | `process` | yes | stored `pre_exec` callbacks give `dynamic-dispatch` |
 | `process::spawn` | `Command::spawn` | `process` | yes | no |
 | `process::output` | `Command::output` | `process` | yes | no |
 | `process::status` | `Command::status` | `process` | yes | no |
-| `process::describe` | `Command::new`, `Command::arg` | none | yes | generic forms |
-| `process::pipe-io` | [Stream methods](#stream-methods) of `ChildStdin`, `ChildStdout` and `ChildStderr` | `process` | by method | no |
+| `process::describe` | Build commands, set arguments, environment, groups and directories, register `pre_exec` | none | yes | generic forms. A stored callback can have an unknown destructor |
+| `process::pipe-io` | `io::pipe` and [Stream methods](#stream-methods) of `ChildStdin`, `ChildStdout` and `ChildStderr` | `process` | by method | no |
 | `process::pipe-drop` | Dropping one of these pipes, or a `Child` | `process` | no | no |
 
 A `pre_exec` closure runs in the child process. It belongs to the `process` service and is not visited. Passing on the environment and searching `PATH` for the program belong to `process` too, not to `env`.
@@ -124,9 +159,9 @@ A `pre_exec` closure runs in the child process. It belongs to the `process` serv
 
 | Methods of `Read`, `BufRead`, `Write` and `Seek` | Allocation |
 |---|---|
-| `read`, `read_vectored`, `read_buf`, `read_exact`, `fill_buf`, `consume` | no |
+| `read`, `read_vectored`, `read_buf`, `read_exact`, `read_buf_exact`, `fill_buf`, `consume`, `skip_until` | no |
 | `read_to_end`, `read_to_string`, `read_until`, `read_line` | yes |
-| `write`, `write_vectored`, `write_all`, `flush`, `seek` | no |
+| `write`, `write_vectored`, `write_all`, `write_all_vectored`, `flush`, seek, rewind, position, length and terminal checks | no |
 | `write_fmt`, which `write!` uses | no, but formatted values are followed |
 
 The same methods on a byte buffer use no service. Their bodies are followed like any other call.
@@ -148,13 +183,19 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 | `alloc::raw-vec-allocate`, `alloc::raw-vec-grow` | Storage behind `Vec`, `String` and `VecDeque` | none | yes | yes |
 | `alloc::string-clone` | `String::clone` copies its byte vector into new storage with at most one request | none | yes | no |
 | `alloc::string-grow` | `String::push`, `String::push_str`, `String::reserve` | none | yes | yes |
+| `alloc::string-try-reserve` | `String::try_reserve` returns a storage error | none | yes | no |
 | `alloc::string-with-capacity` | `String::with_capacity` | none | yes | yes |
 | `alloc::slice-to-vec` | `slice::to_vec` | none | yes | yes |
 | `alloc::format` | `format!` | none | yes | formatted values |
 | `alloc::string-format` | `write!` into a `String` | none | yes | formatted values |
 | `alloc::path-join` | `Path::join` | none | yes | generic forms |
+| `alloc::lossy-text` | `String::from_utf8_lossy` can copy invalid text | none | yes | no |
+
+`support::zero-sized` applies when the compiler gives the concrete element or boxed value a size of zero. Boxes and vector buffers need no storage in this case. The checker still follows element cloning and destruction. For other types, it cannot use a capacity or length of zero to rule out allocation. Use `Vec::new()` instead of `Vec::with_capacity(0)` or `[].to_vec()` to make an empty vector.
 
 Freeing storage is not a request. See `support::deallocate`.
+
+With the global allocator, `Vec::into_boxed_slice` can shrink the allocation and fails `no_alloc`. Rust guarantees in-place conversion when `len() == capacity()`. The checker does not track that equality, even inside a branch that tests it.
 
 #### Vectors and boxes with their own allocator
 
@@ -184,7 +225,10 @@ An operation such as `push` cannot return an error, so it ends the program when 
 ```text
 pass crate::grow
   note: aborts when an allocator has no storage left, in 1 place
+    calls alloc::vec::Vec::push at src/lib.rs:12:5
 ```
+
+Calls to the same handler at different positions count separately. [Reading a call path](cli.md#reading-a-call-path) explains the limits on the list.
 
 The checker does not judge whether there is enough storage. `push` keeps the note after a successful `try_reserve`, because the call is still in its code. To avoid it, reserve with `try_reserve_exact`, write into `spare_capacity_mut` and then call `set_len`, as `try_append` in the example does. The absence of the note only says something about a contract without unknown operations. A panic or an abort in the code of the allocator itself is not included.
 
@@ -194,7 +238,14 @@ The checker does not judge whether there is enough storage. `push` keeps the not
 |---|---|---|
 | `task::thread-spawn` | `thread::spawn`, `Builder::spawn`, `Builder::spawn_unchecked`, `Builder::spawn_scoped`, `Scope::spawn` | Can allocate, and `task-spawn` is unsupported |
 | `task::thread-scope` | `thread::scope` | Can allocate, and `task-spawn` is unsupported |
-| `tls::local-key` | `LocalKey::with`, `LocalKey::try_with` | `tls-init` is unsupported, because the first use can run any initializer |
+| `tls::local-key` | `LocalKey` access, including cell methods | Follow the accessor of a constant key and the callback. A key supplied at run time gives `tls-init` |
+| `tls::register` | Register a thread-local destructor, including for output capture | Can allocate. The Linux fallback grows a list with the system allocator |
+| `support::once` | `Once::call_once`, `call_once_force` and initialization through `OnceLock` | Follow the initializer and the drop of an unused closure |
+| `support::lazy` | Dereference or force a `LazyLock` | Follow a typed initializer or a function pointer stored in a shared static whose type is `LazyLock`. A foreign static or a lock inside a struct or array can leave the pointer unknown |
+
+A contract covers every call, including the first. The checker follows lazy initializers even if an earlier call usually ran them. A `const` thread-local value needs no run-time initializer. `LocalKey::set` supplies its own initial value. Either form can register a destructor. Destruction at thread exit is outside the call. Destruction during the call, including replacement after recursive initialization, counts.
+
+On Unix, converting a `JoinHandle` with `into_pthread_t` can drop the thread result and wake a waiting scope. The wakeup has no visible body on this compiler and remains `opaque-dependency`.
 
 ### Bare descriptors
 
@@ -203,6 +254,7 @@ A service belongs to a type such as `File` or `TcpStream`. An `OwnedFd` does not
 | Rule | Operations | Result |
 |---|---|---|
 | `support::close-descriptor` | Dropping an `OwnedFd`, also inside a type without a rule such as `PipeReader` or `Stdio` | Unknown, `raw-ffi` |
+| `support::bare-descriptor` | Duplicating or adopting an untyped descriptor, replacing command streams, reading or writing an anonymous pipe | Unknown, `raw-ffi`. A pipe handle can come from an arbitrary descriptor |
 | `support::adopt-descriptor` | `From<OwnedFd>` and `FromRawFd` of a file, socket or pipe of a child | Unknown, `raw-ffi` |
 
 Converting a handle into an `OwnedFd` and returning it is fine. A caller without a contract can turn a socket into a `File` and pass it on. A contract that uses it sees a file, and reports `fs`.
@@ -214,6 +266,7 @@ Converting a handle into an `OwnedFd` and returning it is fine. A caller without
 | `format::argument` | One value in a formatting macro | Primitive types, `str` and `String` are reviewed. Other types are followed into their `Display`, `Debug` or other formatting code |
 | `format::dynamic-sink` | `fmt::write` into a `dyn Write` | Unknown, `dynamic-dispatch` |
 | `error::custom-payload` | Dropping an `io::Error` | Unknown, `dynamic-dispatch`. It can hold a boxed error with any destructor |
+| `support::catch-unwind` | `panic::catch_unwind` | Follow the closure. Every call can allocate because a caught panic needs storage for its payload. Panic hook output is outside the check. Dropping the caught `Box<dyn Any + Send>` gives `dynamic-dispatch` because the payload can have its own destructor. Return the result to the caller |
 
 So a contract that discards an `io::Error` cannot pass. Return the error to the caller instead.
 
@@ -224,16 +277,22 @@ These use no service and no heap storage, so they can appear in every contract.
 | Rule | Why it is complete |
 |---|---|
 | `support::time-arithmetic` | Adds, subtracts and compares two supplied `Instant` or `SystemTime` values |
-| `support::memory-intrinsic` | A fixed list of compiler intrinsics that compute, or touch memory that the caller already has. Any other intrinsic is unknown |
+| `support::borrow-descriptor` | Borrow the descriptor of a file, directory, socket or pipe |
+| `support::buffer-data` | Search for a byte and move buffered data after a read or flush. The reader and writer are followed |
+| `support::process-data` | Inspect command arguments and exit results, clear stored environment changes, advance argument and environment snapshots |
+| `support::path-data` | Inspect path components, prefixes, file names and cached metadata. Move existing path storage, set directory fields and iterate borrowed paths |
+| `support::socket-data` | Encode or inspect a Unix socket address, fill and parse existing ancillary buffers |
+| `support::memory-intrinsic` | [Listed compiler operations](../checker/src/driver/rules/intrinsics.rs) compute or use existing memory. The x86 list covers carry and borrow, bit operations, SSE, AVX, AVX2, AVX-512, conversions and vector round operations. Unlisted operations, including `rdtsc`, `rdtscp`, `rdrand` and `rdseed`, stay unknown |
 | `support::text-scan` | Searches or validates bytes in its arguments |
 | `support::number-text` | Writes the digits of an integer into a buffer on the stack |
 | `support::integer-arithmetic` | Computes with its arguments |
 | `support::error-kind` | Reads the kind of an `io::Error` |
+| `support::cpu-features` | The pinned x86-64 detector reads CPU registers and stores three atomic words. This build has no environment override, heap requests, buffer copies or loops |
 | `support::lock` | Changes a lock word, and can park or wake a thread |
 | `support::deallocate` | Returns storage and requests none |
 | `support::panic-machinery` | Starts a panic. See the assumption below |
-| `support::process-termination` | Ends the process. See the assumption below |
-| `meter::enter-budget`, `meter::budget-guard-drop` | The instrumentation that `#[contract]` adds, in the package `bloodlust` only |
+| `support::process-termination` | Ends the process, including `ExitCode::exit_process`. See the assumption below |
+| `meter::enter-budget`, `meter::budget-guard-drop` | The instrumentation that `#[contract]` adds, in a [verified build of the matching runtime](architecture.md#driver) only |
 
 ## Trust assumptions
 
@@ -241,16 +300,18 @@ A result lists the boundaries that it relied on.
 
 | Assumption | Meaning |
 |---|---|
-| `panic-machinery` | Panic hooks, messages and the unwinder are outside the check. Your destructors that run while unwinding are inside |
+| `panic-machinery` | When a panic leaves the contract, the checker excludes its message and the unwinder. A panic caught inside the contract can allocate. The check excludes panic hooks and their output in both cases. It follows your destructors during unwinding |
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The global allocator uses no service itself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
+| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects. The checker relies on the same promise. A function pointer written by assembly has an unknown target |
 
 These hold for every result.
 
-- The pinned compiler gives correct bodies for the build that was checked. Your release compiler can be another one
-- The rules describe the pinned standard library correctly. A test fails when a rule names nothing in it
-- The Cargo package named `bloodlust` is this one. Do not replace it with another package of that name
+- The selected compiler gives correct bodies for the build that was checked. Use that same compiler for the release build
+- The rules describe the selected standard library correctly. A test fails when a rule names nothing in it
+- Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
+- Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 - Unsafe code keeps its promises. Undefined behavior can do anything
 
 ## What a budget measures
@@ -294,8 +355,8 @@ Put a small concrete function around the code that you want to check. It can cal
 
 | Reason | Code | Typical cause | What to do |
 |---|---|---|---|
-| `dynamic-dispatch` | `BL201` | A call or drop through `dyn Trait` | Use a generic helper and a concrete type |
-| `function-pointer` | `BL201` | A call through a `fn(...)` that is not a constant, or `catch_unwind` | Pass a closure to a generic helper |
+| `dynamic-dispatch` | `BL201` | A drop through `dyn Trait` or a call with no single known method table | Use a concrete type or a [traceable reference](#trait-objects-and-hash-tables) |
+| `function-pointer` | `BL201` | A call through a `fn(...)` whose target is unknown | Pass a closure to a generic helper |
 | `raw-ffi` | `BL201` | A foreign function, or a [bare descriptor](#bare-descriptors) | Call it outside of the contract. Pass and drop a `File` or socket instead of an `OwnedFd` |
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
@@ -303,10 +364,10 @@ Put a small concrete function around the code that you want to check. It can cal
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
-| `inline-assembly` | `BL202` | `asm!` | Call it outside of the contract |
+| `inline-assembly` | `BL202` | Assembly without the pure and memory promises | Call it outside of the contract |
 | `coroutine` | `BL202` | Polling or dropping a future | Await in the caller |
 | `task-spawn` | `BL202` | Starting a thread | Create workers before the contract |
-| `tls-init` | `BL202` | A thread local | Pass the value in |
+| `tls-init` | `BL202` | Raw thread-local storage or a key whose initializer is unknown | Pass the value in |
 | `unsupported-shim` | `BL202` | Code generated for async closures and async destructors | Keep it outside of the contract |
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on an associated function | Move it to a free function |
@@ -340,7 +401,7 @@ A test runner starts every test on a thread of its own. Call `prepare_thread()` 
 
 | Symptom | Cause and fix |
 |---|---|
-| The check reports code that you already changed | Look at the paths in the output. `--manifest-path` can point to another copy. A check never reuses an earlier build |
+| The check reports code that you already changed | Look at the paths in the output. `--manifest-path` can point to another copy. A check always analyzes the selected target again. Check that build scripts declare their inputs and write only under `OUT_DIR` |
 | A contract passes on your machine and fails in CI | Compare the profile, the features and `Cargo.lock`, which are part of the result |
 | `BL301` after a change of features | The contract is not compiled in this build. Use one expectation file for each feature set |
 | `BL303` | The contract was changed. Review the change, then edit the expectation file |
@@ -364,25 +425,54 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 |---|---|---|---|---|---|---|
 | `addr2line` | 0.27.1 | Apache-2.0 OR MIT |  | transitive |  | transitive |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `aho-corasick` | 1.1.5 | Unlicense OR MIT |  |  | transitive |  |
+| `allocator-api2` | 0.2.22 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `anstream` | 1.0.1 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `anstyle` | 1.0.15 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `anstyle-parse` | 1.0.1 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `anstyle-query` | 1.1.6 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `anstyle-wincon` | 3.0.12 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `arrayvec` | 0.7.9 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive | transitive | transitive |
 | `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |  | direct |  |  |
+| `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `bump-scope` | 3.0.4 | MIT OR Apache-2.0 |  |  |  | direct |
+| `bytes` | 1.12.2 | MIT |  |  | direct |  |
 | `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo_metadata` | 0.23.1 | MIT |  | direct |  |  |
 | `cc` | 1.16.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `clap` | 4.6.10 | MIT OR Apache-2.0 |  |  | direct |  |
+| `clap_builder` | 4.6.10 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `clap_derive` | 4.6.9 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `clap_lex` | 1.1.2 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `color-eyre` | 0.6.5 | MIT OR Apache-2.0 |  | direct |  | direct |
 | `color-spantrace` | 0.3.0 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `colorchoice` | 1.0.6 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `constant_time_eq` | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |  | transitive |  |  |
+| `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `cpufeatures` | 0.3.2 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `crossbeam-deque` | 0.8.8 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `digest` | 0.10.7 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `either` | 1.19.0 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |  |  |  | transitive |
-| `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive | direct | transitive |
 | `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `foldhash` | 0.2.0 | Zlib |  |  | transitive |  |
+| `generic-array` | 0.14.7 | MIT |  | transitive |  |  |
 | `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive | transitive | direct | transitive |
+| `heck` | 0.5.0 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
+| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
+| `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `libc` | 0.2.192 | MIT OR Apache-2.0 |  | transitive |  | transitive |
@@ -392,41 +482,59 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `mimalloc` | 0.1.52 | MIT | direct | direct | direct | direct |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  | transitive |  | transitive |
 | `object` | 0.40.0 | Apache-2.0 OR MIT |  | transitive |  | transitive |
-| `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
+| `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `owo-colors` | 4.4.2 | MIT |  | transitive |  | transitive |
-| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |  | transitive | transitive | transitive |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 | direct |  | direct | direct |
 | `proc-macro2` | 1.0.109 | MIT OR Apache-2.0 | direct | transitive | direct |  |
 | `proc-macro2` | 1.0.112 | MIT OR Apache-2.0 |  |  |  | direct |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | direct | transitive | direct | direct |
+| `rayon` | 1.12.0 | MIT OR Apache-2.0 |  |  | direct |  |
+| `rayon-core` | 1.13.0 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 |  |  | direct |  |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | transitive |  | transitive |
 | `rustix` | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | direct |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 |  | transitive |  |  |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 |  | direct | transitive | direct |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |  | direct | direct | direct |
 | `serde_core` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 |  | direct | direct | direct |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 |  | direct |  |  |
 | `sharded-slab` | 0.1.7 | MIT |  | transitive |  | transitive |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `strsim` | 0.11.1 | MIT |  |  | transitive |  |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | direct |  | direct | direct |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 |  |  | direct |  |
 | `thiserror` | 2.0.24 | MIT OR Apache-2.0 |  | direct |  |  |
+| `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `thiserror-impl` | 2.0.24 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `tracing` | 0.1.45 | MIT |  | transitive |  | transitive |
-| `tracing-core` | 0.1.37 | MIT |  | transitive |  | transitive |
+| `tokio` | 1.55.0 | MIT |  |  | direct |  |
+| `tokio-macros` | 2.7.2 | MIT |  |  | transitive |  |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive | direct | transitive | transitive |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `tracing` | 0.1.45 | MIT |  | transitive | direct | transitive |
+| `tracing-attributes` | 0.1.32 | MIT |  |  | transitive |  |
+| `tracing-core` | 0.1.37 | MIT |  | transitive | transitive | transitive |
 | `tracing-error` | 0.2.1 | MIT |  | transitive |  | transitive |
 | `tracing-subscriber` | 0.3.24 | MIT |  | transitive |  | transitive |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | transitive | transitive | transitive | transitive |
+| `utf8parse` | 0.2.2 | Apache-2.0 OR MIT |  |  | transitive |  |
 | `valuable` | 0.1.1 | MIT |  | transitive |  | transitive |
-| `windows-link` | 0.101.0 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `version_check` | 0.9.5 | MIT/Apache-2.0 |  | transitive |  |  |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 |  |  | transitive | transitive |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |  |  | transitive | transitive |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |  |  |  | transitive |
-| `winnow` | 1.0.5 | MIT | transitive |  | transitive | transitive |
+| `winnow` | 1.0.5 | MIT | transitive | transitive | direct | transitive |
 | `zmij` | 1.0.23 | MIT |  | transitive | transitive | transitive |
 <!-- licenses:end -->
 

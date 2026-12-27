@@ -103,24 +103,23 @@ Neither the compiler nor the checker proves that a buffer is large enough. You d
 
 | Ends the program | Returns an error |
 |---|---|
-| `push`, `extend`, `extend_from_slice`, `insert`, `reserve` | `try_push`, `try_extend`, `try_reserve`, `try_reserve_exact` |
+| `push`, `extend`, `extend_from_slice`, `insert`, `reserve` | `try_push`, `try_extend`, `try_extend_from_slice`, `try_reserve`, `try_reserve_exact` |
 | `Vec::with_capacity_in`, `collect`-like loops with `push` | `Scratch::try_collect` |
 | `Box::new_in` | `Scratch::try_box` |
 
-The methods of `Scratch` and `ScratchVecExt` lose nothing. A failed `try_push` leaves the list as it was, and the error holds the value. After a failed `try_extend` or `try_collect` you still have the values that fit, the first one that did not, and the rest of the iterator. Use `?` if you do not need them.
+The methods of `Scratch` and `ScratchVecExt` lose nothing. A failed `try_push` leaves the list as it was, and the error holds the value. After a failed `try_extend` or `try_collect` you still have the values that fit, the first one that did not, and the rest of the iterator. Use `?` if you do not need them. `try_extend_from_slice` adds all values or none, because you still have the slice.
 
-These methods are [slower](performance.md#why-the-try_-methods-are-slow) than `push` and `extend`. For real cache keys that was a third more time, and in a loop that only fills one long list it was 8 times as much.
+These methods [cost more](performance.md#what-the-try_-methods-cost) than `push` and `extend`. For real cache keys that was about 5% more time. A loop that only fills one long list with `try_push` took 3.3 times as long as with `push`.
 
 The checker tells you which contracts can end the program this way. Replace `try_push(number)?` with `push(number)` in the first example and check it again.
 
 ```text
 pass crate::parse
   note: aborts when an allocator has no storage left, in 1 place
-    crate::parse
-      calls alloc::vec::Vec::<u32, &bloodlust::scratch::Scratch<'_>>::push at src/lib.rs:18:27
+    calls alloc::vec::Vec::push at src/lib.rs:18:27
 ```
 
-The contract still passes, because an abort is not heap use. The first line with a position in your own code is the call to replace. The note shows one path only. Several such calls can share it, so check again after each change until the note is gone. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
+The contract still passes, because an abort is not heap use. The note names the calls to replace. If `with_capacity_in`, `push`, `extend_from_slice` and `Box::new_in` can all reach the same handler, the note lists all four. It shows up to eight places and says how many more there are. The [report](cli.md#reading-a-call-path) gives up to 16 places with a path through each one. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
 
 ### What still breaks the contract
 

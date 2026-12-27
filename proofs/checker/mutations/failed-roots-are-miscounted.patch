@@ -1,0 +1,12 @@
+property: stored reports
+fails in: failed_roots
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -777,5 +777,5 @@
+         ))]
+         for root in &self.roots {
+-            if root.verdict() == Verdict::Fail {
++            if root.verdict() == Verdict::Pass {
+                 failed += 1;
+             }

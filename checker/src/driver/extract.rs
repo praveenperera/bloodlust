@@ -100,6 +100,46 @@ fn stub(id: NodeId, events: Vec<Event>, callee: Option<NodeId>) -> Body {
     }
 }
 
+/// A reviewed callback may be skipped. Its argument and any displaced value can run
+/// drop glue even on unwind. The walk ordered the edges as invocation then drops
+fn callback(id: NodeId, events: Vec<Event>, edges: &[graph::Edge], catches: bool) -> Body {
+    let mut body = stub(id, events, None);
+    let at = |index| BlockId {
+        function: id,
+        index,
+    };
+    let mut normal = at(1);
+    let mut unwind = at(2);
+    if catches {
+        unwind = at(body.blocks.len());
+        body.blocks
+            .push(block(branch([Edge::Normal(normal), Edge::Unwind(at(2))])));
+    }
+    for edge in edges.iter().rev() {
+        let optional = |blocks: &mut Vec<Block>, next: BlockId, panic: BlockId| {
+            let call = at(blocks.len());
+            blocks.push(Block {
+                events: vec![],
+                site: edge.site.as_ref().map(|s| s.location.clone()),
+                end: End::Call {
+                    callee: edge.callee,
+                    normal: Some(next),
+                    unwind: panic,
+                },
+            });
+            let entry = at(blocks.len());
+            blocks.push(block(branch([Edge::Normal(call), Edge::Normal(next)])));
+            entry
+        };
+        normal = optional(&mut body.blocks, normal, unwind);
+        if edge.kind == graph::EdgeKind::Drop {
+            unwind = optional(&mut body.blocks, unwind, at(2));
+        }
+    }
+    body.blocks[0].end = branch([Edge::Normal(normal), Edge::Unwind(unwind)]);
+    body
+}
+
 /// MIR blocks keep their indices. The three additional blocks express implicit exits
 pub(super) struct Recording {
     function: NodeId,
@@ -128,6 +168,10 @@ impl Recording {
             unmetered: false,
             library: vec![],
         }
+    }
+
+    pub(super) fn partial(&mut self, bb: BasicBlock, rule: &RuleMatch) {
+        copies::record_rule(&rule.id, &mut self.body.blocks[bb.as_usize()].events, false);
     }
 
     /// Preserve the effects of skipped inline scopes on every path through them
@@ -162,9 +206,6 @@ impl Recording {
         let current = &mut self.body.blocks[bb.as_usize()];
         current.site = site;
         for observation in observations {
-            if let Some(rule) = &observation.rule {
-                copies::record_rule(rule, &mut current.events, false);
-            }
             if let graph::Fact::Unknown(missing) = observation.fact {
                 current.events.extend(unknown(missing.reason));
             }
@@ -266,7 +307,7 @@ impl Recording {
                     && walker.rules.trusted_key(instance.def_id()).as_deref() == Some(charges::NEW)
                 {
                     self.library.push(work::Boundary {
-                        site: walker.locate(span),
+                        site: walker.location(span),
                         kind: work::Kind::Fresh,
                     });
                 }
@@ -296,7 +337,7 @@ pub(super) struct Input {
     pub(super) needs_steps: bool,
     pub(super) plans: HashMap<NodeId, charges::Plan>,
     boundaries: HashMap<NodeId, Vec<work::Boundary>>,
-    pub(super) boxed: HashSet<NodeId>,
+    pub(super) duplicates: HashSet<NodeId>,
     operations: HashMap<NodeId, Vec<copies::Operation>>,
     keys: HashMap<NodeId, String>,
     pub(super) bodies: HashMap<NodeId, Body>,
@@ -346,15 +387,29 @@ impl Input {
                     }
                     return;
                 }
-                // constructors, inert drop glue and the runtime arm of const_eval_select
-                let events = observations
+                let mut events: Vec<_> = observations
                     .iter()
                     .flat_map(|observation| match observation.fact {
                         graph::Fact::Unknown(missing) => unknown(missing.reason),
                         _ => Vec::new(),
                     })
                     .collect();
-                (events, edges.first().map(|edge| edge.callee))
+                if let Some(rule) = rule {
+                    events.extend(leaf(&rule));
+                    if let super::rules::Coverage::Invoke(kind) = rule.coverage {
+                        self.bodies.insert(
+                            id,
+                            callback(id, events, edges, kind == super::rules::Callback::Catch),
+                        );
+                        return;
+                    }
+                }
+                // constructors, inert drop glue and the runtime arm of const_eval_select
+                match edges.as_slice() {
+                    [] => (events, None),
+                    [edge] => (events, Some(edge.callee)),
+                    _ => (unknown(UnknownReason::UnsupportedOperation), None),
+                }
             }
         };
         self.bodies.insert(id, stub(id, events, callee));
@@ -362,6 +417,18 @@ impl Input {
 
     pub(super) fn reports(mut self, graph: &Graph) -> Result<Vec<RootReport>, bounds::InputError> {
         let mut namespace = Namespace::new(graph);
+        // an opaque call can also reach a path that bypasses the meter
+        self.unmetered
+            .extend(self.bodies.iter().filter_map(|(&id, body)| {
+                body.blocks
+                    .iter()
+                    .any(|block| {
+                        block.events.iter().any(|event| {
+                            matches!(event, Event::Unknown(Fact::Count(Metric::Allocation), _))
+                        })
+                    })
+                    .then_some(id)
+            }));
         // System bypasses the global meter. Never use the guard to reduce those requests
         let mut callers = vec![vec![]; graph.nodes().len()];
         for &id in &namespace.original {
@@ -454,7 +521,7 @@ impl Namespace {
     }
 
     fn add(&mut self, label: String) -> NodeId {
-        let id = self.builder.intern(label.clone());
+        let id = self.builder.intern(label.clone(), graph::Owner::Dependency);
         self.labels.push(label);
         self.builder
             .describe(
@@ -517,7 +584,15 @@ impl Sources<'_> {
                 .program
                 .block(at)
                 .and_then(|block| block.site.clone())
-                .or_else(|| self.paths.incoming.get(&at.function)?.1.site.clone()),
+                .or_else(|| {
+                    self.paths
+                        .incoming
+                        .get(&at.function)?
+                        .1
+                        .site
+                        .as_ref()
+                        .map(|s| s.location.clone())
+                }),
         }
     }
 
@@ -529,7 +604,7 @@ impl Sources<'_> {
         while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
             path.push(Position {
                 function: self.graph.nodes()[caller.index()].label.clone(),
-                site: edge.site.clone(),
+                site: edge.site.as_ref().map(|s| s.location.clone()),
             });
             id = caller;
         }

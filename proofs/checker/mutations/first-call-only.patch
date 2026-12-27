@@ -1,0 +1,12 @@
+property: complete places
+fails in: places
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1602,5 +1602,5 @@
+                 for slot in 0..node.edges().len() {
+                     let edge = &node.edges()[slot];
+-                    if let Some(hop) = routes.hops[edge.callee.0] {
++                    if let Some(hop) = if slot == 0 { routes.hops[edge.callee.0] } else { None } {
+                         #[cfg(verus_only)]
+                         proof_decl! { let ghost before = places.choices@; }

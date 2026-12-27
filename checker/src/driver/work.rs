@@ -30,12 +30,14 @@ pub(super) fn review(rule: &RuleMatch, events: &mut Vec<Event>) -> Option<&'stat
             Some("bounded by the length argument")
         }
         "support::memory-intrinsic"
+        | "support::zero-sized"
         | "format::argument"
         | "support::panic-machinery"
         | "support::storage-exhaustion"
         | "support::process-termination"
         | "support::deallocate"
         | "support::error-kind"
+        | "support::cpu-features"
         | "support::time-arithmetic"
         | "alloc::global-alloc"
         | "alloc::global-alloc-zeroed"

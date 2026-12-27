@@ -1,4 +1,4 @@
-//! Expansion of a contract into a guarded function and an optional marker
+//! Expansion of a contract with an optional guard and checker marker
 
 use std::{
     env,
@@ -49,7 +49,10 @@ pub fn runtime_crate(span: Span) -> Result<TokenStream> {
         Err(error) => {
             return Err(Error::new(
                 Span::call_site(),
-                format!("a budget needs `bloodlust` as a direct dependency: {error}"),
+                format!(
+                    "`no_alloc` and `budget(...)` need `bloodlust` as a direct dependency, \
+                     `no_alloc(static)` does not: {error}"
+                ),
             ));
         }
     };
@@ -100,30 +103,28 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 
 /// Adds the budget guard, or keeps the original statements when there is no budget
 ///
-/// This crate has no features and cannot tell which ones the runtime has. It asks the runtime for
-/// a guard in any case, and a runtime without the `budget` feature answers with an error
+/// Only the runtime knows its features, so every guarded clause asks it for a guard
 fn instrument(
     clause: Option<AllocationClause>,
     function: &Function,
     runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
-    let Some(clause) = clause else {
-        return Ok(function.with_statements(&function.body.statements()));
-    };
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
-    // hygiene of the definition site keeps the path global even in an edition 2015 crate
-    let at_clause = span.located_at(clause.span);
-    let limits = match clause.allocation {
-        Allocation::None => quote_spanned!(span=> NONE),
-        Allocation::Limited(budget) => {
+    let (limits, location) = match clause.map(|clause| (clause.allocation, clause.span)) {
+        None | Some((Allocation::StaticOnly, _)) => {
+            return Ok(function.with_statements(&function.body.statements()));
+        }
+        Some((Allocation::None, location)) => (quote_spanned!(span=> NONE), location),
+        Some((Allocation::Limited(budget), location)) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
             let bytes = budget.bytes().map(Literal::u64_unsuffixed);
-            match budget {
+            let limits = match budget {
                 Budget::Allocations(_) => quote_spanned!(span=> requests(#allocations)),
                 Budget::Bytes(_) => quote_spanned!(span=> bytes(#bytes)),
                 Budget::Both { .. } => quote_spanned!(span=> both(#allocations, #bytes)),
-            }
+            };
+            (limits, location)
         }
     };
 
@@ -132,6 +133,8 @@ fn instrument(
         body: Body { block, .. },
         ..
     } = function;
+    // hygiene of the definition site keeps the path global even in an edition 2015 crate
+    let at_clause = span.located_at(location);
     let runtime = runtime_crate(at_clause)?;
     let name = signature.ident.to_string();
     let annotation = match &signature.output {
@@ -162,6 +165,17 @@ fn instrument(
 /// Describes the contract to the checker in marker schema 1
 fn marker(policy: &Policy) -> TokenStream {
     let span = Span::mixed_site();
+    let mut tool = match env::var("BLOODLUST_MARKER_TOOL") {
+        Ok(name) => match syn::parse_str::<Ident>(&name) {
+            Ok(tool) => tool,
+            Err(error) => return error.to_compile_error(),
+        },
+        Err(env::VarError::NotPresent) => Ident::new("bloodlust_check", span),
+        Err(env::VarError::NotUnicode(_)) => {
+            return Error::new(span, "invalid marker tool name").to_compile_error();
+        }
+    };
+    tool.set_span(span);
     let services = policy
         .services
         .iter()
@@ -169,6 +183,7 @@ fn marker(policy: &Policy) -> TokenStream {
     let (kind, budget) = match policy.allocation.map(|clause| clause.allocation) {
         None => ("unlimited", None),
         Some(Allocation::None) => ("none", None),
+        Some(Allocation::StaticOnly) => ("none-static-only", None),
         Some(Allocation::Limited(budget)) => ("limited", Some(budget)),
     };
     let allocations = budget.and_then(Budget::allocations).map(|limit| {
@@ -186,7 +201,7 @@ fn marker(policy: &Policy) -> TokenStream {
     });
 
     quote_spanned! {span=>
-        #[bloodlust_check::v1(
+        #[#tool::v1(
             schema = 1,
             effects(#(#services),*),
             alloc = #kind #allocations #bytes #copies #steps
@@ -233,13 +248,16 @@ mod tests {
     }
 
     #[test]
-    fn effects_alone_only_add_the_note() {
+    fn checker_only_contracts_add_just_the_note_without_looking_up_the_runtime() {
         let function = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8";
-        assert_expansion(
-            "effects(clock, fs)",
-            &format!("{function} {{ #![allow(unused)] x }}"),
-            &format!("{function} {{ #![allow(unused)] {NOTE} x }}"),
-        );
+        let item = tokens(&format!("{function} {{ #![allow(unused)] x }}"));
+        let expected = tokens(&format!("{function} {{ #![allow(unused)] {NOTE} x }}"));
+        for args in ["effects(clock, fs)", "effects(), no_alloc(static)"] {
+            let result = contract(tokens(args), item.clone(), Markers::Omit, |_| {
+                panic!("static checking needs no runtime")
+            });
+            assert_eq!(compact(&result), compact(&expected));
+        }
     }
 
     #[test]
@@ -349,7 +367,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 14);
+        assert_eq!(cases.len(), 15);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

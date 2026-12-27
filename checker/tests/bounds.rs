@@ -12,7 +12,7 @@ use bloodlust_checker::{
         Block, BlockId, Body, Bound, Counts, Edge, End, Event, Fact, InputError, Metric, Program,
         ReturnBudget, Returns, Steps, Unknown, analyze,
     },
-    graph::{Graph, GraphBuilder, NodeBody, NodeId, SourceLocation, UnknownReason},
+    graph::{Graph, GraphBuilder, NodeBody, NodeId, Owner, SourceLocation, UnknownReason},
 };
 
 const A: Event = Event::Count(Metric::Allocation);
@@ -24,7 +24,7 @@ fn instances(count: usize) -> (Graph, Vec<NodeId>) {
     let mut builder = GraphBuilder::new();
     let mut ids = vec![];
     for i in 0..count {
-        let id = builder.intern(i.to_string());
+        let id = builder.intern(i.to_string(), Owner::Local);
         builder
             .describe(
                 id,

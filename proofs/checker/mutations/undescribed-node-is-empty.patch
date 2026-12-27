@@ -1,0 +1,18 @@
+property: incomplete graphs
+fails in: finish
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -631,5 +631,11 @@
+             match body {
+                 Some(body) => nodes.push(Node { label, body, owner }),
+-                None => return Err(GraphError::Undescribed(label)),
++                None => nodes.push(Node {
++                    label, owner,
++                    body: NodeBody::Analyzed {
++                        observations: Vec::new(),
++                        edges: Vec::new(),
++                    },
++                }),
+             }
+         }

@@ -1,0 +1,12 @@
+property: stored reports
+fails in: check_mode
+
+--- a/checker/src/policy.rs
++++ b/checker/src/policy.rs
+@@ -478,5 +478,5 @@
+         match self {
+             Self::Unlimited => AllocationCheckMode::None,
+-            Self::StaticOnly => AllocationCheckMode::StaticZeroOnly,
++            Self::StaticOnly => AllocationCheckMode::StaticZeroAndRuntime,
+             Self::None => AllocationCheckMode::StaticZeroAndRuntime,
+             Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {

@@ -28,7 +28,8 @@ enum Review {
 fn review(id: &RuleId) -> Review {
     match id.as_str() {
         // these container rules are partial. Follow the actual allocator and element code
-        "alloc::vec-with-capacity"
+        "support::zero-sized"
+        | "alloc::vec-with-capacity"
         | "alloc::vec-push"
         | "alloc::vec-reserve"
         | "alloc::vec-extend"
@@ -62,6 +63,7 @@ fn review(id: &RuleId) -> Review {
         | "support::integer-arithmetic"
         | "support::time-arithmetic"
         | "support::error-kind"
+        | "support::cpu-features"
         | "support::lock"
         | "clock::instant-now"
         | "clock::instant-elapsed"
@@ -116,11 +118,19 @@ const SLICE_OWNED: &str = "<[] as alloc::borrow::ToOwned>::to_owned";
 const TO_VEC: &str = "alloc::slice::[]::to_vec";
 const PUSH_STR: &str = "alloc::string::String::push_str";
 
-pub(super) fn boxed_slice(book: &RuleBook<'_>, instance: Instance<'_>) -> bool {
-    let Some(id) = book.impl_receiver(instance.def_id()) else {
-        return false;
-    };
-    matches!(id.kind(), ty::Adt(_, args) if matches!(args.type_at(0).kind(),ty::Slice(_) | ty::Str))
+const EXTEND: &str = "<alloc::vec::Vec as core::iter::traits::collect::Extend>::extend";
+
+/// Distinguish implementations with the same path before type substitution hides the difference
+pub(super) fn duplicates_buffer(book: &RuleBook<'_>, instance: Instance<'_>, key: &str) -> bool {
+    match key {
+        BOX_CLONE => book.implemented_trait(instance.def_id()).is_some_and(|tr| {
+            matches!(tr.self_ty().kind(), ty::Adt(_, args) if matches!(args.type_at(0).kind(),ty::Slice(_) | ty::Str))
+        }),
+        EXTEND => book.implemented_trait(instance.def_id()).is_some_and(|tr| {
+            matches!(tr.args.type_at(1).kind(), ty::Ref(..))
+        }),
+        _ => false,
+    }
 }
 
 /// Growth on custom storage can move contents without a heap request
@@ -143,7 +153,41 @@ fn custom_resize(walker: &Walker<'_>, id: DefId) -> bool {
     )
 }
 
-fn movement(caller: Option<&str>, key: &str, boxed: bool) -> Option<Movement> {
+enum Transfer {
+    Follow,
+    Charge(Movement),
+    Unreviewed,
+}
+
+fn raw_transfer(caller: Option<&str>) -> Transfer {
+    match caller {
+        None => Transfer::Charge(Movement::Copy { buffer: "raw buffer".into() }),
+        // the public operation above the forwarding or specialization layer owns the charge
+        Some("core::ptr::copy"
+            | "core::ptr::copy_nonoverlapping"
+            | "core::ptr::const_ptr::_::copy_to"
+            | "core::ptr::const_ptr::_::copy_to_nonoverlapping"
+            | "core::ptr::mut_ptr::_::copy_from"
+            | "core::ptr::mut_ptr::_::copy_from_nonoverlapping"
+            | "core::ptr::mut_ptr::_::copy_to"
+            | "core::ptr::mut_ptr::_::copy_to_nonoverlapping"
+            | "core::slice::copy_from_slice_impl"
+            | "core::slice::[]::copy_within"
+            | "<_ as alloc::slice::[]::to_vec_in::ConvertVec>::to_vec"
+            | "<_ as core::clone::uninit::CopySpec>::clone_one"
+            | "<alloc::vec::Vec as alloc::vec::ExtendFromWithinSpec>::spec_extend_from_within"
+            | "alloc::vec::Vec::append_elements_unreserved"
+            // shifts and allocator transfers consume the previous contents
+            | "alloc::vec::Vec::insert_mut"
+            | "alloc::vec::Vec::try_remove"
+            | "<<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop::DropGuard as core::ops::drop::Drop>::drop"
+            | "core::alloc::Allocator::grow"
+            | "core::alloc::Allocator::shrink") => Transfer::Follow,
+        Some(_) => Transfer::Unreviewed,
+    }
+}
+
+fn movement(caller: Option<&str>, key: &str, duplicates: bool) -> Transfer {
     // do not charge a forwarding implementation twice. Element clones remain ordinary calls
     let buffer = match key {
         "core::slice::[]::copy_from_slice"
@@ -162,33 +206,35 @@ fn movement(caller: Option<&str>, key: &str, boxed: bool) -> Option<Movement> {
         STR_OWNED => "str",
         STRING_CLONE => "String",
         VEC_CLONE if caller != Some(STRING_CLONE) => "Vec",
-        BOX_CLONE if boxed => "boxed slice",
+        BOX_CLONE if duplicates => "boxed slice",
+        EXTEND if duplicates => "borrowed elements",
+        "alloc::vec::Vec::try_extend_from_slice_of_bytes" => "slice",
         "alloc::vec::Vec::insert"
         | "alloc::vec::Vec::remove"
         | "alloc::vec::Vec::drain"
         | "alloc::string::String::insert"
         | "alloc::string::String::remove"
-        | "alloc::string::String::drain" => return Some(Movement::Relocation),
-        _ if caller.is_none()
-            && (matches!(
-                key,
-                "core::intrinsics::copy"
-                    | "core::intrinsics::copy_nonoverlapping"
-                    | "core::ptr::copy"
-                    | "core::ptr::copy_nonoverlapping"
-                    | "core::intrinsics::volatile_copy_memory"
-                    | "core::intrinsics::volatile_copy_nonoverlapping_memory"
-            ) || key.starts_with("core::ptr::")
-                && matches!(
-                    key.rsplit("::").next()?,
+        | "alloc::string::String::drain" => return Transfer::Charge(Movement::Relocation),
+        "core::intrinsics::copy"
+        | "core::intrinsics::copy_nonoverlapping"
+        | "core::ptr::copy"
+        | "core::ptr::copy_nonoverlapping"
+        | "core::intrinsics::volatile_copy_memory"
+        | "core::intrinsics::volatile_copy_nonoverlapping_memory" => return raw_transfer(caller),
+        _ if key.starts_with("core::ptr::")
+            && matches!(
+                key.rsplit("::").next(),
+                Some(
                     "copy_to" | "copy_from" | "copy_to_nonoverlapping" | "copy_from_nonoverlapping"
-                )) =>
+                )
+            ) =>
         {
-            "raw buffer"
+            return raw_transfer(caller);
         }
-        _ => return None,
+        // ordinary calls have no summary here. Their own blocks and rules are still visited
+        _ => return Transfer::Follow,
     };
-    Some(Movement::Copy {
+    Transfer::Charge(Movement::Copy {
         buffer: buffer.to_owned(),
     })
 }
@@ -204,7 +250,20 @@ pub(super) fn record<'tcx>(
     let mut observed = HashSet::new();
     for (bb, data) in mir.basic_blocks.iter_enumerated() {
         let current = &mut body.blocks[bb.as_usize()];
-        let mut add = |movement, name: &str, site| {
+        let mut add = |transfer, name: &str, site| {
+            let movement = match transfer {
+                Transfer::Charge(movement) => movement,
+                Transfer::Follow => return,
+                Transfer::Unreviewed => {
+                    for metric in [Metric::Copy, Metric::Relocation] {
+                        current.events.push(Event::Unknown(
+                            Fact::Count(metric),
+                            UnknownReason::OpaqueDependency,
+                        ));
+                    }
+                    return;
+                }
+            };
             current.events.push(Event::Count(match movement {
                 Movement::Copy { .. } => Metric::Copy,
                 Movement::Relocation => Metric::Relocation,
@@ -217,9 +276,9 @@ pub(super) fn record<'tcx>(
         };
         if bb.as_usize() == 0 && custom_resize(walker, mir.source.def_id()) {
             add(
-                Movement::Relocation,
+                Transfer::Charge(Movement::Relocation),
                 "allocator resize",
-                walker.locate(mir.span),
+                walker.location(mir.span),
             );
         }
         // the sysroot already contains inlined calls. Count each scope on each path through it
@@ -251,36 +310,35 @@ pub(super) fn record<'tcx>(
                 {
                     if custom_resize(walker, instance.def_id()) {
                         add(
-                            Movement::Relocation,
+                            Transfer::Charge(Movement::Relocation),
                             "allocator resize",
-                            walker.locate(*span),
+                            walker.location(*span),
                         );
-                    } else if let Some(key) = key
-                        && let Some(op) = movement(
-                            outer,
+                    } else if let Some(key) = key {
+                        add(
+                            movement(outer, key, duplicates_buffer(&walker.rules, *instance, key)),
                             key,
-                            key == BOX_CLONE && boxed_slice(&walker.rules, *instance),
-                        )
-                    {
-                        add(op, key, walker.locate(*span));
+                            walker.location(*span),
+                        );
                     }
                 }
                 outer = key.as_deref();
             }
-            if intrinsic && outer.is_none() {
+            if intrinsic {
                 add(
-                    Movement::Copy {
-                        buffer: "raw buffer".into(),
-                    },
+                    raw_transfer(outer),
                     "ptr::copy_nonoverlapping",
-                    walker.locate(info.span),
+                    walker.location(info.span),
                 );
             }
             if let Some(callee) = callee
                 && let Some(key) = walker.input.key(callee)
-                && let Some(op) = movement(outer, key, walker.input.boxed.contains(&callee))
             {
-                add(op, key, walker.locate(info.span));
+                add(
+                    movement(outer, key, walker.input.duplicates.contains(&callee)),
+                    key,
+                    walker.location(info.span),
+                );
             }
         };
         for statement in &data.statements {

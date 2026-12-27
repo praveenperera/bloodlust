@@ -14,6 +14,8 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
         #[root] fn copied(a: &[u8], b: &mut [u8]) { b.copy_from_slice(a); }
         #[root] fn cloned(a: &[u8], b: &mut [u8]) { b.clone_from_slice(a); }
         #[root] fn extend(a: &[u8], b: &mut Vec<u8>) { b.extend_from_slice(a); }
+        #[root] fn borrowed(a:&[u8], b:&mut Vec<u8>) { b.extend(a); }
+        #[root] fn consumed(a:Vec<u8>, b:&mut Vec<u8>) { b.extend(a); }
         #[root] fn vector(a: &[u8]) -> Vec<u8> { a.to_vec() }
         #[root] fn owned(a: &[u8]) -> Vec<u8> { a.to_owned() }
         #[root] fn text(a: &str) -> String { a.to_owned() }
@@ -43,11 +45,11 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
     "#
     .replace(
         "#[root]",
-        r#"#[bloodlust_check::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
     )
     .replace(
         "#[allowed]",
-        r#"#[bloodlust_check::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
     );
     let roots = reports(analyze(&text));
     for root in &roots {
@@ -61,7 +63,7 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
             panic!()
         };
         let expected = match name {
-            "moved" | "shared" | "format_num" | "shift" | "grow" => 0,
+            "moved" | "consumed" | "shared" | "format_num" | "shift" | "grow" => 0,
             "twice" => 2,
             "looped" | "resize" | "iter" => {
                 assert!(
@@ -112,15 +114,15 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
             );
         }
     }
-    assert_eq!(roots.len(), 24);
+    assert_eq!(roots.len(), 26);
 }
 
 #[test]
 fn missing_copy_review_is_local_to_the_new_clause() {
     let text = r#"
-        #[bloodlust_check::v1(schema=1,effects(env),alloc="unlimited")]
+        #[bloodlust_check_run_1::v1(schema=1,effects(env),alloc="unlimited")]
         fn plain() { drop(std::env::var_os("HOME")); }
-        #[bloodlust_check::v1(schema=1,effects(env),alloc="unlimited",copies=2)]
+        #[bloodlust_check_run_1::v1(schema=1,effects(env),alloc="unlimited",copies=2)]
         fn limited() { drop(std::env::var_os("HOME")); }
     "#;
     let roots = reports(analyze(text));
@@ -184,4 +186,25 @@ fn more_slice_and_pointer_forms_and_their_negative_controls() {
             );
         }
     }
+}
+
+#[test]
+fn an_unreviewed_library_transfer_is_not_free() {
+    let roots = reports(analyze(
+        r#"
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        fn repeat(bytes:&[u8], n:usize) -> Vec<u8> { bytes.repeat(n) }
+    "#,
+    ));
+    let Quantities::Checked { prefixes, .. } = result(&roots, "repeat") else {
+        panic!()
+    };
+    assert!(
+        matches!(
+            prefixes.copies,
+            Count::Unknown { .. } | Count::Repeated { .. }
+        ),
+        "{prefixes:?}"
+    );
+    assert_eq!(roots[0].verdict(), Verdict::Fail);
 }
