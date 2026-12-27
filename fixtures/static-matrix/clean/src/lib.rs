@@ -114,6 +114,43 @@ pub fn shared_dependency() -> u64 {
     clock_control::fixed()
 }
 
+/// Initializes each value without a service, even on the first call
+#[contract(effects(), no_alloc)]
+pub fn first_use() -> u32 {
+    use std::sync::{LazyLock, Once, OnceLock};
+    static START: Once = Once::new();
+    static VALUE: OnceLock<u32> = OnceLock::new();
+    static OTHER: LazyLock<u32> = LazyLock::new(|| 2);
+    thread_local! {
+        static INITIAL: u32 = u32::from(3_u8);
+        static FIXED: u32 = const { 4 };
+    }
+    START.call_once(|| {});
+    VALUE.get_or_init(|| 1) + *OTHER + INITIAL.with(|x| *x) + FIXED.with(|x| *x)
+}
+
+/// Allows the caller to handle a panic payload
+#[contract(effects())]
+pub fn caught_sum(a: u32, b: u32) -> std::thread::Result<u32> {
+    std::panic::catch_unwind(|| a.checked_add(b).unwrap())
+}
+
+/// No storage is needed for the elements or the box
+#[contract(effects(), no_alloc)]
+pub fn no_storage(v: &mut Vec<()>) -> Box<()> {
+    v.push(());
+    Box::new(())
+}
+
+/// Computes a carry and rotates a register
+#[contract(effects(), no_alloc)]
+pub fn rotate_sum(a: u64, b: u64) -> (u64, u8) {
+    let mut sum = 0;
+    let carry = core::arch::x86_64::_addcarry_u64(0, a, b, &mut sum);
+    unsafe { core::arch::asm!("rol {}, 1", inout(reg) sum, options(pure, nomem)) }
+    (sum, carry)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;

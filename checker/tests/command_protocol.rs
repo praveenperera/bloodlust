@@ -363,7 +363,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 3,
+        "rules_version": 5,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
@@ -533,6 +533,63 @@ fn findings_are_a_complete_run_with_status_1() {
             );
         }
     }
+}
+
+#[test]
+fn findings_explain_empty_storage_and_erased_panic_payloads() {
+    for rule in [
+        "alloc::vec-with-capacity",
+        "alloc::slice-to-vec",
+        "support::catch-unwind",
+    ] {
+        let mut setup = Setup::new("allocation-help");
+        fail_draw(
+            &mut setup.report,
+            DiagnosticCode::PotentialAllocation.as_str(),
+            json!({"kind": "potential-allocation"}),
+            json!({"effects": [], "may_allocate": true, "unknowns": []}),
+        );
+        setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
+        let outcome = setup.check();
+        outcome.complete(1);
+        if rule == "support::catch-unwind" {
+            assert!(
+                outcome
+                    .stderr
+                    .contains("a caught panic allocates storage for its payload")
+            );
+            continue;
+        }
+        assert!(
+            outcome
+                .stderr
+                .contains("pass in preallocated storage, or declare a budget")
+        );
+        assert!(
+            outcome
+                .stderr
+                .contains("use `Vec::new()` for an empty vector")
+        );
+    }
+
+    let mut setup = Setup::new("panic-payload");
+    let unknown = json!({"reason": "dynamic-dispatch", "dimension": "both"});
+    fail_draw(
+        &mut setup.report,
+        DiagnosticCode::UnresolvedCall.as_str(),
+        json!({"kind": "unknown", "unknown": unknown}),
+        json!({"effects": [], "may_allocate": false, "unknowns": [unknown]}),
+    );
+    let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
+    witness["rule"] = Value::Null;
+    witness["operation"] = json!("dynamic drop of dyn core::any::Any + core::marker::Send");
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome
+            .stderr
+            .contains("For catch_unwind, return the result")
+    );
 }
 
 #[test]

@@ -3,6 +3,8 @@
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
 
+#[path = "visit/initializers.rs"]
+mod initializers;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -12,10 +14,13 @@ use bloodlust_checker::{
     },
     report::Assumption,
 };
+use rustc_ast::InlineAsmOptions;
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
-        SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Location, Operand, Place,
+        ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator, TerminatorKind,
+        interpret::GlobalAlloc,
+        visit::{MutatingUseContext, PlaceContext, Visitor},
     },
     ty::{
         self, EarlyBinder, Instance, TyCtxt, TypeFoldable, TypingEnv, adjustment::PointerCoercion,
@@ -139,8 +144,23 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
             Coverage::Complete => return true,
+            Coverage::Invoke(_) => {
+                if self
+                    .connect(callee, EdgeKind::Call, EdgePath::Normal, site.clone())
+                    .is_err()
+                {
+                    self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
+                }
+                return true;
+            }
+            Coverage::LazyFunction => {
+                self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
+            }
             Coverage::Partial | Coverage::PartialAddress => {}
             Coverage::PartialThreadLocal => {
+                if self.inside_key() {
+                    return false;
+                }
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
             }
             Coverage::ExceptArguments | Coverage::FormatArgument => {
@@ -185,6 +205,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Result<(), CapReached> {
         match value {
             Rvalue::ThreadLocalRef(def_id) => {
+                if self.walker.rules.native_tls(*def_id) {
+                    return Ok(());
+                }
                 let operation = format!("thread local {}", printed_path(self.walker.tcx, *def_id));
                 let site = self.walker.locate(info.span);
                 self.unknown(UnknownReason::TlsInit, operation, site);
@@ -270,6 +293,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 );
                 Ok(())
             }
+            TerminatorKind::InlineAsm { options, .. }
+                if options.contains(InlineAsmOptions::PURE)
+                    && options.intersects(InlineAsmOptions::NOMEM | InlineAsmOptions::READONLY) =>
+            {
+                self.walker.assumptions.insert(Assumption::PureAssembly);
+                Ok(())
+            }
             TerminatorKind::InlineAsm { .. } => {
                 let operation = "inline assembly".to_owned();
                 self.unknown(UnknownReason::InlineAssembly, operation, site);
@@ -302,18 +332,59 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let callee = self.callee(body, func);
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
-            && rule.coverage == Coverage::ExceptArguments
         {
-            let argument = args.last().map(|argument| &argument.node);
-            if !argument.is_some_and(|argument| self.has_visible_arguments(body, argument)) {
-                self.unknown(
-                    UnknownReason::FunctionPointer,
-                    format!("formatting callbacks of {}", rule.operation),
-                    site.clone(),
-                );
+            match rule.coverage {
+                Coverage::LazyFunction => {
+                    if let Some(init) = args
+                        .first()
+                        .and_then(|arg| self.initializer(body, &arg.node, "data"))
+                    {
+                        self.walker.assumptions.extend(rule.assumptions);
+                        return self.link(Callee::Known(init), kind, path, site);
+                    }
+                }
+                Coverage::PartialThreadLocal => {
+                    if !self.inside_key() {
+                        if let Some(init) = args
+                            .first()
+                            .and_then(|arg| self.initializer(body, &arg.node, "inner"))
+                        {
+                            if let Some(registration) =
+                                self.walker.rules.supplied_local(instance, init)
+                            {
+                                self.observations.extend(facts(&registration, site.clone()));
+                            } else {
+                                self.link(Callee::Known(init), kind, path, site.clone())?;
+                            }
+                        } else {
+                            self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
+                        }
+                    }
+                    return self.connect(instance, kind, path, site);
+                }
+                Coverage::ExceptArguments
+                    if !args
+                        .last()
+                        .is_some_and(|arg| self.has_visible_arguments(body, &arg.node)) =>
+                {
+                    self.unknown(
+                        UnknownReason::FunctionPointer,
+                        format!("formatting callbacks of {}", rule.operation),
+                        site.clone(),
+                    );
+                }
+                _ => {}
             }
         }
-
+        // the only direct pointer call in LocalKey is (self.inner)(...). The user's F
+        // goes through its FnOnce implementation, including when F itself is a pointer
+        if matches!(
+            callee,
+            Callee::Unresolved(UnknownReason::FunctionPointer, ..)
+        ) && self.inside_key()
+        {
+            return Ok(());
+        }
         self.link(callee, kind, path, site)
     }
 
@@ -386,7 +457,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         // the call site is what a user can change, so a partial rule is recorded here
         if let Some(rule) = self.walker.rules.find(instance) {
             match rule.coverage {
-                Coverage::Partial | Coverage::PartialAddress => {
+                Coverage::Invoke(_) | Coverage::Partial | Coverage::PartialAddress => {
                     self.observations.extend(facts(&rule, site.clone()))
                 }
                 Coverage::PartialThreadLocal => {
@@ -394,11 +465,22 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 }
                 Coverage::Complete
                 | Coverage::ExceptArguments
+                | Coverage::LazyFunction
                 | Coverage::FormatArgument
                 | Coverage::Missing(_) => {}
             }
         }
 
+        self.connect(instance, kind, path, site)
+    }
+
+    fn connect(
+        &mut self,
+        instance: Instance<'tcx>,
+        kind: EdgeKind,
+        path: EdgePath,
+        site: Option<SourceLocation>,
+    ) -> Result<(), CapReached> {
         let callee = self.walker.connect(instance)?;
         self.edges.push(Edge {
             callee,
@@ -467,46 +549,58 @@ fn trace<'a, 'tcx>(
     None
 }
 
-/// Finds the single definition of a local
-///
-/// Returns nothing when the local has several, another kind, or can change through a pointer
-fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition<'a, 'tcx>> {
-    let mut definitions = Vec::new();
-    for data in body.basic_blocks.iter() {
-        for statement in &data.statements {
-            let StatementKind::Assign(assignment) = &statement.kind else {
-                continue;
-            };
-            let (target, value) = &**assignment;
-            if let Rvalue::Ref(_, BorrowKind::Mut { .. }, place) | Rvalue::RawPtr(_, place) = value
-                && place.local == local
-            {
-                return None;
-            }
-            if target.local == local {
-                definitions.push(match value {
-                    Rvalue::Use(Operand::Constant(constant), _) if target.as_local().is_some() => {
-                        Definition::Constant(constant)
-                    }
-                    Rvalue::Use(source, _) if target.as_local().is_some() => {
-                        Definition::Copy(source.place()?.as_local()?)
-                    }
-                    _ => return None,
-                });
-            }
-        }
-        if let TerminatorKind::Call {
-            func, destination, ..
-        } = &data.terminator().kind
-            && destination.local == local
-        {
-            destination.as_local()?;
-            definitions.push(Definition::Call(func));
+/// All potential writes, including outputs of assembly and writes through an alias
+struct LocalWrites {
+    local: Local,
+    sites: Vec<(PlaceContext, Location)>,
+}
+
+impl<'tcx> Visitor<'tcx> for LocalWrites {
+    fn visit_place(&mut self, place: &Place<'tcx>, context: PlaceContext, location: Location) {
+        // keep raw borrows of a field visible before super_place changes them to projections
+        if context.is_address_of() && place.local == self.local {
+            self.sites.push((context, location));
+        } else {
+            self.super_place(place, context, location);
         }
     }
 
-    match definitions.len() {
-        1 => definitions.pop(),
+    fn visit_local(&mut self, local: Local, context: PlaceContext, location: Location) {
+        if local == self.local && context.is_mutating_use() {
+            self.sites.push((context, location));
+        }
+    }
+}
+
+/// Only a single direct store or call result can establish an origin
+fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition<'a, 'tcx>> {
+    let mut writes = LocalWrites {
+        local,
+        sites: Vec::new(),
+    };
+    writes.visit_body(body);
+    match writes.sites.as_slice() {
+        [(PlaceContext::MutatingUse(MutatingUseContext::Store), location)] => {
+            let StatementKind::Assign(assignment) = &body.stmt_at(*location).left()?.kind else {
+                return None;
+            };
+            match &assignment.1 {
+                Rvalue::Use(Operand::Constant(constant), _) => Some(Definition::Constant(constant)),
+                Rvalue::Ref(_, BorrowKind::Shared, place)
+                    if matches!(place.projection.as_ref(), [ProjectionElem::Deref]) =>
+                {
+                    Some(Definition::Copy(place.local))
+                }
+                Rvalue::Use(source, _) => Some(Definition::Copy(source.place()?.as_local()?)),
+                _ => None,
+            }
+        }
+        [(PlaceContext::MutatingUse(MutatingUseContext::Call), location)] => {
+            let TerminatorKind::Call { func, .. } = &body.stmt_at(*location).right()?.kind else {
+                return None;
+            };
+            Some(Definition::Call(func))
+        }
         _ => None,
     }
 }

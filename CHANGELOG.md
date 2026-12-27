@@ -12,8 +12,11 @@ Lists and boxes without the heap.
 - `cargo bloodlust check` follows the actual allocator of a `Vec` or `Box`. Fixed storage passes `no_alloc`. An allocator that can continue on the heap, reads the clock or calls foreign code is reported with the path to that line. Version 0.1.0 reported every vector that can grow
 - The result says separately whether a contract can end the program when its storage runs out
 - `no_alloc(static)` gives the same heap check as `no_alloc` in `cargo bloodlust check`, with no run-time guard, counting allocator, or thread setup. It needs only the `contract` feature
+- `TcpStream::connect_timeout` needs `clock` as well as `net`. Home directory lookups need `fs` as well as `env`
+- The checker follows initializers of `Once`, `OnceLock`, `LazyLock` and `thread_local!` values. It follows the closure in `catch_unwind` and reports a possible allocation for the caught panic
+- The checker accepts reviewed x86 arithmetic and assembly that promises `pure` with `nomem` or `readonly`. Assembly outputs can still change the target of a function pointer
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
-- The rules have version 3. Install the command again, because it refuses the reports of an older version
+- The rules have version 5. Install the command again, because it refuses the reports of an older version
 
 ## 0.1.0
 
