@@ -193,7 +193,14 @@ The checker does not judge whether there is enough storage. `push` keeps the not
 |---|---|---|
 | `task::thread-spawn` | `thread::spawn`, `Builder::spawn`, `Builder::spawn_unchecked`, `Builder::spawn_scoped`, `Scope::spawn` | Can allocate, and `task-spawn` is unsupported |
 | `task::thread-scope` | `thread::scope` | Can allocate, and `task-spawn` is unsupported |
-| `tls::local-key` | `LocalKey::with`, `LocalKey::try_with` | `tls-init` is unsupported, because the first use can run any initializer |
+| `tls::local-key` | `LocalKey` access, including cell methods | Follow the accessor of a constant key and the callback. A key supplied at run time gives `tls-init` |
+| `tls::register` | Register a thread-local destructor, including for output capture | Can allocate. The Linux fallback grows a list with the system allocator |
+| `support::once` | `Once::call_once`, `call_once_force` and initialization through `OnceLock` | Follow the initializer and the drop of an unused closure |
+| `support::lazy` | Dereference or force a `LazyLock` | Follow a typed initializer or the function stored in a shared static. An unresolved pointer stays unknown |
+
+A contract covers every call, including the first. The checker follows lazy initializers even if an earlier call usually ran them. A `const` thread-local value needs no run-time initializer. `LocalKey::set` supplies its own initial value. Either form can register a destructor. Destruction at thread exit is outside the call. Destruction during the call, including replacement after recursive initialization, counts.
+
+On Unix, converting a `JoinHandle` with `into_pthread_t` can drop the thread result and wake a waiting scope. The wakeup has no visible body on this compiler and remains `opaque-dependency`.
 
 ### Bare descriptors
 
@@ -213,6 +220,7 @@ Converting a handle into an `OwnedFd` and returning it is fine. A caller without
 | `format::argument` | One value in a formatting macro | Primitive types, `str` and `String` are reviewed. Other types are followed into their `Display`, `Debug` or other formatting code |
 | `format::dynamic-sink` | `fmt::write` into a `dyn Write` | Unknown, `dynamic-dispatch` |
 | `error::custom-payload` | Dropping an `io::Error` | Unknown, `dynamic-dispatch`. It can hold a boxed error with any destructor |
+| `support::catch-unwind` | `panic::catch_unwind` | Follow the closure. Dropping the caught `Box<dyn Any + Send>` gives `dynamic-dispatch` because the payload can have its own destructor. Return the result to the caller |
 
 So a contract that discards an `io::Error` cannot pass. Return the error to the caller instead.
 
@@ -295,7 +303,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | Reason | Code | Typical cause | What to do |
 |---|---|---|---|
 | `dynamic-dispatch` | `BL201` | A call or drop through `dyn Trait` | Use a generic helper and a concrete type |
-| `function-pointer` | `BL201` | A call through a `fn(...)` that is not a constant, or `catch_unwind` | Pass a closure to a generic helper |
+| `function-pointer` | `BL201` | A call through a `fn(...)` whose target is unknown | Pass a closure to a generic helper |
 | `raw-ffi` | `BL201` | A foreign function, or a [bare descriptor](#bare-descriptors) | Call it outside of the contract. Pass and drop a `File` or socket instead of an `OwnedFd` |
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
@@ -306,7 +314,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | `inline-assembly` | `BL202` | Assembly without the pure and memory promises | Call it outside of the contract |
 | `coroutine` | `BL202` | Polling or dropping a future | Await in the caller |
 | `task-spawn` | `BL202` | Starting a thread | Create workers before the contract |
-| `tls-init` | `BL202` | A thread local | Pass the value in |
+| `tls-init` | `BL202` | Raw thread-local storage or a key whose initializer is unknown | Pass the value in |
 | `unsupported-shim` | `BL202` | Code generated for async closures and async destructors | Keep it outside of the contract |
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on an associated function | Move it to a free function |

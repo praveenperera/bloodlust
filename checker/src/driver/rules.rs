@@ -8,6 +8,9 @@
 mod intrinsics;
 #[path = "rules/inventory.rs"]
 mod inventory;
+#[path = "rules/services.rs"]
+mod services;
+use services::SERVICES;
 
 use self::{
     intrinsics::INTRINSICS,
@@ -35,6 +38,17 @@ use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
 use super::{marker::stamped_package, wrapper::RUNTIME_PACKAGE};
 
+/// Code that also runs at a callback boundary
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callback {
+    /// Invoke the closure once inside the panic boundary
+    Catch,
+    /// Invoke or drop the initializer
+    Once,
+    /// Invoke or drop the initializer and drop a recursively initialized value
+    Local,
+}
+
 /// How much of an operation a rule accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
@@ -48,6 +62,10 @@ pub enum Coverage {
     PartialAddress,
     /// Only the stated facts, and the visited body can start lazy thread-local initialization
     PartialThreadLocal,
+    /// The operation erases a single FnOnce callback
+    InvokeOnce(Callback),
+    /// The initializer is a pointer stored in an immutable static
+    LazyFunction,
     /// Stores the formatting function of its type parameter, which a sink calls later
     FormatArgument,
     /// Only the stated facts, and the body is not visited for this reason
@@ -139,7 +157,11 @@ impl<'tcx> RuleBook<'tcx> {
 
         Self {
             tcx,
-            standard: index(RULES),
+            standard: RULES
+                .iter()
+                .chain(SERVICES)
+                .map(|rule| (rule.path, rule))
+                .collect(),
             runtime: index(RUNTIME_RULES),
             origins: RefCell::default(),
             sysroot: OnceCell::new(),
@@ -197,6 +219,10 @@ impl<'tcx> RuleBook<'tcx> {
                 return None;
             }
             let parameter = instance.args.types().next();
+            if rule.coverage == Coverage::LazyFunction && !instance.args.types().nth(1)?.is_fn_ptr()
+            {
+                return None;
+            }
             let is_complete = match rule.coverage {
                 Coverage::FormatArgument => self.is_builtin_format(parameter?),
                 Coverage::PartialAddress => self.is_standard_address(parameter?),
@@ -207,9 +233,24 @@ impl<'tcx> RuleBook<'tcx> {
             } else {
                 rule.coverage
             };
-            let rule = &Rule { coverage, ..**rule };
+            let may_allocate = if rule.coverage == Coverage::InvokeOnce(Callback::Local) {
+                let state = instance.args.types().nth(1)?;
+                if !state.is_unit() && !state.is_never() {
+                    return None;
+                }
+                state.is_unit()
+            } else {
+                rule.may_allocate
+            };
+            let rule = &Rule {
+                coverage,
+                may_allocate,
+                ..**rule
+            };
             let assumptions: &[Assumption] = match rule.id {
-                PANIC_RULE => &[Assumption::PanicMachinery],
+                PANIC_RULE | "support::catch-unwind" | "support::once" | "support::lazy" => {
+                    &[Assumption::PanicMachinery]
+                }
                 EXIT_RULE => &[Assumption::ProcessTermination],
                 EXHAUSTION_RULE => &[Assumption::PanicMachinery, Assumption::ProcessTermination],
                 id if id.starts_with("alloc::") || id == "support::deallocate" => {
@@ -462,6 +503,34 @@ impl<'tcx> RuleBook<'tcx> {
         ty.is_primitive() || ty.is_str() || self.is_string(ty)
     }
 
+    /// The standard thread_local macro generates native storage and an accessor together
+    pub fn native_tls(&self, id: DefId) -> bool {
+        self.tcx
+            .def_span(id)
+            .macro_backtrace()
+            .filter_map(|expansion| expansion.macro_def_id)
+            .any(|id| self.is_definition(id, "std::sys::thread_local::native::thread_local_inner"))
+    }
+
+    /// A supplied initial value bypasses the macro initializer, even on the first access
+    pub fn supplied_local(
+        &self,
+        method: Instance<'tcx>,
+        accessor: Instance<'tcx>,
+    ) -> Option<RuleMatch> {
+        if !self.is_definition(method.def_id(), "std::thread::local::LocalKey::set")
+            || !matches!(accessor.args.types().next()?.kind(),ty::Closure(id,_) if self.native_tls(*id))
+        {
+            return None;
+        }
+        let registers = method
+            .args
+            .type_at(0)
+            .needs_drop(self.tcx, ty::TypingEnv::fully_monomorphized());
+        let rule = rule("", "tls::register", NONE, registers, Coverage::Complete);
+        Some(matched(&rule, self.definition_key(method.def_id()), &[]))
+    }
+
     /// Returns whether resolving an address runs only code of the standard library
     fn is_standard_address(&self, ty: Ty<'tcx>) -> bool {
         match ty.peel_refs().kind() {
@@ -591,13 +660,17 @@ fn matched(rule: &Rule, operation: String, assumptions: &'static [Assumption]) -
         (Shortage::Fatal, _) => true,
         (
             Shortage::Derived,
-            Coverage::Complete | Coverage::ExceptArguments | Coverage::Missing(_),
+            Coverage::Complete
+            | Coverage::ExceptArguments
+            | Coverage::InvokeOnce(_)
+            | Coverage::Missing(_),
         ) => rule.may_allocate,
         (
             Shortage::Derived,
             Coverage::Partial
             | Coverage::PartialAddress
             | Coverage::PartialThreadLocal
+            | Coverage::LazyFunction
             | Coverage::FormatArgument,
         ) => false,
     };
@@ -657,6 +730,7 @@ pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
 
     RULES
         .iter()
+        .chain(SERVICES)
         .map(|rule| rule.path)
         .chain(methods)
         .chain(handles)
@@ -703,4 +777,15 @@ pub fn panics_of_alloc(tcx: TyCtxt<'_>) -> Vec<String> {
     paths.sort_unstable();
 
     paths
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::intrinsics::X86;
+
+    #[test]
+    fn each_x86_operation_can_be_found_by_symbol() {
+        assert!(X86.binary_search(&"llvm.x86.addcarry.64").is_ok());
+        assert!(X86.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 }

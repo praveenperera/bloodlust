@@ -221,7 +221,11 @@ After the compiler has checked the crate without errors, the driver does this.
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
 
-A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
+For operations that erase a callback, the driver resolves the `FnOnce` implementation from its concrete bound. It checks a stored thread-local accessor or lazy initializer at each call site. Two statics of the same type can hold different functions. A missing target stays unknown.
+
+For a zero-size element, the driver checks the concrete layout before a vector passes it to untyped storage code. It still follows user code that handles elements.
+
+Before a heap rule applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph
 

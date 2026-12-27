@@ -412,21 +412,6 @@ pub(super) const RULES: &[Rule] = &[
         "std::thread::builder::Builder::spawn_scoped",
         "task::thread-spawn",
     ),
-    // thread locals, whose initializer sits behind a function pointer
-    rule(
-        "std::thread::local::LocalKey::with",
-        "tls::local-key",
-        NONE,
-        false,
-        Coverage::PartialThreadLocal,
-    ),
-    rule(
-        "std::thread::local::LocalKey::try_with",
-        "tls::local-key",
-        NONE,
-        false,
-        Coverage::PartialThreadLocal,
-    ),
     // a bare descriptor can belong to any service, only a type in `HANDLES` tells which one
     rule(
         "<std::os::fd::owned::OwnedFd as core::ops::drop::Drop>::drop",

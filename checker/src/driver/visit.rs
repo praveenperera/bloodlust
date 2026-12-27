@@ -3,6 +3,8 @@
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
 
+#[path = "visit/initializers.rs"]
+mod initializers;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -140,8 +142,28 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
             Coverage::Complete => return true,
+            Coverage::InvokeOnce(_) => {
+                if self
+                    .link(
+                        Callee::Known(callee),
+                        EdgeKind::Call,
+                        EdgePath::Normal,
+                        site.clone(),
+                    )
+                    .is_err()
+                {
+                    self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
+                }
+                return true;
+            }
+            Coverage::LazyFunction => {
+                self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
+            }
             Coverage::Partial | Coverage::PartialAddress => {}
             Coverage::PartialThreadLocal => {
+                if self.inside_key() {
+                    return false;
+                }
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
             }
             Coverage::ExceptArguments | Coverage::FormatArgument => {
@@ -186,6 +208,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Result<(), CapReached> {
         match value {
             Rvalue::ThreadLocalRef(def_id) => {
+                if self.walker.rules.native_tls(*def_id) {
+                    return Ok(());
+                }
                 let operation = format!("thread local {}", printed_path(self.walker.tcx, *def_id));
                 let site = self.walker.locate(info.span);
                 self.unknown(UnknownReason::TlsInit, operation, site);
@@ -310,18 +335,59 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let callee = self.callee(body, func);
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
-            && rule.coverage == Coverage::ExceptArguments
         {
-            let argument = args.last().map(|argument| &argument.node);
-            if !argument.is_some_and(|argument| self.has_visible_arguments(body, argument)) {
-                self.unknown(
-                    UnknownReason::FunctionPointer,
-                    format!("formatting callbacks of {}", rule.operation),
-                    site.clone(),
-                );
+            match rule.coverage {
+                Coverage::LazyFunction => {
+                    if let Some(init) = args
+                        .first()
+                        .and_then(|arg| self.initializer(body, &arg.node, "data"))
+                    {
+                        self.walker.assumptions.extend(rule.assumptions);
+                        return self.link(Callee::Known(init), kind, path, site);
+                    }
+                }
+                Coverage::PartialThreadLocal => {
+                    if !self.inside_key() {
+                        if let Some(init) = args
+                            .first()
+                            .and_then(|arg| self.initializer(body, &arg.node, "inner"))
+                        {
+                            if let Some(registration) =
+                                self.walker.rules.supplied_local(instance, init)
+                            {
+                                self.observations.extend(facts(&registration, site.clone()));
+                            } else {
+                                self.link(Callee::Known(init), kind, path, site.clone())?;
+                            }
+                        } else {
+                            self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
+                        }
+                    }
+                    return self.connect(instance, kind, path, site);
+                }
+                Coverage::ExceptArguments
+                    if !args
+                        .last()
+                        .is_some_and(|arg| self.has_visible_arguments(body, &arg.node)) =>
+                {
+                    self.unknown(
+                        UnknownReason::FunctionPointer,
+                        format!("formatting callbacks of {}", rule.operation),
+                        site.clone(),
+                    );
+                }
+                _ => {}
             }
         }
-
+        // the only direct pointer call in LocalKey is (self.inner)(...). The user's F
+        // goes through its FnOnce implementation, including when F itself is a pointer
+        if matches!(
+            callee,
+            Callee::Unresolved(UnknownReason::FunctionPointer, ..)
+        ) && self.inside_key()
+        {
+            return Ok(());
+        }
         self.link(callee, kind, path, site)
     }
 
@@ -394,19 +460,30 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         // the call site is what a user can change, so a partial rule is recorded here
         if let Some(rule) = self.walker.rules.find(instance) {
             match rule.coverage {
-                Coverage::Partial | Coverage::PartialAddress => {
-                    self.observations.extend(facts(&rule, site.clone()))
-                }
+                Coverage::InvokeOnce(_)
+                | Coverage::Partial
+                | Coverage::PartialAddress => self.observations.extend(facts(&rule, site.clone())),
                 Coverage::PartialThreadLocal => {
                     self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                 }
                 Coverage::Complete
                 | Coverage::ExceptArguments
+                | Coverage::LazyFunction
                 | Coverage::FormatArgument
                 | Coverage::Missing(_) => {}
             }
         }
 
+        self.connect(instance, kind, path, site)
+    }
+
+    fn connect(
+        &mut self,
+        instance: Instance<'tcx>,
+        kind: EdgeKind,
+        path: EdgePath,
+        site: Option<SourceLocation>,
+    ) -> Result<(), CapReached> {
         let callee = self.walker.connect(instance)?;
         self.edges.push(Edge {
             callee,
@@ -495,6 +572,15 @@ fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition
                 definitions.push(match value {
                     Rvalue::Use(Operand::Constant(constant), _) if target.as_local().is_some() => {
                         Definition::Constant(constant)
+                    }
+                    Rvalue::Ref(_, BorrowKind::Shared, place)
+                        if target.as_local().is_some()
+                            && matches!(
+                                place.projection.as_ref(),
+                                [rustc_middle::mir::ProjectionElem::Deref]
+                            ) =>
+                    {
+                        Definition::Copy(place.local)
                     }
                     Rvalue::Use(source, _) if target.as_local().is_some() => {
                         Definition::Copy(source.place()?.as_local()?)

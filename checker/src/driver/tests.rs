@@ -1018,17 +1018,11 @@ fn unresolved_and_unsupported_forms_are_reported() {
         assert_eq!(root.unknowns(), [reason], "{path}\n{}", root.dump());
         assert_eq!(root.services(), [], "{path}");
     }
-    let caught = checked.root("crate::caught").unknowns();
-    assert!(caught.contains(&UnknownReason::FunctionPointer));
-    for path in ["crate::lazy_local", "crate::constant_local"] {
-        assert!(
-            checked
-                .root(path)
-                .unknowns()
-                .contains(&UnknownReason::TlsInit),
-            "{path}"
-        );
-    }
+    checked.root("crate::caught").assert(&[], false, &[]);
+    checked.root("crate::lazy_local").assert(&[], true, &[]);
+    checked
+        .root("crate::constant_local")
+        .assert(&[], false, &[]);
     // what is known about an opaque call survives next to what is not
     assert!(checked.root("crate::spawn").may_allocate());
 }
@@ -2004,6 +1998,104 @@ fn constant_function_pointers_are_resolved() {
         assert_eq!(unknowns, [UnknownReason::FunctionPointer], "{path}");
     }
     assert_eq!(checked.paths().len(), 9);
+}
+
+#[test]
+fn initializers_and_unwind_callbacks_include_first_use_and_drops() {
+    let checked = analyze(&marked(
+        r#"
+    use std::{sync::{Once,OnceLock,LazyLock},time::Instant,cell::Cell};
+    thread_local! {
+        static X: Instant=Instant::now();
+        static Y: Cell<usize>=const{Cell::new(1)};
+        static Z:String=String::new();
+        static PLAIN: usize=1;
+        static OTHER: usize={Instant::now(); 1};
+        static SET: Cell<usize>=Cell::new({Instant::now(); 1});
+        static OWNING: Cell<String>=Cell::new({Instant::now();String::new()});
+        static OWNED:String=const{String::new()};
+    }
+    static LX: LazyLock<Instant>=LazyLock::new(Instant::now);
+    static NUM: LazyLock<usize>=LazyLock::new(||1);
+    static TIMED: LazyLock<usize>=LazyLock::new(||{Instant::now();1});
+    struct Tick;
+    impl Drop for Tick { fn drop(&mut self){Instant::now();} }
+    #[root] fn once(){static O:Once=Once::new(); O.call_once(||{Instant::now();});}
+    #[root] fn forced(){static O:Once=Once::new(); O.call_once_force(|_|{Instant::now();});}
+    #[root] fn unused(){static O:Once=Once::new(); let t=Tick; O.call_once(move||std::mem::forget(t));}
+    #[root] fn lock()->Instant{static O:OnceLock<Instant>=OnceLock::new(); *O.get_or_init(Instant::now)}
+    #[root] fn quiet()->u8{static O:OnceLock<u8>=OnceLock::new(); *O.get_or_init(||1)}
+    #[root] fn alloc()->usize{static O:OnceLock<Box<u8>>=OnceLock::new(); **O.get_or_init(||Box::new(1)) as usize}
+    #[root] fn lazy()->Instant{*LX}
+    #[root] fn local_lazy()->usize{*LazyLock::new(||{Instant::now();1})}
+    #[root] fn static_plain()->usize{*NUM}
+    #[root] fn static_timed()->usize{*LazyLock::force(&TIMED)}
+    #[root] fn parameter(x:&LazyLock<usize>)->usize{**x}
+    #[root] fn tls()->Instant{X.with(|x|*x)}
+    #[root] fn plain()->usize{Y.get()}
+    #[root] fn dtor()->usize{Z.with(String::len)}
+    #[root] fn const_dtor()->usize{OWNED.with(String::len)}
+    #[root] fn same_plain()->usize{PLAIN.with(|x|*x)}
+    #[root] fn same_timed()->usize{OTHER.with(|x|*x)}
+    #[root] fn set(){SET.set(4)}
+    #[root] fn set_owned(){OWNING.set(String::new())}
+    #[root] fn tls_callback()->Instant{Y.with(|_|Instant::now())}
+    #[root] fn tls_pointer(f:fn(&usize))->(){PLAIN.with(f)}
+    #[root] fn passed(k:&'static std::thread::LocalKey<usize>)->usize{k.with(|x|*x)}
+    #[root] fn caught()->std::thread::Result<Instant>{std::panic::catch_unwind(Instant::now)}
+    #[root] fn guarded()->std::thread::Result<u32>{std::panic::catch_unwind(||42)}
+    #[root] fn guarded_alloc()->std::thread::Result<Box<u32>>{std::panic::catch_unwind(||Box::new(42))}
+    #[root] fn discarded()->bool{std::panic::catch_unwind(||42).is_ok()}
+    "#,
+    ));
+
+    for name in [
+        "once",
+        "forced",
+        "unused",
+        "lock",
+        "lazy",
+        "local_lazy",
+        "static_timed",
+        "tls",
+        "same_timed",
+        "tls_callback",
+        "caught",
+    ] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    for name in [
+        "quiet",
+        "static_plain",
+        "same_plain",
+        "plain",
+        "guarded",
+        "set",
+    ] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["alloc", "guarded_alloc", "dtor", "const_dtor", "set_owned"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], true, &[]);
+    }
+    for name in ["parameter", "tls_pointer"] {
+        checked.root(&format!("crate::{name}")).assert(
+            &[],
+            false,
+            &[UnknownReason::FunctionPointer],
+        );
+    }
+    checked
+        .root("crate::passed")
+        .assert(&[], false, &[UnknownReason::TlsInit]);
+    checked
+        .root("crate::discarded")
+        .assert(&[], false, &[UnknownReason::DynamicDispatch]);
 }
 
 #[test]

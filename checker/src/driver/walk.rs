@@ -14,7 +14,7 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::Body,
     ty::{
-        self, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
+        self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
         print::{with_no_visible_paths, with_resolve_crate_name},
     },
 };
@@ -23,7 +23,7 @@ use rustc_span::{Span, def_id::DefId};
 use super::{
     Analysis,
     marker::{MarkedItem, RootForm},
-    rules::{Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
+    rules::{Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
     visit::BodyVisit,
 };
 
@@ -171,6 +171,10 @@ impl<'tcx> Walker<'tcx> {
                         may_exhaust: rule.may_exhaust,
                     });
                 }
+                Coverage::InvokeOnce(callback) => return self.invoke_once(instance, callback),
+                Coverage::LazyFunction => {
+                    return opaque(Vec::new(), UnknownReason::FunctionPointer);
+                }
                 Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
                 Coverage::Partial
                 | Coverage::PartialAddress
@@ -210,6 +214,58 @@ impl<'tcx> Walker<'tcx> {
             Ok(()) => visit.finish(),
             Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
         }
+    }
+
+    /// Uses the same tuple of arguments as the FnOnce bound, including the OnceState reference
+    fn invoke_once(&mut self, instance: Instance<'tcx>, callback: Callback) -> NodeBody {
+        let tcx = self.tcx;
+        let id = instance.def_id();
+        let site = self.locate(tcx.def_span(id));
+        let Some((method, args)) = (|| {
+            let once = tcx.lang_items().fn_once_trait()?;
+            let method = tcx
+                .associated_items(once)
+                .in_definition_order()
+                .find(|it| it.is_fn())?
+                .def_id;
+            let bound = tcx
+                .param_env(id)
+                .caller_bounds()
+                .all_clauses(tcx)
+                .iter()
+                .filter_map(|clause| clause.as_trait_clause())
+                .find(|bound| bound.skip_binder().def_id() == once)?;
+            let bound = tcx.instantiate_bound_regions_with_erased(bound);
+            let args =
+                ty::EarlyBinder::bind(tcx, bound.trait_ref.args).instantiate(tcx, instance.args);
+            let args = tcx
+                .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), args)
+                .ok()?;
+            Some((method, args))
+        })() else {
+            return opaque(Vec::new(), UnknownReason::UnresolvedGeneric);
+        };
+        let call = self.resolve(method, args);
+        let unused = (callback != Callback::Catch).then(|| self.resolve_glue(args.type_at(0)));
+        // a recursive initializer can install a value while the outer one runs
+        let replaced =
+            (callback == Callback::Local).then(|| self.resolve_glue(instance.args.type_at(0)));
+        let mut visit = BodyVisit::new(self, instance);
+        // an already completed Once drops its argument without invoking it
+        for (callee, kind) in [
+            (Some(call), EdgeKind::Call),
+            (unused, EdgeKind::Drop),
+            (replaced, EdgeKind::Drop),
+        ] {
+            if let Some(callee) = callee
+                && visit
+                    .link(callee, kind, EdgePath::Normal, site.clone())
+                    .is_err()
+            {
+                return opaque(visit.into_known(), UnknownReason::ExpansionCap);
+            }
+        }
+        visit.finish()
     }
 
     /// Returns the MIR of an instance, or why there is none to visit
