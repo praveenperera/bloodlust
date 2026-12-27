@@ -224,10 +224,16 @@ esac
 case ${3:-all} in
 all|features)
     source_file 'helper::work();'
-    cargo bloodlust enable
+    cargo bloodlust enable 2>enabled
+    grep -F 'rust-analyzer.check.allTargets' enabled
     cargo check -p probe
     reject workspace 'helper.*clock.*cargo bloodlust check' cargo check
     reject features 'helper.*clock.*cargo bloodlust check' cargo check -p probe --features helper/clock
+    cp Cargo.toml base
+    printf '\n[dev-dependencies]\nhelper={path="helper",features=["clock"]}\n' >>Cargo.toml
+    cargo check -p probe
+    reject dev-dependencies 'helper.*clock.*--all-targets.*rust-analyzer.check.allTargets' cargo check -p probe --all-targets
+    mv base Cargo.toml
     sed -i 's/^helper = { path = "helper" }/middle = { path = "middle" }/' Cargo.toml
     source_file 'middle::work();'
     cargo check -p probe

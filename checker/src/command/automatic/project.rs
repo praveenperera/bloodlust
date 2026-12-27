@@ -189,6 +189,9 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
         project.wrapper.display(),
         state.display()
     );
+    eprintln!(
+        "With --all-targets, dev-dependencies can add features. If they differ, set rust-analyzer.check.allTargets to false or use cargo bloodlust check."
+    );
     Ok(CheckStatus::Pass)
 }
 

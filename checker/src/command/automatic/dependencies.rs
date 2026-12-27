@@ -371,7 +371,7 @@ pub(in crate::command) fn compare(
         let b = inner.lookup(&name, analyzed)?;
         if a.package != b.package || a.features != b.features {
             return Err(io::Error::other(format!(
-                "cargo check built {} with features {:?}, analysis built {} with features {:?}",
+                "cargo check built {} with features {:?}, analysis built {} with features {:?}. With --all-targets, dev-dependencies can add features. Try cargo check without --all-targets or set rust-analyzer.check.allTargets to false",
                 a.package, a.features, b.package, b.features
             )));
         }
