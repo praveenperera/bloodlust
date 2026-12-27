@@ -5,7 +5,7 @@ fn control() {}
 
 #[cfg(feature = "broken")]
 #[contract(effects())]
-async fn broken() {} //~ async => a contract cannot cover an `async fn`, annotate a synchronous function it calls
+async fn broken() {} //~ async => an `async fn` can suspend or be cancelled outside the contract, annotate a synchronous function it calls
 
 fn main() {
     control();

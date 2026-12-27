@@ -2,11 +2,22 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## Unreleased
+
+Lists in `Scratch` that grow faster.
+
+- `try_push` and `try_extend` do less work for each value. Filling one long list with `try_push` takes 25% less time, and many lists that grow in turn 15% less, or 9% less with `push`
+- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-after-030) has all numbers
+
 ## 0.3.0
 
+Generic functions, and limits on copies and steps.
+
+- Contracts on generic functions and methods use the bounds on the function and its `impl`. The checker lists caller operations and checks callbacks passed to them. With `T` as a type parameter, some library functions such as `collect`, `to_vec` and `extend_from_slice` [still give an unknown](docs/rules-and-limits.md#library-code-chosen-by-element-type)
+- The checker [bounds heap requests and logical copies](docs/counts.md) on normal returns and on all paths, including unwinding. It lists buffer moves separately. Positive heap limits remain run-time checks
+- `budget(copies = n)` and `no_copy` require a static bound. The `steps` clause checks that every cycle spends from a caller’s budget or a loan
+- The report uses schema 3 and rules version 7. Install the matching checker
 - The `steps` feature, on by default, adds `Steps` to limit work, lend part of a budget and return `StepsExhausted` when a charge does not fit
-- `try_push` and `try_extend` do less work for each value. Filling one long list with `try_push` takes 25% less time, and many lists that grow in turn 15% less, or 9% less with `push`
-- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-in-03) has all numbers
 
 ## 0.2.1
 

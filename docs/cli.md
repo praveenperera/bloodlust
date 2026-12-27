@@ -2,7 +2,7 @@
 
 `cargo bloodlust` checks the selected Cargo targets with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
-A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
+A pass covers what the compiler can follow statically. The checker reports request bounds even for positive budgets. The runtime checks the actual request and byte totals on return.
 
 A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
 
@@ -18,7 +18,7 @@ Use the version from `Cargo.lock` in place of the example version. With a curren
 
 ```sh
 set -e
-version=0.2.1
+version=0.3.0
 repo=praveenperera/bloodlust
 archive="bloodlust-$version-x86_64-unknown-linux-gnu.tar.gz"
 gh release download "v$version" --repo "$repo" -p "$archive" -p "$archive.sha256"
@@ -38,10 +38,10 @@ Install the compiler's development files and LLVM linker support first. Use the 
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.1 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.0 --all-features --locked
 ```
 
-For a checkout, replace `bloodlust-checker --version 0.2.1` with `--path checker`. The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
+For a checkout, replace `bloodlust-checker --version 0.3.0` with `--path checker`. The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
 
 ## Automatic checks
 
@@ -167,6 +167,8 @@ It takes the same selection options and `--timeout`. `--out <path>` creates a fi
 
 The list shows what the source declares, not what was approved, and a contract that fails `check` is still listed. Review the list before you commit it.
 
+Generic definitions appear once, with their parameters. A method path includes its implementation number and target, so identically named methods have separate entries. Reordering implementations can change those numbers. See the [clock inventory](../fixtures/clock-control/expect.json).
+
 ## Exit status
 
 | Status | Meaning |
@@ -215,13 +217,17 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 2,
+  "schema": 3,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
+
+For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
+
+The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 
@@ -283,7 +289,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-2) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-3) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 

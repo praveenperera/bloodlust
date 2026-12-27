@@ -337,3 +337,18 @@ fn table_set_entry_on_compilers_with_the_feature() {
             .assert(&[Service::Fs], true, &[]);
     }
 }
+
+#[test]
+fn generic_table_callbacks() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{collections::HashMap, hash::{BuildHasher,Hash}};
+        #[root] fn insert<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K,V,S>, k: K, v: V) { map.insert(k, v); }
+        #[root] fn key<K: Eq + Hash>(map: &mut HashMap<K,u32>, k: K) {map.insert(k, 1);}
+    "#,
+    ));
+    checked.root("crate::key<K>").assert(&[], true, &[]);
+    checked
+        .root("crate::insert<K, V, S>")
+        .assert(&[], true, &[UnknownReason::HandedOver]);
+}

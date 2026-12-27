@@ -5,7 +5,7 @@ mod maps;
 
 use std::{collections::BTreeSet, fs, path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     Control,
@@ -27,6 +27,8 @@ pub enum Area {
     ServiceFamily,
     /// Ways to reach an operation through a call
     CallForm,
+    /// Contracts on methods and on functions checked without concrete types
+    Generic,
     /// Ways to reach an operation through a destructor
     Destructor,
     /// Cycles
@@ -64,6 +66,36 @@ pub struct Root {
     findings: &'static [Finding],
     /// What the result says about running out of storage, where a control states it
     shortage: Option<Shortage>,
+    caller: Option<&'static [Operation]>,
+    runs: Option<Runs>,
+}
+
+/// Each invocation makes one logical copy and one heap request
+#[derive(Clone, Copy)]
+enum Runs {
+    Caller,
+    Never,
+    Once,
+    Twice,
+}
+
+const fn runs(root: Root, runs: Runs) -> Root {
+    Root {
+        runs: Some(runs),
+        ..root
+    }
+}
+
+enum Operation {
+    Call(&'static str),
+    Drop(&'static str),
+}
+
+const fn generic(root: Root, operations: &'static [Operation]) -> Root {
+    Root {
+        caller: Some(operations),
+        ..root
+    }
 }
 
 /// Whether a contract can abort when its storage runs out
@@ -115,6 +147,8 @@ const fn holds(path: &'static str, area: Area) -> Root {
         path,
         area,
         findings: &[],
+        runs: None,
+        caller: None,
         shortage: None,
     }
 }
@@ -124,6 +158,8 @@ const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) ->
         path,
         area,
         findings,
+        runs: None,
+        caller: None,
         shortage: None,
     }
 }
@@ -183,6 +219,17 @@ const LOOKALIKE: &str = "fixed-storage/src/main.rs";
 const CACHE_KEY: &str = "cache-key/src/main.rs";
 const INCOMPLETE: &str = "static-matrix/incomplete/src/lib.rs";
 const CLOCK: &str = "clock-control/src/lib.rs";
+const DISPATCH: &str = "clock-control/src/dispatch.rs";
+const TICK: &[Operation] = &[Operation::Call("<C as Clock>::tick")];
+const FOR_EACH: &[Operation] = &[
+    Operation::Call("<I as std::iter::Iterator>::for_each"),
+    Operation::Drop("I"),
+];
+const DROP_TIMER: &[&str] = &[
+    "dispatch::discard",
+    "drop of clock_control::dispatch::Timer",
+    "Drop>::drop",
+];
 const SELECTION: &str = "feature-selection/src/lib.rs";
 
 /// Clock read in the fixtures at the line with `text`
@@ -669,6 +716,193 @@ pub const CASES: &[Case] = &[
         "",
         "clock-control/expect.json",
         &[
+            generic(holds("crate::sample<C>", Area::Generic), TICK),
+            runs(
+                generic(
+                    holds("crate::limits::through<R>", Area::Generic),
+                    &[Operation::Call("<R as limits::Run>::run")],
+                ),
+                Runs::Caller,
+            ),
+            runs(
+                generic(holds("crate::limits::borrow<R>", Area::Generic), &[]),
+                Runs::Never,
+            ),
+            runs(holds("crate::limits::once", Area::Generic), Runs::Once),
+            runs(holds("crate::limits::twice", Area::Generic), Runs::Twice),
+            generic(holds("crate::dispatch::sum<I>", Area::Generic), FOR_EACH),
+            generic(
+                breaks(
+                    "crate::dispatch::stamp_all<I>",
+                    Area::Generic,
+                    &[clock(
+                        &["stamp_all::<I>::{closure"],
+                        DISPATCH,
+                        "Instant::now()",
+                    )],
+                ),
+                FOR_EACH,
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#0 dispatch::Offset<C, N>}::tick",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#0 dispatch::Offset<C, N>}::new",
+                    Area::Generic,
+                ),
+                &[],
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::{impl#1 <dispatch::Offset<C, N> as Clock>}::tick",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds("crate::dispatch::borrowed<impl#0>", Area::Generic),
+                &[Operation::Call("<impl#0 as Clock>::tick")],
+            ),
+            generic(
+                holds(
+                    "crate::dispatch::nested::borrowed<C, const N>",
+                    Area::Generic,
+                ),
+                TICK,
+            ),
+            generic(
+                holds("crate::dispatch::invoke<F>", Area::Generic),
+                &[
+                    Operation::Call("<F as std::ops::FnOnce<()>>::call_once"),
+                    Operation::Drop("F"),
+                ],
+            ),
+            breaks(
+                "crate::dispatch::allocating",
+                Area::Generic,
+                &[finding(
+                    "BL102",
+                    "allocation",
+                    &["dispatch::invoke", "allocating::{closure"],
+                    "alloc::boxed::Box::new",
+                    (DISPATCH, "Box::new(7)"),
+                )],
+            ),
+            breaks(
+                "crate::dispatch::callback",
+                Area::Generic,
+                &[clock(
+                    &["dispatch::invoke", "callback::{closure"],
+                    DISPATCH,
+                    "Instant::now()",
+                )],
+            ),
+            generic(
+                holds("crate::dispatch::associated<P>", Area::Generic),
+                &[
+                    Operation::Call("<<P as dispatch::Provider>::Source as Clock>::tick"),
+                    Operation::Call("<P as dispatch::Provider>::clock"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::implicit<P>", Area::Generic),
+                &[
+                    Operation::Call("<<P as dispatch::Provider>::Source as Clock>::tick"),
+                    Operation::Call("<P as dispatch::Provider>::clock"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::elapsed<M>", Area::Generic),
+                &[
+                    Operation::Call("<<M as dispatch::Measure>::Reading as std::ops::Sub>::sub"),
+                    Operation::Call("<M as dispatch::Measure>::now"),
+                ],
+            ),
+            generic(
+                holds("crate::dispatch::read<I>", Area::Generic),
+                &[
+                    Operation::Call("<I as dispatch::Input>::open"),
+                    Operation::Call("<impl std::io::Read as std::io::Read>::read"),
+                    Operation::Drop("impl std::io::Read"),
+                ],
+            ),
+            generic(holds("crate::dispatch::inherited<C>", Area::Generic), TICK),
+            generic(
+                breaks(
+                    "crate::dispatch::default_method<T>",
+                    Area::Generic,
+                    &[clock(&["Stamp>::stamp"], DISPATCH, "Instant::now()")],
+                ),
+                &[],
+            ),
+            generic(
+                holds("crate::dispatch::discard<T>", Area::Generic),
+                &[Operation::Drop("T")],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::wrapped<T>",
+                    Area::Generic,
+                    &[clock(DROP_TIMER, DISPATCH, "Instant::now()")],
+                ),
+                &[Operation::Drop("T")],
+            ),
+            breaks(
+                "crate::dispatch::destroy",
+                Area::Generic,
+                &[clock(DROP_TIMER, DISPATCH, "Instant::now()")],
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::bypass<C>",
+                    Area::Generic,
+                    &[clock(&[], DISPATCH, "clock.tick(), Instant::now()")],
+                ),
+                TICK,
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::indirect<C>",
+                    Area::Generic,
+                    &[clock(&["dispatch::hidden"], DISPATCH, "Instant::now()")],
+                ),
+                TICK,
+            ),
+            generic(
+                breaks(
+                    "crate::dispatch::order<T>",
+                    Area::Generic,
+                    &[
+                        finding(
+                            "BL201",
+                            "unresolved-generic",
+                            &["sort_unstable"],
+                            "core::slice::sort::shared::smallsort::UnstableSmallSortTypeImpl::",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                        finding(
+                            "BL201",
+                            "handed-over",
+                            &["sort_unstable"],
+                            "constant core::slice::sort::unstable::quicksort::partition",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                        finding(
+                            "BL201",
+                            "function-pointer",
+                            &["sort_unstable"],
+                            "call through",
+                            (DISPATCH, "items.sort_unstable()"),
+                        ),
+                    ],
+                ),
+                &[Operation::Call("<T as std::cmp::PartialOrd>::lt")],
+            ),
             holds("crate::fixed", Area::Downstream),
             holds("crate::permitted", Area::Downstream),
             breaks(
@@ -1467,7 +1701,7 @@ const INCOMPLETE_ROOTS: &[Root] = &[
             subject: "unsupported-root",
             path: Path {
                 via: &[],
-                operation: "crate::Scene::unsupported_root (contract on associated function)",
+                operation: "crate::Scene::unsupported_root (contract on trait declaration, put the contract on the implementation)",
                 source: None,
             },
         }],
@@ -1530,7 +1764,7 @@ impl Case {
             stderr,
         } = checked;
         let name = self.name();
-        let broken = self.roots.iter().filter(|root| !root.findings.is_empty());
+        let broken = self.roots.iter().filter(|root| root.fails());
         let broken = broken.count();
         assert_eq!(*status, Some(i32::from(broken > 0)), "{name}\n{stderr}");
         assert_eq!(result["result"], "complete", "{name}\n{stderr}");
@@ -1556,13 +1790,47 @@ impl Case {
                 .find(|report| report["path"] == root.path)
                 .unwrap();
             root.assert(report, fixtures);
+            if matches!(root.runs, Some(Runs::Caller)) {
+                assert!(
+                    stderr.contains("The caller can repeat a callback"),
+                    "{stderr}"
+                );
+                assert!(
+                    stderr.contains("the limit of 2 requests still needs the runtime check"),
+                    "{stderr}"
+                );
+            }
+            if root.caller.is_some() && report["check_mode"] == "static-zero-and-runtime" {
+                assert!(
+                    stderr.contains("The run-time budget counts all work"),
+                    "{stderr}"
+                );
+            }
         }
     }
 }
 
 impl Root {
+    fn fails(&self) -> bool {
+        !self.findings.is_empty() || matches!(self.runs, Some(Runs::Caller | Runs::Twice))
+    }
+
     fn assert(&self, report: &Value, fixtures: &path::Path) {
         let path = self.path;
+        let scope = match self.caller {
+            Some(operations) => {
+                let expected = operations
+                    .iter()
+                    .map(|operation| match operation {
+                        Operation::Call(name) => json!({"call": name}),
+                        Operation::Drop(name) => json!({"drop": name}),
+                    })
+                    .collect::<Vec<_>>();
+                json!({"kind": "generic", "through_caller": expected})
+            }
+            None => json!({"kind": "concrete"}),
+        };
+        assert_eq!(report["scope"], scope, "{path}");
         let found = report["findings"].as_array().unwrap();
         let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
         let actual = found.iter().map(describe).collect::<BTreeSet<_>>();
@@ -1574,7 +1842,10 @@ impl Root {
         assert_eq!(actual, expected, "{path}\n{report:#}");
         assert_eq!(found.len(), self.findings.len(), "{path}");
 
-        if self.findings.is_empty() {
+        if let Some(runs) = self.runs {
+            runs.assert(report, fixtures);
+        }
+        if !self.fails() {
             assert_eq!(report["verdict"], "pass", "{path}");
             let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
             assert!(unknowns.is_empty(), "{path}: {unknowns:?}");
@@ -1595,6 +1866,64 @@ impl Root {
             Some(Shortage::Aborts) => assert!(!exhaustion.is_null(), "{path}"),
             Some(Shortage::AbortsAt(abort)) => {
                 abort.assert_witness(path, exhaustion, fixtures);
+            }
+        }
+    }
+}
+
+impl Runs {
+    fn assert(self, report: &Value, fixtures: &path::Path) {
+        let bounds = &report["bounds"];
+        let coverage = &bounds["steps"]["coverage"];
+        let findings = &report["bound_findings"];
+        let maximum = match self {
+            Self::Caller => {
+                assert_eq!(findings["copies"], "BL201");
+                assert_eq!(findings["steps"], "BL201");
+                assert_eq!(coverage["kind"], "unknown");
+                let file = "clock-control/src/limits.rs";
+                let source = fs::read_to_string(fixtures.join(file)).unwrap();
+                let line = source
+                    .lines()
+                    .position(|line| line.contains("r.run(||"))
+                    .unwrap()
+                    + 1;
+                assert_eq!(coverage["at"]["site"]["file"], file);
+                assert_eq!(coverage["at"]["site"]["line"], line);
+                assert_eq!(coverage["reason"], "handed-over");
+                for path in ["returns", "prefixes"] {
+                    for metric in ["allocations", "copies", "relocations"] {
+                        let count = &bounds[path][metric];
+                        assert_eq!(count["kind"], "unknown");
+                        assert_eq!(count["reason"], "handed-over");
+                        assert_eq!(count["at"], coverage["at"]);
+                    }
+                }
+                assert_eq!(
+                    bounds["operations"][0]["name"],
+                    "core::slice::[]::copy_from_slice"
+                );
+                return;
+            }
+            Self::Never => 0,
+            Self::Once => 1,
+            Self::Twice => 2,
+        };
+        assert_eq!(coverage["kind"], "acyclic");
+        assert_eq!(
+            findings["copies"],
+            if maximum == 2 {
+                json!("BL104")
+            } else {
+                Value::Null
+            }
+        );
+        for path in ["returns", "prefixes"] {
+            for metric in ["allocations", "copies"] {
+                assert_eq!(
+                    bounds[path][metric],
+                    json!({"kind":"finite", "maximum":maximum})
+                );
             }
         }
     }

@@ -121,6 +121,8 @@ pub enum UnknownReason {
     OpaqueDependency,
     /// Type parameter left unresolved at the call
     UnresolvedGeneric,
+    /// Code passed to a caller's method could not be resolved
+    HandedOver,
     /// Compiler intrinsic without a rule
     UnmodeledIntrinsic,
     /// Inlining removed a call that classification needed
@@ -148,6 +150,7 @@ pub enum UnknownReason {
 #[cfg_attr(verus_only, verus_verify)]
 impl UnknownReason {
     /// Returns whether the fact is unresolved (`BL201`) or the form is unsupported (`BL202`)
+    #[cfg_attr(verus_only, verus_spec(code => ensures code == self.expected_code()))]
     pub const fn code(self) -> DiagnosticCode {
         match self {
             Self::FunctionPointer
@@ -155,6 +158,7 @@ impl UnknownReason {
             | Self::RawFfi
             | Self::OpaqueDependency
             | Self::UnresolvedGeneric
+            | Self::HandedOver
             | Self::UnmodeledIntrinsic
             | Self::InlinedCallLoss
             | Self::ExpansionCap
@@ -1453,6 +1457,8 @@ impl<'a> Reach<'a> {
                     }
                 }
             }
+            #[cfg(verus_only)]
+            proof! { proof::lemma_visit_complete(nodes@, visits@, position as int); }
             position += 1;
         }
 
@@ -1800,6 +1806,8 @@ mod tests {
         Root {
             path: "crate::draw".parse().unwrap(),
             contract: Contract {
+                copies: None,
+                steps: false,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },

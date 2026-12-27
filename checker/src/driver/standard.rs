@@ -10,6 +10,7 @@ const REVIEWED: &[(&str, u128)] = &[
     ("core", 0xe15ab4cf4810217bb740857248240f0c),
     ("alloc", 0x0834d2637a74be899a3f057046cfc3ed),
     ("std", 0xdad256a08f5c63645b6825040ad609df),
+    ("std_detect", 0xeef40871281f59116e65d984261ac60f),
     ("hashbrown", 0x54b6e3567d67ae38688deec3b25b479c),
 ];
 

@@ -154,6 +154,8 @@ pub(super) const SERVICES: &[Rule] = families! {
         "std::sys::thread_local::native::lazy::Storage": get_or_init_slow;
     }
     "tls::register", NONE, true, Complete => {
+        // the eager path only updates its state and registers destroy::<T> for thread exit
+        "std::sys::thread_local::native::eager::Storage": get_or_init_slow;
         "std::sys::thread_local::destructors::linux_like": register;
     }
     "support::panic-machinery", NONE, false, Complete => {

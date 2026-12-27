@@ -1,5 +1,8 @@
 //! Expands every instance that a root can reach into one node of the graph
 
+#[path = "handed.rs"]
+mod handed;
+
 use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 
 use bloodlust_checker::{
@@ -9,21 +12,24 @@ use bloodlust_checker::{
         UnknownReason,
     },
     policy::RuleId,
-    report::Assumption,
+    report::{Assumption, CallerOperation},
 };
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{Body, Local, interpret::ErrorHandled},
+    traits::{ImplSource, specialization_graph::Node as ImplNode},
     ty::{
         self, CallerBoundsIterator, EarlyBinder, GenericArgs, Instance, InstanceKind, ShimKind, Ty,
-        TyCtxt, TypingEnv,
+        TyCtxt, TypeVisitableExt,
         print::{with_no_visible_paths, with_resolve_crate_name},
     },
 };
+use rustc_mir_transform::build_drop_shim;
 use rustc_span::{Span, def_id::DefId, sym};
 
 use super::{
     Analysis,
+    caller::{Caller, Context},
     marker::{MarkedItem, RootForm},
     rules::{Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
     visit::BodyVisit,
@@ -52,10 +58,13 @@ pub struct Walker<'tcx> {
     pub tcx: TyCtxt<'tcx>,
     /// Rules bound to that crate
     pub rules: RuleBook<'tcx>,
+    pub(super) copy_inventory: super::copies::bodies::Inventory,
     /// Boundaries that the graph relied on so far
     pub assumptions: BTreeSet<Assumption>,
+    pub(super) input: super::extract::Input,
     limits: ExpansionLimits,
     builder: GraphBuilder,
+    callers: HashMap<DefId, Caller<'tcx>>,
     places: HashMap<(Span, Operation<'tcx>), PlaceId>,
     nodes: HashMap<Invocation<'tcx>, NodeId>,
     queue: VecDeque<(Invocation<'tcx>, NodeId)>,
@@ -94,6 +103,7 @@ pub struct Inputs<'tcx> {
 /// The same helper may also be reached with different or unknown inputs
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Invocation<'tcx> {
+    context: Context,
     instance: Instance<'tcx>,
     inputs: Inputs<'tcx>,
 }
@@ -106,6 +116,8 @@ pub struct CapReached;
 pub enum Operation<'tcx> {
     /// The function item type includes the definition and its type arguments
     Call(Ty<'tcx>),
+    /// Code stored in a constant or static
+    Constant(Ty<'tcx>),
     /// Normal and cleanup copies of the same drop must agree
     Drop(Ty<'tcx>),
     /// Call recovered from the compiler's inline scope
@@ -120,12 +132,37 @@ pub enum Operation<'tcx> {
     Assembly,
 }
 
+/// Calls and destructors that a recipient can run at one site
+pub(super) type Links<'tcx> = Vec<(EdgeKind, Callee<'tcx>)>;
+
+/// A possible callback or drop has no known target
+pub(super) fn missing<'tcx>(operation: String) -> (EdgeKind, Callee<'tcx>) {
+    (
+        EdgeKind::Call,
+        Callee::Unresolved(UnknownReason::HandedOver, operation),
+    )
+}
+
 /// What a call operand or a destructor resolves to
 pub enum Callee<'tcx> {
     /// Instance that gets its own node
     Known(Instance<'tcx>),
+    /// The root signature lets the caller supply this code
+    CallerMethod {
+        root: DefId,
+        operation: String,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+    },
+    /// The caller selects the type being dropped
+    CallerDrop(DefId, String),
     /// The first argument must supply the method table for this slot
-    Virtual { slot: usize, operation: String },
+    Virtual {
+        slot: usize,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+        operation: String,
+    },
     /// Nothing runs
     Nothing,
     /// The code that runs is not known here
@@ -138,8 +175,11 @@ impl<'tcx> Walker<'tcx> {
         Self {
             tcx,
             rules: RuleBook::new(tcx),
+            copy_inventory: Default::default(),
+            input: super::extract::Input::default(),
             limits,
             builder: GraphBuilder::new(),
+            callers: HashMap::new(),
             places: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
@@ -148,14 +188,35 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
+    /// Uses the root environment even inside a generic helper or a supplied callback
+    pub fn env(&self, context: Context) -> ty::TypingEnv<'tcx> {
+        match context {
+            Context::Concrete | Context::Helper => ty::TypingEnv::fully_monomorphized(),
+            Context::Generic(root) => self.callers[&root].env,
+        }
+    }
+
     /// Describes everything that the marked items can reach
     pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
+        self.input.needs_steps = items.iter().any(|item| item.contract.steps);
         for item in items {
             let entry = match item.form {
-                RootForm::Supported => {
+                RootForm::Concrete => {
                     let instance = Instance::mono(self.tcx, item.def_id.to_def_id());
                     self.intern(Invocation {
+                        context: Context::Concrete,
                         instance,
+                        inputs: Inputs::default(),
+                    })
+                }
+                RootForm::Generic => {
+                    let root = item.def_id.to_def_id();
+                    let args = ty::GenericArgs::identity_for_item(self.tcx, root);
+                    self.callers
+                        .insert(root, Caller::new(self.tcx, root, item.path.clone()));
+                    self.intern(Invocation {
+                        context: Context::Generic(root),
+                        instance: Instance::new_raw(root, args),
                         inputs: Inputs::default(),
                     })
                 }
@@ -170,19 +231,41 @@ impl<'tcx> Walker<'tcx> {
 
         let mut expanded = 0;
         while let Some((call, node)) = self.queue.pop_front() {
-            let body = if expanded >= self.limits.instances || self.edges >= self.limits.edges {
-                opaque(Vec::new(), UnknownReason::ExpansionCap)
-            } else {
-                self.expand(call)
-            };
+            let (body, rule) =
+                if expanded >= self.limits.instances || self.edges >= self.limits.edges {
+                    (opaque(Vec::new(), UnknownReason::ExpansionCap), None)
+                } else {
+                    let rule = self.invocation_rule(call);
+                    (self.expand(call, rule.as_ref()), rule)
+                };
             expanded += 1;
+            self.input.complete(node, &body, rule);
             self.builder.describe(node, body)?;
         }
 
         Ok(Analysis {
+            input: self.input,
             graph: self.builder.finish()?,
             assumptions: self.assumptions,
+            callers: self
+                .callers
+                .into_values()
+                .map(|caller| (caller.path, caller.operations))
+                .collect(),
         })
+    }
+
+    pub(super) fn node(
+        &self,
+        context: Context,
+        instance: Instance<'tcx>,
+        inputs: Inputs<'tcx>,
+    ) -> NodeId {
+        self.nodes[&Invocation {
+            context,
+            instance,
+            inputs,
+        }]
     }
 
     fn unsupported_root(
@@ -192,8 +275,9 @@ impl<'tcx> Walker<'tcx> {
     ) -> Result<NodeId, GraphError> {
         let label = format!("{} (contract on {form})", item.path);
         let node = self.builder.intern(label, Owner::Local);
-        self.builder
-            .describe(node, opaque(Vec::new(), UnknownReason::UnsupportedRoot))?;
+        let body = opaque(Vec::new(), UnknownReason::UnsupportedRoot);
+        self.input.complete(node, &body, None);
+        self.builder.describe(node, body)?;
 
         Ok(node)
     }
@@ -201,6 +285,7 @@ impl<'tcx> Walker<'tcx> {
     /// Returns the node of an instance and queues it when it is new
     fn intern(&mut self, call: Invocation<'tcx>) -> NodeId {
         let instance = call.instance;
+        let env = self.env(call.context);
         match self.nodes.entry(call) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
@@ -212,6 +297,17 @@ impl<'tcx> Walker<'tcx> {
                     _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
+                if let Some(key) = self.rules.trusted_key(instance.def_id()) {
+                    let decision = super::copies::collections::classify(
+                        self.tcx,
+                        env,
+                        &self.rules,
+                        instance,
+                        &self.copy_inventory,
+                        &key,
+                    );
+                    self.input.identify(node, key, decision);
+                }
                 self.queue.push_back((call, node));
                 *entry.insert(node)
             }
@@ -221,10 +317,26 @@ impl<'tcx> Walker<'tcx> {
     /// Reserves one edge to an instance, unless the run would outgrow its limits
     pub fn connect(
         &mut self,
+        context: Context,
         instance: Instance<'tcx>,
         inputs: Inputs<'tcx>,
     ) -> Result<NodeId, CapReached> {
-        let call = Invocation { instance, inputs };
+        let context = match context {
+            Context::Generic(_)
+                if !instance.has_non_region_param()
+                    && !inputs
+                        .object
+                        .is_some_and(|binding| binding.table.has_non_region_param()) =>
+            {
+                Context::Helper
+            }
+            _ => context,
+        };
+        let call = Invocation {
+            context,
+            instance,
+            inputs,
+        };
         let is_new = !self.nodes.contains_key(&call);
         if self.edges >= self.limits.edges || (is_new && self.nodes.len() >= self.limits.instances)
         {
@@ -235,7 +347,16 @@ impl<'tcx> Walker<'tcx> {
         Ok(self.intern(call))
     }
 
-    fn expand(&mut self, call: Invocation<'tcx>) -> NodeBody {
+    /// Keeps the boundary visible without introducing a fictitious graph node
+    pub fn record(&mut self, root: DefId, operation: CallerOperation) {
+        self.callers
+            .get_mut(&root)
+            .expect("registered generic root")
+            .operations
+            .insert(operation);
+    }
+
+    fn invocation_rule(&self, call: Invocation<'tcx>) -> Option<RuleMatch> {
         let instance = call.instance;
         let mut rule = self.rules.find(instance);
         if let Some((parameter, Failure::Fallible)) = call.inputs.failure
@@ -246,7 +367,13 @@ impl<'tcx> Walker<'tcx> {
             rule.may_exhaust = false;
             rule.assumptions = &[];
         }
-        if let Some(rule) = &rule {
+        rule
+    }
+
+    fn expand(&mut self, call: Invocation<'tcx>, rule: Option<&RuleMatch>) -> NodeBody {
+        let context = call.context;
+        let instance = call.instance;
+        if let Some(rule) = rule {
             self.assumptions.extend(rule.assumptions);
             match rule.coverage {
                 Coverage::Complete | Coverage::ExceptArguments => {
@@ -257,7 +384,9 @@ impl<'tcx> Walker<'tcx> {
                         may_exhaust: rule.may_exhaust,
                     });
                 }
-                Coverage::Invoke(callback) => return self.invoke_callback(instance, callback),
+                Coverage::Invoke(callback) => {
+                    return self.invoke_callback(context, instance, callback);
+                }
                 Coverage::LazyFunction => {
                     return opaque(Vec::new(), UnknownReason::FunctionPointer);
                 }
@@ -270,11 +399,19 @@ impl<'tcx> Walker<'tcx> {
         }
 
         // a partial rule was already recorded at the call, but an opaque body must not lose it
-        let known = || {
-            rule.as_ref()
-                .map_or_else(Vec::new, |rule| facts(rule, None))
+        let known = || rule.map_or_else(Vec::new, |rule| facts(rule, None));
+        let generated;
+        let body = match instance.def {
+            // the standard shim query uses the environment of drop_glue, not the root's bounds
+            InstanceKind::Shim(ShimKind::DropGlue(id, Some(ty)))
+                if ty.has_non_region_param() && !ty.is_coroutine() =>
+            {
+                generated = build_drop_shim(self.tcx, id, Some(ty), self.env(context));
+                Ok(&generated)
+            }
+            _ => self.body_of(instance, context),
         };
-        let body = match self.body_of(instance) {
+        let body = match body {
             Ok(body) => body,
             Err(BodyGap::Inert) => {
                 return NodeBody::Analyzed {
@@ -285,7 +422,7 @@ impl<'tcx> Walker<'tcx> {
             Err(BodyGap::Selects(callee)) => {
                 let id = instance.def_id();
                 let site = self.locate(self.tcx.def_span(id), Operation::Intrinsic(id));
-                let mut visit = BodyVisit::new(self, instance);
+                let mut visit = BodyVisit::new(self, context, instance);
                 return match visit.link(callee, EdgeKind::Call, EdgePath::Normal, site) {
                     Ok(()) => visit.finish(),
                     Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
@@ -296,7 +433,7 @@ impl<'tcx> Walker<'tcx> {
 
         // metadata skips rustc's monomorphization pass. Use the same required constants
         // and evaluator for concrete instances reached by a contract
-        let env = TypingEnv::fully_monomorphized();
+        let env = self.env(context);
         for operand in body.required_consts.iter().flatten() {
             if let Ok(value) = instance.try_instantiate_mir_and_normalize_erasing_regions(
                 self.tcx,
@@ -310,9 +447,11 @@ impl<'tcx> Walker<'tcx> {
         }
 
         let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
-        let mut visit = BodyVisit::new(self, instance);
+        let mut visit = BodyVisit::new(self, context, instance);
         visit.inputs = call.inputs;
-        visit.links_reified = is_argument;
+        if is_argument {
+            visit.expect_callback();
+        }
         match visit.run(body) {
             Ok(()) => visit.finish(),
             Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
@@ -320,7 +459,12 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Resolve the single method of the callback bound with the actual argument types
-    fn invoke_callback(&mut self, instance: Instance<'tcx>, callback: Callback) -> NodeBody {
+    fn invoke_callback(
+        &mut self,
+        context: Context,
+        instance: Instance<'tcx>,
+        callback: Callback,
+    ) -> NodeBody {
         let tcx = self.tcx;
         let id = instance.def_id();
         let Some((method, args)) = (|| {
@@ -346,18 +490,24 @@ impl<'tcx> Walker<'tcx> {
             let args =
                 ty::EarlyBinder::bind(tcx, bound.trait_ref.args).instantiate(tcx, instance.args);
             let args = tcx
-                .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), args)
+                .try_normalize_erasing_regions(self.env(context), args)
                 .ok()?;
             Some((method, args))
         })() else {
             return opaque(Vec::new(), UnknownReason::UnresolvedGeneric);
         };
         let call = (
-            self.resolve(method, args),
+            self.resolve(context, method, args),
             EdgeKind::Call,
             Operation::Call(Ty::new_fn_def(tcx, method, ty::Binder::dummy(args))),
         );
-        let dropped = |ty| (self.resolve_glue(ty), EdgeKind::Drop, Operation::Drop(ty));
+        let dropped = |ty| {
+            (
+                self.resolve_glue(context, ty),
+                EdgeKind::Drop,
+                Operation::Drop(ty),
+            )
+        };
         // a completed Once drops the unused initializer. Socket operations borrow the
         // path for the conversion and then drop it, even when the system call fails
         let argument = (callback != Callback::Catch).then(|| dropped(args.type_at(0)));
@@ -367,7 +517,7 @@ impl<'tcx> Walker<'tcx> {
         let links = [Some(call), argument, replaced].map(|link| {
             link.map(|(callee, kind, operation)| (callee, kind, self.locate(span, operation)))
         });
-        let mut visit = BodyVisit::new(self, instance);
+        let mut visit = BodyVisit::new(self, context, instance);
         for (callee, kind, site) in links.into_iter().flatten() {
             if visit.link(callee, kind, EdgePath::Normal, site).is_err() {
                 return opaque(visit.into_known(), UnknownReason::ExpansionCap);
@@ -377,7 +527,11 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Returns the MIR of an instance, or why there is none to visit
-    fn body_of(&self, instance: Instance<'tcx>) -> Result<&'tcx Body<'tcx>, BodyGap<'tcx>> {
+    fn body_of(
+        &self,
+        instance: Instance<'tcx>,
+        context: Context,
+    ) -> Result<&'tcx Body<'tcx>, BodyGap<'tcx>> {
         let tcx = self.tcx;
         match instance.def {
             InstanceKind::Item(def_id) => {
@@ -395,7 +549,9 @@ impl<'tcx> Walker<'tcx> {
                     return Err(BodyGap::Missing(UnknownReason::OpaqueDependency));
                 }
             }
-            InstanceKind::Intrinsic(def_id) => return Err(self.intrinsic_gap(def_id, instance)),
+            InstanceKind::Intrinsic(def_id) => {
+                return Err(self.intrinsic_gap(def_id, instance, context));
+            }
             InstanceKind::LlvmIntrinsic(_) => {
                 return Err(BodyGap::Missing(UnknownReason::UnmodeledIntrinsic));
             }
@@ -430,12 +586,17 @@ impl<'tcx> Walker<'tcx> {
         Ok(tcx.instance_mir(instance.def))
     }
 
-    fn intrinsic_gap(&self, def_id: DefId, instance: Instance<'tcx>) -> BodyGap<'tcx> {
+    fn intrinsic_gap(
+        &self,
+        def_id: DefId,
+        instance: Instance<'tcx>,
+        context: Context,
+    ) -> BodyGap<'tcx> {
         let name = self.tcx.intrinsic(def_id).map(|intrinsic| intrinsic.name);
         match name.as_ref().map(|name| name.as_str()) {
             // compiled code always takes the third argument, the runtime function
             Some("const_eval_select") => match instance.args.types().nth(2) {
-                Some(runtime) => BodyGap::Selects(self.resolve_type(runtime)),
+                Some(runtime) => BodyGap::Selects(self.resolve_type(context, runtime)),
                 None => BodyGap::Missing(UnknownReason::UnmodeledIntrinsic),
             },
             Some("catch_unwind") => BodyGap::Missing(UnknownReason::FunctionPointer),
@@ -443,14 +604,14 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    /// Resolves a value in call position by its monomorphic type
-    pub fn resolve_type(&self, ty: Ty<'tcx>) -> Callee<'tcx> {
+    /// Resolves a value in call position after substitution in the root environment
+    pub fn resolve_type(&self, context: Context, ty: Ty<'tcx>) -> Callee<'tcx> {
         match ty.kind() {
             ty::FnDef(def_id, args) => {
                 let Some(args) = args.no_bound_vars() else {
                     return Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty));
                 };
-                self.resolve(*def_id, args)
+                self.resolve(context, *def_id, args)
             }
             ty::FnPtr(..) => Callee::Unresolved(
                 UnknownReason::FunctionPointer,
@@ -460,18 +621,60 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    fn resolve(&self, def_id: DefId, args: GenericArgs<'tcx>) -> Callee<'tcx> {
-        let env = TypingEnv::fully_monomorphized();
+    pub(super) fn resolve(
+        &self,
+        context: Context,
+        def_id: DefId,
+        args: ty::GenericArgs<'tcx>,
+    ) -> Callee<'tcx> {
+        if self.tcx.is_lang_item(def_id, LangItem::DropGlue) {
+            return self.resolve_glue(context, args.type_at(0));
+        }
+        let env = self.env(context);
         match Instance::try_resolve(self.tcx, env, def_id, args) {
             Ok(Some(instance)) => match instance.def {
-                InstanceKind::Virtual(_, slot) => Callee::Virtual {
+                InstanceKind::Virtual(method, slot) => Callee::Virtual {
                     slot,
+                    method,
+                    args,
                     operation: format!("dynamic call of {}", label(instance)),
                 },
-                InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => self.resolve_glue(ty),
+                InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => {
+                    self.resolve_glue(context, ty)
+                }
                 InstanceKind::Shim(ShimKind::DropGlue(_, None)) => Callee::Nothing,
                 _ => Callee::Known(instance),
             },
+            Ok(None)
+                if let Context::Generic(_) = context
+                    && let Some(instance) = self.sized_impl(context, def_id, args) =>
+            {
+                Callee::Known(instance)
+            }
+            Ok(None)
+                if let Context::Generic(root) = context
+                    && let Some(operation) =
+                        self.callers[&root].method(self.tcx, env, def_id, args) =>
+            {
+                Callee::CallerMethod {
+                    root,
+                    operation,
+                    method: def_id,
+                    args,
+                }
+            }
+            Ok(None) | Err(_)
+                if let Context::Generic(root) = context
+                    && let Some(input) = self.callers[&root].callback_input(args) =>
+            {
+                Callee::Unresolved(
+                    UnknownReason::HandedOver,
+                    format!(
+                        "{} with callback input {input}",
+                        printed_path(self.tcx, def_id)
+                    ),
+                )
+            }
             Ok(None) | Err(_) => Callee::Unresolved(
                 UnknownReason::UnresolvedGeneric,
                 printed_path(self.tcx, def_id),
@@ -479,8 +682,47 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    /// Resolves the destructor of a monomorphic type
-    pub fn resolve_glue(&self, ty: Ty<'tcx>) -> Callee<'tcx> {
+    /// The compiler can leave a blanket implementation for `?Sized` unresolved when a trait
+    /// object could supply another method. A `Sized` receiver excludes that case
+    fn sized_impl(
+        &self,
+        context: Context,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+    ) -> Option<Instance<'tcx>> {
+        let tcx = self.tcx;
+        let trait_id = tcx.trait_of_assoc(method)?;
+        let reference = ty::TraitRef::from_assoc(tcx, trait_id, args);
+        let env = self.env(context);
+        if reference.self_ty().is_known_rigid() || !reference.self_ty().is_sized(tcx, env) {
+            return None;
+        }
+        let ImplSource::UserDefined(selected) = tcx
+            .codegen_select_candidate(env.as_query_input(reference))
+            .ok()?
+        else {
+            return None;
+        };
+        let leaf = tcx
+            .trait_def(trait_id)
+            .ancestors(tcx, selected.impl_def_id)
+            .ok()?
+            .leaf_def(tcx, method)?;
+        // inherited methods can need a different substitution, and a non-final
+        // implementation could change at a concrete call
+        if !leaf.is_final()
+            || !matches!(leaf.defining_node, ImplNode::Impl(id) if id == selected.impl_def_id)
+        {
+            return None;
+        }
+        let args = args.rebase_onto(tcx, trait_id, selected.args);
+        let args = tcx.erase_and_anonymize_regions(args);
+        tcx.check_args_compatible(leaf.item.def_id, args)
+            .then(|| Instance::new_raw(leaf.item.def_id, args))
+    }
+
+    /// Check wrappers even when their fields come from the caller
+    pub fn resolve_glue(&self, context: Context, ty: Ty<'tcx>) -> Callee<'tcx> {
         if matches!(ty.kind(), ty::Dynamic(..)) {
             let operation = format!("dynamic drop of {}", printed(ty));
             return Callee::Unresolved(UnknownReason::DynamicDispatch, operation);
@@ -496,7 +738,17 @@ impl<'tcx> Walker<'tcx> {
         let Some(glue) = tcx.lang_items().get(LangItem::DropGlue) else {
             return missing();
         };
-        let env = TypingEnv::fully_monomorphized();
+        let env = self.env(context);
+        if let Context::Generic(root) = context
+            && (matches!(ty.kind(), ty::Param(_))
+                || self.callers[&root].projection(tcx, env, ty).is_some())
+        {
+            return if ty.needs_drop(tcx, env) {
+                Callee::CallerDrop(root, self.callers[&root].display(tcx, ty))
+            } else {
+                Callee::Nothing
+            };
+        }
         match Instance::try_resolve(tcx, env, glue, tcx.mk_args(&[ty.into()])) {
             Ok(Some(instance)) => match instance.def {
                 InstanceKind::Shim(ShimKind::DropGlue(_, None)) => Callee::Nothing,
@@ -509,26 +761,28 @@ impl<'tcx> Walker<'tcx> {
 
     /// Identifies an operation before folding its displayed position to the macro invocation
     pub fn locate(&mut self, original: Span, operation: Operation<'tcx>) -> Option<Site> {
+        let location = self.location(original)?;
+
+        // distinct destructors and the calls of a for loop can share the very same span
+        let next = PlaceId(self.places.len());
+        let id = *self.places.entry((original, operation)).or_insert(next);
+        Some(Site { id, location })
+    }
+
+    pub(super) fn location(&self, original: Span) -> Option<SourceLocation> {
         let span = original.source_callsite();
         if span.is_dummy() {
             return None;
         }
         let position = self.tcx.sess.source_map().lookup_char_pos(span.lo());
-
-        // distinct destructors and the calls of a for loop can share the very same span
-        let next = PlaceId(self.places.len());
-        let id = *self.places.entry((original, operation)).or_insert(next);
-        Some(Site {
-            id,
-            location: SourceLocation {
-                file: position
-                    .file
-                    .name
-                    .prefer_local_unconditionally()
-                    .to_string(),
-                line: u32::try_from(position.line).ok()?.try_into().ok()?,
-                column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
-            },
+        Some(SourceLocation {
+            file: position
+                .file
+                .name
+                .prefer_local_unconditionally()
+                .to_string(),
+            line: u32::try_from(position.line).ok()?.try_into().ok()?,
+            column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
         })
     }
 }

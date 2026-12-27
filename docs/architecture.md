@@ -15,7 +15,7 @@ The formats below are contracts between the parts. A change to one has to reach 
 
 ## From source to verdict
 
-1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
+1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a run-time heap limit, and a marker when the checker asks for one.
 2. `cargo bloodlust check` verifies the project compiler and checks the selected targets with the driver as compiler wrapper.
 3. The driver applies MIR settings to every target crate. In each selected crate it finds the markers and builds a graph of everything that they can reach.
 4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification.md#the-checker) covers this step.
@@ -52,7 +52,7 @@ The wrapper compares the source path with the selected Cargo target. It follows 
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
-For plain `no_alloc` and `budget(...)`, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+For plain `no_alloc` and allocation or byte limits, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
 
 [`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
@@ -149,7 +149,7 @@ The examples below use `bloodlust_check` for the tool name. This is also the nam
 One marker is added to the function. The instrumented body stays the same in both builds.
 
 ```text
-marker  = "#[bloodlust_check::v1(schema = 1, " effects ", " alloc ")]"
+marker  = "#[bloodlust_check::v1(schema = 1, " effects ", " alloc [ ", copies = " u64 ] [ ", steps" ] ")]"
 effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
@@ -172,7 +172,7 @@ The macro writes fields in this order and services in the order of the `service`
 |---|---|
 | A second marker on one item, a repeated, missing or unknown field, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
-| Any kind except `limited` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
+| Any kind except `limited` with a heap limit, `limited` without one | `Contract::try_from(MarkerRecord)` |
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
@@ -233,18 +233,36 @@ The meter rules apply only when every file that rustc loaded for the crate match
 After the compiler has checked the selected crate without errors, the driver does this.
 
 1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
-2. It walks each function with its concrete type arguments. Two uses of a generic helper are two nodes. A repeated one is not expanded again, which ends recursion.
+2. It starts a generic root with its own parameters in the compiler's post-analysis environment. An instance that still has parameters is keyed by both the instance and its root. A closed instance can be shared. Repeated instances are expanded once.
 3. It visits every block that control flow can reach, without judging a condition. Unwinding paths are included and labeled. Every kind of statement, value and call is matched by name, so a new compiler with a new kind breaks the build.
-4. It resolves calls, trait methods, closures and destructors. What does not resolve becomes an unknown with a reason.
+4. It resolves calls, trait methods, closures and destructors. It records work that belongs to the caller separately. Every other unresolved operation becomes an unknown with a reason.
 5. It asks the [rules](rules-and-limits.md#rules) before it enters a body. A complete rule ends the walk there. A partial rule adds its facts, and the body is visited as well.
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
+
+The caller boundary comes from the explicit clauses of the root and its enclosing implementation, including supertraits of those clauses. The driver matches the complete trait reference after substitution, normalization and lifetime erasure. A selected body is followed even when it is a default method. An unresolved specialization cannot cross this boundary.
+
+For a blanket implementation that also permits unsized receivers, rustc can leave the method unresolved because a trait object could supply a different method. If the root proves the receiver is `Sized`, the driver follows the body defined by the selected implementation when that body is final. It does not guess at an inherited body or a specialization.
+
+At each step in a chain of projections such as `C::Instant`, the driver traces its owner to a written bound on a type parameter or one of its supertraits. The compiler must select that owner from the caller's bounds. The driver then matches the call against the bounds on the projected type. This includes the anonymous associated type of a method returning `impl Trait`. When the root repeats an associated type's own bound, the compiler can report two candidates. Both declarations must match in this case.
+
+When the caller selects a method, the driver still checks its arguments. It follows the destructors of values taken by the method, the destructors of callback results and the implementations available through bounds on the method and its enclosing trait. It follows supertraits and bounds on associated types until it has seen each interface. A growing chain that reaches the depth or size limit yields `handed-over`. Parameters of callback methods and generic associated types get separate indices so they cannot use an unrelated bound of the root.
+
+For example, `Extend::extend` accepts an `IntoIterator`. Its `IntoIter` type implements `Iterator`. A mapper can run when the recipient calls `next`, even if `into_iter` just returns its argument. On the pinned standard library, slice iterators and chains of `map` over them use the same stored operations for stepping, folding and unchecked access. For primitive items or references to them at every step, the driver follows `next` and drop. The other operations come from the recipient. This rule checks the compiler's iterator trait and the definitions in the sysroot. It does not cover user implementations of `Iterator`.
+
+A function pointer or trait object created in a generic function or its helpers can reach caller code inside another value. The driver follows the function or the methods available through the object's vtable at the coercion. Closed helpers reached from generic definitions are therefore kept separate from the same helpers reached from concrete roots.
+
+For constant operands, associated constants and native thread-local initializers the driver follows pointers in the evaluated allocations, including other statics and the method and drop entries of vtables. It visits each allocation once per operand, so cycles terminate. For mutable storage, including a thread-local slot, it checks the initializer and also reports `handed-over` if the value can hold code. When evaluation depends on a parameter, the driver checks whether the type can hold code by walking its fields. This leaves ordinary data such as `Option<usize>` outside the callback check.
+
+For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
+
+The control-flow analysis uses the same instance, arguments and root environment as the service walk. Loading a function pointer from a constant, static or thread-local slot can add a service edge. The load does not execute the stored function. A known invocation contributes its costs at the call. At a caller-selected call or drop, the checker records unknown request, copy and relocation counts and unknown step coverage. This prevents a single callback edge from being counted as one invocation when the recipient can repeat it. The report still lists the copy sites reachable through that edge.
 
 For operations that erase a callback, the driver resolves the `FnOnce` implementation from its concrete bound. For Unix sockets it resolves the path argument's `AsRef<Path>` implementation and checks the destructor of the argument. It checks a stored thread-local accessor or lazy initializer at each call site. Two statics of the same type can hold different functions. A missing target stays unknown.
 
 For a zero-size element, the driver checks the concrete layout before a vector passes it to untyped storage code. It still follows user code that handles elements.
 
-For a virtual call the driver traces the receiver through copies and reborrows to a single unsizing coercion from a concrete reference. It reads the selected slot in the compiler's method table. A reassignment, a mutable or raw borrow of the reference slot, a field load, a call result or a trait upcast stops the trace. A drop through a trait object stays unknown.
+For a virtual call the driver traces the receiver through copies and reborrows to a single unsizing coercion from a concrete reference. It reads the selected slot in the compiler's method table. If the receiver still has type parameters, the driver substitutes the traced receiver into the trait method and resolves it with the root's bounds. A reassignment, a mutable or raw borrow of the reference slot, a field load, a call result or a trait upcast stops the trace. A drop through a trait object stays unknown.
 
 A direct call can carry one known method table into an ordinary function or method. The graph key includes the argument position, trait object type and concrete trait reference. A helper called with a different table or with no known table has a separate node. Repeated calls with the same key reuse the node and the same expansion limits apply.
 
@@ -264,7 +282,7 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | `Reviewed` | A rule is complete for services **and** allocation |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
-- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. For a direct field of a constant struct or tuple, it reads the pointer at the field offset in the compiler's layout. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
@@ -281,12 +299,27 @@ The places to change are the operations with that fact in reachable local functi
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
+### Counts and step coverage
+
+The driver records block successors and events while it walks each instance. It uses the same callee for the graph and the block. A call has separate continuations for normal return and cleanup. The checker can split an allocation guard into a region with a limit on return and a wrapper for the rest of the call. Only the wrapper runs the later drops. Failure of the guard cannot resume normal execution.
+
+The bounds use the same method table and failure mode as the service graph. A first access to thread-local storage can call an initializer before the method. If initialization panics, the method can still drop the closure. The checker includes the method on this path as an upper bound. A hash table's rehash guard can drop zero or more elements during cleanup. One graph edge to the element destructor becomes a loop in the control flow.
+
+A copy review is independent of the service rule. Missing reviews yield unknown counts. A copy operation in the report includes the buffer type and a call path. See [counts](counts.md) for the units and controls.
+
+For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
+
+The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. The optional `bound_findings` field lists failures of the new clauses. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
+
 ### Diagnostics
 
 | Code | Meaning | Exit status |
 |---|---|---|
 | `BL101` | The root can use a service it does not declare | 1 |
 | `BL102` | The root has a zero limit and can allocate | 1 |
+| `BL104` | The logical copy count exceeds the limit, repeats or overflows | 1 |
+| `BL105` | A cycle can skip every successful step charge | 1 |
+| `BL106` | A call creates a step budget inside a `steps` contract | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
 | `BL301` | An expected root was not found | 2 |
@@ -295,7 +328,7 @@ The places to change are the operations with that fact in reachable local functi
 
 | Unknown reasons | Code |
 |---|---|
-| `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
+| `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `handed-over`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
 | `inline-assembly`, `unsupported-shim`, `coroutine`, `task-spawn`, `tls-init`, `unsupported-operation`, `unsupported-root` | `BL202` |
 
 An unknown has a dimension of `effects`, `allocation` or `both`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit. Either way it is listed in `inferred.unknowns`.
@@ -303,6 +336,9 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 ### Expectation file, schema 1
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
+The optional `copies` field is an unsigned 64-bit count. `no_copy` and `budget(copies = 0)` both emit zero. The optional boolean `steps` requires each cycle to spend from the caller’s budget when true. It defaults to false. Older readers reject the extra fields.
+
+[`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
 `allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` for plain `no_alloc`, `{"kind": "none-static-only"}` for `no_alloc(static)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both. The checker compares the full declaration so removing a run-time guard requires review.
 
@@ -340,7 +376,7 @@ The request file contains a `DriverRequest` or an array of requests with a commo
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -366,25 +402,28 @@ For automatic checks the wrapper compares the ordered arguments in the driver’
 
 Cargo gives each build script a private output directory. For a differing `-L native=` argument, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in `cargo::rustc-link-search=native=` and `cargo:rustc-link-search=native=` lines. Other output must match byte for byte.
 
-### Driver report, schema 2
+### Driver report, schema 3
 
-[`checker/tests/golden/driver-report-v2.json`](../checker/tests/golden/driver-report-v2.json) is the reference.
+[`checker/tests/golden/driver-report-v3.json`](../checker/tests/golden/driver-report-v3.json) is the reference.
 
 | Field | Content |
 |---|---|
 | `schema`, `rules_version` | Versions that must equal those of the command |
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
-| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
+| `roots[]` | `path`, `declared`, `check_mode`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, optional `bound_findings`, `verdict` |
+| `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
 | `roots[].findings[]` | `code`, `violation`, `sources`, `omitted` and `witnesses` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
+| `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
+| `roots[].bound_findings` | Failures of checker-only limits, absent when none apply. `BL104` reports a copy bound above the limit or a repeating copy |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
 
 For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 
-Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's reviewed copies of `core`, `alloc`, `std` and `hashbrown`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
+Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's reviewed copies of `core`, `alloc`, `std`, `std_detect` and `hashbrown`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 

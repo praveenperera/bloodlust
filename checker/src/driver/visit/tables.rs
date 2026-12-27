@@ -2,7 +2,7 @@
 
 use rustc_middle::{
     mir::{Body, Local, Operand},
-    ty::{self, Ty, TypingEnv},
+    ty::{self, Ty},
 };
 use rustc_span::{Spanned, def_id::DefId};
 
@@ -37,8 +37,8 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                 }
                 Definition::Constant(value) => {
                     let bits = self
-                        .monomorphize(value.const_)?
-                        .try_eval_bits(tcx, TypingEnv::fully_monomorphized())?;
+                        .instantiate(value.const_)?
+                        .try_eval_bits(tcx, self.walker.env(self.context))?;
                     let (variant, _) = adt.discriminants(tcx).find(|(_, d)| d.val == bits)?;
                     match adt.variant(variant).name.as_str() {
                         "Fallible" => Failure::Fallible,

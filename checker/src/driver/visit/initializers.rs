@@ -6,7 +6,7 @@ use rustc_middle::{
         Body, Operand,
         interpret::{GlobalAlloc, alloc_range},
     },
-    ty::{Instance, TypingEnv},
+    ty::Instance,
 };
 
 impl<'tcx> BodyVisit<'_, 'tcx> {
@@ -29,10 +29,10 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
             return None;
         };
         let tcx = self.walker.tcx;
-        let env = TypingEnv::fully_monomorphized();
-        let value = self.monomorphize(constant.const_)?;
+        let env = self.walker.env(self.context);
+        let value = self.instantiate(constant.const_)?;
         let ty = self
-            .monomorphize(receiver.ty(&body.local_decls, tcx))?
+            .instantiate(receiver.ty(&body.local_decls, tcx))?
             .builtin_deref(true)?;
         let adt = ty.ty_adt_def()?;
         let index = adt
@@ -57,7 +57,11 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
             {
                 tcx.eval_static_initializer(id).ok()?
             }
-            _ => return None,
+            // a key must reside in known immutable storage
+            GlobalAlloc::Static(_)
+            | GlobalAlloc::Function { .. }
+            | GlobalAlloc::VTable(..)
+            | GlobalAlloc::TypeId { .. } => return None,
         };
         // LazyLock::data is an UnsafeCell of a union, with the ManuallyDrop<F> at offset zero
         let slot = offset + layout.fields.offset(index);
@@ -72,7 +76,12 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
         let (provenance, offset) = pointer.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
-            _ => None,
+            // only the start of a function identifies the initializer
+            GlobalAlloc::Function { .. }
+            | GlobalAlloc::Static(_)
+            | GlobalAlloc::Memory(_)
+            | GlobalAlloc::VTable(..)
+            | GlobalAlloc::TypeId { .. } => None,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Find unreviewed calls in the actual exports of the pinned standard library
 
-use super::super::walk::Walker;
+use super::super::{caller::Context, walk::Walker};
 use super::{ExpansionLimits, NodeBody, Source, UnknownReason, Workspace};
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, Instance, Ty, TyCtxt};
@@ -217,7 +217,10 @@ fn gaps(tcx: TyCtxt<'_>, removed: Option<&str>) -> Vec<String> {
     let api = public_api(tcx);
     assert_eq!(api.len(), 1352);
     for &instance in &api {
-        walker.connect(instance, Default::default()).ok().unwrap();
+        walker
+            .connect(Context::Concrete, instance, Default::default())
+            .ok()
+            .unwrap();
     }
     let graph = walker.walk(vec![]).unwrap().graph;
     let mut missing = BTreeSet::new();

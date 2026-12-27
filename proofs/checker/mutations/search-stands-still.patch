@@ -3,9 +3,9 @@ fails in: from_entry
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -1154,5 +1154,4 @@
-                 }
-             }
+@@ -1459,5 +1459,4 @@
+             #[cfg(verus_only)]
+             proof! { proof::lemma_visit_complete(nodes@, visits@, position as int); }
 -            position += 1;
          }
  

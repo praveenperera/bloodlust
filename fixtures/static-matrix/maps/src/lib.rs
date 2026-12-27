@@ -206,3 +206,5 @@ pub fn lookalike() {
     Fallibility::Infallible.capacity_overflow();
     Fallibility::Fallible.alloc_err();
 }
+
+pub mod generic;

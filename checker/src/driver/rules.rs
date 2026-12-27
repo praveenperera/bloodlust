@@ -30,7 +30,9 @@ use bloodlust_checker::{
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_hir::def::DefKind;
 use rustc_hir_id::definitions::DefPathData;
-use rustc_middle::ty::{self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
+use rustc_middle::ty::{
+    self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypeVisitableExt,
+};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
 use super::{runtime, standard};
@@ -198,6 +200,18 @@ impl<'tcx> RuleBook<'tcx> {
             )
     }
 
+    pub(super) fn implemented_trait(&self, id: DefId) -> Option<ty::TraitRef<'tcx>> {
+        let implementation = self.tcx.trait_impl_of_assoc(id)?;
+        Some(self.tcx.impl_trait_ref(implementation).skip_binder())
+    }
+
+    pub(super) fn trusted_key(&self, id: DefId) -> Option<String> {
+        match self.origin(id.krate) {
+            Origin::Standard | Origin::Runtime => Some(self.definition_key(id)),
+            Origin::Other => None,
+        }
+    }
+
     fn find_item(&self, def_id: DefId, instance: Instance<'tcx>) -> Option<RuleMatch> {
         match self.origin(def_id.krate) {
             Origin::Standard => {}
@@ -321,6 +335,9 @@ impl<'tcx> RuleBook<'tcx> {
             _ => return None,
         };
         let element = instance.args.types().next()?;
+        if element.has_non_region_param() {
+            return None;
+        }
         let layout = self
             .tcx
             .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(element))
@@ -378,6 +395,43 @@ impl<'tcx> RuleBook<'tcx> {
     /// Returns whether a definition of the standard library has a path
     pub(super) fn is_definition(&self, def_id: DefId, path: &str) -> bool {
         self.origin(def_id.krate) == Origin::Standard && self.definition_key(def_id) == path
+    }
+
+    /// On the pinned library, a slice traversal and its maps can invoke the stored
+    /// mappers through `next`, folds or unchecked access. With primitive items they
+    /// have no further user operations except those the recipient supplies itself
+    pub fn slice_traversal(
+        &self,
+        env: ty::TypingEnv<'tcx>,
+        mut reference: ty::TraitRef<'tcx>,
+    ) -> bool {
+        let tcx = self.tcx;
+        if !tcx.is_lang_item(reference.def_id, LangItem::Iterator) {
+            return false;
+        }
+        let Some(item) = tcx.get_diagnostic_item(rustc_span::sym::IteratorItem) else {
+            return false;
+        };
+        loop {
+            let ty::Adt(adt, args) = *reference.self_ty().kind() else {
+                return false;
+            };
+            let projection =
+                Ty::new_projection_from_args(tcx, ty::IsRigid::No, item, reference.args);
+            let Ok(output) =
+                tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new_wip(projection))
+            else {
+                return false;
+            };
+            if !output.peel_refs().is_primitive() {
+                return false;
+            }
+            if !self.is_definition(adt.did(), "core::iter::adapters::map::Map") {
+                return self.is_definition(adt.did(), "core::slice::iter::Iter")
+                    || self.is_definition(adt.did(), "core::slice::iter::IterMut");
+            }
+            reference = ty::TraitRef::new(tcx, reference.def_id, [args.type_at(0)]);
+        }
     }
 
     /// Matches the conversion of a bare descriptor into a handle
@@ -575,6 +629,7 @@ impl<'tcx> RuleBook<'tcx> {
         accessor: Instance<'tcx>,
     ) -> Option<RuleMatch> {
         if !self.is_definition(method.def_id(), "std::thread::local::LocalKey::set")
+            || method.args.type_at(0).has_non_region_param()
             || !matches!(accessor.args.types().next()?.kind(),ty::Closure(id,_) if self.native_tls(*id))
         {
             return None;

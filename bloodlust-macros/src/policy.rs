@@ -127,12 +127,19 @@ pub struct Policy {
     pub services: BTreeSet<Service>,
     /// Allocation clause, or `None` to make no claim about allocation
     pub allocation: Option<AllocationClause>,
+    /// Maximum logical copies, with zero for no_copy
+    pub copies: Option<u64>,
+    /// Require every cycle to spend caller steps
+    pub steps: bool,
 }
 
 impl Parse for Policy {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
         let mut services = None;
         let mut allocation = None;
+        let mut steps = false;
+        let mut budget_seen = false;
+        let mut copies = None;
 
         comma_separated(input, |input| {
             let clause = Ident::parse_any(input)?;
@@ -152,17 +159,37 @@ impl Parse for Policy {
                     let limit = parse_no_alloc(input, &clause)?;
                     set_allocation(&mut allocation, &clause, limit)?;
                 }
+                "steps" if steps => {
+                    return Err(Error::new(
+                        clause.span(),
+                        "duplicate `steps`, keep one clause",
+                    ));
+                }
+                "steps" => steps = true,
+                "no_copy" => set_copies(&mut copies, &clause, 0)?,
                 "budget" => {
+                    if budget_seen {
+                        return Err(Error::new(
+                            clause.span(),
+                            "duplicate `budget(...)`, put all limits in one clause",
+                        ));
+                    }
+                    budget_seen = true;
                     let arguments = arguments(input, &clause, "`budget(allocations = 4)`")?;
-                    let budget = parse_budget(&arguments, clause.span())?;
-                    set_allocation(&mut allocation, &clause, Allocation::Limited(budget))?;
+                    let (budget, limit) = parse_budget(&arguments, clause.span())?;
+                    if let Some(budget) = budget {
+                        set_allocation(&mut allocation, &clause, Allocation::Limited(budget))?;
+                    }
+                    if let Some(limit) = limit {
+                        set_copies(&mut copies, &clause, limit)?;
+                    }
                 }
                 name => {
                     return Err(Error::new(
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -181,8 +208,20 @@ impl Parse for Policy {
         Ok(Self {
             services,
             allocation,
+            copies,
+            steps,
         })
     }
+}
+
+fn set_copies(current: &mut Option<u64>, clause: &Ident, limit: u64) -> Result<()> {
+    if current.replace(limit).is_some() {
+        return Err(Error::new(
+            clause.span(),
+            "duplicate copy limit, use `no_copy` or `budget(copies = ...)` once",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_no_alloc(input: ParseStream<'_>, clause: &Ident) -> Result<Allocation> {
@@ -234,9 +273,6 @@ fn set_allocation(
         | (Some(Allocation::StaticOnly), Allocation::Limited(_)) => {
             "conflicting allocation clauses, keep either `no_alloc(static)` or `budget(...)`"
         }
-        (Some(Allocation::Limited(_)), Allocation::Limited(_)) => {
-            "duplicate `budget(...)`, put both limits in one clause"
-        }
         (Some(_), _) => "conflicting allocation clauses, keep either `no_alloc` or `budget(...)`",
     };
 
@@ -262,7 +298,8 @@ fn parse_services(input: ParseStream<'_>) -> Result<BTreeSet<Service>> {
     Ok(services)
 }
 
-fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Budget> {
+fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<(Option<Budget>, Option<u64>)> {
+    let mut copies = None;
     let mut allocations = None;
     let mut bytes = None;
 
@@ -271,12 +308,12 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Budget> {
         let limit = match field.to_string().as_str() {
             "allocations" => &mut allocations,
             "bytes" => &mut bytes,
+            "copies" => &mut copies,
             name => {
                 return Err(Error::new(
                     field.span(),
                     format!(
-                        "unknown budget field `{name}`, supported fields are `allocations` and \
-                         `bytes`"
+                        "unknown budget field `{name}`, supported fields are `allocations`, `bytes` and `copies`"
                     ),
                 ));
             }
@@ -292,16 +329,19 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Budget> {
         Ok(())
     })?;
 
-    match (allocations, bytes) {
-        (Some(allocations), Some(bytes)) => Ok(Budget::Both { allocations, bytes }),
-        (Some(allocations), None) => Ok(Budget::Allocations(allocations)),
-        (None, Some(bytes)) => Ok(Budget::Bytes(bytes)),
-        (None, None) => Err(Error::new(
-            clause,
-            "empty `budget()`, set `allocations`, `bytes` or both, or remove the clause to leave \
-             allocation unlimited",
-        )),
-    }
+    let heap = match (allocations, bytes) {
+        (Some(allocations), Some(bytes)) => Some(Budget::Both { allocations, bytes }),
+        (Some(allocations), None) => Some(Budget::Allocations(allocations)),
+        (None, Some(bytes)) => Some(Budget::Bytes(bytes)),
+        (None, None) if copies.is_some() => None,
+        _ => {
+            return Err(Error::new(
+                clause,
+                "empty `budget()`, set `allocations`, `bytes` or `copies`",
+            ));
+        }
+    };
+    Ok((heap, copies))
 }
 
 fn parse_limit(input: ParseStream<'_>) -> Result<u64> {
@@ -437,6 +477,19 @@ mod tests {
     #[test]
     fn rejects_malformed_arguments() {
         let cases = [
+            (
+                "effects(), no_copy, budget(copies = 1)",
+                "duplicate copy limit",
+            ),
+            (
+                "effects(), budget(copies = 1), no_copy",
+                "duplicate copy limit",
+            ),
+            (
+                "effects(), budget(copies = 1, copies = 2)",
+                "duplicate budget field",
+            ),
+            ("effects(), steps, steps", "duplicate `steps`"),
             ("", "missing `effects(...)`"),
             ("effects", "`effects` needs parentheses"),
             ("effects[]", "`effects` needs parentheses"),

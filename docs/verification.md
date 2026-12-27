@@ -1,9 +1,11 @@
 # Verification
 
-Two parts of Bloodlust are proven, not only tested, because a mistake in them would stay hidden.
+Bloodlust proves the parts where a mistake would stay hidden. The list says what is proven in the code, what in a model, and what is only tested.
 
 - **The scratch allocator.** `Scratch` lends your storage to standard `Vec` and `Box` through unsafe code. A mistake there would corrupt memory in a program that has no unsafe code of its own
 - **The analysis of the checker.** In `cargo bloodlust check`, a compiler driver first writes down which function calls which, and what each function does. The analysis then decides from that graph whether each contract holds. A mistake there would let a contract pass that does not hold. The driver is tested, not proven
+- **The bounds of the checker.** The checker adds up copies and heap requests along every path and looks for cycles that spend no step. A mistake there would report a limit that is too low. The arithmetic and the decisions are proven in the code, the method in a model. The solver that connects them is tested
+- **The accounting of `Steps`.** A mistake there would let a program do more work than its budget allows
 
 You need none of this to use the library or the command. The proofs add no dependency and no code to your build.
 
@@ -21,13 +23,17 @@ You need none of this to use the library or the command. The proofs add no depen
 | Scratch | `try_extend` keeps every value that fits and returns the first one that does not with the rest. The length of the list is right each time the iterator runs, so also when it panics there | Kani, for [few values](#limits-of-the-scratch-proofs) |
 | Scratch | `try_extend_from_slice` adds all values or none. No value counts before the last one is cloned | Kani, for [few values](#limits-of-the-scratch-proofs) |
 | Checker | **Soundness.** A contract passes only when nothing it can reach uses an undeclared service, does something unknown that the contract depends on, or allocates under a limit of zero. Destructors, cleanup after a panic, and functions that call each other in a circle are included | Verus |
-| Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. A contract that the graph satisfies always passes | Verus |
+| Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. The graph judgment passes exactly when the graph satisfies the service and heap clauses | Verus |
+| Checker | **Combined verdict.** A root passes if and only if its graph judgment passes and the supplied evidence proves every requested copy and step clause. The reader checks the stored findings against the same evidence, even for a failed root | Verus |
 | Checker | **Real places.** Each path marks a call or operation in the checked crate. From that point to the fact the path never enters that crate again. This includes paths that reach a local closure through a library. Each step reports the owner of the callee in the graph | Verus |
 | Checker | **Complete places.** Before the display limit, every reachable local observation of the fact and every local call with a path to the fact through dependencies alone has a place. Combining instances with the same identity cannot lose a different identity | Verus |
 | Checker | **Termination.** The analysis ends for every graph | Verus |
 | Checker | **Order.** Listing functions, calls or facts in another order, or listing some twice, changes neither the verdict nor the facts nor the set of findings | Verus |
 | Checker | **Incomplete graphs.** A graph is refused when it calls a function that was never added, or has a function that was never described. A function cannot be described twice. A part that the driver did not follow is an unknown, and a contract that reaches it does not pass | Verus |
-| Checker | **Stored reports.** The verdict always follows from the findings, and the findings always follow from the facts. A report that is read back from its file is refused when they disagree | Verus |
+| Checker | **Stored reports.** The verdict always follows from the findings, and the findings always follow from the facts. The reader rejects a report when they disagree. It preserves the recorded scope and the operations left to the caller | Verus |
+| Bounds | Adding, joining and comparing counts is right for all `u64` values. An overflow or an unknown never becomes a number | Kani |
+| Bounds | A count that satisfies the local rules is an upper bound for every finite execution. A cycle without a successful charge is always reported | Lean, on a model. [Tests](../checker/tests/bounds/README.md#reproduce) compare the solver with it |
+| Steps | [Each operation](steps.md#verify-the-accounting) spends exactly what it should, for every `u64` limit and balance. A loan cannot spend more than its parent has | Kani |
 
 - [**Kani**](https://model-checking.github.io/kani/) and [**Verus**](https://github.com/verus-lang/verus) prove the source that you compile, not a copy. Kani has bounds, which are listed below. Verus has none here, so its results hold for graphs of every size
 - [**Lean**](https://lean-lang.org) proves a [description of the allocator](../proofs/scratch/lean/Scratch/Model.lean), a model. It has no bounds, but it is not the code
@@ -78,6 +84,8 @@ A forward search visits all functions reachable from the contract. In each local
 
 ### What is not proven about the checker
 
+The combined verdict proof starts with the reported counts and step coverage. It does not prove that the compiler driver found every operation, that a reviewed library routine has its stated behavior or that a marked edge always spends a step. The [measurement controls](counts.md#measured-controls) check finite bounds on sample inputs.
+
 - **The graph itself.** If the driver misses a call or a fact, the analysis cannot know. The driver is covered by tests on real programs
 - **The rules about the standard library.** They are reviewed by people. A wrong rule gives a wrong fact. [Rules and limits](rules-and-limits.md) lists them
 - **Uniqueness of the count and shortest distances.** The proof covers inclusion of every place. A separate implementation walks forward from each call on 5,000 generated graphs and compares the distinct places, counts and path lengths. A test checks that a normal drop wins a tie with its cleanup copy in both orders. Other ties can depend on the order of calls. Tests also check the counts of rule hits
@@ -123,6 +131,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [45 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 17 of them, the recorded operations must also differ from the model
-- **Checker.** [48 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [53 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

@@ -3,8 +3,7 @@
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, Error, FnArg, GenericParam, LitStr, Path, Result, Signature, Token, Type,
-    Visibility, WherePredicate,
+    Attribute, Error, LitStr, Path, Result, Signature, Token, Type, Visibility,
     parse::{Parse, ParseStream, Parser},
 };
 
@@ -39,7 +38,7 @@ impl Item {
     }
 }
 
-/// A synchronous, safe and non-generic function with the Rust ABI and a body
+/// A synchronous, safe function with the Rust ABI and a body
 ///
 /// The body stays unparsed, because its syntax belongs to the compiler and not to this crate
 pub struct Function {
@@ -98,7 +97,7 @@ impl TryFrom<&Item> for Function {
             if !starts_function(input) {
                 return Err(Error::new(
                     input.span(),
-                    "a contract needs a free function, move it to the function it describes",
+                    "a contract needs a function, move it to the function it describes",
                 ));
             }
             let signature: Signature = input.parse()?;
@@ -257,16 +256,10 @@ fn is_contract(path: &Path) -> bool {
 }
 
 fn reject_unsupported(signature: &Signature, errors: &mut Errors) {
-    if let Some(token) = &signature.constness {
-        errors.push(Error::new_spanned(
-            token,
-            "a contract cannot cover a `const fn`, remove `const` or annotate its caller",
-        ));
-    }
     if let Some(token) = &signature.asyncness {
         errors.push(Error::new_spanned(
             token,
-            "a contract cannot cover an `async fn`, annotate a synchronous function it calls",
+            "an `async fn` can suspend or be cancelled outside the contract, annotate a synchronous function it calls",
         ));
     }
     if let Some(token) = &signature.unsafety {
@@ -284,55 +277,10 @@ fn reject_unsupported(signature: &Signature, errors: &mut Errors) {
         ));
     }
 
-    // lifetimes are erased before the checker sees a function, so they keep it a single root
-    for parameter in &signature.generics.params {
-        if !matches!(parameter, GenericParam::Lifetime(_)) {
-            errors.push(Error::new_spanned(
-                parameter,
-                "a contract cannot cover a generic function, annotate a concrete function that \
-                 calls it",
-            ));
-        }
-    }
-    let predicates = signature.generics.where_clause.iter();
-    for predicate in predicates.flat_map(|clause| &clause.predicates) {
-        if !matches!(predicate, WherePredicate::Lifetime(_)) {
-            errors.push(Error::new_spanned(
-                predicate,
-                "a contract cannot cover a function with trait bounds, annotate a concrete \
-                 function that calls it",
-            ));
-        }
-    }
-
-    for input in &signature.inputs {
-        match input {
-            FnArg::Receiver(receiver) => errors.push(Error::new_spanned(
-                receiver,
-                "a contract cannot cover a method, annotate a free function around it",
-            )),
-            FnArg::Typed(input) => {
-                if let Some(span) = find_keyword(input.ty.to_token_stream(), "impl") {
-                    errors.push(Error::new(
-                        span,
-                        "a contract cannot cover an `impl Trait` argument, name a concrete type",
-                    ));
-                }
-            }
-        }
-    }
     if let Some(variadic) = &signature.variadic {
         errors.push(Error::new_spanned(
             variadic,
             "a contract cannot cover a variadic function, annotate a Rust function that calls it",
-        ));
-    }
-
-    let has_receiver = signature.receiver().is_some();
-    if !has_receiver && let Some(span) = find_keyword(signature.to_token_stream(), "Self") {
-        errors.push(Error::new(
-            span,
-            "a contract cannot cover an associated function, annotate a free function around it",
         ));
     }
 }

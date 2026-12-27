@@ -1,7 +1,10 @@
-//! Visits the statements and terminators of one monomorphic body
+//! Visits the statements and terminators of one instantiated body
 //!
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
+
+#[path = "constants.rs"]
+mod constants;
 
 #[path = "visit/initializers.rs"]
 mod initializers;
@@ -11,61 +14,100 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
     graph::{Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, Site, Unknown, UnknownReason},
-    report::Assumption,
+    report::{Assumption, CallerOperation},
 };
+use rustc_abi::FieldIdx;
 use rustc_ast::InlineAsmOptions;
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Location, Operand, Place,
-        ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator, TerminatorKind,
-        interpret::GlobalAlloc,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, ConstValue, Local, Location, Operand,
+        Place, ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator,
+        TerminatorKind,
+        interpret::{GlobalAlloc, alloc_range},
         visit::{MutatingUseContext, PlaceContext, Visitor},
     },
     ty::{
-        self, EarlyBinder, Instance, Ty, TyCtxt, TypeFoldable, TypingEnv,
+        self, EarlyBinder, Instance, Ty, TyCtxt, TypeFoldable, TypeVisitableExt, TypingEnv,
         adjustment::PointerCoercion,
     },
 };
 use rustc_span::{Span, Spanned};
 
+use self::constants::Constants;
 use super::{
-    rules::{Coverage, UNKNOWN_DIMENSION},
+    caller::Context,
+    rules::{Coverage, RuleMatch, UNKNOWN_DIMENSION},
     walk::{
-        Binding, Callee, CapReached, Inputs, Operation, Walker, facts, label, printed, printed_path,
+        Binding, Callee, CapReached, Inputs, Links, Operation, Walker, facts, label, printed,
+        printed_path,
     },
 };
 
-/// Visit of one monomorphic body
+enum Transfer {
+    Once,
+    LocalKey,
+    RehashBuckets,
+}
+
+/// Visit of one instantiated body
 pub struct BodyVisit<'a, 'tcx> {
     walker: &'a mut Walker<'tcx>,
+    context: Context,
     instance: Instance<'tcx>,
     /// Available only at direct calls with a proven argument
     pub inputs: Inputs<'tcx>,
     observations: Vec<Observation>,
     edges: Vec<Edge>,
     /// Scopes that were already reconstructed, and whether a complete rule accounts for each
-    scopes: HashMap<SourceScope, bool>,
-    /// Whether a function turned into a pointer counts as called, as in a formatting argument
-    pub links_reified: bool,
+    scopes: HashMap<SourceScope, Option<RuleMatch>>,
+    /// Scopes whose code is still visited must also have a copy review
+    partial: Vec<RuleMatch>,
+    /// Rules reached without a body or a dedicated graph node
+    substitutions: Vec<RuleMatch>,
+    formatting: Formatting,
+    /// A caller-selected operation can use its arguments any number of times
+    through_caller: bool,
+}
+
+/// A generic formatting callback can be accounted for without adding a graph edge
+#[derive(PartialEq, Eq)]
+enum Formatting {
+    Ordinary,
+    NeedsCallback,
+    FoundCallback,
 }
 
 impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     /// Starts a visit of the body of `instance`
-    pub fn new(walker: &'a mut Walker<'tcx>, instance: Instance<'tcx>) -> Self {
+    pub fn new(walker: &'a mut Walker<'tcx>, context: Context, instance: Instance<'tcx>) -> Self {
         Self {
             walker,
+            context,
             instance,
             inputs: Inputs::default(),
             observations: Vec::new(),
             edges: Vec::new(),
             scopes: HashMap::new(),
-            links_reified: false,
+            substitutions: vec![],
+            partial: vec![],
+            formatting: Formatting::Ordinary,
+            through_caller: false,
         }
+    }
+
+    /// Includes the function stored by a formatting argument as a call
+    pub fn expect_callback(&mut self) {
+        self.formatting = Formatting::NeedsCallback;
     }
 
     /// Describes the node after a complete visit
     pub fn finish(self) -> NodeBody {
+        // reviewed callbacks and compiler shims can have edges without MIR blocks
+        if self.through_caller {
+            let id = self.walker.node(self.context, self.instance, self.inputs);
+            self.walker.input.caller_stub(id);
+        }
         NodeBody::Analyzed {
             observations: self.observations,
             edges: self.edges,
@@ -78,24 +120,93 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     }
 
     /// Visits every block that is reachable without judging any condition
-    pub fn run(&mut self, body: &'tcx Body<'tcx>) -> Result<(), CapReached> {
+    pub fn run(&mut self, body: &Body<'tcx>) -> Result<(), CapReached> {
+        let mut recording = super::extract::Recording::new(
+            self.walker.node(self.context, self.instance, self.inputs),
+            body.basic_blocks.len(),
+        );
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
+        let mut constants = Constants::default();
         while let Some(block) = pending.pop_front() {
+            let start = self.observations.len();
+            let mut indirect = false;
             let data = &body.basic_blocks[block];
             let path = if data.is_cleanup {
                 EdgePath::Cleanup
             } else {
                 EdgePath::Normal
             };
-            for statement in &data.statements {
-                if !self.is_reviewed(body, statement.source_info.scope) {
+            for (statement_index, statement) in data.statements.iter().enumerate() {
+                let before = self.edges.len();
+                if let Some(rule) = self.is_reviewed(body, statement.source_info.scope) {
+                    recording.inline(block, &rule);
+                    indirect |= self.edges.len() != before;
+                } else {
+                    if self.context != Context::Concrete {
+                        constants.visit_statement(
+                            statement,
+                            Location {
+                                block,
+                                statement_index,
+                            },
+                        );
+                        constants.link(self, path)?;
+                    }
                     self.statement(body, &statement.kind, statement.source_info, path)?;
                 }
             }
             let terminator = data.terminator();
-            if !self.is_reviewed(body, terminator.source_info.scope) {
-                self.terminator(body, terminator, path)?;
+            let before = self.edges.len();
+            let review = self.is_reviewed(body, terminator.source_info.scope);
+            indirect |= self.edges.len() != before;
+            // a pointer stored in an operand is a possible service edge, not a call here
+            if review.is_none() && self.context != Context::Concrete {
+                constants.visit_terminator(
+                    terminator,
+                    Location {
+                        block,
+                        statement_index: data.statements.len(),
+                    },
+                );
+                constants.link(self, path)?;
+            }
+            let calls = self.edges.len();
+            let transfer = if let Some(rule) = review {
+                recording.inline(block, &rule);
+                Transfer::Once
+            } else {
+                self.terminator(body, terminator, path)?
+            };
+            for rule in self.partial.drain(..) {
+                recording.partial(block, &rule);
+            }
+            for rule in self.substitutions.drain(..) {
+                recording.inline(block, &rule);
+            }
+            let calls_at_site = if std::mem::take(&mut self.through_caller) {
+                recording.caller(block);
+                &[][..]
+            } else {
+                &self.edges[calls..]
+            };
+            let (initializer, targets) = match (&transfer, calls_at_site) {
+                (Transfer::LocalKey, [init, key]) => (Some(init), std::slice::from_ref(key)),
+                _ => (None, calls_at_site),
+            };
+            recording.record(
+                block,
+                terminator,
+                self.walker.location(terminator.source_info.span),
+                &self.observations[start..],
+                indirect || self.formatting != Formatting::Ordinary,
+                targets,
+            );
+            if let Some(init) = initializer {
+                recording.local_key(block, init.callee);
+            }
+            if let Transfer::RehashBuckets = transfer {
+                recording.rehash_cleanup(block);
             }
             for successor in terminator.successors() {
                 if seen.insert(successor) {
@@ -105,7 +216,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         }
 
         // without the cast the stored function would vanish from the graph
-        if self.links_reified && self.edges.is_empty() {
+        if self.formatting == Formatting::NeedsCallback {
             self.unknown(
                 UnknownReason::FunctionPointer,
                 "stored formatting function".to_owned(),
@@ -113,6 +224,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             );
         }
 
+        recording.finish(self.walker, body, self.instance, self.context);
         Ok(())
     }
 
@@ -120,36 +232,36 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ///
     /// Returns whether one of them accounts for everything in the scope. Its code is then skipped,
     /// just like the body behind an ordinary call of the same operation
-    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> bool {
+    fn is_reviewed(&mut self, body: &Body<'tcx>, scope: SourceScope) -> Option<RuleMatch> {
         if let Some(is_reviewed) = self.scopes.get(&scope) {
-            return *is_reviewed;
+            return is_reviewed.clone();
         }
         let data = &body.source_scopes[scope];
         let parent = data.inlined_parent_scope.or(data.parent_scope);
-        let is_reviewed = parent.is_some_and(|parent| self.is_reviewed(body, parent))
-            || data
-                .inlined
-                .is_some_and(|(callee, span)| self.inlined_call(callee, span));
-        self.scopes.insert(scope, is_reviewed);
+        let is_reviewed = parent
+            .and_then(|parent| self.is_reviewed(body, parent))
+            .or_else(|| {
+                data.inlined
+                    .and_then(|(callee, span)| self.inlined_call(callee, span))
+            });
+        self.scopes.insert(scope, is_reviewed.clone());
 
         is_reviewed
     }
 
     /// Records the rule of an inlined call, and returns whether it is complete
-    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
+    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> Option<RuleMatch> {
         let site = self.walker.locate(span, Operation::Inlined(callee));
-        let Some(callee) = self.monomorphize(callee) else {
+        let Some(callee) = self.instantiate(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
-            return false;
+            return None;
         };
-        let Some(rule) = self.walker.rules.find(callee) else {
-            return false;
-        };
+        let rule = self.walker.rules.find(callee)?;
         self.walker.assumptions.extend(rule.assumptions);
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
-            Coverage::Complete => return true,
+            Coverage::Complete => return Some(rule),
             Coverage::Invoke(_) => {
                 if self
                     .connect(
@@ -161,17 +273,18 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     )
                     .is_err()
                 {
-                    self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
+                    self.unknown(UnknownReason::ExpansionCap, rule.operation.clone(), site);
                 }
-                return true;
+                return Some(rule);
             }
             Coverage::LazyFunction => {
                 self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
             }
-            Coverage::Partial | Coverage::PartialAddress => {}
+            Coverage::Partial | Coverage::PartialAddress => self.partial.push(rule),
             Coverage::PartialThreadLocal => {
                 if self.inside_key() {
-                    return false;
+                    self.partial.push(rule);
+                    return None;
                 }
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
             }
@@ -181,7 +294,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::Missing(reason) => self.unknown(reason, rule.operation, site),
         }
 
-        false
+        None
     }
 
     fn statement(
@@ -217,31 +330,86 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Result<(), CapReached> {
         match value {
             Rvalue::ThreadLocalRef(def_id) => {
+                let site = self
+                    .walker
+                    .locate(info.span, Operation::ThreadLocal(*def_id));
+                if self.context != Context::Concrete {
+                    let id = self.walker.tcx.reserve_and_set_static_alloc(*def_id);
+                    self.link_all(self.walker.allocation(self.context, id), path, site.clone())?;
+                }
                 if self.walker.rules.native_tls(*def_id) {
                     return Ok(());
                 }
                 let operation = format!("thread local {}", printed_path(self.walker.tcx, *def_id));
-                let site = self
-                    .walker
-                    .locate(info.span, Operation::ThreadLocal(*def_id));
                 self.unknown(UnknownReason::TlsInit, operation, site);
                 Ok(())
             }
             Rvalue::Cast(
-                CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
+                CastKind::PointerCoercion(
+                    PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_),
+                    _,
+                ),
                 operand,
-                _,
-            ) if self.links_reified => {
-                let callee = self.callee(body, operand);
+                target,
+            ) if self.formatting != Formatting::Ordinary || self.context != Context::Concrete => {
+                if self.formatting != Formatting::Ordinary {
+                    self.formatting = Formatting::FoundCallback;
+                }
                 let ty = operand.ty(&body.local_decls, self.walker.tcx);
+                let callee = match self.instantiate(ty) {
+                    Some(ty) => self.walker.reified(self.context, ty),
+                    None => Callee::Unresolved(
+                        UnknownReason::HandedOver,
+                        format!("function pointer to {ty}"),
+                    ),
+                };
                 let site = self.walker.locate(info.span, Operation::Call(ty));
+                if self.context != Context::Concrete {
+                    let result = self
+                        .instantiate(*target)
+                        .map(|ptr| ptr.fn_sig(self.walker.tcx));
+                    self.link_all(
+                        self.walker.callback_result(self.context, result, None),
+                        path,
+                        site.clone(),
+                    )?;
+                }
                 self.link(callee, EdgeKind::Call, path, site)
             }
-            // no other cast runs code, a coerced pointer is judged where it is called
+            Rvalue::Cast(
+                CastKind::PointerCoercion(PointerCoercion::Unsize, _),
+                operand,
+                target,
+            ) if self.context != Context::Concrete => {
+                let source = operand.ty(&body.local_decls, self.walker.tcx);
+                let site = self.walker.locate(info.span, Operation::Call(source));
+                match self.instantiate((source, *target)) {
+                    Some((from, to)) => {
+                        for (kind, callee) in self.walker.object(self.context, from, to) {
+                            self.link(callee, kind, path, site.clone())?;
+                        }
+                    }
+                    None => self.unknown(
+                        UnknownReason::HandedOver,
+                        format!("coercion from {source} to {target}"),
+                        site,
+                    ),
+                }
+                Ok(())
+            }
+            // concrete roots judge callbacks at calls. Other casts preserve a source or change data
             Rvalue::Cast(
                 CastKind::PointerExposeProvenance
                 | CastKind::PointerWithExposedProvenance
-                | CastKind::PointerCoercion(..)
+                | CastKind::PointerCoercion(
+                    PointerCoercion::ReifyFnPointer(_)
+                    | PointerCoercion::ClosureFnPointer(_)
+                    | PointerCoercion::Unsize
+                    | PointerCoercion::UnsafeFnPointer
+                    | PointerCoercion::MutToConstPointer
+                    | PointerCoercion::ArrayToPointer,
+                    _,
+                )
                 | CastKind::IntToInt
                 | CastKind::FloatToInt
                 | CastKind::FloatToFloat
@@ -253,16 +421,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 | CastKind::Subtype,
                 ..,
             ) => Ok(()),
-            // values built from memory the function can already reach, heap storage always needs
-            // a call at this pin
+            // these build or move data. The operand visitor checks their constant inputs
             Rvalue::Use(..)
             | Rvalue::Repeat(..)
+            | Rvalue::Aggregate(..)
             | Rvalue::Ref(..)
             | Rvalue::RawPtr(..)
             | Rvalue::BinaryOp(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Discriminant(_)
-            | Rvalue::Aggregate(..)
             | Rvalue::CopyForDeref(_)
             | Rvalue::WrapUnsafeBinder(..)
             | Rvalue::Reborrow(..) => Ok(()),
@@ -271,29 +438,38 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn terminator(
         &mut self,
-        body: &'tcx Body<'tcx>,
+        body: &Body<'tcx>,
         terminator: &Terminator<'tcx>,
         path: EdgePath,
-    ) -> Result<(), CapReached> {
+    ) -> Result<Transfer, CapReached> {
         let span = terminator.source_info.span;
         match &terminator.kind {
             TerminatorKind::Call { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::Call, path, span)
+                return self.call(body, func, args, EdgeKind::Call, path, span);
             }
             TerminatorKind::TailCall { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::TailCall, path, span)
+                return self.call(body, func, args, EdgeKind::TailCall, path, span);
             }
             TerminatorKind::Drop { place, drop, .. } => {
                 let ty = place.ty(&body.local_decls, self.walker.tcx).ty;
                 let site = self.walker.locate(span, Operation::Drop(ty));
                 if drop.is_some() {
                     self.unknown(UnknownReason::Coroutine, "async drop".to_owned(), site);
-                    return Ok(());
+                    return Ok(Transfer::Once);
                 }
-                let callee = match self.monomorphize(ty) {
-                    Some(ty) => self
-                        .walker
-                        .resolve_glue(self.rehash_element(ty).unwrap_or(ty)),
+                let callee = match self.instantiate(ty) {
+                    Some(ty) => {
+                        if let Some(element) = self.rehash_element(ty) {
+                            self.link(
+                                self.walker.resolve_glue(self.context, element),
+                                EdgeKind::Drop,
+                                path,
+                                site,
+                            )?;
+                            return Ok(Transfer::RehashBuckets);
+                        }
+                        self.walker.resolve_glue(self.context, ty)
+                    }
                     None => Callee::Unresolved(
                         UnknownReason::MissingDropGlue,
                         format!("drop of {}", printed(ty)),
@@ -335,18 +511,19 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             | TerminatorKind::Unreachable
             | TerminatorKind::FalseEdge { .. }
             | TerminatorKind::FalseUnwind { .. } => Ok(()),
-        }
+        }?;
+        Ok(Transfer::Once)
     }
 
     fn call(
         &mut self,
-        body: &'tcx Body<'tcx>,
+        body: &Body<'tcx>,
         func: &Operand<'tcx>,
         args: &[Spanned<Operand<'tcx>>],
         kind: EdgeKind,
         path: EdgePath,
         span: Span,
-    ) -> Result<(), CapReached> {
+    ) -> Result<Transfer, CapReached> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
         let site = self.walker.locate(span, Operation::Call(ty));
         let mut callee = self.callee(body, func);
@@ -356,15 +533,32 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             && (self.walker.rules.find(instance).is_none()
                 || self.walker.rules.is_table_error(instance.def_id()))
         {
-            return self.connect(instance, inputs, kind, path, site);
+            self.connect(instance, inputs, kind, path, site)?;
+            return Ok(Transfer::Once);
         }
-        if let Callee::Virtual { slot, .. } = callee
+        if let Callee::Virtual {
+            slot,
+            method,
+            args: virtual_args,
+            ..
+        } = callee
             && let Some(receiver) = args.first()
-            && let Some((_, table)) = self.vtable(body, &receiver.node)
-            && let Some(ty::VtblEntry::Method(target)) =
-                self.walker.tcx.vtable_entries(table).get(slot)
+            && let Some((object, table)) = self.vtable(body, &receiver.node)
         {
-            callee = Callee::Known(*target);
+            let tcx = self.walker.tcx;
+            if table.has_non_region_param() {
+                // rustc builds vtable slots only after monomorphization. The coercion
+                // still identifies Self, including for the selected supertrait method
+                if virtual_args.type_at(0) == object {
+                    let args = tcx.mk_args_from_iter(
+                        std::iter::once(table.self_ty().into()).chain(virtual_args.iter().skip(1)),
+                    );
+                    callee = self.walker.resolve(self.context, method, args);
+                }
+            } else if let Some(ty::VtblEntry::Method(target)) = tcx.vtable_entries(table).get(slot)
+            {
+                callee = Callee::Known(*target);
+            }
         }
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
@@ -376,7 +570,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                         .and_then(|arg| self.initializer(body, &arg.node, "data"))
                     {
                         self.walker.assumptions.extend(rule.assumptions);
-                        return self.link(Callee::Known(init), kind, path, site);
+                        self.substitutions.push(rule);
+                        self.link(Callee::Known(init), kind, path, site)?;
+                        return Ok(Transfer::Once);
                     }
                 }
                 Coverage::PartialThreadLocal => {
@@ -389,6 +585,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                                 self.walker.rules.supplied_local(instance, init)
                             {
                                 self.observations.extend(facts(&registration, site.clone()));
+                                self.substitutions.push(registration);
                             } else {
                                 self.link(Callee::Known(init), kind, path, site.clone())?;
                             }
@@ -396,7 +593,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                             self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                         }
                     }
-                    return self.connect(instance, Inputs::default(), kind, path, site);
+                    self.connect(instance, Inputs::default(), kind, path, site)?;
+                    return Ok(Transfer::LocalKey);
                 }
                 Coverage::ExceptArguments
                     if !args
@@ -419,9 +617,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Callee::Unresolved(UnknownReason::FunctionPointer, ..)
         ) && self.inside_key()
         {
-            return Ok(());
+            return Ok(Transfer::Once);
         }
-        self.link(callee, kind, path, site)
+        self.link(callee, kind, path, site)?;
+        Ok(Transfer::Once)
     }
 
     /// Returns whether a `fmt::Arguments` was built in this body
@@ -441,12 +640,12 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn callee(&self, body: &Body<'tcx>, func: &Operand<'tcx>) -> Callee<'tcx> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
-        match self.monomorphize(ty) {
+        match self.instantiate(ty) {
             Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func) {
                 Some(instance) => Callee::Known(instance),
-                None => self.walker.resolve_type(ty),
+                None => self.walker.resolve_type(self.context, ty),
             },
-            Some(ty) => self.walker.resolve_type(ty),
+            Some(ty) => self.walker.resolve_type(self.context, ty),
             None => Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty)),
         }
     }
@@ -487,7 +686,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Option<(Ty<'tcx>, ty::TraitRef<'tcx>)> {
         let tcx = self.walker.tcx;
         let ty::Ref(_, object, _) = *self
-            .monomorphize(receiver.ty(&body.local_decls, tcx))?
+            .instantiate(receiver.ty(&body.local_decls, tcx))?
             .kind()
         else {
             return None;
@@ -504,15 +703,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Definition::Unsize(source, target) => (source, target),
             _ => return None,
         };
-        let ty::Ref(_, erased, _) = *self.monomorphize(target)?.kind() else {
+        let ty::Ref(_, erased, _) = *self.instantiate(target)?.kind() else {
             return None;
         };
-        let ty::Ref(_, concrete, _) = *self.monomorphize(source.ty(&body.local_decls, tcx))?.kind()
+        let ty::Ref(_, concrete, _) = *self.instantiate(source.ty(&body.local_decls, tcx))?.kind()
         else {
             return None;
         };
         // an upcast starts with a trait object and may change the table
-        if erased != object || !concrete.is_sized(tcx, TypingEnv::fully_monomorphized()) {
+        if erased != object || !concrete.is_sized(tcx, self.walker.env(self.context)) {
             return None;
         }
         let principal = predicates.principal()?.with_self_ty(tcx, concrete);
@@ -527,18 +726,68 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         body: &Body<'tcx>,
         pointer: &Operand<'tcx>,
     ) -> Option<Instance<'tcx>> {
-        let Some(Definition::Constant(constant)) = trace(body, pointer) else {
-            return None;
-        };
         let tcx = self.walker.tcx;
-        let value = self
-            .monomorphize(constant.const_)?
-            .try_eval_scalar(tcx, TypingEnv::fully_monomorphized())?;
+        let env = self.walker.env(self.context);
+        let value = match trace(body, pointer)? {
+            Definition::Constant(c) => self.instantiate(c.const_)?.try_eval_scalar(tcx, env)?,
+            Definition::Field(local, index) => {
+                // require a single store of the whole constant and no writes to its fields
+                let Definition::Constant(c) = definition(body, local)? else {
+                    return None;
+                };
+                let constant = self.instantiate(c.const_)?;
+                let ty = constant.ty();
+                if ty != self.instantiate(body.local_decls[local].ty)?
+                    || !(matches!(ty.kind(), ty::Tuple(_))
+                        || ty.ty_adt_def().is_some_and(|adt| adt.is_struct()))
+                {
+                    return None;
+                }
+                let layout = tcx.layout_of(env.as_query_input(ty)).ok()?;
+                let field = layout.fields.offset(index.as_usize());
+                let size = tcx.data_layout.pointer_size();
+                match constant.eval(tcx, env, c.span).ok()? {
+                    ConstValue::Scalar(value) if field.bytes() == 0 && size == layout.size => value,
+                    ConstValue::Indirect { alloc_id, offset } => tcx
+                        .global_alloc(alloc_id)
+                        .unwrap_memory()
+                        .inner()
+                        .read_scalar(&tcx, alloc_range(offset + field, size), true)
+                        .ok()?,
+                    // only a scalar pointer or an in-memory field can hold the target
+                    ConstValue::ZeroSized | ConstValue::Slice { .. } | ConstValue::Scalar(_) => {
+                        return None;
+                    }
+                }
+            }
+            Definition::Copy(_)
+            | Definition::Parameter(_)
+            | Definition::Call(_)
+            | Definition::Unsize(..) => return None,
+        };
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
-            _ => None,
+            // only the start of a function proves a direct call target
+            GlobalAlloc::Function { .. }
+            | GlobalAlloc::Static(_)
+            | GlobalAlloc::Memory(_)
+            | GlobalAlloc::VTable(..)
+            | GlobalAlloc::TypeId { .. } => None,
         }
+    }
+
+    /// Attributes all work exposed by a value to its original site
+    fn link_all(
+        &mut self,
+        links: Links<'tcx>,
+        path: EdgePath,
+        site: Option<Site>,
+    ) -> Result<(), CapReached> {
+        for (kind, callee) in links {
+            self.link(callee, kind, path, site.clone())?;
+        }
+        Ok(())
     }
 
     /// Records a resolved call as an edge and an unresolved one as an unknown
@@ -552,6 +801,24 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let instance = match callee {
             Callee::Known(instance) => instance,
             Callee::Nothing => return Ok(()),
+            Callee::CallerMethod {
+                root,
+                operation,
+                method,
+                args,
+            } => {
+                self.through_caller = true;
+                self.walker.record(root, CallerOperation::Call(operation));
+                for (kind, callee) in self.walker.handed(root, method, args) {
+                    self.link(callee, kind, path, site.clone())?;
+                }
+                return Ok(());
+            }
+            Callee::CallerDrop(root, ty) => {
+                self.through_caller = true;
+                self.walker.record(root, CallerOperation::Drop(ty));
+                return Ok(());
+            }
             Callee::Virtual { operation, .. } => {
                 self.unknown(UnknownReason::DynamicDispatch, operation, site);
                 return Ok(());
@@ -590,7 +857,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         path: EdgePath,
         site: Option<Site>,
     ) -> Result<(), CapReached> {
-        let callee = self.walker.connect(instance, inputs)?;
+        let callee = self.walker.connect(self.context, instance, inputs)?;
         self.edges.push(Edge {
             callee,
             kind,
@@ -613,51 +880,70 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         });
     }
 
-    fn monomorphize<T>(&self, value: T) -> Option<T>
+    fn instantiate<T>(&self, value: T) -> Option<T>
     where
         T: TypeFoldable<TyCtxt<'tcx>>,
     {
-        let tcx = self.walker.tcx;
-
-        self.instance
-            .try_instantiate_mir_and_normalize_erasing_regions(
-                tcx,
-                TypingEnv::fully_monomorphized(),
-                EarlyBinder::bind(tcx, value),
-            )
-            .ok()
+        instantiate(
+            self.walker.tcx,
+            self.walker.env(self.context),
+            self.instance,
+            value,
+        )
     }
 }
 
+/// Use the walk's substitutions for inlined scopes and local types in the same body
+pub(super) fn instantiate<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    owner: Instance<'tcx>,
+    value: T,
+) -> Option<T> {
+    owner
+        .try_instantiate_mir_and_normalize_erasing_regions(tcx, env, EarlyBinder::bind(tcx, value))
+        .ok()
+}
+
 /// The only assignment of a local
-enum Definition<'a, 'tcx> {
+pub(super) enum Definition<'a, 'tcx> {
     Copy(Local),
+    Field(Local, FieldIdx),
     Parameter(Local),
     Unsize(&'a Operand<'tcx>, Ty<'tcx>),
     Constant(&'a ConstOperand<'tcx>),
     Call(&'a Operand<'tcx>),
 }
 
+/// A field of an owned value has no intervening dereference or dynamic index
+fn copied<'a, 'tcx>(place: Place<'tcx>) -> Option<Definition<'a, 'tcx>> {
+    match place.projection.as_ref() {
+        [] => Some(Definition::Copy(place.local)),
+        [ProjectionElem::Field(index, _)] => Some(Definition::Field(place.local, *index)),
+        _ => None,
+    }
+}
+
 /// Follows copies and reborrows back to the value that supplied the local
 ///
 /// A parameter has an implicit initial value, so even one further write rules it out
-fn trace<'a, 'tcx>(
+pub(super) fn trace<'a, 'tcx>(
     body: &'a Body<'tcx>,
     operand: &'a Operand<'tcx>,
 ) -> Option<Definition<'a, 'tcx>> {
-    if let Operand::Constant(constant) = operand {
-        return Some(Definition::Constant(constant));
-    }
-    let mut local = operand.place()?.as_local()?;
+    let mut origin = match operand {
+        Operand::Constant(constant) => Definition::Constant(constant),
+        Operand::Copy(place) | Operand::Move(place) => copied(*place)?,
+        Operand::RuntimeChecks(_) => return None,
+    };
     let mut seen = HashSet::new();
-    while seen.insert(local) && local.as_usize() != 0 {
-        match definition(body, local)? {
-            Definition::Copy(source) => local = source,
-            origin => return Some(origin),
+    while let Definition::Copy(local) = origin {
+        if local.as_usize() == 0 || !seen.insert(local) {
+            return None;
         }
+        origin = definition(body, local)?;
     }
-
-    None
+    Some(origin)
 }
 
 /// All potential writes, including outputs of assembly and writes through an alias
@@ -729,8 +1015,20 @@ fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition
                 {
                     Some(Definition::Copy(place.local))
                 }
-                Rvalue::Use(source, _) => Some(Definition::Copy(source.place()?.as_local()?)),
-                _ => None,
+                Rvalue::Use(source, _) => copied(source.place()?),
+                // other producers cannot prove a unique unchanged argument
+                Rvalue::Ref(..)
+                | Rvalue::Cast(..)
+                | Rvalue::ThreadLocalRef(_)
+                | Rvalue::Repeat(..)
+                | Rvalue::Aggregate(..)
+                | Rvalue::RawPtr(..)
+                | Rvalue::BinaryOp(..)
+                | Rvalue::UnaryOp(..)
+                | Rvalue::Discriminant(_)
+                | Rvalue::CopyForDeref(_)
+                | Rvalue::WrapUnsafeBinder(..)
+                | Rvalue::Reborrow(..) => None,
             }
         }
         [(PlaceContext::MutatingUse(MutatingUseContext::Call), location)] => {

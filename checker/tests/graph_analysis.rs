@@ -24,7 +24,7 @@ use bloodlust_checker::{
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
-const GOLDEN: &str = include_str!("golden/driver-report-v2.json");
+const GOLDEN: &str = include_str!("golden/driver-report-v3.json");
 
 const POINTER_CALL: Unknown = Unknown {
     reason: UnknownReason::FunctionPointer,
@@ -530,6 +530,8 @@ fn unknown(reason: UnknownReason, dimension: UnknownDimension) -> Unknown {
 
 fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
     Contract {
+        copies: None,
+        steps: false,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -1218,7 +1220,7 @@ fn derived_orders_are_lawful() {
 
     let dimensions = every!(UnknownDimension: Effects, Allocation, Both);
     let reasons = every!(UnknownReason:
-        FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric,
+        FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric, HandedOver,
         UnmodeledIntrinsic, InlinedCallLoss, ExpansionCap, MissingDropGlue, InlineAssembly,
         UnsupportedShim, Coroutine, TaskSpawn, TlsInit, UnsupportedOperation, UnsupportedRoot,
     );
@@ -1237,7 +1239,7 @@ fn derived_orders_are_lawful() {
         )
         .collect::<Vec<_>>();
 
-    assert_eq!((unknowns.len(), violations.len()), (48, 55));
+    assert_eq!((unknowns.len(), violations.len()), (51, 58));
     check(&unknowns);
     check(&violations);
 }
@@ -1314,6 +1316,8 @@ impl Random {
         ]);
 
         Contract {
+            copies: None,
+            steps: false,
             effects,
             allocation,
         }

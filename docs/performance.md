@@ -10,7 +10,7 @@ What contracts, work budgets and fixed storage cost at run time, and what a cont
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as lists on the heap.** For real cache keys, new lists take about 3% longer than new lists on the heap. Lists that are kept and used again take about 1% longer than the same lists on the heap. A program that only fills one list with `try_push` takes 1.7 times as long as with `push` on the heap. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Keeping a list saves more than choosing its storage.** Lists that are cleared and used again beat new lists in every comparison, on the heap and in `Scratch`.
-- **Version 0.3 made `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed in 0.3](#what-changed-in-03) lists both.
+- **The first version after 0.3.0 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.0](#what-changed-after-030) lists both.
 - **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
@@ -425,9 +425,9 @@ Against new lists on the heap with `try_reserve` before each value, the cache ke
 
 The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`. A list that keeps its capacity costs almost the same with `try_push` as with `push`.
 
-### What changed in 0.3
+### What changed after 0.3.0
 
-Version 0.3 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
+The first version after 0.3.0 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
 
 | Lists | Before, ns | After, ns | Change |
 |---|---|---|---|
@@ -562,7 +562,7 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 | Allocator | `mimalloc` 0.1 in every program, inside `Counting` where the program has a wrapper |
 | Flags | Release profile. `-Cllvm-args=-align-all-functions=6` except where a table says otherwise |
 | Source | `381e8c90205d30da45eaa8e86a85615413d4284a`, nothing uncommitted |
-| Source of the storage part | `729f49e4f58a53d6accbfe87e08440b3f95a71bd`, nothing uncommitted. [What changed in 0.3](#what-changed-in-03) compares the library of `bf1f18ea206c2c7011ef0b7148629ca5f49a794c` and `3a8658c6ba6e636038a40149830e0fb701b67452` in the programs of the first one |
+| Source of the storage part | `729f49e4f58a53d6accbfe87e08440b3f95a71bd`, nothing uncommitted. [What changed after 0.3.0](#what-changed-after-030) compares the library of `bf1f18ea206c2c7011ef0b7148629ca5f49a794c` and `3a8658c6ba6e636038a40149830e0fb701b67452` in the programs of the first one |
 | Source of the steps part | `89ba7cee906665ec35b225ea3f90b5ceaddd45dc`, nothing uncommitted, load average 36.03 at the start |
 | Arena | `bump-scope` 3.0.4 |
 | Instruction counts | `valgrind` 3.26.0 |

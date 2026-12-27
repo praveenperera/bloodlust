@@ -1,4 +1,6 @@
 //! Compiles real crates with the pinned compiler and inspects the graphs built from their MIR
+#[path = "oracle.rs"]
+mod oracle;
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -18,7 +20,10 @@ use bloodlust_checker::{
         UnknownReason,
     },
     policy::{AllocationPolicy, FeatureSet, Profile, Service, Target, TargetKind},
-    report::{Assumption, BuildIdentity, DriverReport, DriverRequest, GraphSize},
+    report::{
+        Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, DriverRequest,
+        GraphSize,
+    },
 };
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::{Compiler, Config};
@@ -325,6 +330,10 @@ struct Reached<'a> {
 }
 
 impl Checked {
+    fn graph_reports(&self) -> Vec<bloodlust_checker::report::RootReport> {
+        Analysis::graph_reports(&self.0.graph, &self.0.callers)
+    }
+
     fn root(&self, path: &str) -> Reached<'_> {
         let graph = &self.0.graph;
         let root = graph
@@ -675,28 +684,20 @@ fn malformed_markers_are_protocol_failures() {
 fn unsupported_items_stay_visible_as_failed_roots() {
     let checked = analyze(&marked(
         r#"
-        pub struct Scene;
-        impl Scene { #[root] pub fn associated() {} #[root] pub fn method(&self) {} }
         pub trait Draw { #[root] fn required(); #[root] fn provided() {} }
-        #[root] fn generic<T>(_: T) {}
-        #[root] fn constant<const N: usize>() {}
-        #[root] fn anonymous(_: impl Copy) {}
         #[root] async fn suspended() {}
         #[root] unsafe fn unchecked() {}
         #[root] extern "C" fn foreign() {}
         #[root] const fn evaluated() {}
+        #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none-static-only")]
+        const fn identity<T>(value: T) -> T { value }
         #[root] struct Data;
         #[root] fn lifetimes<'a>(a: &'a str, _: &str) -> &'a str { a }
         "#,
     ));
     let unsupported = [
-        "crate::Scene::associated",
-        "crate::Scene::method",
         "crate::Draw::required",
         "crate::Draw::provided",
-        "crate::generic",
-        "crate::constant",
-        "crate::anonymous",
         "crate::suspended",
         "crate::unchecked",
         "crate::foreign",
@@ -712,7 +713,8 @@ fn unsupported_items_stay_visible_as_failed_roots() {
         root.assert(&[], false, &[UnknownReason::UnsupportedRoot]);
     }
     checked.root("crate::lifetimes").assert(&[], false, &[]);
-    assert_eq!(checked.paths().len(), unsupported.len() + 1);
+    checked.root("crate::identity<T>").assert(&[], false, &[]);
+    assert_eq!(checked.paths().len(), unsupported.len() + 2);
 }
 
 #[test]
@@ -1154,6 +1156,8 @@ fn formatting_callbacks_are_not_lost() {
             fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Instant::now(); Ok(()) }
         }
         #[root] fn user_type() { println!("{Stamp}") }
+        #[root] fn generic<T: Display>(value: T) -> String { format!("{value}") }
+        #[root] fn concrete() -> String { generic(Stamp) }
         #[root] fn user_string() -> String { format!("{}", &Stamp) }
         #[root] fn received(a: Arguments<'_>) { println!("{a}") }
         #[root] fn forwarded(a: Arguments<'_>) -> String { std::fmt::format(a) }
@@ -1174,6 +1178,10 @@ fn formatting_callbacks_are_not_lost() {
     );
     let string = checked.root("crate::user_string");
     string.assert(&[Service::Clock], true, &[]);
+    checked.root("crate::generic<T>").assert(&[], true, &[]);
+    checked
+        .root("crate::concrete")
+        .assert(&[Service::Clock], true, &[]);
     for path in [
         "crate::received",
         "crate::forwarded",
@@ -2250,6 +2258,604 @@ fn constant_function_pointers_are_resolved() {
     assert_eq!(checked.paths().len(), 9);
 }
 
+#[test]
+fn constant_calls_follow_only_the_selected_unchanged_field() {
+    let checked = analyze(&marked(
+        r#"
+        fn plain() {}
+        fn timed() { std::time::Instant::now(); }
+        struct Callbacks { tag: u8, first: fn(), second: fn() }
+        const BOTH: Callbacks = Callbacks { tag: 1, first: plain, second: timed };
+        const PAIR: (fn(), fn()) = (timed, plain);
+        #[root] fn clean() { (BOTH.first)(); (PAIR.1)(); }
+        #[root] fn timed_field() { (BOTH.second)(); }
+        #[root] fn timed_tuple() { let f = PAIR.0; f(); }
+        #[root] fn replaced(change: bool) {
+            let mut v = BOTH;
+            if change { v.first = timed; }
+            (v.first)();
+        }
+        #[root] fn borrowed() {
+            let mut v = BOTH;
+            std::mem::swap(&mut v.first, &mut v.second);
+            (v.first)();
+        }
+        "#,
+    ));
+    checked.root("crate::clean").assert(&[], false, &[]);
+    for path in ["crate::timed_field", "crate::timed_tuple"] {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    for path in ["crate::replaced", "crate::borrowed"] {
+        checked
+            .root(path)
+            .assert(&[], false, &[UnknownReason::FunctionPointer]);
+    }
+}
+
+#[test]
+fn generic_supertraits_and_nested_projections_are_caller_choices() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        trait Source: Clock {}
+        fn helper<T: Clock>(x: &T) { x.tick(); }
+        #[root] fn written<T: Clock>(x: &T) { helper(x); }
+        #[root] fn implied<T: Source>(x: &T) { helper(x); }
+        #[root] fn repeated<T: Source + Clock>(x: &T) { helper(x); }
+        #[root] fn option<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
+        #[root] fn position<T: Ord>(items: &[T], key: &T) -> Option<usize> { items.iter().position(|x| x == key) }
+        trait A { type B: C; fn b(&self) -> Self::B; }
+        trait C { type D: Clone; fn d(&self) -> Self::D; }
+        #[root] fn nested<T: A>(t: &T) { let _ = t.b().d().clone(); }
+        "#,
+    ));
+    for path in [
+        "crate::written<T>",
+        "crate::repeated<T>",
+        "crate::implied<T>",
+        "crate::option<F>",
+        "crate::position<T>",
+        "crate::nested<T>",
+    ] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+    let reports = checked.graph_reports();
+    let nested = reports
+        .iter()
+        .find(|report| report.path().as_str() == "crate::nested<T>")
+        .unwrap();
+    let CheckScope::Generic { through_caller } = nested.scope() else {
+        panic!()
+    };
+    assert!(through_caller.contains(&CallerOperation::Drop("<<T as A>::B as C>::D".to_owned())));
+}
+
+#[test]
+fn generic_specialization_cannot_hide_a_clock() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Hidden { fn hit(&self); }
+        impl<T> Hidden for T { default fn hit(&self) {} }
+        impl Hidden for u8 { fn hit(&self) { std::time::Instant::now(); } }
+        #[root] fn dispatch<T>(value: &T) { value.hit(); }
+        #[root] fn exposed() { dispatch(&1u8); }
+        #[root] fn ordinary() { dispatch(&1u16); }
+        "#,
+    ));
+    checked
+        .root("crate::dispatch<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::ordinary").assert(&[], false, &[]);
+}
+
+#[test]
+fn generic_drop_follows_wrappers_but_stops_at_the_parameter() {
+    let checked = analyze(&marked(
+        r#"
+        struct Wrapper<T>(T);
+        impl<T> Drop for Wrapper<T> { fn drop(&mut self) { std::time::Instant::now(); } }
+        #[root] fn discard<T>(item: T) { drop(Wrapper(Some(item))); }
+        #[root] fn many<T, const N: usize>(items: [T; N]) { drop(items); }
+        #[root] fn trivial<T: Copy>(_: T) {}
+        "#,
+    ));
+    checked
+        .root("crate::discard<T>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::many<T, const N>")
+        .assert(&[], false, &[]);
+    let reports = checked.graph_reports();
+    for root in reports {
+        let expected = if root.path().as_str() == "crate::trivial<T>" {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([CallerOperation::Drop("T".to_owned())])
+        };
+        assert_eq!(
+            root.scope(),
+            &CheckScope::Generic {
+                through_caller: expected
+            },
+            "{}",
+            root.path()
+        );
+    }
+}
+
+#[test]
+fn generic_bounds_match_the_entire_trait_reference() {
+    let checked = analyze(&marked(
+        r#"
+        trait Read<A> { fn read(&self, key: A); }
+        trait Hidden: Read<bool> {}
+        #[root] fn key<T: Hidden + Read<u8>>(item: &T) { item.read(true); }
+        #[root] fn receiver<T: Read<bool>, U: Hidden>(_: &T, item: &U) { item.read(true); }
+        #[root] fn borrowed<T: for<'a> Read<&'a u8>>(item: &T) { item.read(&1); }
+        "#,
+    ));
+    for path in [
+        "crate::key<T>",
+        "crate::receiver<T, U>",
+        "crate::borrowed<T>",
+    ] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+}
+
+#[test]
+fn generic_sort_cannot_assign_private_dispatch_to_the_caller() {
+    let checked = analyze(&marked(
+        "#[root] fn order<T: Ord>(items: &mut [T]) { items.sort_unstable(); }",
+    ));
+    let root = checked.root("crate::order<T>");
+    let unresolved = root.observed().filter(|o| matches!(o.fact, Fact::Unknown(unknown) if unknown.reason == UnknownReason::UnresolvedGeneric))
+        .map(|o| o.operation.as_str()).collect::<Vec<_>>();
+    assert!(
+        unresolved
+            .iter()
+            .any(|name| name.contains("UnstableSmallSortTypeImpl")),
+        "{unresolved:?}"
+    );
+}
+
+#[test]
+fn generic_associated_types_use_their_declared_bounds() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        trait Has { type Source: Clock; }
+        trait Unbounded { type Source; }
+        #[root] fn named<P: Unbounded>(x: &P::Source) where P::Source: Clock { x.tick(); }
+        #[root] fn implicit<P: Has>(x: &P::Source) { x.tick(); }
+        #[root] fn explicit<P: Has>(x: &P::Source) where P::Source: Clock { x.tick(); }
+        "#,
+    ));
+    checked.root("crate::implicit<P>").assert(&[], false, &[]);
+    checked.root("crate::named<P>").assert(&[], false, &[]);
+    checked.root("crate::explicit<P>").assert(&[], false, &[]);
+}
+
+#[test]
+fn generic_projection_owner_must_come_from_the_root() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { type Instant: Copy + std::ops::Sub<Output = u64>; fn now(&self) -> Self::Instant; }
+        trait Timer: Clock {}
+        trait Sink { fn send(&mut self); }
+        trait Senders { fn writer(&self) -> impl Sink; }
+        #[root] fn duration<C: Clock>(clock: &C, start: C::Instant) -> u64 { clock.now() - start }
+        #[root] fn difference<C: Timer>(a: C::Instant, b: C::Instant) -> u64 { a - b }
+        #[root] fn write<S: Senders>(s: &S) { s.writer().send(); }
+        struct Host;
+        impl Sink for Host { fn send(&mut self) { std::time::Instant::now(); } }
+        impl Senders for Host { fn writer(&self) -> impl Sink { Host } }
+        #[root] fn exposed() { write(&Host); }
+        "#,
+    ));
+    for path in [
+        "crate::duration<C>",
+        "crate::difference<C>",
+        "crate::write<S>",
+    ] {
+        checked.root(path).assert(&[], false, &[]);
+    }
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+}
+
+#[test]
+fn generic_unnamed_projection_cannot_supply_a_service() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Clock { fn tick(&self); }
+        struct Host;
+        impl Clock for Host { fn tick(&self) { std::time::Instant::now(); } }
+        trait Hidden { type Source: Clock; }
+        impl<T> Hidden for T { default type Source = Host; }
+        impl Hidden for u8 { type Source = Host; }
+        #[root] fn dispatch<T>(value: &<T as Hidden>::Source) { value.tick(); }
+        #[root] fn repeated<T>(value: &<T as Hidden>::Source)
+            where <T as Hidden>::Source: Clock { value.tick(); }
+        #[root] fn exposed() { dispatch::<u8>(&Host); }
+        "#,
+    ));
+    checked
+        .root("crate::dispatch<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::repeated<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    checked
+        .root("crate::exposed")
+        .assert(&[Service::Clock], false, &[]);
+}
+
+#[test]
+fn generic_known_associated_type_is_checked_inside_the_root() {
+    let checked = analyze(&marked(
+        r#"
+        trait Clock { fn tick(&self); }
+        struct Host;
+        impl Clock for Host { fn tick(&self) { std::time::Instant::now(); } }
+        trait Provider { type Source: Clock; fn clock(&self) -> Self::Source; }
+        #[root] fn read<P: Provider<Source = Host>>(p: &P) { p.clock().tick(); }
+        #[root] fn compare(a: &impl Clock, b: &impl Clock) { a.tick(); b.tick(); }
+        "#,
+    ));
+    checked
+        .root("crate::read<P>")
+        .assert(&[Service::Clock], false, &[]);
+    let reports = checked.graph_reports();
+    let compare = reports
+        .iter()
+        .find(|report| report.path().as_str() == "crate::compare<impl#0, impl#1>")
+        .unwrap();
+    assert_eq!(
+        compare.scope(),
+        &CheckScope::Generic {
+            through_caller: BTreeSet::from([
+                CallerOperation::Call("<impl#0 as Clock>::tick".to_owned()),
+                CallerOperation::Call("<impl#1 as Clock>::tick".to_owned()),
+            ])
+        }
+    );
+}
+
+#[test]
+fn generic_bound_on_a_different_key_or_receiver_cannot_cover_dispatch() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        trait Read<A> { fn read(&self, key: A); }
+        impl<T> Read<bool> for T { default fn read(&self, _: bool) {} }
+        impl Read<bool> for u8 { fn read(&self, _: bool) { std::time::Instant::now(); } }
+        fn helper<T: Read<bool>>(item: &T) { item.read(true); }
+        #[root] fn wrong_key<T: Read<u8>>(item: &T) { helper(item); }
+        #[root] fn wrong_receiver<T, U: Read<bool>>(_: &U, item: &T) { helper(item); }
+        #[root] fn named<T: Read<bool>>(item: &T) { helper(item); }
+    "#,
+    ));
+    for path in ["crate::wrong_key<T>", "crate::wrong_receiver<T, U>"] {
+        checked
+            .root(path)
+            .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+    }
+    checked.root("crate::named<T>").assert(&[], false, &[]);
+}
+
+#[test]
+fn handed_callbacks_and_drops_are_still_the_functions_work() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        fn pure() {}
+        struct Timer;
+        impl Drop for Timer { fn drop(&mut self) { host(); } }
+        struct Wrap<T>(T);
+        struct Pointer(fn());
+        const HOST: fn() = host;
+        const PURE: fn() = pure;
+        struct Object<'a>(&'a dyn Fn());
+        trait Runner {
+            fn run<F: FnOnce()>(&self, f: F);
+            fn produce<T, F: FnOnce() -> T>(&self, f: F);
+            fn pointer(&self, f: fn());
+            fn object(&self, f: &dyn Fn());
+            fn take<T>(&self, value: T);
+            fn format(&self, f: &mut std::fmt::Formatter<'_>);
+        }
+        #[root] fn required<R: Runner>(r: &R) { r.run(host); }
+        #[root] fn direct<R: Runner>(r: &R) { r.pointer(host); }
+        #[root] fn object<R: Runner>(r: &R) { r.object(&host); }
+        #[root] fn moved<R: Runner>(r: &R) { r.take(Timer); }
+        #[root] fn result<R: Runner>(r: &R) { r.produce(|| Timer); }
+        #[root] fn wrapped<R: Runner>(r: &R) { r.take(Wrap(Timer)); }
+        #[root] fn pointer_field<R: Runner>(r: &R) { r.take(Pointer(host)); }
+        #[root] fn constant<R: Runner>(r: &R) { r.pointer(HOST); }
+        #[root] fn constant_field<R: Runner>(r: &R) { r.take(Pointer(HOST)); }
+        #[root] fn object_field<R: Runner>(r: &R) { r.take(Object(&host)); }
+        #[root] fn closure_pointer<R: Runner>(r: &R) { r.pointer(|| host()); }
+        fn callback() -> fn() { host }
+        #[root] fn from_helper<R: Runner>(r: &R) { r.pointer(callback()); }
+        #[root] fn clean<R: Runner>(r: &R, fmt: &mut std::fmt::Formatter<'_>) {
+            r.run(pure); r.pointer(pure); r.object(&pure); r.take(Wrap(()));
+            r.pointer(PURE); r.take(Pointer(PURE));
+            r.produce(|| 1u8);
+            r.take(Pointer(pure)); r.take(Object(&pure)); r.pointer(|| {}); r.format(fmt);
+        }
+        #[root] fn for_each<I: Iterator<Item=u8>>(i: I) { i.for_each(|_| host()); }
+        #[root] fn sum<I: Iterator<Item=u8>>(i: I) -> u32 {
+            let mut n = 0;
+            i.for_each(|b| n += u32::from(b));
+            n
+        }
+        #[root] fn collect<I: Iterator<Item=u8>>(i: I) -> Vec<u8> { i.collect() }
+        struct Ignore;
+        impl FromIterator<u8> for Ignore {
+            fn from_iter<T: IntoIterator<Item=u8>>(_: T) -> Self { Ignore }
+        }
+        #[root] fn ignore<I: Iterator<Item=u8>>(i: I) -> Ignore { i.collect() }
+    "#,
+    ));
+    for name in [
+        "required",
+        "direct",
+        "object",
+        "moved",
+        "result",
+        "wrapped",
+        "pointer_field",
+        "constant",
+        "constant_field",
+        "object_field",
+        "closure_pointer",
+        "from_helper",
+    ] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked
+        .root("crate::for_each<I>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::sum<I>").assert(&[], false, &[]);
+    checked.root("crate::ignore<I>").assert(&[], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+    let collect = checked.root("crate::collect<I>");
+    assert!(
+        collect.unknowns().contains(&UnknownReason::HandedOver),
+        "{}",
+        collect.dump()
+    );
+}
+
+#[test]
+fn handed_implementations_include_trait_arguments_and_generic_methods() {
+    let checked = analyze(&marked(
+        r#"
+        struct Host;
+        struct Fixed;
+        trait Tick { fn tick(&self); }
+        trait Clock: Tick {}
+        impl Clock for Host {}
+        impl Clock for Fixed {}
+        impl Tick for Host { fn tick(&self) { std::time::Instant::now(); } }
+        impl Tick for Fixed { fn tick(&self) {} }
+        trait Timer { fn read<U>(&self, tag: &U); }
+        impl Timer for Host { fn read<U>(&self, _: &U) { std::time::Instant::now(); } }
+        impl Timer for Fixed { fn read<U>(&self, _: &U) {} }
+        trait Run<T: Clock = Host> { fn call(&self, x: T); }
+        trait Local<T: Clock = Fixed> { fn local(&self, x: T); }
+        trait Associated {
+            type Task: Clock;
+            fn send(&self, x: Self::Task);
+        }
+        trait Sink {
+            fn push<T: Clock>(&self, x: T);
+            fn timer<T: Timer>(&self, x: &T);
+        }
+        #[root] fn default<R: Run>(r: &R) { r.call(Host); }
+        #[root] fn arg<R: Run<Host>>(r: &R) { r.call(Host); }
+        #[root] fn supplied<R: Sink>(r: &R) { r.push(Host); }
+        #[root] fn generic<R: Sink>(r: &R) { r.timer(&Host); }
+        #[root] fn associated<R: Associated<Task=Host>>(r: &R) { r.send(Host); }
+        #[root] fn clean<R: Run<Fixed> + Local + Sink + Associated<Task=Fixed>>(r: &R) {
+            r.call(Fixed); r.local(Fixed); r.push(Fixed); r.timer(&Fixed); r.send(Fixed);
+        }
+    "#,
+    ));
+    for name in ["default", "arg", "supplied", "generic", "associated"] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[test]
+fn handed_storage_follows_allocations_and_detects_mutable_slots() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        fn pure() {}
+        struct Node { f: fn(), next: &'static Node }
+        static FIRST: Node = Node { f: pure, next: &SECOND };
+        static SECOND: Node = Node { f: host, next: &FIRST };
+        static CLEAN: Node = Node { f: pure, next: &CLEAN };
+        static MUTABLE: std::sync::Mutex<fn()> = std::sync::Mutex::new(pure);
+        static INITIAL: std::sync::Mutex<fn()> = std::sync::Mutex::new(host);
+        static DATA: std::sync::Mutex<u32> = std::sync::Mutex::new(5);
+        struct Job;
+        impl Drop for Job { fn drop(&mut self) { host(); } }
+        static JOB: Job = Job;
+        static TABLE: &dyn Sync = &JOB;
+        static PLAIN: &dyn Sync = &1u8;
+        fn helper() -> &'static dyn Sync { TABLE }
+        trait Input { const OPS: Option<[fn(); 2]>; const ID: Option<usize>; }
+        trait Sink { fn take<T>(&self, t: T); }
+        #[root] fn cyclic<R: Sink>(r: &R) { r.take(&FIRST); }
+        #[root] fn mutable<R: Sink>(r: &R) { r.take(&MUTABLE); }
+        #[root] fn initial<R: Sink>(r: &R) { r.take(&INITIAL); }
+        #[root] fn vtable<R: Sink>(r: &R) { r.take(helper()); }
+        #[root] fn opaque<R: Sink + Input>(r: &R) { r.take(R::OPS); }
+        #[root] fn clean<R: Sink + Input>(r: &R) {
+            r.take(&CLEAN); r.take(&DATA); r.take(R::ID); r.take(PLAIN);
+        }
+    "#,
+    ));
+    checked
+        .root("crate::cyclic<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::mutable<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+    checked.root("crate::initial<R>").assert(
+        &[Service::Clock],
+        false,
+        &[UnknownReason::HandedOver],
+    );
+    checked
+        .root("crate::vtable<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::opaque<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[test]
+fn handed_interfaces_follow_gats_supertraits_and_cycles() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        trait First { type Next: Second; }
+        trait Start: First {}
+        trait Second { type Last<T, const N: usize>: Last; }
+        trait Last { fn run(); }
+        struct Middle<T>(T);
+        impl<T: Last> Second for Middle<T> { type Last<U, const N: usize> = T; }
+        struct Task<T>(T);
+        impl<T: Last> First for Task<T> { type Next = Middle<T>; }
+        impl<T: Last> Start for Task<T> {}
+        struct Bad;
+        struct Good;
+        impl Last for Bad { fn run() { host(); } }
+        impl Last for Good { fn run() {} }
+        trait Repeat { type Next: Repeat; }
+        impl Repeat for Good { type Next = Good; }
+        struct Grow<T>(T);
+        impl<T> Repeat for Grow<T> { type Next = Grow<Grow<T>>; }
+        trait Run {
+            fn start<T: Start>(&self, task: T);
+            fn repeat<T: Repeat>(&self, task: T);
+        }
+        #[root] fn deep<R: Run>(r: &R) { r.start(Task(Bad)); }
+        #[root] fn clean<R: Run>(r: &R) { r.start(Task(Good)); r.repeat(Good); }
+        #[root] fn growing<R: Run>(r: &R) { r.repeat(Grow(())); }
+    "#,
+    ));
+    checked
+        .root("crate::deep<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+    checked
+        .root("crate::growing<R>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn handed_custom_iterators_can_run_code_outside_next() {
+    let checked = analyze(&marked(
+        r#"
+        struct Items;
+        impl Iterator for Items {
+            type Item = u8;
+            fn next(&mut self) -> Option<u8> { None }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                std::time::Instant::now();
+                (0, None)
+            }
+        }
+        #[root] fn extend<E: Extend<u8>>(out: &mut E) { out.extend(Items); }
+    "#,
+    ));
+    let root = checked.root("crate::extend<E>");
+    assert!(root.services().contains(&Service::Clock), "{}", root.dump());
+}
+
+#[test]
+fn handed_generic_callbacks_keep_const_parameter_types() {
+    let checked = analyze(&marked(
+        r#"
+        trait Run { fn send<T: Job>(&self, t: T); }
+        trait Job { fn execute<const N: usize>(&self); }
+        struct Bad;
+        struct Good;
+        trait Act { fn act(); }
+        impl<const N: usize> Act for [u8; N] { fn act() { std::time::Instant::now(); } }
+        impl<const N: usize> Act for [u16; N] { fn act() {} }
+        impl Job for Bad { fn execute<const N: usize>(&self) { <[u8; N]>::act(); } }
+        impl Job for Good { fn execute<const N: usize>(&self) { <[u16; N]>::act(); } }
+        #[root] fn bad<R: Run>(r: &R) { r.send(Bad); }
+        #[root] fn clean<R: Run>(r: &R) { r.send(Good); }
+    "#,
+    ));
+    checked
+        .root("crate::bad<R>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[test]
+fn handed_trait_objects_and_returned_implementations() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        struct Bad;
+        struct Good;
+        impl std::fmt::Display for Bad {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { host(); Ok(()) }
+        }
+        impl std::fmt::Display for Good {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }
+        }
+        trait Run {
+            fn make<F: Fn() -> D, D: std::fmt::Display>(&self, f: F);
+            fn show(&self, x: &dyn std::fmt::Display);
+            fn hrtb<F: for<'a> Fn(&'a u8) -> &'a dyn Fn()>(&self, f: F);
+            fn store(&self, f: impl Fn() + 'static);
+        }
+        #[root] fn made<R: Run>(r: &R) { r.make(|| Bad); }
+        #[root] fn shown<R: Run>(r: &R) { r.show(&Bad); }
+        #[root] fn returned<R: Run>(r: &R) { r.hrtb(|_| &host); }
+        #[root] fn stored<R: Run>(r: &R) { r.store(host); }
+        #[root] fn clean<R: Run>(r: &R) {
+            r.make(|| Good);
+            r.show(&Good);
+            r.hrtb(|_| &|| ());
+            r.store(|| ());
+        }
+    "#,
+    ));
+    for name in ["made", "shown", "returned", "stored"] {
+        checked
+            .root(&format!("crate::{name}<R>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::clean<R>").assert(&[], false, &[]);
+}
+
+#[path = "quantities_tests.rs"]
+mod quantities;
+
 #[path = "tests/public_api.rs"]
 mod public_api;
 
@@ -2589,3 +3195,255 @@ fn borrowed_lazy_values_keep_their_own_initializers() {
 
 #[path = "tests/maps.rs"]
 mod maps;
+
+#[test]
+fn generic_object_helpers_keep_the_receiver_and_the_root_bounds() {
+    let checked = analyze(&marked(
+        r#"
+        trait Base { fn act(&self); }
+        trait Task: Base {}
+        struct Timed;
+        impl Base for Timed { fn act(&self) { std::time::Instant::now(); } }
+        impl Task for Timed {}
+        fn call(x: &dyn Task) { x.act(); }
+        fn forward<T: Task>(x: &T) { call(x); }
+        #[root] fn generic<T: Task>(x: &T) { forward(x); }
+        #[root] fn concrete() { generic(&Timed); }
+        #[root] fn erased(x: &dyn Task) { call(x); }
+        "#,
+    ));
+    checked.root("crate::generic<T>").assert(&[], false, &[]);
+    checked
+        .root("crate::concrete")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::erased")
+        .assert(&[], false, &[UnknownReason::DynamicDispatch]);
+}
+
+#[test]
+fn generic_sized_receiver_selects_the_final_blanket_body() {
+    let checked = analyze(&marked(
+        r#"
+        trait Read { fn read(&self); }
+        impl<T: ?Sized> Read for T { fn read(&self) { std::time::Instant::now(); } }
+        #[root] fn known<T>(value: &T) { value.read(); }
+        #[root] fn maybe_object<T: ?Sized>(value: &T) { value.read(); }
+    "#,
+    ));
+    checked
+        .root("crate::known<T>")
+        .assert(&[Service::Clock], false, &[]);
+    checked
+        .root("crate::maybe_object<T>")
+        .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
+}
+
+#[test]
+fn handed_storage_respects_shared_borrows_and_tracks_mutable_targets() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{cell::{RefCell, RefMut}, collections::VecDeque, fmt::Write, rc::Rc, sync::{Mutex, MutexGuard}};
+        struct Late;
+        impl Drop for Late { fn drop(&mut self) { std::time::Instant::now(); } }
+        type Slot = Option<Late>;
+        struct Guard<'a, T> { pub inner: &'a mut T }
+        trait Sink {
+            fn take<T>(&self, value: T);
+            fn write(&self, writer: &mut dyn Write);
+        }
+        #[root] fn slot<S: Sink>(s: &S, x: &mut Slot) { s.take(x); }
+        #[root] fn list<S: Sink>(s: &S, x: &mut Vec<Late>) { s.take(x); }
+        #[root] fn queue<S: Sink>(s: &S, x: &mut VecDeque<Late>) { s.take(x); }
+        #[root] fn boxed<S: Sink>(s: &S, x: &mut Box<Slot>) { s.take(x); }
+        #[root] fn slice<S: Sink>(s: &S, x: &mut [Slot]) { s.take(x); }
+        #[root] fn cell<S: Sink>(s: &S, x: &Rc<RefCell<Slot>>) { s.take(x); }
+        #[root] fn mutex<S: Sink>(s: &S, x: &Mutex<Slot>) { s.take(x); }
+        #[root] fn guard<S: Sink>(s: &S, x: &mut MutexGuard<'_, Slot>) { s.take(x); }
+        #[root] fn borrow<S: Sink>(s: &S, x: RefMut<'_, Slot>) { s.take(x); }
+        #[root] fn field<S: Sink>(s: &S, x: &mut Slot) { s.take(([Guard { inner: x }],)); }
+        #[root] fn nested<S: Sink>(s: &S, x: &Vec<RefCell<Slot>>) { s.take(x); }
+        #[root] fn either<S: Sink>(s: &S, a: &Slot, b: &mut Slot) { s.take((a, b)); }
+        #[root] fn raw<S: Sink>(s: &S, x: *mut Slot) { s.take(x); }
+        #[root] fn closure<F: Fn(&mut Slot)>(f: F, x: &mut Slot) { f(x); }
+        #[root] fn clean<S: Sink>(s: &S, x: &Slot, y: &mut Vec<u32>, z: &mut String, v: &Vec<Late>, w: &mut dyn Write) {
+            s.take(x); s.take(y); s.take(z); s.take(v); s.write(w);
+        }
+        #[root] fn object<S: Sink>(s: &S, x: &mut Box<dyn Write>) { s.take(x); }
+        #[root] fn caller<S: Sink, T>(s: &S, x: &mut T) { s.take(x); }
+        "#,
+    ));
+    for name in [
+        "slot", "list", "queue", "boxed", "slice", "cell", "mutex", "guard", "borrow", "field",
+        "nested", "either", "raw",
+    ] {
+        checked
+            .root(&format!("crate::{name}<S>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    checked
+        .root("crate::closure<F>")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::clean<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::object<S>")
+        .assert(&[], false, &[UnknownReason::DynamicDispatch]);
+    checked.root("crate::caller<S, T>").assert(&[], false, &[]);
+    let reports = checked.graph_reports();
+    let report = reports
+        .iter()
+        .find(|r| r.path().as_str() == "crate::caller<S, T>")
+        .unwrap();
+    let CheckScope::Generic { through_caller } = report.scope() else {
+        panic!()
+    };
+    assert!(through_caller.contains(&CallerOperation::Drop("T".to_owned())));
+}
+
+#[test]
+fn handed_callback_results_can_lend_storage_without_a_capture() {
+    let checked = analyze(&marked(
+        r#"
+        struct Late;
+        impl Drop for Late { fn drop(&mut self) { std::time::Instant::now(); } }
+        type Slot = Option<Late>;
+        type Callback = fn(&mut Slot) -> &mut Slot;
+        fn identity(x: &mut Slot) -> &mut Slot { x }
+        const CALLBACK: Callback = identity;
+        struct Maker;
+        trait Lend {
+            type Item;
+            fn get<'a>(&self, x: &'a mut Self::Item) -> &'a mut Self::Item;
+        }
+        impl Lend for Maker {
+            type Item = Slot;
+            fn get<'a>(&self, x: &'a mut Slot) -> &'a mut Slot { x }
+        }
+        static OBJECT: &(dyn Lend<Item=Slot> + Sync) = &Maker;
+        trait Sink {
+            fn take<T>(&self, value: T);
+            fn callback<F: FnMut(&mut Slot) -> &mut Slot>(&self, f: F);
+            fn loan<T: Lend>(&self, l: T);
+            fn supplied<'a, T: 'a, I: Iterator<Item=&'a mut Option<T>>>(&self, i: I);
+        }
+        #[root] fn function<S: Sink>(s: &S) { s.callback(identity); }
+        #[root] fn pointer<S: Sink>(s: &S) { s.take(identity as Callback); }
+        #[root] fn constant<S: Sink>(s: &S) { s.take(CALLBACK); }
+        #[root] fn associated<S: Sink>(s: &S) { s.loan(Maker); }
+        #[root] fn object<S: Sink>(s: &S) { s.take(&Maker as &dyn Lend<Item=Slot>); }
+        #[root] fn table<S: Sink>(s: &S) { s.take(OBJECT); }
+        #[root] fn item<'a, S: Sink, I: Iterator<Item=&'a mut Slot>>(s: &S, i: I) { s.supplied(i); }
+        #[root] fn extend<'a, E: Extend<&'a mut Slot>>(out: &mut E, xs: &'a mut [Slot]) { out.extend(xs.iter_mut()); }
+        "#,
+    ));
+    for name in [
+        "function",
+        "pointer",
+        "constant",
+        "associated",
+        "object",
+        "table",
+    ] {
+        checked
+            .root(&format!("crate::{name}<S>"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    for path in ["crate::item<S, I>", "crate::extend<E>"] {
+        let root = checked.root(path);
+        assert!(root.services().contains(&Service::Clock), "{}", root.dump());
+    }
+}
+
+#[test]
+fn handed_recursive_storage_distinguishes_cycles_from_unbounded_growth() {
+    let checked = analyze(&marked(
+        r#"
+        struct Node { next: *const Node }
+        struct Growing<T> { value: T, next: *const Growing<(T,)> }
+        trait Sink { fn take<T>(&self, t: T); }
+        #[root] fn cycle<S: Sink>(s: &S, x: &mut Node) { s.take(x); }
+        #[root] fn growing<S: Sink>(s: &S, x: &mut Growing<u8>) { s.take(x); }
+    "#,
+    ));
+    checked.root("crate::cycle<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::growing<S>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn handed_constants_follow_inheritance_and_caller_ownership() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        struct Token;
+        impl Drop for Token { fn drop(&mut self) { host(); } }
+        trait Task { const OPS: &'static [fn()]; }
+        trait Child: Task {}
+        trait Parent { type Next: Child; }
+        trait Data { const TOKEN: Token; }
+        struct Job;
+        impl Task for Job { const OPS: &'static [fn()] = &[host]; }
+        impl Child for Job {}
+        impl Parent for () { type Next = Job; }
+        struct Wrap<T>(T);
+        impl<T: Task> Task for Wrap<T> { const OPS: &'static [fn()] = T::OPS; }
+        trait Sink {
+            fn child<T: Child>(&self, x: T);
+            fn parent<T: Parent>(&self, x: T);
+            fn task<T: Task>(&self, x: T);
+            fn data<T: Data>(&self, x: T);
+        }
+        #[root] fn inherited<S: Sink>(s: &S) { s.child(Job); }
+        #[root] fn nested<S: Sink>(s: &S) { s.parent(()); }
+        #[root] fn given<S: Sink, T: Task>(s: &S, t: T) { s.task(t); }
+        #[root] fn borrowed<S: Sink, T: Data>(s: &S, t: T) { s.data(t); }
+        #[root] fn opaque<S: Sink, T: Task>(s: &S, t: T) { s.task(Wrap(t)); }
+        "#,
+    ));
+    for path in [
+        "crate::inherited<S>",
+        "crate::nested<S>",
+        "crate::borrowed<S, T>",
+    ] {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::given<S, T>").assert(&[], false, &[]);
+    checked
+        .root("crate::opaque<S, T>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn handed_thread_local_data_distinguishes_bytes_from_code() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{cell::{Cell, RefCell}, sync::Mutex};
+        static BYTES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        static POINTERS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+        struct Deferred(u32);
+        impl Drop for Deferred { fn drop(&mut self) { let _ = std::time::Instant::now(); } }
+        thread_local! {
+            static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+            static NUMBER: Cell<u32> = const { Cell::new(1) };
+            static READ_ONLY: fn() = const { pure };
+            static DEFERRED: Deferred = const { Deferred(0) };
+        }
+        fn pure() {}
+        trait Sink { fn take<T>(&self, x: T); }
+        #[root] fn data<S: Sink>(s: &S) {
+            s.take(&BYTES);
+            BUFFER.with(|b| s.take(b));
+            NUMBER.with(|n| s.take(n.get()));
+            DEFERRED.with(|d| s.take(d.0));
+        }
+        #[root] fn read_only<S: Sink>(s: &S) { READ_ONLY.with(|f| s.take(*f)); }
+        #[root] fn mutable<S: Sink>(s: &S) { s.take(&POINTERS); }
+        "#,
+    ));
+    checked.root("crate::data<S>").assert(&[], true, &[]);
+    checked.root("crate::read_only<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::mutable<S>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}

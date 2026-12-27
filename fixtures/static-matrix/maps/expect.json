@@ -399,6 +399,76 @@
       "allocation": {
         "kind": "none"
       }
+    },
+    {
+      "path": "crate::generic::with_builder<K, V, S>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::insert<K, V>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::reserve<K, V>",
+      "effects": [],
+      "allocation": {
+        "kind": "none-static-only"
+      }
+    },
+    {
+      "path": "crate::generic::try_grow<V>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::plain",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::hash",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::equality",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::builder",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::cleanup",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::generic::replaced",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
     }
   ]
 }

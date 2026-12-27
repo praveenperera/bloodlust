@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "run_id": "golden-1",
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
@@ -7,10 +7,11 @@
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",
-  "rules_version": 6,
+  "rules_version": 7,
   "roots": [
     {
       "path": "crate::draw",
+      "scope": {"kind": "concrete"},
       "declared": {"effects": [], "allocation": {"kind": "none"}},
       "check_mode": "static-zero-and-runtime",
       "inferred": {
@@ -59,16 +60,19 @@
           ]
         }
       ],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": null,
       "verdict": "fail"
     },
     {
       "path": "crate::copy_frame",
+      "scope": {"kind": "concrete"},
       "declared": {"effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}},
       "check_mode": "runtime-only",
       "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
       "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": {
         "sources": 1,
         "omitted": 0,

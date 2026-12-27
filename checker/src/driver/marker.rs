@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use bloodlust_checker::policy::{
-    Contract, InvalidValue, MarkerError, MarkerRecord, RootPath, RunId,
+    AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath, RunId,
 };
 use rustc_abi::ExternAbi;
 use rustc_ast::{
@@ -15,7 +15,10 @@ use rustc_attr_ir::{AttrArgs, AttrItem, Attribute};
 use rustc_hir::{Constness, HirId, Node, def::DefKind, def_id::LocalDefId};
 use rustc_hir_id::definitions::DefPathData;
 use rustc_interface::{DEFAULT_QUERY_PROVIDERS, interface::Config};
-use rustc_middle::ty::{self, TyCtxt};
+use rustc_middle::ty::{
+    GenericParamDefKind, TyCtxt,
+    print::{with_no_trimmed_paths, with_no_visible_paths},
+};
 use rustc_span::{Ident, Symbol};
 use thiserror::Error;
 
@@ -90,8 +93,10 @@ pub struct MarkedItem {
 /// Whether an annotated item can be analyzed as a root
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootForm {
-    /// Synchronous, safe and non-generic free function with the Rust ABI and a body
-    Supported,
+    /// Function whose implementations are all known at the root
+    Concrete,
+    /// Function with its own or inherited type or const parameters
+    Generic,
     /// Anything else, with the first reason found
     Unsupported(&'static str),
 }
@@ -155,7 +160,7 @@ fn read_attributes(
             def_id,
             path,
             contract,
-            form: root_form(tcx, def_id),
+            form: root_form(tcx, def_id, contract),
         });
     }
 
@@ -178,12 +183,16 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
     let mut alloc = None;
     let mut allocations = None;
     let mut bytes = None;
+    let mut copies = None;
+    let mut steps = None;
     while let Some(field) = tokens.next_field()? {
         let is_new = match field.as_str() {
             "schema" => set(&mut schema, tokens.assigned(Tokens::integer)?),
             "effects" => set(&mut effects, tokens.services()?),
             "alloc" => set(&mut alloc, tokens.assigned(Tokens::string)?),
             "allocations" => set(&mut allocations, tokens.assigned(Tokens::integer)?),
+            "steps" => set(&mut steps, ()),
+            "copies" => set(&mut copies, tokens.assigned(Tokens::integer)?),
             "bytes" => set(&mut bytes, tokens.assigned(Tokens::integer)?),
             _ => return Err(MarkerProblem::UnknownField(field)),
         };
@@ -199,6 +208,8 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         alloc: alloc.ok_or(MarkerProblem::MissingField("alloc"))?,
         allocations,
         bytes,
+        copies,
+        steps: steps.is_some(),
     };
 
     Ok(Contract::try_from(record)?)
@@ -324,7 +335,7 @@ impl<'a> Tokens<'a> {
 
 /// Builds the path of an item from its definition, so re-exports and aliases have no influence
 ///
-/// An impl has no name. Its methods use the name of the implementing type
+/// The compiler number distinguishes even impls whose printed types coincide
 fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
     let mut segments = Vec::new();
     let mut current = def_id.to_def_id();
@@ -332,14 +343,18 @@ fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidVal
         let key = tcx.def_key(current).disambiguated_data;
         match key.data {
             DefPathData::Impl => {
-                let self_ty = tcx.type_of(current).skip_binder();
-                segments.push(match self_ty.kind() {
-                    ty::Adt(adt, _) => tcx.item_name(adt.did()).to_string(),
-                    _ => format!("impl_{}", key.disambiguator),
-                });
+                let target = with_no_trimmed_paths!(with_no_visible_paths!(match tcx
+                    .impl_opt_trait_ref(current)
+                {
+                    Some(reference) => reference.skip_binder().to_string(),
+                    None => tcx.type_of(current).skip_binder().to_string(),
+                }));
+                let target = target.replace('}', "%7D");
+                segments.push(format!("{{impl#{} {target}}}", key.disambiguator));
             }
             DefPathData::ForeignMod => {}
             data => segments.push(match data.get_opt_name() {
+                Some(name) if key.disambiguator != 0 => format!("{name}#{}", key.disambiguator),
                 Some(name) => name.to_string(),
                 None => format!("anonymous_{}", key.disambiguator),
             }),
@@ -348,34 +363,64 @@ fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidVal
     }
     segments.push("crate".to_owned());
     segments.reverse();
+    if matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+        let parameters = tcx
+            .generics_of(def_id)
+            .own_params
+            .iter()
+            .filter_map(|param| match param.kind {
+                GenericParamDefKind::Lifetime => None,
+                GenericParamDefKind::Type {
+                    synthetic: true, ..
+                } => Some(format!("impl#{}", param.index)),
+                GenericParamDefKind::Type { .. } => Some(param.name.to_string()),
+                GenericParamDefKind::Const { .. } => Some(format!("const {}", param.name)),
+            })
+            .collect::<Vec<_>>();
+        if !parameters.is_empty() {
+            segments
+                .last_mut()
+                .unwrap()
+                .push_str(&format!("<{}>", parameters.join(", ")));
+        }
+    }
 
     RootPath::try_from(segments.join("::"))
 }
 
-fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId) -> RootForm {
-    match unsupported_reason(tcx, def_id) {
+fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: Contract) -> RootForm {
+    match unsupported_reason(tcx, def_id, contract) {
         Some(reason) => RootForm::Unsupported(reason),
-        None => RootForm::Supported,
+        None if tcx.generics_of(def_id).requires_monomorphization(tcx) => RootForm::Generic,
+        None => RootForm::Concrete,
     }
 }
 
-fn unsupported_reason(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Option<&'static str> {
+fn unsupported_reason(
+    tcx: TyCtxt<'_>,
+    def_id: LocalDefId,
+    contract: Contract,
+) -> Option<&'static str> {
     match tcx.def_kind(def_id) {
-        DefKind::Fn => {}
-        DefKind::AssocFn => return Some("associated function"),
+        DefKind::AssocFn if tcx.trait_of_assoc(def_id.to_def_id()).is_some() => {
+            return Some("trait declaration, put the contract on the implementation");
+        }
+        DefKind::Fn | DefKind::AssocFn => {}
         _ => return Some("item that is not a function"),
     }
     if tcx.is_foreign_item(def_id) || tcx.hir_maybe_body_owned_by(def_id).is_none() {
         return Some("function without a body");
     }
-    if tcx.generics_of(def_id).requires_monomorphization(tcx) {
-        return Some("generic function");
-    }
     if tcx.asyncness(def_id).is_async() || tcx.coroutine_kind(def_id).is_some() {
         return Some("async function");
     }
-    if tcx.constness(def_id) != Constness::NotConst {
-        return Some("const function");
+    if tcx.constness(def_id) != Constness::NotConst
+        && matches!(
+            contract.allocation,
+            AllocationPolicy::None | AllocationPolicy::Limited(_)
+        )
+    {
+        return Some("const function with a run-time budget");
     }
     let signature = tcx.fn_sig(def_id).skip_binder().skip_binder();
     if !signature.safety().is_safe() {

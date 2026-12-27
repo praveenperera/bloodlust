@@ -308,7 +308,7 @@ fn start(
 /// Starts a program with nothing from the environment of this test
 ///
 /// `cargo test` sets library paths and a toolchain that would hide a missing setup
-fn clean_command(program: &Path) -> Command {
+pub(super) fn clean_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -376,7 +376,7 @@ fn pin_home() -> PathBuf {
     home
 }
 
-fn pinned_cargo() -> PathBuf {
+pub(super) fn pinned_cargo() -> PathBuf {
     let pins = serde_json::from_str::<Value>(PIN).unwrap();
     let pin = match env::var("BLOODLUST_TEST_COMMIT") {
         Ok(commit) if pins["commit"] != commit => pins["additional"]
@@ -492,7 +492,7 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             fs::write(
                 &request,
                 json!({
-                    "schema": 2, "run_id": "driver-test", "report_path": report,
+                    "schema": 3, "run_id": "driver-test", "report_path": report,
                     "package": name, "target": {"kind": "lib", "name": name},
                     "host": host, "profile": "dev"
                 })

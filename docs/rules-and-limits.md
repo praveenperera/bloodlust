@@ -22,13 +22,39 @@ A contract does not say that a function is deterministic, free of panics, free o
 
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
-| `effects(...)` | Syntax only | Every service that the function can reach must be declared |
+| `effects(...)` | Syntax only | Declare every service the function reaches within the [static check](#generic-functions-and-methods) |
 | No allocation clause | No claim | Allocation is reported in the result file, but never judged |
-| `no_alloc(static)` | Syntax only, no guard | The function must never request heap storage |
-| `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | The function must never request heap storage |
-| Positive limits | Panics after the body when it went over a limit | Not judged, and the output says so |
+| `no_alloc(static)` | Syntax only, no guard | No heap request within the [static check](#generic-functions-and-methods) |
+| `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | No heap request within the [static check](#generic-functions-and-methods) |
+| Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
+| `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
+| `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 
-A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+
+## Generic functions and methods
+
+Put a contract on a function, an inherent method, an associated function or a method in a trait implementation. The checker examines the definition even if nothing calls it. Type parameters, const parameters and `impl Trait` arguments need no sample values.
+
+For a generic function, `effects()` says the function uses no service of its own. Static `no_alloc` says it makes no heap request of its own. These checks include helpers, closures and destructors. Work that depends on the caller appears under `through its caller`.
+
+- A call through a trait bound written on the function or its `impl`, including its supertraits. The trait, receiver and trait arguments must match. For example, `C: Clock` covers `<C as Clock>::tick`. It cannot cover a call on another parameter. A bound on a helper alone does not count.
+- A call through a bound on an associated type or on `impl Trait` returned by a trait method. The caller must supply the trait that owns the type, directly or through a supertrait. For example, with `C: Clock` and `type Instant: Sub` in `Clock`, subtraction on `C::Instant` uses the caller's implementation. If the type is known, the checker follows it.
+- Dropping a type parameter such as `T` or a type supplied by that parameter as above. Dropping `Wrapper<T>` still checks the wrapper's destructor and fields.
+
+For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type. A private specialization inside the standard library can still cause an unknown.
+
+The function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
+
+The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Some library functions [choose their code by element type](#library-code-chosen-by-element-type), which gives an unknown.
+
+The checker follows function pointers and trait objects in constants, statics and thread-local storage, including nested fields and references. It checks associated constants available through a bound, including default values and their destructors. When the caller selects the constant, the checker still checks drops of known types. It checks the initial value of each static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
+
+[Counts and step coverage](counts.md#generic-calls) include caller operations. The checker cannot prove a copy limit or step coverage across a call or drop with an unknown implementation. A positive heap budget still checks actual requests at run time.
+
+A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
+
+The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
 
 Choose `no_alloc(static)` for a library whose callers use their own allocator or cannot prepare each thread. Run the checker for each build you rely on. Choose plain `no_alloc` when you also need to catch a heap request during execution. Both forms allow fixed storage, and both fail the check if the checker cannot resolve an allocation.
 
@@ -36,9 +62,9 @@ The choice applies to one function. A guarded caller counts requests made inside
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 6, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 7, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
+Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std`, `std_detect` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
 If the selected package depends directly on `bloodlust`, the version must match the checker, even if the package uses a different name for the library. Other dependencies can use a different version.
 
@@ -56,6 +82,10 @@ For example, `HashMap::get` and `HashSet::contains` can pass `effects(), no_allo
 Creating a `HashMap` or `HashSet` with the default `RandomState` can read `/dev/urandom` on Linux. Declare `effects(fs)` or pass the table in. For trusted keys only, a fixed builder such as `BuildHasherDefault<DefaultHasher>` avoids this file access. Keep randomized hashing when an outside party can choose the keys.
 
 With plain keys and values, a function that grows a supplied table can pass `effects()`. Operations such as `insert`, `HashMap::entry`, `reserve`, `extend`, `collect` and `with_capacity` can request heap storage and fail `no_alloc`. The checker also follows the destructors of elements that cleanup can drop during rehashing. An unresolved cleanup callback stays unknown.
+
+With `K: Eq + Hash`, inserting into a supplied `HashMap<K, V>` leaves hashing, comparison and drops of `K` and `V` to the caller. A concrete caller checks all four operations. With a generic builder `S: BuildHasher`, its `hash_one` method can choose another hasher. If the checker cannot follow the calls on that hasher, the result is `handed-over`. See the [map examples](../fixtures/static-matrix/maps/src/generic.rs).
+
+Rebuilding a table in place can copy a group of control bytes. It can fail `no_copy` even when all keys and values move. The checker follows the loops in table growth. They can fail `steps`. The default seed can retry a read after an interruption, so its step coverage is unknown. See [counts](counts.md#copies-and-relocations).
 
 `try_reserve` can allocate too, but it returns an error if the request fails. The checker reports a possible abort for a request that can reach the allocation error handler. It keeps that note when it cannot prove that the request returns an error. A capacity overflow can return an error or panic under the [panic assumption](#trust-assumptions).
 
@@ -184,6 +214,7 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 | `alloc::vec-reserve` | `Vec::reserve`, `Vec::reserve_exact` | none | yes | yes |
 | `alloc::vec-extend` | `Vec::extend_from_slice`, `Vec::resize` | none | yes | yes |
 | `alloc::raw-vec-allocate`, `alloc::raw-vec-grow` | Storage behind `Vec`, `String` and `VecDeque` | none | yes | yes |
+| `alloc::string-clone` | `String::clone` copies its byte vector into new storage with at most one request | none | yes | no |
 | `alloc::string-grow` | `String::push`, `String::push_str`, `String::reserve` | none | yes | yes |
 | `alloc::string-try-reserve` | `String::try_reserve` returns a storage error | none | yes | no |
 | `alloc::string-with-capacity` | `String::with_capacity` | none | yes | yes |
@@ -289,6 +320,7 @@ These use no service and no heap storage, so they can appear in every contract.
 | `support::number-text` | Writes the digits of an integer into a buffer on the stack |
 | `support::integer-arithmetic` | Computes with its arguments |
 | `support::error-kind` | Reads the kind of an `io::Error` |
+| `support::cpu-features` | The pinned x86-64 detector reads CPU registers and stores three atomic words. This build has no environment override, heap requests, buffer copies or loops |
 | `support::lock` | Changes a lock word, and can park or wake a thread |
 | `support::deallocate` | Returns storage and requests none |
 | `support::panic-machinery` | Starts a panic. See the assumption below |
@@ -327,7 +359,7 @@ A budget counts requests that reach the installed `Counting` allocator on the th
 | **Destructors of parameters** | **No** | **Yes** |
 | Destructor of the returned value | No | No, it belongs to the caller |
 
-**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc` whose parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
+**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc` whose concrete parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
 
 These are not measured.
 
@@ -343,14 +375,27 @@ When a panic is caught inside an outer scope, the allocations of the panic count
 
 ### Contracts
 
-A contract needs a synchronous, safe, free function with the Rust ABI and a body. It can have lifetime parameters. The macro rejects the following with a compiler error. An associated function without `self` or `Self` looks like a free function to the macro, so the checker reports it as `BL202`, `unsupported-root`.
+A contract needs a synchronous, safe function with the Rust ABI and a body. The macro rejects these cases with a compiler error.
 
-- Methods, associated functions and trait functions
-- Type and const parameters, trait bounds and `impl Trait` arguments
-- `async fn`, `const fn`, `unsafe fn`, variadic functions and other ABIs
+- Trait declarations without a body
+- `async fn`, `unsafe fn`, variadic functions and other ABIs
+- A budget or `no_alloc` on a `const fn`. A run-time guard cannot run in a constant expression. Use `effects(...)` alone or with `no_alloc(static)`.
 - More than one contract on a function, under whatever name the attribute was imported
 
-Put a small concrete function around the code that you want to check. It can call generic helpers, methods and closures.
+Put a contract on the implementation. A trait method with a default body looks like an implementation to the attribute macro. The checker rejects a contract there with `BL202` because an override can replace the body.
+
+### Library code chosen by element type
+
+Some library functions choose their code through private traits. While the choice depends on a type parameter, the checker cannot follow it. The result is an unknown, even under `effects()`. A contract on a concrete caller checks the selected code.
+
+| With `T` as a type parameter | Result |
+|---|---|
+| `collect` into a vector, deque or B-tree set, `extend`, `extend_from_slice`, `to_vec`, `vec![x; n]`, `resize`, `concat` | Unknown |
+| Cloning a `Vec<T>`, `Box<[T]>` or `[T; N]`, `fill`, `clone_from_slice` | Unknown |
+| Comparing slices with `==` or `<`, `contains`, `sort`, `sort_unstable` | Unknown |
+| `into_iter` on a `Vec<T>`, `drain`, `map` on an array, `to_string` | Unknown |
+| `with_capacity`, `reserve`, `push`, `insert`, `append`, `retain`, `dedup`, `truncate`, `Vec::from` an array, `Box::new`, `Rc::new` | Checked |
+| `iter` with `map`, `zip`, `sum`, `max` or `chunks`, `copy_from_slice`, `reverse`, `binary_search`, inserting into a B-tree set | Checked |
 
 ### Code that a contract reaches
 
@@ -362,6 +407,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
 | `unmodeled-intrinsic` | `BL201` | A compiler intrinsic without a rule | Use a stable library function |
 | `unresolved-generic` | `BL201` | A type that is not concrete at the call | Call the helper with a concrete type |
+| `handed-over` | `BL201` | An argument or implementation given to caller code could not be checked | Call the operation in the body and pass its result |
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
@@ -371,7 +417,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | `tls-init` | `BL202` | Raw thread-local storage or a key whose initializer is unknown | Pass the value in |
 | `unsupported-shim` | `BL202` | Code generated for async closures and async destructors | Keep it outside of the contract |
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
-| `unsupported-root` | `BL202` | A contract on an associated function | Move it to a free function |
+| `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
 An unknown that can affect services always fails its contract. The current rules mark every unknown as affecting services and allocation.
 

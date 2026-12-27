@@ -29,7 +29,7 @@ mod harness;
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 15] = [
+const EXPECTED: [(Area, usize); 16] = [
     (Area::Downstream, 28),
     (Area::Positive, 13),
     (Area::ServiceFamily, 8),
@@ -44,7 +44,8 @@ const EXPECTED: [(Area, usize); 15] = [
     (Area::Integration, 24),
     (Area::Features, 23),
     (Area::Rust101, 33),
-    (Area::Maps, 53),
+    (Area::Maps, 63),
+    (Area::Generic, 27),
 ];
 
 /// Cargo builds that run at the same time
@@ -141,3 +142,6 @@ fn run_all(jobs: Vec<Job>) -> (Vec<Control>, Vec<String>) {
 
     results.into_inner().unwrap()
 }
+
+#[path = "e2e_matrix/quantities.rs"]
+mod quantities;

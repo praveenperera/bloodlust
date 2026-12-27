@@ -3,8 +3,18 @@
 //! The binary loads this file through `#[path]`, so a child module needs an explicit path such as
 //! `#[path = "driver/walk.rs"] mod walk;`
 
+#[path = "driver/caller.rs"]
+mod caller;
+#[path = "driver/charges.rs"]
+mod charges;
+#[path = "driver/copies.rs"]
+mod copies;
 #[path = "driver/diagnostics.rs"]
 mod diagnostics;
+#[path = "driver/extract.rs"]
+mod extract;
+#[path = "driver/guard.rs"]
+mod guard;
 #[path = "driver/marker.rs"]
 mod marker;
 #[path = "driver/rules.rs"]
@@ -17,6 +27,8 @@ mod standard;
 mod visit;
 #[path = "driver/walk.rs"]
 mod walk;
+#[path = "driver/work.rs"]
+mod work;
 #[path = "driver/wrapper.rs"]
 mod wrapper;
 
@@ -25,7 +37,7 @@ mod wrapper;
 mod tests;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::OpenOptions,
     io::{self, Write},
@@ -37,10 +49,10 @@ use std::{
 use bloodlust_checker::{
     command::CheckStatus,
     graph::{self, Graph, GraphError, NodeBody},
-    policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue},
+    policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue, RootPath},
     report::{
-        Assumption, BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, GraphSize,
-        REQUEST_ENV, ReportError,
+        Assumption, BuildIdentity, CallerOperation, DriverReport, DriverRequest, EMIT_MARKERS_ENV,
+        GraphSize, REQUEST_ENV, ReportError, RootReport,
     },
 };
 use rustc_driver::{Callbacks, Compilation, compiler_entrypoint};
@@ -95,6 +107,8 @@ enum DriverError {
     Marker(#[from] MarkerFailure),
     #[error("the driver built an invalid graph")]
     Graph(#[from] GraphError),
+    #[error("invalid compiler control flow")]
+    Bounds(#[from] bloodlust_checker::bounds::InputError),
     #[error("the compiler reported an invalid feature")]
     Feature(#[from] InvalidValue),
     #[error("the compiler repeated a feature")]
@@ -266,7 +280,7 @@ impl SelectedUnit {
         };
         let report = DriverReport::new(
             build,
-            graph::analyze(&analysis.graph),
+            analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
         )?;
@@ -278,8 +292,24 @@ impl SelectedUnit {
 /// Graph of every root in one crate, with the boundaries it relied on
 #[derive(Debug)]
 struct Analysis {
+    input: extract::Input,
     graph: Graph,
     assumptions: BTreeSet<Assumption>,
+    callers: Callers,
+}
+
+type Callers = BTreeMap<RootPath, BTreeSet<CallerOperation>>;
+
+impl Analysis {
+    fn graph_reports(graph: &Graph, callers: &Callers) -> Vec<RootReport> {
+        graph::analyze(graph)
+            .into_iter()
+            .map(|report| match callers.get(report.path()) {
+                Some(operations) => report.with_caller(operations.clone()),
+                None => report,
+            })
+            .collect()
+    }
 }
 
 /// Finds every contract in the local crate and walks everything it can reach

@@ -6,6 +6,8 @@
 use std::time::Instant;
 
 pub use crate::host::HostClock;
+pub mod dispatch;
+pub mod limits;
 
 /// Source of a time value
 pub trait Clock {
@@ -44,6 +46,7 @@ mod host {
 }
 
 /// Reads any clock
+#[bl::contract(effects())]
 pub fn sample<C: Clock>(clock: &C) -> u64 {
     clock.tick()
 }

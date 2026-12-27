@@ -1,0 +1,12 @@
+property: stored reports
+fails in: try_from
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -728,5 +728,5 @@
+         }
+
+-        report.scope = wire.scope;
++        report.scope = CheckScope::Concrete {};
+         Ok(report)
+     }

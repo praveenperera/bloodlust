@@ -18,22 +18,32 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | Only the named services are reachable | `effects(clock)`, or `effects()` for none | Checks the syntax only | Follows every call |
 | No heap request, guarded in every build | `effects(), no_alloc` | Panics after a call that made one | Fails when a request is possible |
 | No heap request, without any setup | `effects(), no_alloc(static)` | Checks the syntax only | Fails when a request is possible |
-| A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Doesn't judge the limit |
+| A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Reports a bound, and leaves the limit to the runtime |
+| A bounded number of buffer copies | `effects(), budget(copies = 1)`, or `no_copy` for none | Checks the syntax only | Fails when a path can copy more |
+| Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
-`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
+`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
 
 Prefer zero when it's possible, because it's the only heap limit that the checker judges. Take `no_alloc(static)` only where the checker runs in CI, because nothing else enforces it. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
 
+## Copy and step limits
+
+Since 0.3.0, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
+
+Since 0.3.0, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
+
+Since 0.3.0, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
+
 ## Where it can go
 
-A contract needs a synchronous, safe, free function with a body. Lifetime parameters are fine. The macro rejects methods, type and const parameters, `impl Trait` arguments, `async fn`, `const fn`, `unsafe fn`, and other ABIs. The checker reports one on an associated function as `BL202`.
+A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use `effects` and `no_alloc(static)`.
 
-Put the contract on a small concrete function. It can call generic helpers, methods, and closures, and the checker follows them.
+A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. With an open `T`, some library functions such as `collect`, `to_vec`, `extend_from_slice` and `==` on slices give `BL201` even under `effects()`. See the [full list](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/rules-and-limits.md#library-code-chosen-by-element-type). Use a loop with `push`, or a contract on a concrete caller.
 
 ## Set up the allocator and threads
 
-Code with only `effects(...)`, `no_alloc(static)`, `linear` or `Scratch` needs no setup. `no_alloc`, `budget`, and `check` need two things, or they stop before the body runs.
+Code with only `effects(...)`, `no_alloc(static)`, `linear` or `Scratch` needs no setup. `no_alloc`, a heap `budget`, and `check` need two things, or they stop before the body runs.
 
 1. The final executable wraps its existing global allocator in `Counting`, once. Each test, example, and benchmark is an executable of its own
 2. Every thread that enters a budget calls `prepare_thread()` first
@@ -52,16 +62,11 @@ struct Mixer {
 }
 
 impl Mixer {
+    #[contract(effects(), no_alloc)]
     fn mix(&self, samples: &mut [i16]) {
-        mix(self, samples);
-    }
-}
-
-/// Carries the contract of [`Mixer::mix`], because a method cannot
-#[contract(effects(), no_alloc)]
-fn mix(mixer: &Mixer, samples: &mut [i16]) {
-    for sample in samples {
-        *sample = sample.saturating_mul(mixer.gain);
+        for sample in samples {
+            *sample = sample.saturating_mul(self.gain);
+        }
     }
 }
 
@@ -86,9 +91,9 @@ fn main() {
 - Prepare the workers of a pool in its start hook, such as `start_handler` in Rayon or `on_thread_start` in Tokio
 - A budget sees only its own thread. Work handed to a pool isn't counted
 
-**In a library,** `no_alloc` and `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.2", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
+**In a library,** `no_alloc` and a heap `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.3", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
 
-**In an application,** `no_alloc` and `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
+**In an application,** `no_alloc` and a heap `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
 
 | Message | Cause |
 |---|---|

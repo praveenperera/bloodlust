@@ -9,17 +9,19 @@
 
 Bloodlust checks contracts on Rust functions.
 
-- `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
+- `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
+- `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
+- `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
+Runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
 ```toml
 [dependencies]
-bloodlust = "0.2"
+bloodlust = "0.3"
 mimalloc = "0.1"
 ```
 
@@ -33,10 +35,10 @@ To compile the checker from crates.io, install the compiler development files an
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.1 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.0 --all-features --locked
 ```
 
-`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.2.1` with `--path checker`.
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.3.0` with `--path checker`.
 
 To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 
@@ -54,17 +56,17 @@ All features are on by default.
 
 ```toml
 [dependencies]
-bloodlust = "0.2"
+bloodlust = "0.3"
 ```
 
 To pick individual features, turn the defaults off. This builds only scoped resources, with no dependencies.
 
 ```toml
 [dependencies]
-bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
+bloodlust = { version = "0.3", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with plain `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
+No feature turns another one on. A contract with plain `no_alloc` or an allocation or byte limit needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -116,7 +118,7 @@ Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want t
 
 ```toml
 [dependencies]
-bloodlust = { version = "0.2", default-features = false, features = ["contract"] }
+bloodlust = { version = "0.3", default-features = false, features = ["contract"] }
 ```
 
 ```rust
@@ -218,13 +220,70 @@ After Cargo finishes checking, it prints this and exits 0.
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
 pass crate::draw
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::host_time
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::copy_frame
-  note: the allocation budget is only checked when the code runs
-assumes: panic-machinery, allocator-internals, meter-instrumentation
+  allocation requests on return: at most 1
+  logical copies on return: at most 1
+  relocations on return: at most 0
+  proven: at most 1 heap request, 4 allowed
+  allocation requests including unwind and unfinished calls: at most 1
+  logical copies on all paths (independent of machine traffic): at most 1
+  relocations on all paths: at most 0
+  copies slice via alloc::slice::[]::to_vec
+    frame_demo::copy_frame at frame-demo/src/main.rs:30:5
+  note: only the runtime checks the byte limit
+assumes: panic-machinery, process-termination, allocator-internals, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```
+
+### Take a service from the caller
+
+Put a contract on a generic function or a method in an `impl`. The checker can check the definition before it knows the type of the clock.
+
+```rust
+use bloodlust::contract;
+
+trait Clock {
+    fn tick(&self) -> u64;
+}
+
+#[contract(effects())]
+fn sample<C: Clock>(clock: &C) -> u64 {
+    clock.tick()
+}
+
+struct Fixed(u64);
+impl Clock for Fixed {
+    fn tick(&self) -> u64 { self.0 }
+}
+
+assert_eq!(sample(&Fixed(42)), 42);
+```
+
+```text
+pass crate::sample<C>
+  note: the caller selects the operations below. The check includes callbacks and values passed to them.
+  through its caller: <C as Clock>::tick
+```
+
+The generic check lists calls through bounds and their supertraits, and drops of types the caller supplies. It still checks what the function passes in, such as the closure in `items.for_each(|item| write(item))`. A concrete contract calling `sample` checks the actual clock. The [clock example](fixtures/clock-control/src/lib.rs) passes with a fixed clock and needs `effects(clock)` with the host clock.
+
+For a generic function, static `no_alloc` covers the function's own work. The run-time budget counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
+
+[Copy limits and step coverage](docs/counts.md#generic-calls) need evidence for the whole call. If the caller chooses how often a callback runs, the checker reports the cost as unknown. A contract on a concrete caller can establish a bound.
 
 ### Reading a call path
 
@@ -276,7 +335,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, or `linear` needs neither step.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, copy limits, `steps` or `linear` needs neither step.
 
 ## What a result means
 
@@ -295,7 +354,7 @@ Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or t
 [`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
 
 ```sh
-npx skills add 'praveenperera/bloodlust#v0.2.1' --skill bloodlust --agent claude-code codex --yes
+npx skills add 'praveenperera/bloodlust#v0.3.0' --skill bloodlust --agent claude-code codex --yes
 ```
 
 This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
@@ -303,7 +362,7 @@ This writes to the current project, so you can commit it for your team. Add `--g
 With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
 
 ```sh
-git clone --depth 1 --branch v0.2.1 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+git clone --depth 1 --branch v0.3.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
 mkdir -p .claude/skills
 cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
 ```

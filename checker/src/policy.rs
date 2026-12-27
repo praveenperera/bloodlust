@@ -118,9 +118,7 @@ parsed_string!(
     /// Path of a contract function from its crate root, such as `crate::scene::draw`
     RootPath,
     "root path starting with `crate::`",
-    |value| value
-        .strip_prefix("crate::")
-        .is_some_and(|rest| rest.split("::").all(is_path_segment))
+    is_root_path
 );
 
 parsed_string!(
@@ -169,8 +167,54 @@ fn is_cargo_name(value: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }
 
+fn is_root_path(value: &str) -> bool {
+    let Some(mut path) = value.strip_prefix("crate::") else {
+        return false;
+    };
+    loop {
+        // an impl target can contain its own qualified names
+        if let Some(header) = path.strip_prefix("{impl#") {
+            let Some((header, rest)) = header.split_once("}::") else {
+                return false;
+            };
+            let Some((number, target)) = header.split_once(' ') else {
+                return false;
+            };
+            if number.parse::<u32>().is_err()
+                || target.is_empty()
+                || target.contains(char::is_control)
+            {
+                return false;
+            }
+            path = rest;
+        } else if let Some((part, rest)) = path.split_once("::") {
+            if !is_path_segment(part) {
+                return false;
+            }
+            path = rest;
+        } else {
+            break;
+        }
+    }
+    if let Some((name, parameters)) = path.split_once('<') {
+        let Some(parameters) = parameters.strip_suffix('>') else {
+            return false;
+        };
+        return is_path_segment(name)
+            && parameters.split(", ").all(|parameter| {
+                is_path_segment(parameter.strip_prefix("const ").unwrap_or(parameter))
+            });
+    }
+    is_path_segment(path)
+}
+
 fn is_path_segment(value: &str) -> bool {
     let name = value.strip_prefix("r#").unwrap_or(value);
+    let name = match name.split_once('#') {
+        Some((name, number)) if number.parse::<u32>().is_ok() => name,
+        Some(_) => return false,
+        None => name,
+    };
 
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -580,6 +624,20 @@ pub struct Contract {
     pub effects: ServiceSet,
     /// Allocations the root may make
     pub allocation: AllocationPolicy,
+    /// Maximum logical copies on any execution prefix
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_limit"
+    )]
+    pub copies: Option<u64>,
+    /// Require a successful charge on each reachable cycle
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steps: bool,
+}
+
+fn copy_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// Fields of one marker attribute as written, before validation
@@ -597,6 +655,10 @@ pub struct MarkerRecord {
     pub allocations: Option<u64>,
     /// Value of `bytes`, when present
     pub bytes: Option<u64>,
+    /// Presence of `steps`
+    pub steps: bool,
+    /// Value of `copies`, when present
+    pub copies: Option<u64>,
 }
 
 /// Marker attribute that does not describe a contract
@@ -654,6 +716,8 @@ impl TryFrom<MarkerRecord> for Contract {
         Ok(Self {
             effects,
             allocation,
+            copies: record.copies,
+            steps: record.steps,
         })
     }
 }
@@ -851,6 +915,14 @@ struct ExpectedRootWire {
     path: RootPath,
     effects: ServiceSet,
     allocation: AllocationPolicy,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_limit"
+    )]
+    copies: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    steps: bool,
 }
 
 impl From<ExpectationFile> for ExpectationWire {
@@ -862,6 +934,8 @@ impl From<ExpectationFile> for ExpectationWire {
                 path,
                 effects: contract.effects,
                 allocation: contract.allocation,
+                copies: contract.copies,
+                steps: contract.steps,
             })
             .collect();
 
@@ -891,6 +965,8 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
                 contract: Contract {
                     effects: root.effects,
                     allocation: root.allocation,
+                    copies: root.copies,
+                    steps: root.steps,
                 },
             })
             .collect();
@@ -934,6 +1010,7 @@ mod tests {
             assert!(error.contains(message), "{error}");
         };
 
+        rejected(|v| v["roots"][0]["copies"] = Value::Null, "invalid type");
         rejected(|v| v["schema"] = json!(2), "schema 2");
         rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
         rejected(|v| v["roots"] = json!([]), "at least one root");
@@ -942,6 +1019,14 @@ mod tests {
             "`crate::draw` is listed more than once",
         );
         rejected(|v| v["roots"][0]["path"] = json!("draw"), "root path");
+        rejected(
+            |v| v["roots"][0]["path"] = json!("crate::{impl# Port}::read"),
+            "root path",
+        );
+        rejected(
+            |v| v["roots"][0]["path"] = json!("crate::read<T, const >"),
+            "root path",
+        );
         rejected(
             |v| v["roots"][0]["effects"] = json!(["fs", "fs"]),
             "`fs` is listed more than once",
@@ -997,11 +1082,15 @@ mod tests {
             alloc: alloc.to_owned(),
             allocations,
             bytes,
+            copies: None,
+            steps: false,
         };
 
         assert_eq!(
             Contract::try_from(record(&["clock"], "limited", None, Some(8))),
             Ok(Contract {
+                copies: None,
+                steps: false,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()

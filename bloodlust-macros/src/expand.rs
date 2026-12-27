@@ -133,6 +133,12 @@ fn instrument(
         body: Body { block, .. },
         ..
     } = function;
+    if let Some(token) = &signature.constness {
+        return Err(Error::new_spanned(
+            token,
+            "a `const fn` cannot run a budget guard, remove the budget or `const`",
+        ));
+    }
     // hygiene of the definition site keeps the path global even in an edition 2015 crate
     let at_clause = span.located_at(location);
     let runtime = runtime_crate(at_clause)?;
@@ -190,6 +196,11 @@ fn marker(policy: &Policy) -> TokenStream {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , allocations = #limit)
     });
+    let steps = policy.steps.then(|| quote_spanned!(span=> , steps));
+    let copies = policy.copies.map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> , copies = #limit)
+    });
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
@@ -199,7 +210,7 @@ fn marker(policy: &Policy) -> TokenStream {
         #[#tool::v1(
             schema = 1,
             effects(#(#services),*),
-            alloc = #kind #allocations #bytes
+            alloc = #kind #allocations #bytes #copies #steps
         )]
     }
 }
@@ -362,7 +373,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 11);
+        assert_eq!(cases.len(), 15);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";
@@ -404,14 +415,10 @@ mod tests {
             ("fn f();", "with a body"),
             ("fn f(x: u8, ...) {}", "variadic"),
             ("extern fn f() {}", "Rust ABI"),
-            ("fn f() -> Self { todo!() }", "associated function"),
-            ("fn f(self: Box<Self>) {}", "a method"),
-            ("fn f(x: Option<impl Copy>) {}", "`impl Trait` argument"),
-            ("fn f() where String: Clone {}", "trait bounds"),
-            ("const X: fn() = f;", "needs a free function"),
-            ("unsafe impl Send for X {}", "needs a free function"),
-            ("extern \"C\" { fn f(); }", "needs a free function"),
-            ("mod m { fn f() {} }", "needs a free function"),
+            ("const X: fn() = f;", "needs a function"),
+            ("unsafe impl Send for X {}", "needs a function"),
+            ("extern \"C\" { fn f(); }", "needs a function"),
+            ("mod m { fn f() {} }", "needs a function"),
             (
                 "#[bloodlust_check::v1(schema = 1)] fn f() {}",
                 "multiple contracts",

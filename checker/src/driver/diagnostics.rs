@@ -5,7 +5,9 @@ use std::{env, fs, io, process::ExitCode};
 use bloodlust_checker::{
     command::{DISPLAY_PLACES, hash_seed_help},
     graph::SourceLocation,
+    quantities::{Count, Movement, Quantities},
     report::{DriverReport, Violation},
+    work::Coverage,
 };
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::{Compiler, Config};
@@ -59,6 +61,64 @@ impl Callbacks for Diagnostics {
             return Compilation::Stop;
         }
         for root in self.report.roots() {
+            // a checker-only clause can be the sole reason an automatic check failed
+            let evidence = root.bounds();
+            let failures = evidence.findings(root.declared());
+            let emit = |code: bloodlust_checker::report::DiagnosticCode,
+                        reason: &str,
+                        site: Option<&SourceLocation>| {
+                let message = format!("Bloodlust {}: {} {reason}", code.as_str(), root.path());
+                if let Some(span) = site.and_then(|s| position(tcx, s)) {
+                    tcx.dcx().span_err(span, message);
+                } else {
+                    tcx.dcx().err(message);
+                }
+            };
+            if let Some(code) = failures.copies {
+                let site = match evidence {
+                    Quantities::Checked {
+                        prefixes,
+                        operations,
+                        ..
+                    } => match &prefixes.copies {
+                        Count::Repeated { cycle, .. } => {
+                            cycle.iter().find_map(|point| point.site.as_ref())
+                        }
+                        Count::Unknown { at, .. } => at.site.as_ref(),
+                        _ => operations
+                            .iter()
+                            .filter(|op| matches!(op.movement, Movement::Copy { .. }))
+                            .flat_map(|op| &op.path)
+                            .find_map(|point| point.site.as_ref()),
+                    },
+                    Quantities::Unchecked {} => None,
+                };
+                emit(code, "cannot prove the logical copy limit", site);
+            }
+            let work = match evidence {
+                Quantities::Checked { steps, .. } => steps.as_deref(),
+                Quantities::Unchecked {} => None,
+            };
+            if let Some(code) = failures.steps {
+                let site = work.and_then(|work| match &work.coverage {
+                    Coverage::Unknown { at, .. } => at.site.as_ref(),
+                    other => other
+                        .cycles()
+                        .iter()
+                        .flatten()
+                        .find_map(|point| point.site.as_ref()),
+                });
+                emit(
+                    code,
+                    "cannot prove a successful charge on every cycle",
+                    site,
+                );
+            }
+            if let Some(code) = failures.creation {
+                let site =
+                    work.and_then(|w| w.created.iter().flatten().find_map(|p| p.site.as_ref()));
+                emit(code, "creates a new step budget", site);
+            }
             for finding in root.findings() {
                 let code = finding.violation().code().as_str();
                 let problem = match finding.violation() {
