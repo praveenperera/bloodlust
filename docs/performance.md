@@ -1,6 +1,6 @@
 # Performance
 
-The later studies compare changes against the same library. The original studies compare Bloodlust with plain Rust. All runs used the same machine on December 26 or 27, 2026.
+The original studies compare Bloodlust with plain Rust. The follow-up tests compare two versions of Bloodlust. All runs used the same machine on December 26 or 27, 2026.
 
 - **An empty guard used 23% less CPU time, and two nested guards used 36% less**, in the [paired guard tests](#guards-and-checks). A guarded copy used 18% less.
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
@@ -35,11 +35,11 @@ The contract comparisons use two programs from the same source and release profi
 
 **Checks.** Each process checks its results outside of the timed part. It compares all frames, copies and exports with an independent reference. It then changes one pixel or byte and requires that the comparison fails. Programs with a wrapper also prove that the wrapper and the guards are active. Copy counts must match exactly, and a limit that is one lower must be exceeded.
 
-**Samples.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
+**Samples in the original study.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
 
-**Main number.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
+**Main number in the original study.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
 
-**Reading the tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+**Reading the original tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
 
 ## Allocation accounting after 0.3.0
 
@@ -78,8 +78,10 @@ subtracting a one-pass run from five passes to exclude setup and checks.
 | Zeroed | 4 | 15.54 | 11.12 | −4.20 [−4.42, −3.55] | |
 | Growth | 4 | 29.99 | 24.87 | −5.20 [−6.02, −4.23] | |
 
-The single-thread idle interval includes zero. The instruction reduction
-and four-thread result support the change. Compared with plain copies,
+The first single-thread idle interval includes zero. In a separate 24-pair
+confirmation at load 11 to 14, idle copies fell from 12.74 to 11.21 ns.
+The paired change was −1.55 ns [−1.70, −1.41]. The original against
+itself changed by +0.03 ns [−0.07, +0.13]. Compared with plain copies,
 the remaining idle cost was too small to resolve on either one thread
 (−0.19 ns [−1.45, +0.88]) or four (−0.20 ns [−0.69, +0.19]).
 
@@ -137,13 +139,16 @@ Measure the actual program before moving its loop.
 ### First use
 
 Twelve alternating pairs showed no clear change. Each preparation sample
-is the median elapsed time on 101 fresh threads. Startup uses the process
+is the median on 101 fresh threads. The thread CPU run had load 11 to 14.
+Its 10 ns saving was within the self comparison. Startup uses the process
 CPU time of 100 launches through `taskset`, divided by 100.
 
 | Work | Before | After | Change [95% CI] |
 |---|---:|---:|---:|
-| Preparation against itself, ns | 757 | 757 | −5 [−20, +6] |
-| First `prepare_thread`, ns | 757 | 772 | +11 [−10, +20] |
+| Preparation against itself, CPU ns | 622 | 621 | −0.5 [−15, +10] |
+| First `prepare_thread`, CPU ns | 621 | 611 | −10 [−15, −9.5] |
+| Preparation against itself, elapsed ns | 757 | 757 | −5 [−20, +6] |
+| First `prepare_thread`, elapsed ns | 757 | 772 | +11 [−10, +20] |
 | Startup against itself, µs | 980 | 1,000 | +15 [−210, +65] |
 | Start, prepare and exit, µs | 1,020 | 985 | −20 [−95, +720] |
 
@@ -282,6 +287,8 @@ Four threads:
 
 `linear::run` is not a way to make code faster. Both programs run the same record loop, and no state of the protocol remains in the machine code. The compiler arranges the branches around the loop differently. The conclusion is that the protocol adds no cost.
 
+In the later release build, both export functions were 564 bytes. Both had seven calls for vector growth, reservation and copying. There was no separate call or state for the scoped handle or receipt.
+
 The export writes to memory. With a real file, writing would hide a difference of this size.
 
 ### Empty call
@@ -347,6 +354,34 @@ Run just this part with the following command.
 ```sh
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --only steps --out target/steps
 ```
+
+### Charging a known number of items
+
+The compiler vectorized a sum of 4,096 `u32` values with and without a
+per-item tick. It processed four values per iteration with `tick`, and
+eight with no charge or one `tick_n(4096)` before the loop. Charging the
+batch through one loan or two nested loans also kept eight.
+
+The input was 0 through 4,095 and the required sum was 8,386,560. A
+budget of 4,095 must fail. Per-item ticks then spend 4,095 steps. The
+batch spends zero. Choose a batch only when that is the required behavior.
+
+Ten alternating pairs on one core used the ordinary release profile.
+Each sample used the fastest of 64 chunks of 768 sums. The load average
+was 18 to 19. Times are thread CPU nanoseconds per item. Instruction counts
+subtract one pass from 129 passes and divide by the extra items.
+
+| Charge | Plain, ns | Charged, ns | Change, ns [95% CI] | Instructions per item |
+|---|---:|---:|---:|---:|
+| Plain against itself | 0.0425 | 0.0421 | −0.0004 [−0.0015, +0.0014] | 0.884 |
+| One tick per item | 0.0427 | 0.0907 | +0.0478 [+0.0458, +0.0490] | 1.774 |
+| One batch | 0.0426 | 0.0441 | +0.0012 [−0.0003, +0.0021] | 0.891 |
+| Batch in a loan | 0.0443 | 0.0436 | −0.0001 [−0.0011, +0.0014] | 0.893 |
+| Batch in nested loans | 0.0422 | 0.0443 | +0.0021 [+0.0013, +0.0026] | 0.893 |
+
+Nested loans took 4.9% longer than the plain sum in this build.
+One loan and two loans had the same instruction count and the same
+190-byte function size. The timings do not isolate a cost for a second loan.
 
 ## Lists in fixed storage
 
@@ -639,7 +674,9 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --out target/measure
 ```
 
-The full study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
+The command runs the original workloads. The additional allocation, placement, sum and macro comparisons above used separate test programs.
+
+The original study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
 
 `--quick` checks the workers with short runs and skips instruction counts and build measurements. To measure one part, use `--only runtime`, `--only steps`, `--only storage` or `--only builds`. The steps and storage parts need `valgrind`.
 
