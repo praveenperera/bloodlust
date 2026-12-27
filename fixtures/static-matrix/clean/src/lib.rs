@@ -129,10 +129,10 @@ pub fn first_use() -> u32 {
     VALUE.get_or_init(|| 1) + *OTHER + INITIAL.with(|x| *x) + FIXED.with(|x| *x)
 }
 
-/// Leaves any panic payload with the caller
-#[contract(effects(), no_alloc)]
-pub fn guarded_sum(a: u32, b: u32) -> std::thread::Result<u32> {
-    std::panic::catch_unwind(|| a + b)
+/// Allows the caller to handle a panic payload
+#[contract(effects())]
+pub fn caught_sum(a: u32, b: u32) -> std::thread::Result<u32> {
+    std::panic::catch_unwind(|| a.checked_add(b).unwrap())
 }
 
 /// No storage is needed for the elements or the box

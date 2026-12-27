@@ -138,7 +138,8 @@ pub(super) const SERVICES: &[Rule] = families! {
         "std::sync::once::Once": wait, wait_force;
         "std::sys::sync::once::futex::Once": wait;
     }
-    "support::catch-unwind", NONE, false, super::Coverage::InvokeOnce(super::Callback::Catch) => {
+    // a caught panic allocates its payload before the caller's guard closes
+    "support::catch-unwind", NONE, true, super::Coverage::InvokeOnce(super::Callback::Catch) => {
         "std::panic": catch_unwind;
     }
     "support::lazy", NONE, false, super::Coverage::LazyFunction => {

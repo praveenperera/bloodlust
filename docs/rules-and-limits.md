@@ -241,7 +241,7 @@ Converting a handle into an `OwnedFd` and returning it is fine. A caller without
 | `format::argument` | One value in a formatting macro | Primitive types, `str` and `String` are reviewed. Other types are followed into their `Display`, `Debug` or other formatting code |
 | `format::dynamic-sink` | `fmt::write` into a `dyn Write` | Unknown, `dynamic-dispatch` |
 | `error::custom-payload` | Dropping an `io::Error` | Unknown, `dynamic-dispatch`. It can hold a boxed error with any destructor |
-| `support::catch-unwind` | `panic::catch_unwind` | Follow the closure. Dropping the caught `Box<dyn Any + Send>` gives `dynamic-dispatch` because the payload can have its own destructor. Return the result to the caller |
+| `support::catch-unwind` | `panic::catch_unwind` | Follow the closure. Every call can allocate because a caught panic needs storage for its payload. Panic hook output is outside the check. Dropping the caught `Box<dyn Any + Send>` gives `dynamic-dispatch` because the payload can have its own destructor. Return the result to the caller |
 
 So a contract that discards an `io::Error` cannot pass. Return the error to the caller instead.
 
@@ -274,7 +274,7 @@ A result lists the boundaries that it relied on.
 
 | Assumption | Meaning |
 |---|---|
-| `panic-machinery` | Panic hooks, messages and the unwinder are outside the check. Your destructors that run while unwinding are inside |
+| `panic-machinery` | When a panic leaves the contract, the checker excludes its message and the unwinder. A panic caught inside the contract can allocate. The check excludes panic hooks and their output in both cases. It follows your destructors during unwinding |
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The global allocator uses no service itself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |

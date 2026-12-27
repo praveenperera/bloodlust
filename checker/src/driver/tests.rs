@@ -1018,7 +1018,7 @@ fn unresolved_and_unsupported_forms_are_reported() {
         assert_eq!(root.unknowns(), [reason], "{path}\n{}", root.dump());
         assert_eq!(root.services(), [], "{path}");
     }
-    checked.root("crate::caught").assert(&[], false, &[]);
+    checked.root("crate::caught").assert(&[], true, &[]);
     checked.root("crate::lazy_local").assert(&[], true, &[]);
     checked
         .root("crate::constant_local")
@@ -2063,25 +2063,33 @@ fn initializers_and_unwind_callbacks_include_first_use_and_drops() {
         "tls",
         "same_timed",
         "tls_callback",
-        "caught",
     ] {
         checked
             .root(&format!("crate::{name}"))
             .assert(&[Service::Clock], false, &[]);
     }
-    for name in [
-        "quiet",
-        "static_plain",
-        "same_plain",
-        "plain",
-        "guarded",
-        "set",
-    ] {
+    for name in ["quiet", "static_plain", "same_plain", "plain", "set"] {
         checked
             .root(&format!("crate::{name}"))
             .assert(&[], false, &[]);
     }
-    for name in ["alloc", "guarded_alloc", "dtor", "const_dtor", "set_owned"] {
+    checked
+        .root("crate::caught")
+        .assert(&[Service::Clock], true, &[]);
+    assert!(
+        checked
+            .root("crate::guarded_alloc")
+            .rules()
+            .contains("alloc::box-new")
+    );
+    for name in [
+        "alloc",
+        "guarded",
+        "guarded_alloc",
+        "dtor",
+        "const_dtor",
+        "set_owned",
+    ] {
         checked
             .root(&format!("crate::{name}"))
             .assert(&[], true, &[]);
@@ -2098,7 +2106,7 @@ fn initializers_and_unwind_callbacks_include_first_use_and_drops() {
         .assert(&[], false, &[UnknownReason::TlsInit]);
     checked
         .root("crate::discarded")
-        .assert(&[], false, &[UnknownReason::DynamicDispatch]);
+        .assert(&[], true, &[UnknownReason::DynamicDispatch]);
 }
 
 #[test]

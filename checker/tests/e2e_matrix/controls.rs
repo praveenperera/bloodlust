@@ -547,7 +547,7 @@ pub const CASES: &[Case] = &[
             holds("crate::borrowed_parameter", Area::Positive),
             holds("crate::shared_dependency", Area::Positive),
             holds("crate::first_use", Area::Positive),
-            holds("crate::guarded_sum", Area::Positive),
+            holds("crate::caught_sum", Area::Positive),
             holds("crate::no_storage", Area::Positive),
             holds("crate::rotate_sum", Area::Positive),
         ],
@@ -747,6 +747,17 @@ const SCRATCH_ROOTS: &[Root] = &[
 ];
 
 const EFFECT_ROOTS: &[Root] = &[
+    breaks(
+        "crate::guarded_sum",
+        Area::CallForm,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[],
+            "std::panic::catch_unwind",
+            (EFFECTS, "catch_unwind(|| a.checked_add(b).unwrap())"),
+        )],
+    ),
     breaks(
         "crate::file_exists",
         Area::ServiceFamily,

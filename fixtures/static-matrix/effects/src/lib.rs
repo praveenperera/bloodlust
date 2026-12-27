@@ -367,3 +367,9 @@ pub fn local_clock() -> Instant {
 pub fn guarded_clock() -> std::thread::Result<Instant> {
     std::panic::catch_unwind(Instant::now)
 }
+
+/// A caught overflow returns a panic payload before the budget guard closes
+#[contract(effects(), no_alloc)]
+pub fn guarded_sum(a: u32, b: u32) -> std::thread::Result<u32> {
+    std::panic::catch_unwind(|| a.checked_add(b).unwrap())
+}

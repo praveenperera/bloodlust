@@ -537,8 +537,12 @@ fn findings_are_a_complete_run_with_status_1() {
 
 #[test]
 fn findings_explain_empty_storage_and_erased_panic_payloads() {
-    for rule in ["alloc::vec-with-capacity", "alloc::slice-to-vec"] {
-        let mut setup = Setup::new("empty-storage");
+    for rule in [
+        "alloc::vec-with-capacity",
+        "alloc::slice-to-vec",
+        "support::catch-unwind",
+    ] {
+        let mut setup = Setup::new("allocation-help");
         fail_draw(
             &mut setup.report,
             DiagnosticCode::PotentialAllocation.as_str(),
@@ -548,6 +552,14 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
         setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
         let outcome = setup.check();
         outcome.complete(1);
+        if rule == "support::catch-unwind" {
+            assert!(
+                outcome
+                    .stderr
+                    .contains("a caught panic allocates storage for its payload")
+            );
+            continue;
+        }
         assert!(
             outcome
                 .stderr

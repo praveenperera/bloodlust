@@ -83,7 +83,24 @@ fn stable_toolchain(profile: Profile) -> Vec<Control> {
         "{message}"
     );
 
+    // the static control for guarded_sum reports BL102. Exercise both paths with the meter
+    let test = [
+        "test",
+        "--locked",
+        "-p",
+        "matrix-effects",
+        "--test",
+        "runtime",
+        "caught_overflow",
+    ];
+    let output = cargo(&[&test[..], profile.args()].concat());
+    assert!(
+        output.contains("test caught_overflow_exceeds_the_zero_budget ... ok"),
+        "{output}"
+    );
+
     let mut controls = vec![
+        control(profile, "caught overflow exceeds the guarded_sum budget"),
         control(profile, "stable build runs an undeclared file read"),
         control(profile, "conditional growth passes on its empty path"),
         control(profile, "conditional growth fails once it grows"),

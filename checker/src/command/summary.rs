@@ -133,9 +133,13 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
             ),
         ),
         Violation::PotentialAllocation {} => {
-            let mut advice =
+            let mut advice = if finding.witnesses().iter().any(|witness| {
+                witness.rule.as_ref().is_some_and(|rule| rule.as_str() == "support::catch-unwind")
+            }) {
+                "a caught panic allocates storage for its payload. Move catch_unwind outside the zero budget"
+            } else {
                 "pass in preallocated storage, or declare a budget and update the expectation file"
-                    .to_owned();
+            }.to_owned();
             if finding.witnesses().iter().any(|witness| {
                 witness.rule.as_ref().is_some_and(|rule| {
                     matches!(
