@@ -470,3 +470,103 @@ fn caller_operations_have_no_fixed_execution_count() {
         }
     }
 }
+
+#[test]
+fn a_copy_type_can_run_user_code_in_clone() {
+    use bloodlust_checker::{
+        graph::UnknownReason,
+        policy::Service,
+        report::{CallerOperation, CheckScope, Verdict},
+    };
+    let text = r#"
+        struct Element(u32);
+        impl Copy for Element {}
+        impl Clone for Element {
+            fn clone(&self) -> Self {
+                std::time::Instant::now();
+                let mut out = [0u8; 8];
+                out.copy_from_slice(std::hint::black_box(&[1; 8]));
+                std::hint::black_box(out);
+                *self
+            }
+        }
+        #[one] fn duplicate<T: Copy>(a: &[T]) -> Vec<T> { a.to_vec() }
+        #[one] fn copied<T: Copy>(a: &[T]) -> Vec<T> { a.iter().copied().collect() }
+        #[zero] fn mapped<T: Copy>(a: &[T]) -> Vec<T> { a.iter().map(|x| *x).collect() }
+        #[zero] fn refs<T>(a: &[T]) -> Vec<&T> { a.iter().collect() }
+        #[one] fn custom(a: &[Element]) -> Vec<Element> { duplicate(a) }
+        #[one] fn bytes(a: &[u8]) -> Vec<u8> { duplicate(a) }
+        #[one] fn copy_elements(a: &[Element]) -> Vec<Element> { copied(a) }
+        #[zero] fn map_elements(a: &[Element]) -> Vec<Element> { mapped(a) }
+        #[zero] fn borrow_elements(a: &[Element]) -> Vec<&Element> { refs(a) }
+    "#
+    .replace(
+        "#[one]",
+        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+    )
+    .replace(
+        "#[zero]",
+        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+    );
+    let checked = analyze(&text);
+    checked
+        .root("crate::custom")
+        .assert(&[Service::Clock], true, &[]);
+    checked.root("crate::duplicate<T>").assert(&[], true, &[]);
+    let roots = reports(checked);
+    assert_eq!(roots.len(), 9);
+    for root in roots {
+        let path = root.path().as_str();
+        let Quantities::Checked {
+            prefixes,
+            returns: Some(returns),
+            ..
+        } = root.bounds()
+        else {
+            panic!("{path}")
+        };
+        match path {
+            "crate::duplicate<T>" => {
+                let CheckScope::Generic { through_caller } = root.scope() else {
+                    panic!()
+                };
+                assert!(
+                    through_caller.iter().any(
+                        |op| matches!(op,CallerOperation::Call(name) if name.ends_with("::clone"))
+                    ),
+                    "{through_caller:?}"
+                );
+                for counts in [prefixes, returns] {
+                    assert!(
+                        matches!(
+                            counts.copies,
+                            Count::Unknown {
+                                reason: UnknownReason::HandedOver,
+                                ..
+                            }
+                        ),
+                        "{counts:?}"
+                    );
+                }
+                assert_eq!(root.verdict(), Verdict::Fail);
+            }
+            "crate::custom" => {
+                assert!(
+                    matches!(prefixes.copies, Count::Repeated { .. }),
+                    "{prefixes:?}"
+                );
+                assert_eq!(root.verdict(), Verdict::Fail);
+            }
+            _ => {
+                let maximum = u64::from(matches!(
+                    path,
+                    "crate::bytes" | "crate::copy_elements" | "crate::copied<T>"
+                ));
+                for counts in [prefixes, returns] {
+                    assert_eq!(counts.copies, Count::Finite { maximum }, "{path}");
+                }
+                assert_eq!(root.verdict(), Verdict::Pass, "{path}");
+            }
+        }
+    }
+}
