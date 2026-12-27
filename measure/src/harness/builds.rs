@@ -701,6 +701,8 @@ impl Study<'_> {
         command
             .env("BLOODLUST_PIN_HOME", &self.pinned.home)
             .env("TMPDIR", &temporary)
+            // a kept build would turn the next clean check into a warm one
+            .env("BLOODLUST_CACHE_DIR", temporary.join("cache"))
             .args([
                 "check",
                 "-p",

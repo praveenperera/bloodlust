@@ -326,12 +326,14 @@ fn generated_source(profile: Profile) -> Vec<Control> {
         "pixel[2] = sample;",
         "pixel[2] = include!(\"generated.rs\");",
     );
-    let run = RENDERER.run_copy(&consumer, profile);
+    let first = RENDERER.run_copy(&consumer, profile);
     assert!(
-        run.stderr.contains("Compiling proc-macro2 "),
+        first.stderr.contains("Compiling proc-macro2 "),
         "{}",
-        run.stderr
+        first.stderr
     );
+    let note = "note: `scene` runs a build script from editable sources";
+    assert!(first.stderr.contains(note), "{}", first.stderr);
     // an old script result would consume the replacement instead of regenerating it
     consumer.write(
         "scene/src/generated.rs",

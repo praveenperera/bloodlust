@@ -7,6 +7,7 @@
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
+//! cargo bloodlust --version
 //! ```
 
 mod analysis;
@@ -15,6 +16,7 @@ mod batch;
 mod cache;
 mod diagnostics;
 mod environment;
+mod messages;
 mod output;
 mod process;
 mod run_directory;
@@ -40,7 +42,7 @@ use self::{
     process::Deadline,
     run_directory::RunDirectory,
     selection::BuildPlan,
-    toolchain::Toolchain,
+    toolchain::{Pin, Toolchain},
 };
 use crate::{
     policy::{ExpectationError, ExpectationFile, ExpectedRoot},
@@ -187,6 +189,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, Comm
     match arguments::parse(args) {
         Ok(Invocation::Help) => {
             print_output(HELP.as_bytes())?;
+
+            Ok(CheckStatus::Pass)
+        }
+        Ok(Invocation::Version) => {
+            let version = env!("CARGO_PKG_VERSION");
+            let toolchain = Pin::load()?.channel;
+            print_output(format!("bloodlust-checker {version} ({toolchain})\n").as_bytes())?;
 
             Ok(CheckStatus::Pass)
         }

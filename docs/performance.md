@@ -10,7 +10,7 @@ What a contract and fixed storage cost at run time, and what a contract costs at
 - **Lists in `Scratch` cost about as much as new lists on the heap.** This holds for the ordinary methods in a real program. `try_push` and `try_extend` take a third longer there, and 8 to 18 times as long when a program only fills one list. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Vectors that are cleared and used again are faster than `Scratch`** in every comparison.
 - **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
-- **`cargo bloodlust check` costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time.
+- **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
 

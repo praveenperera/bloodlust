@@ -1,6 +1,7 @@
 //! The analyzed Cargo build and the evidence it has to leave behind
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
@@ -11,8 +12,9 @@ use thiserror::Error;
 
 use super::{
     arguments::{Packages, Selection},
-    cache::Build,
-    process::{self, Deadline, ProcessError},
+    cache::{Build, Refused},
+    messages::Style,
+    process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
     selection::{BuildPlan, FeatureListError, SelectedUnit, parse_features},
     sources::Reuse,
@@ -141,7 +143,6 @@ pub(super) fn analyze(
     }
     command
         .args(["--target", toolchain.pin.host.as_str()])
-        .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
@@ -159,12 +160,7 @@ pub(super) fn analyze(
     }
     let cache = match Build::acquire(&mut command, toolchain, run, deadline, plan.sources.key) {
         Ok(build) => Some(build),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) =>
-        {
+        Err(Refused::Unavailable(error)) => {
             super::print_error(&format!(
                 "warning: cannot use dependency cache ({error}), using a temporary build\n"
             ));
@@ -173,9 +169,23 @@ pub(super) fn analyze(
                 .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
             None
         }
-        Err(error) => return Err(AnalysisError::Cache(error)),
+        Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
     };
-    let result = process::run("cargo check", &mut command, &messages_path, deadline);
+    // added after the arguments chose the cache entry, so a terminal and a pipe share one build
+    let style = Style::detect(toolchain, run, deadline);
+    command.arg(style.message_format());
+    let stderr_path = run.path("messages.txt");
+    let transcript = Transcript {
+        stdout: &messages_path,
+        stderr: (!style.has_progress()).then_some(stderr_path.as_path()),
+    };
+    let result = process::run_shown(
+        "cargo check",
+        &mut command,
+        &transcript,
+        deadline,
+        |shown| style.show(shown),
+    );
     let evidence = Evidence::read(plan, &messages_path);
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
@@ -234,8 +244,11 @@ struct Evidence {
     finished: Option<bool>,
     compiler_error: bool,
     artifacts: Vec<Artifact>,
+    /// No dependency is reusable after a compiler crash or an unrecognized message
     reusable: Option<Vec<(Artifact, Reuse)>>,
-    scripts: Vec<PathBuf>,
+    /// Packages whose build scripts can change files that nobody tracks
+    editable_scripts: BTreeSet<String>,
+    script_dirs: Vec<PathBuf>,
 }
 
 impl Evidence {
@@ -246,19 +259,16 @@ impl Evidence {
             compiler_error: false,
             artifacts: Vec::new(),
             reusable: Some(Vec::new()),
-            scripts: Vec::new(),
+            editable_scripts: BTreeSet::new(),
+            script_dirs: Vec::new(),
         };
         for message in Message::parse_stream(BufReader::new(file)) {
             match message.map_err(at(messages))? {
-                Message::CompilerMessage(event) => {
-                    let message = event.message;
-                    super::diagnostics::render(&message);
-                    match message.level {
-                        DiagnosticLevel::Error => evidence.compiler_error = true,
-                        DiagnosticLevel::Ice => evidence.reusable = None,
-                        _ => {}
-                    }
-                }
+                Message::CompilerMessage(event) => match event.message.level {
+                    DiagnosticLevel::Error => evidence.compiler_error = true,
+                    DiagnosticLevel::Ice => evidence.reusable = None,
+                    _ => {}
+                },
                 Message::CompilerArtifact(artifact)
                     if plan.units.iter().any(|unit| is_selected(unit, &artifact)) =>
                 {
@@ -273,7 +283,11 @@ impl Evidence {
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
                     if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        evidence.scripts.push(script.out_dir.into_std_path_buf());
+                        let name = plan.sources.name(&script.package_id);
+                        evidence.editable_scripts.insert(name.to_owned());
+                        evidence
+                            .script_dirs
+                            .push(script.out_dir.into_std_path_buf());
                     }
                 }
                 Message::TextLine(_) => evidence.reusable = None,
@@ -303,8 +317,19 @@ impl Evidence {
     }
 
     fn publish(&self, cache: Option<Build>, plan: &BuildPlan) {
-        if let (Some(cache), Some(deps)) = (cache, &self.reusable)
-            && let Err(error) = cache.publish(plan, deps, &self.artifacts, &self.scripts)
+        let Some(cache) = cache else { return };
+        if let Some(first) = self.editable_scripts.first() {
+            let subject = match self.editable_scripts.len() - 1 {
+                0 => format!("`{first}` runs a build script"),
+                1 => format!("`{first}` and 1 other package run build scripts"),
+                others => format!("`{first}` and {others} other packages run build scripts"),
+            };
+            super::print_error(&format!(
+                "note: {subject} from editable sources, so editable dependencies are checked again each time\n"
+            ));
+        }
+        if let Some(deps) = &self.reusable
+            && let Err(error) = cache.publish(plan, deps, &self.artifacts, &self.script_dirs)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }

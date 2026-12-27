@@ -1,10 +1,10 @@
-//! Retain a short, machine-readable error list and preserve rustc's full terminal output
+//! Capture a short error list from the Cargo transcript after a failed build
 
 use std::{fs::File, io::BufReader, num::NonZeroU32, path::Path};
 
 use cargo_metadata::{
     Message,
-    diagnostic::{Diagnostic, DiagnosticLevel, DiagnosticSpan},
+    diagnostic::{DiagnosticLevel, DiagnosticSpan},
 };
 
 use crate::{
@@ -20,14 +20,6 @@ fn position(span: &DiagnosticSpan) -> Option<SourceLocation> {
         line: NonZeroU32::new(span.line_start.try_into().ok()?)?,
         column: NonZeroU32::new(span.column_start.try_into().ok()?)?,
     })
-}
-
-pub(super) fn render(message: &Diagnostic) {
-    if let Some(text) = &message.rendered {
-        super::print_error(text);
-    } else {
-        super::print_error(&format!("{}\n", message.message));
-    }
 }
 
 /// A missing or interrupted stream must not hide the original process error
