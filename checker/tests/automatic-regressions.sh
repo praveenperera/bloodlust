@@ -233,7 +233,14 @@ all|editor)
     source_file 'let _x: u32 = true;'
     cargo bloodlust enable
     if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
-    jq -es 'any(.[]; .message.code.code=="E0308" and any(.message.spans[]; .is_primary and .line_start==2))' out
+    jq -es '[.[] | select(.message.code.code=="E0308")] | length==1 and any(.[0].message.spans[]; .is_primary and .line_start==2)' out
+    source_file 'small::<9>();'
+    echo 'fn small<const N: usize>() { const { assert!(N < 4, "too large") } }' >>src/lib.rs
+    if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
+    jq -es '[.[] | select(.message.code.code=="E0080")] | length==1
+        and (.[0].message.rendered | contains("too large"))
+        and any(.[0].message.spans[]; .is_primary and .file_name=="src/lib.rs" and .line_start==3)' out ||
+        { cat err out; exit 1; }
     source_file 'let unused = 3;'
     cargo check -p probe --message-format=json >out 2>err
     jq -es 'map(select(.message.code.code=="unused_variables"))|length==1' out

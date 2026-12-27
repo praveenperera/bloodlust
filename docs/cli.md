@@ -43,6 +43,8 @@ The mode starts off. It cannot share a compiler wrapper with sccache. Remove tha
 
 A violation or an unknown is an **error**. Rustc reports a separate error at each of the first eight places to change, with the exact total and the number omitted. For a generated call it uses the last known local caller when available. Generated code may have no source position. A change to the inventory, a missing driver or an unsupported compiler also fails the check. The editor can read the same diagnostics with `cargo check --message-format=json`. A passing check gives no runtime measurement of positive budgets.
 
+If the analysis alone detects a compiler error, such as a failed constant assertion in a generic function, the editor receives the compiler's code, message and source position.
+
 ### Cost
 
 Each selected check runs one extra metadata check in the [dependency cache](#dependency-cache). The first run builds dependencies there. Later runs check their inputs and always analyze the selected crate. An ordinary Cargo build may already have cached dependencies without their MIR. Reusing those artifacts cannot give the same evidence.

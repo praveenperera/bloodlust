@@ -8,18 +8,21 @@ use std::{
     env,
     ffi::OsString,
     fmt::Display,
+    fs::File,
+    io::BufReader,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
+use cargo_metadata::{Message, diagnostic::DiagnosticLevel};
 use project::Project;
 pub(super) use project::{disable, enable, wrapper_path};
 
 use super::{
     CheckStatus, CommandError, Selection, Session,
     arguments::{DEFAULT_TIMEOUT, FeatureSelection, TargetSelector},
-    describe_target, judge, read_expectation, require_same, summary,
+    describe_target, judge, read_expectation, require_same, run_directory::RunDirectory, summary,
 };
 use crate::{
     policy::{ExpectationFile, Profile, TargetKind},
@@ -56,18 +59,43 @@ pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus
     let Some(package) = env::var_os("CARGO_PKG_NAME") else {
         return Err(settings(original.exec()));
     };
-    match check(&compiler, &args, package.to_str()) {
+    match check(&mut original, &args, package.to_str()) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => Err(settings(original.exec())),
-        Err(error) => {
-            // even when analysis failed, the editor needs rustc's original spans and codes
-            let result = original.status();
-            let message = format!("Bloodlust: {}", super::explain(&error));
-            diagnostic(&message);
-            if let Err(error) = result {
-                diagnostic(&format!("cannot start rustc: {error}"));
+        Err(error) => Ok(failure(&mut original, &error, None)),
+    }
+}
+
+fn failure(original: &mut Command, error: &CommandError, run: Option<&RunDirectory>) -> CheckStatus {
+    // prefer the ordinary compiler's diagnostics. Some constants are evaluated only
+    // when walking a concrete function, so rustc can succeed after the walk failed
+    match original.status() {
+        Ok(status) if status.success() => {
+            if let Some(run) = run {
+                replay_errors(run);
             }
-            Ok(CheckStatus::ToolFailure)
+        }
+        Ok(_) => {}
+        Err(error) => diagnostic(&format!("cannot start rustc: {error}")),
+    }
+    diagnostic(&format!("Bloodlust: {}", super::explain(error)));
+    CheckStatus::ToolFailure
+}
+
+fn replay_errors(run: &RunDirectory) {
+    let Ok(file) = File::open(run.path("messages.jsonl")) else {
+        return;
+    };
+    for event in Message::parse_stream(BufReader::new(file)) {
+        if let Ok(Message::CompilerMessage(event)) = event
+            && matches!(
+                event.message.level,
+                DiagnosticLevel::Error | DiagnosticLevel::Ice
+            )
+        {
+            let mut message = serde_json::json!(event.message);
+            message["$message_type"] = "diagnostic".into();
+            eprintln!("{message}");
         }
     }
 }
@@ -82,7 +110,7 @@ fn diagnostic(message: &str) {
 }
 
 fn check(
-    compiler: &Path,
+    original: &mut Command,
     args: &[OsString],
     package: Option<&str>,
 ) -> Result<Option<CheckStatus>, CommandError> {
@@ -111,7 +139,7 @@ fn check(
         .as_deref()
         .ok_or_else(|| settings("missing --out-dir"))?;
     selection.profile = dependencies::profile(output).map_err(settings)?;
-    let session = Session::open_for(&selection, Some(compiler))?;
+    let session = Session::open_for(&selection, Some(Path::new(original.get_program())))?;
     let source = options
         .source
         .as_deref()
@@ -136,7 +164,10 @@ fn check(
     {
         return Err(settings("only the compiler host can be checked"));
     }
-    let report = judge(&session, &reviewed, Some(&options))?;
+    let report = match judge(&session, &reviewed, Some(&options)) {
+        Ok(report) => report,
+        Err(error) => return Ok(Some(failure(original, &error, Some(&session.run)))),
+    };
     if !matches!(report, CheckReport::Complete { .. }) {
         return Err(settings(summary::describe(&report)));
     }
