@@ -5,7 +5,7 @@ The `cargo bloodlust` command. It checks that functions with a [Bloodlust](https
 It runs on `x86_64-unknown-linux-gnu` and uses private compiler interfaces. A prebuilt driver matched to Rust 1.101.0 or 1.100.1 runs with the minimal stable installation. To build from source, use the following commands.
 
 ```sh
-rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
 RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --all-features --locked
 ```
 

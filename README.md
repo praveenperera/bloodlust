@@ -30,7 +30,7 @@ Everything is on by default. To build only part of it, see [Features](#features)
 `cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0 or 1.100.1](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
 
 ```sh
-rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
 RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
 ```
 

@@ -15,7 +15,7 @@ Keep the checker and the library on the same version. For a [binary distribution
 To build the pair from this repository, install the compiler's development files and LLVM linker support first.
 
 ```sh
-rustup component add --toolchain 1.101.0 rustc-dev llvm-tools
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
 RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
 ```
 
