@@ -25,7 +25,8 @@ A contract does not say that a function is deterministic, free of panics, free o
 | `effects(...)` | Syntax only | Every service that the function can reach must be declared |
 | No budget | No claim | Allocation is reported in the result file, but never judged |
 | `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
-| Positive limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
+| Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
+| `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 
 A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -144,6 +145,7 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 | `alloc::vec-reserve` | `Vec::reserve`, `Vec::reserve_exact` | none | yes | yes |
 | `alloc::vec-extend` | `Vec::extend_from_slice`, `Vec::resize` | none | yes | yes |
 | `alloc::raw-vec-allocate`, `alloc::raw-vec-grow` | Storage behind `Vec`, `String` and `VecDeque` | none | yes | yes |
+| `alloc::string-clone` | `String::clone` copies its byte vector into new storage with at most one request | none | yes | no |
 | `alloc::string-grow` | `String::push`, `String::push_str`, `String::reserve` | none | yes | yes |
 | `alloc::string-with-capacity` | `String::with_capacity` | none | yes | yes |
 | `alloc::slice-to-vec` | `slice::to_vec` | none | yes | yes |

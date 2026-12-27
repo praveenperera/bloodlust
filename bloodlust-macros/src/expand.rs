@@ -175,6 +175,10 @@ fn marker(policy: &Policy) -> TokenStream {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , allocations = #limit)
     });
+    let copies = policy.copies.map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> , copies = #limit)
+    });
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
@@ -184,7 +188,7 @@ fn marker(policy: &Policy) -> TokenStream {
         #[bloodlust_check::v1(
             schema = 1,
             effects(#(#services),*),
-            alloc = #kind #allocations #bytes
+            alloc = #kind #allocations #bytes #copies
         )]
     }
 }
@@ -344,7 +348,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 10);
+        assert_eq!(cases.len(), 13);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

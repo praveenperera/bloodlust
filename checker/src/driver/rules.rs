@@ -467,6 +467,13 @@ const RULES: &[Rule] = &[
         "alloc::raw_vec::RawVecInner::try_allocate_in",
         "alloc::raw-vec-allocate",
     ),
+    // clone delegates to Vec<u8>::clone and the sysroot omits its body
+    complete(
+        super::copies::STRING_CLONE,
+        "alloc::string-clone",
+        NONE,
+        true,
+    ),
     allocates("alloc::string::String::push_str", "alloc::string-grow"),
     allocates("alloc::string::String::push", "alloc::string-grow"),
     allocates("alloc::string::String::reserve", "alloc::string-grow"),
@@ -1016,6 +1023,14 @@ impl<'tcx> RuleBook<'tcx> {
                     | "core::fmt::Arguments::from_str"
                     | "core::fmt::Arguments::from_str_nonconst"
             )
+    }
+
+    pub(super) fn impl_receiver(&self, id: DefId) -> Option<Ty<'tcx>> {
+        Some(
+            self.tcx
+                .type_of(self.tcx.trait_impl_of_assoc(id)?)
+                .skip_binder(),
+        )
     }
 
     pub(super) fn trusted_key(&self, id: DefId) -> Option<String> {

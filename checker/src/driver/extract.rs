@@ -7,12 +7,12 @@ use bloodlust_checker::{
     graph::{
         self, Graph, GraphBuilder, NodeBody, NodeId, Observation, SourceLocation, UnknownReason,
     },
-    quantities::{Count, Counts, Position, Quantities},
+    quantities::{Count, Counts, Operation, Position, Quantities},
     report::RootReport,
 };
 use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
 
-use super::{guard::Guard, rules::RuleMatch, walk::Walker};
+use super::{copies, guard::Guard, rules::RuleMatch, walk::Walker};
 
 /// Independent facts that an opaque call can hide
 fn unknown(reason: UnknownReason) -> Vec<Event> {
@@ -29,7 +29,7 @@ fn unknown(reason: UnknownReason) -> Vec<Event> {
 fn leaf(rule: &RuleMatch) -> Vec<Event> {
     let mut events = Vec::new();
     if rule.may_allocate {
-        // only the primitives take one request. A may-allocate service can take many
+        // the reviewed storage operations take at most one request. A service can take many
         events.push(match rule.id.as_str() {
             "alloc::global-alloc"
             | "alloc::global-alloc-zeroed"
@@ -37,6 +37,7 @@ fn leaf(rule: &RuleMatch) -> Vec<Event> {
             | "alloc::global-grow"
             | "alloc::global-shrink"
             | "alloc::box-new"
+            | "alloc::string-clone"
             | "alloc::system-alloc"
             | "alloc::system-alloc-zeroed"
             | "alloc::system-realloc"
@@ -47,6 +48,7 @@ fn leaf(rule: &RuleMatch) -> Vec<Event> {
             ),
         });
     }
+    copies::record_rule(&rule.id, &mut events, true);
     events
 }
 
@@ -153,6 +155,9 @@ impl Recording {
         let current = &mut self.body.blocks[bb.as_usize()];
         current.site = site;
         for observation in observations {
+            if let Some(rule) = &observation.rule {
+                copies::record_rule(rule, &mut current.events, false);
+            }
             if let graph::Fact::Unknown(missing) = observation.fact {
                 current.events.extend(unknown(missing.reason));
             }
@@ -245,7 +250,11 @@ impl Recording {
         };
     }
 
-    pub(super) fn finish<'tcx>(self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
+    pub(super) fn finish<'tcx>(mut self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
+        let operations = copies::record(walker, self.function, mir, &mut self.body);
+        if !operations.is_empty() {
+            walker.input.operations.insert(self.function, operations);
+        }
         if self.unmetered {
             walker.input.unmetered.insert(self.function);
         }
@@ -260,6 +269,8 @@ impl Recording {
 /// Compiler-independent input collected in the instance namespace of the walk
 #[derive(Debug, Default)]
 pub(super) struct Input {
+    pub(super) boxed: HashSet<NodeId>,
+    operations: HashMap<NodeId, Vec<copies::Operation>>,
     keys: HashMap<NodeId, String>,
     bodies: HashMap<NodeId, Body>,
     guards: HashMap<NodeId, Guard>,
@@ -289,7 +300,10 @@ impl Input {
                 observations,
                 edges,
             } => {
-                if self.bodies.contains_key(&id) {
+                if let Some(body) = self.bodies.get_mut(&id) {
+                    if let Some(rule) = rule {
+                        copies::record_rule(&rule.id, &mut body.blocks[0].events, false);
+                    }
                     return;
                 }
                 // constructors, inert drop glue and the runtime arm of const_eval_select
@@ -353,10 +367,11 @@ impl Input {
                 };
                 let summary = analysis.summary(entry);
                 report.with_bounds(Quantities::Checked {
-                    prefixes: source.counts(&summary.prefixes),
+                    operations: source.operations(root.entry, &self.operations),
+                    prefixes: Box::new(source.counts(&summary.prefixes)),
                     returns: match summary.returns {
                         Returns::Never => None,
-                        Returns::Possible(counts) => Some(source.counts(&counts)),
+                        Returns::Possible(counts) => Some(Box::new(source.counts(&counts))),
                     },
                 })
             })
@@ -453,6 +468,46 @@ impl Sources<'_> {
         }
     }
 
+    fn operations(
+        &self,
+        root: NodeId,
+        operations: &HashMap<NodeId, Vec<copies::Operation>>,
+    ) -> Vec<Operation> {
+        let mut result = Vec::new();
+        let mut owners = self
+            .paths
+            .incoming
+            .keys()
+            .copied()
+            .chain([root])
+            .filter(|id| operations.contains_key(id))
+            .collect::<Vec<_>>();
+        owners.sort_by_key(|id| id.index());
+        for owner in owners {
+            for op in &operations[&owner] {
+                let mut id = owner;
+                let mut path = vec![Position {
+                    function: self.graph.nodes()[owner.index()].label.clone(),
+                    site: op.site.clone(),
+                }];
+                while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
+                    path.push(Position {
+                        function: self.graph.nodes()[caller.index()].label.clone(),
+                        site: edge.site.clone(),
+                    });
+                    id = caller;
+                }
+                path.reverse();
+                result.push(Operation {
+                    movement: op.movement.clone(),
+                    name: op.name.clone(),
+                    path,
+                });
+            }
+        }
+        result
+    }
+
     fn count(&self, value: &Bound) -> Count {
         match value {
             Bound::Finite(maximum) => Count::Finite { maximum: *maximum },
@@ -480,6 +535,8 @@ impl Sources<'_> {
     fn counts(&self, counts: &bounds::Counts) -> Counts {
         Counts {
             allocations: self.count(&counts.allocations),
+            copies: self.count(&counts.copies),
+            relocations: self.count(&counts.relocations),
         }
     }
 }

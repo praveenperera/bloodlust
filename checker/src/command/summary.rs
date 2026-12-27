@@ -9,7 +9,7 @@ use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
     graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
-    quantities::{Count, Position, Quantities},
+    quantities::{Count, Movement, Position, Quantities},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
         Violation, Witness,
@@ -86,11 +86,16 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     }
 
     if let Quantities::Checked {
-        prefixes, returns, ..
+        prefixes,
+        returns,
+        operations,
+        ..
     } = root.bounds()
     {
         if let Some(counts) = returns {
             write_count(out, "allocation requests on return", &counts.allocations)?;
+            write_count(out, "logical copies on return", &counts.copies)?;
+            write_count(out, "relocations on return", &counts.relocations)?;
             if let AllocationPolicy::Limited(limits) = root.declared().allocation
                 && let Some(limit) = limits.allocations()
             {
@@ -113,6 +118,30 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             "allocation requests including unwind and unfinished calls",
             &prefixes.allocations,
         )?;
+        write_count(
+            out,
+            "logical copies on all paths (independent of machine traffic)",
+            &prefixes.copies,
+        )?;
+        write_count(out, "relocations on all paths", &prefixes.relocations)?;
+        if let Some(limit) = root.declared().copies {
+            if let Some(code) = root.bounds().findings(root.declared()).copies {
+                writeln!(
+                    out,
+                    "  {} cannot prove the limit of {limit} logical copies",
+                    code.as_str()
+                )?;
+            } else {
+                writeln!(out, "  proven: within {limit} logical copies")?;
+            }
+        }
+        for op in operations {
+            match &op.movement {
+                Movement::Copy { buffer } => writeln!(out, "  copies {buffer} via {}", op.name)?,
+                Movement::Relocation => writeln!(out, "  can shift contents via {}", op.name)?,
+            }
+            write_path(out, &op.path)?;
+        }
         if let AllocationPolicy::Limited(limits) = root.declared().allocation
             && limits.bytes().is_some()
         {
@@ -306,21 +335,30 @@ fn describe_contract(contract: Contract) -> String {
         .map(|service| service.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let allocation = match contract.allocation {
-        AllocationPolicy::Unlimited => String::new(),
-        AllocationPolicy::None => ", no_alloc".to_owned(),
+    let mut clauses = vec![format!("effects({services})")];
+    let mut budget = vec![];
+    match contract.allocation {
+        AllocationPolicy::Unlimited => {}
+        AllocationPolicy::None => clauses.push("no_alloc".to_owned()),
         AllocationPolicy::Limited(limits) => {
-            let limits = [
-                limits.allocations().map(|n| format!("allocations = {n}")),
-                limits.bytes().map(|n| format!("bytes = {n}")),
-            ];
-            let limits = limits.into_iter().flatten().collect::<Vec<_>>();
-
-            format!(", budget({})", limits.join(", "))
+            if let Some(n) = limits.allocations() {
+                budget.push(format!("allocations = {n}"));
+            }
+            if let Some(n) = limits.bytes() {
+                budget.push(format!("bytes = {n}"));
+            }
         }
-    };
+    }
+    match contract.copies {
+        Some(0) => clauses.push("no_copy".to_owned()),
+        Some(n) => budget.push(format!("copies = {n}")),
+        None => {}
+    }
+    if !budget.is_empty() {
+        clauses.push(format!("budget({})", budget.join(", ")));
+    }
 
-    format!("effects({services}){allocation}")
+    clauses.join(", ")
 }
 
 /// Returns the name that a plain enum has in the JSON report

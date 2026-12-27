@@ -460,6 +460,17 @@ pub struct Contract {
     pub effects: ServiceSet,
     /// Allocations the root may make
     pub allocation: AllocationPolicy,
+    /// Maximum logical copies on any execution prefix
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_limit"
+    )]
+    pub copies: Option<u64>,
+}
+
+fn copy_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// Fields of one marker attribute as written, before validation
@@ -477,6 +488,8 @@ pub struct MarkerRecord {
     pub allocations: Option<u64>,
     /// Value of `bytes`, when present
     pub bytes: Option<u64>,
+    /// Value of `copies`, when present
+    pub copies: Option<u64>,
 }
 
 /// Marker attribute that does not describe a contract
@@ -533,6 +546,7 @@ impl TryFrom<MarkerRecord> for Contract {
         Ok(Self {
             effects,
             allocation,
+            copies: record.copies,
         })
     }
 }
@@ -706,6 +720,12 @@ struct ExpectedRootWire {
     path: RootPath,
     effects: ServiceSet,
     allocation: AllocationPolicy,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_limit"
+    )]
+    copies: Option<u64>,
 }
 
 impl From<ExpectationFile> for ExpectationWire {
@@ -717,6 +737,7 @@ impl From<ExpectationFile> for ExpectationWire {
                 path,
                 effects: contract.effects,
                 allocation: contract.allocation,
+                copies: contract.copies,
             })
             .collect();
 
@@ -746,6 +767,7 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
                 contract: Contract {
                     effects: root.effects,
                     allocation: root.allocation,
+                    copies: root.copies,
                 },
             })
             .collect();
@@ -789,6 +811,7 @@ mod tests {
             assert!(error.contains(message), "{error}");
         };
 
+        rejected(|v| v["roots"][0]["copies"] = Value::Null, "invalid type");
         rejected(|v| v["schema"] = json!(2), "schema 2");
         rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
         rejected(|v| v["roots"] = json!([]), "at least one root");
@@ -848,11 +871,13 @@ mod tests {
             alloc: alloc.to_owned(),
             allocations,
             bytes,
+            copies: None,
         };
 
         assert_eq!(
             Contract::try_from(record(&["clock"], "limited", None, Some(8))),
             Ok(Contract {
+                copies: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()

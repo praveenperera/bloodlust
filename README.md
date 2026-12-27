@@ -4,6 +4,7 @@ Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` and `budget(...)` cap heap requests for a call
+- `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
 Runtime budgets and scoped resources work on stable Rust. Static [request bounds](docs/counts.md), service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
@@ -53,7 +54,7 @@ To pick individual features, turn the defaults off. This builds only scoped reso
 bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
+No feature turns another one on. A contract with `no_alloc` or an allocation or byte limit needs both `contract` and `budget`. Without `budget` it won't compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 

@@ -2,7 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{SourceLocation, UnknownReason};
+use crate::{
+    graph::{SourceLocation, UnknownReason},
+    policy::Contract,
+    report::DiagnosticCode,
+};
 
 /// A transfer or operation in a compiler body
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +51,50 @@ pub enum Count {
 pub struct Counts {
     /// Heap requests, including requests for growth
     pub allocations: Count,
+    /// Buffer duplications, independent of byte length
+    pub copies: Count,
+    /// Buffer moves during growth and shifts
+    pub relocations: Count,
+}
+
+/// Source operation, independent of generated memory traffic
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Movement {
+    /// Duplicate the buffer and keep the original usable
+    Copy {
+        /// Kind of buffer
+        buffer: String,
+    },
+    /// Shift or move contents
+    Relocation,
+}
+
+/// An operation reachable through a chain of helpers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    /// Buffer and reason for counting it
+    pub movement: Movement,
+    /// Definition of the operation
+    pub name: String,
+    /// One call path from the contract, including the operation
+    pub path: Vec<Position>,
+}
+
+/// Findings derived from the contract and the all-prefix counts
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundFindings {
+    /// The copy clause failed or could not be established
+    pub copies: Option<DiagnosticCode>,
+}
+
+impl BoundFindings {
+    /// Whether every requested check passed
+    pub const fn is_empty(&self) -> bool {
+        self.copies.is_none()
+    }
 }
 
 /// Results from compiler control flow, separate from the service graph
@@ -58,9 +106,27 @@ pub enum Quantities {
     /// Both sets of paths were analyzed
     Checked {
         /// Any prefix, including unwinding and divergence
-        prefixes: Counts,
+        prefixes: Box<Counts>,
         /// Normal returns, absent when the function never returns
         #[serde(deserialize_with = "Option::deserialize")]
-        returns: Option<Counts>,
+        returns: Option<Box<Counts>>,
+        /// Copy and shift sites, including hidden clones
+        operations: Vec<Operation>,
     },
+}
+
+impl Quantities {
+    /// Judge only the requested clauses. A proven bound above a runtime limit is advisory
+    pub const fn findings(&self, contract: Contract) -> BoundFindings {
+        let copies = match (contract.copies, self) {
+            (None, _) => None,
+            (Some(limit), Self::Checked { prefixes, .. }) => match &prefixes.copies {
+                Count::Finite { maximum } if *maximum <= limit => None,
+                Count::Unknown { reason, .. } => Some(reason.code()),
+                _ => Some(DiagnosticCode::CopyLimit),
+            },
+            (Some(_), Self::Unchecked {}) => Some(DiagnosticCode::UnresolvedCall),
+        };
+        BoundFindings { copies }
+    }
 }

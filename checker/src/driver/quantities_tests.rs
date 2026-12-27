@@ -98,10 +98,43 @@ fn only_guarded_returns_get_a_limit() {
             for i in 0..n { drop(Box::new(i)); }
         }
         #[root] fn caller(n: usize) { limited(n, Tail); }
+        fn zero(n:usize) {
+            let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::NONE,"zero");
+            for i in 0..n {drop(Box::new(i));}
+        }
+        #[root] fn zero_caller(n:usize) { zero(n); }
+        fn bypass() {
+            use std::alloc::{GlobalAlloc,Layout,System};
+            let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::requests(0),"bypass");
+            let layout=Layout::new::<u64>();
+            unsafe {
+                let p=System.alloc(layout);
+                if !p.is_null() {System.dealloc(p,layout);}
+            }
+        }
+        #[root] fn system() {bypass();}
+        fn moved() {
+            let g=bloodlust::__private::enter_budget(bloodlust::Limits::requests(0),"moved");
+            drop(g);
+            drop(Box::new(1));
+        }
+        #[root] fn outside() {moved();}
     "#,
         ),
         &["bloodlust"],
     ));
+    assert_eq!(
+        allocations(&roots, "system").1,
+        Some(&Count::Finite { maximum: 1 })
+    );
+    assert_eq!(
+        allocations(&roots, "outside").1,
+        Some(&Count::Finite { maximum: 1 })
+    );
+    assert_eq!(
+        allocations(&roots, "zero_caller").1,
+        Some(&Count::Finite { maximum: 0 })
+    );
     let (all, normal) = allocations(&roots, "caller");
     assert_eq!(normal, Some(&Count::Finite { maximum: 3 }));
     assert!(matches!(all, Count::Repeated { .. }));
@@ -146,3 +179,6 @@ fn transfers_survive_mir_optimization() {
         );
     }
 }
+
+#[path = "copies_tests.rs"]
+mod copies;

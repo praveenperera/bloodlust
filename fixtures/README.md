@@ -33,4 +33,4 @@ RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path
 
 A new contract needs a row in its `expect.json`, a control in `controls.rs` and a higher count in `checker/tests/e2e_matrix.rs`. The matrix fails when one of them is missing.
 
-[`counts`](counts/src/main.rs) runs the allocation controls with the meter. The checker tests compare the observations with both upper bounds in dev and release.
+[`counts`](counts/src/main.rs) runs the allocation controls with the meter and records logical copies and buffer moves. The checker tests compare the observations with both [upper bounds](../docs/counts.md) in dev and release.

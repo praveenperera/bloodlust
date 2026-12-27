@@ -148,8 +148,13 @@ impl<'tcx> Walker<'tcx> {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let node = self.builder.intern(label(instance));
-                self.input
-                    .identify(node, self.rules.trusted_key(instance.def_id()));
+                let key = self.rules.trusted_key(instance.def_id());
+                if key.as_deref() == Some(super::copies::BOX_CLONE)
+                    && super::copies::boxed_slice(&self.rules, instance)
+                {
+                    self.input.boxed.insert(node);
+                }
+                self.input.identify(node, key);
                 self.queue.push_back((instance, node));
                 *entry.insert(node)
             }

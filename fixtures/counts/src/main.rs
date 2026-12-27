@@ -8,13 +8,20 @@ use mimalloc::MiMalloc;
 #[global_allocator]
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 
-#[contract(effects())]
+#[derive(Default)]
+struct Counts {
+    copies: u64,
+    relocations: u64,
+}
+
+#[contract(effects(), no_copy)]
 fn capacity(n: usize) -> Vec<u8> {
     Vec::with_capacity(n)
 }
 
-#[contract(effects())]
-fn slice(input: &[u8]) -> Vec<u8> {
+#[contract(effects(), budget(copies = 1))]
+fn slice(input: &[u8], count: &mut Counts) -> Vec<u8> {
+    count.copies += 1;
     input.to_vec()
 }
 
@@ -23,25 +30,75 @@ fn boxed(n: usize) -> Box<usize> {
     Box::new(n)
 }
 
-#[contract(effects())]
-fn append(output: &mut Vec<u8>, twice: bool) {
+#[contract(effects(), budget(allocations = 1))]
+fn append(output: &mut Vec<u8>, twice: bool, count: &mut Counts) {
+    let before = output.as_ptr();
+    let live = !output.is_empty();
     output.push(0);
+    count.relocations += u64::from(live && before != output.as_ptr());
     if twice {
+        let before = output.as_ptr();
         output.push(1);
+        count.relocations += u64::from(before != output.as_ptr());
     }
 }
 
-#[contract(effects(), budget(allocations = 4))]
-fn text(s: &str) -> String {
+#[contract(effects(), budget(allocations = 4, copies = 2))]
+fn text(s: &str, count: &mut Counts) -> String {
     let mut output = String::with_capacity(128);
     output.push_str(s);
+    count.copies += 1;
+    let before = output.as_ptr();
     output.push_str(s);
+    count.copies += 1;
+    count.relocations += u64::from(!s.is_empty() && before != output.as_ptr());
     output
 }
 
 #[contract(effects())]
 fn collect(input: &[u8]) -> Vec<usize> {
     input.iter().map(|&byte| usize::from(byte)).collect()
+}
+
+#[derive(Clone)]
+struct Header {
+    bytes: Vec<u8>,
+    name: String,
+    body: Box<[u8]>,
+}
+
+#[contract(effects(), budget(copies = 3))]
+fn hidden(header: &Header, count: &mut Counts) -> Header {
+    let result = header.clone();
+    count.copies += 3;
+    result
+}
+
+#[contract(effects(), budget(copies = 3))]
+fn bulk(input: &[u8], out: &mut [u8], count: &mut Counts) {
+    out.copy_from_slice(input);
+    count.copies += 1;
+    black_box(&out);
+    out.clone_from_slice(input);
+    count.copies += 1;
+    black_box(&out);
+    // SAFETY: the lengths match after copy_from_slice and the slices cannot overlap
+    unsafe { std::ptr::copy_nonoverlapping(input.as_ptr(), out.as_mut_ptr(), input.len()) };
+    count.copies += 1;
+}
+
+#[contract(effects(), no_copy)]
+fn shifts(out: &mut Vec<u8>, count: &mut Counts) {
+    let before = out.as_ptr();
+    let live = !out.is_empty();
+    out.insert(0, 1);
+    count.relocations += u64::from(live) + u64::from(live && before != out.as_ptr());
+    out.remove(0);
+    count.relocations += u64::from(live);
+    if out.len() > 1 {
+        drop(out.drain(..1));
+        count.relocations += 1;
+    }
 }
 
 struct Tail;
@@ -72,30 +129,50 @@ fn recursion(n: usize) {
     }
 }
 
-fn measure<T>(name: &str, run: impl FnOnce() -> T) {
-    let Run::Within { value, usage } = check(Limits::requests(u64::MAX), run).unwrap() else {
+fn measure<T>(name: &str, run: impl FnOnce(&mut Counts) -> T) {
+    let mut count = Counts::default();
+    let Run::Within { value, usage } =
+        check(Limits::requests(u64::MAX), || run(&mut count)).unwrap()
+    else {
         panic!("meter failed")
     };
     black_box(value);
-    println!("{name} {}", usage.requests());
+    println!(
+        "{name} {} {} {}",
+        usage.requests(),
+        count.copies,
+        count.relocations
+    );
 }
 
 fn main() {
     prepare_thread().unwrap();
     for n in [0, 1, 2, 64, 256] {
         let input = vec![1; n];
-        measure("capacity", || capacity(n));
-        measure("slice", || slice(&input));
-        measure("boxed", || boxed(n));
+        measure("capacity", |_| capacity(n));
+        measure("slice", |count| slice(&input, count));
+        measure("boxed", |_| boxed(n));
         let mut out = vec![0; n];
-        measure("append", || append(&mut out, n != 0));
+        measure("append", |count| append(&mut out, n != 0, count));
         let s = "x".repeat(n);
-        measure("text", || text(&s));
-        measure("collect", || collect(&input));
-        measure("recursion", || recursion(n));
+        measure("text", |count| text(&s, count));
+        measure("collect", |_| collect(&input));
+        let header = Header {
+            bytes: input.clone(),
+            name: s,
+            body: input.clone().into_boxed_slice(),
+        };
+        measure("hidden", |count| {
+            let Header { bytes, name, body } = hidden(&header, count);
+            (bytes, name, body)
+        });
+        let mut buffer = vec![0; n];
+        measure("bulk", |count| bulk(&input, &mut buffer, count));
+        measure("shifts", |count| shifts(&mut buffer, count));
+        measure("recursion", |_| recursion(n));
         if n <= 2 {
-            measure("limited", || limited(n, Tail));
-            measure("caller", || caller(n));
+            measure("limited", |_| limited(n, Tail));
+            measure("caller", |_| caller(n));
         }
     }
     assert!(catch_unwind(|| caller(3)).is_err());

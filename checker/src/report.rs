@@ -41,6 +41,9 @@ pub enum DiagnosticCode {
     /// A root with a zero limit can reach an allocation
     #[serde(rename = "BL102")]
     PotentialAllocation,
+    /// A copy limit can be exceeded
+    #[serde(rename = "BL104")]
+    CopyLimit,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -64,6 +67,7 @@ impl DiagnosticCode {
         match self {
             Self::ForbiddenService => "BL101",
             Self::PotentialAllocation => "BL102",
+            Self::CopyLimit => "BL104",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",
@@ -403,7 +407,7 @@ impl RootReport {
 
     /// Returns whether the root satisfies its contract
     pub const fn verdict(&self) -> Verdict {
-        if self.findings.is_empty() {
+        if self.findings.is_empty() && self.bounds.findings(self.declared).is_empty() {
             Verdict::Pass
         } else {
             Verdict::Fail
@@ -414,6 +418,11 @@ impl RootReport {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RootReportWire {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::quantities::BoundFindings::is_empty"
+    )]
+    bound_findings: crate::quantities::BoundFindings,
     bounds: crate::quantities::Quantities,
     path: RootPath,
     declared: Contract,
@@ -432,6 +441,7 @@ impl From<RootReport> for RootReportWire {
         Self {
             check_mode: report.declared.allocation.check_mode(),
             verdict: report.verdict(),
+            bound_findings: report.bounds.findings(report.declared),
             bounds: report.bounds,
             path: report.path,
             declared: report.declared,
@@ -458,7 +468,10 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.exhaustion,
         )?
         .with_bounds(wire.bounds);
-        if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
+        if wire.bound_findings != report.bounds.findings(report.declared)
+            || mode != report.declared.allocation.check_mode()
+            || verdict != report.verdict()
+        {
             return Err(ReportError::DerivedFieldMismatch);
         }
 

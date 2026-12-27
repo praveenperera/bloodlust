@@ -38,10 +38,12 @@ fn proven_limits_cover_the_observed_calls() {
         let mut samples = BTreeMap::new();
         for line in text.lines() {
             let (name, requests) = line.split_once(' ').unwrap();
-            samples
-                .entry(name)
-                .or_insert_with(Vec::new)
-                .push(requests.parse::<u64>().unwrap());
+            let values = requests
+                .split_whitespace()
+                .map(|n| n.parse::<u64>().unwrap())
+                .collect::<Vec<_>>();
+            let sample: [u64; 3] = values.try_into().unwrap();
+            samples.entry(name).or_insert_with(Vec::new).push(sample);
         }
         assert_eq!(roots.len(), samples.len());
         for root in roots {
@@ -50,9 +52,20 @@ fn proven_limits_cover_the_observed_calls() {
                 .unwrap()
                 .strip_prefix("crate::")
                 .unwrap();
-            let measured = *samples[name].iter().max().unwrap();
+            let measured = samples[name].iter().map(|v| v[0]).max().unwrap();
             let bounds = &root["bounds"];
             for key in ["returns", "prefixes"] {
+                for (index, metric) in [(1, "copies"), (2, "relocations")] {
+                    let observed = samples[name].iter().map(|v| v[index]).max().unwrap();
+                    let bound = &bounds[key][metric];
+                    let maximum = bound["maximum"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name} {metric}: {bound}"));
+                    assert!(
+                        maximum >= observed,
+                        "{name} {metric} {key}: {maximum} < {observed}"
+                    );
+                }
                 let count = &bounds[key]["allocations"];
                 if let Some(maximum) = count["maximum"].as_u64() {
                     assert!(
@@ -68,6 +81,11 @@ fn proven_limits_cover_the_observed_calls() {
                     assert_eq!(count["kind"], "repeated");
                 }
             }
+            eprintln!(
+                "{profile:?} {name} max {measured} return {} all {}",
+                bounds["returns"]["allocations"]["maximum"],
+                bounds["prefixes"]["allocations"]["maximum"]
+            );
             if name == "caller" {
                 assert_eq!(measured, 3);
                 assert_eq!(bounds["returns"]["allocations"]["maximum"], 3);

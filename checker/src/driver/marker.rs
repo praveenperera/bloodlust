@@ -169,12 +169,14 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
     let mut alloc = None;
     let mut allocations = None;
     let mut bytes = None;
+    let mut copies = None;
     while let Some(field) = tokens.next_field()? {
         let is_new = match field.as_str() {
             "schema" => set(&mut schema, tokens.assigned(Tokens::integer)?),
             "effects" => set(&mut effects, tokens.services()?),
             "alloc" => set(&mut alloc, tokens.assigned(Tokens::string)?),
             "allocations" => set(&mut allocations, tokens.assigned(Tokens::integer)?),
+            "copies" => set(&mut copies, tokens.assigned(Tokens::integer)?),
             "bytes" => set(&mut bytes, tokens.assigned(Tokens::integer)?),
             _ => return Err(MarkerProblem::UnknownField(field)),
         };
@@ -190,6 +192,7 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         alloc: alloc.ok_or(MarkerProblem::MissingField("alloc"))?,
         allocations,
         bytes,
+        copies,
     };
 
     Ok(Contract::try_from(record)?)

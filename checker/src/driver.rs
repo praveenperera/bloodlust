@@ -3,6 +3,8 @@
 //! The binary loads this file through `#[path]`, so a child module needs an explicit path such as
 //! `#[path = "driver/walk.rs"] mod walk;`
 
+#[path = "driver/copies.rs"]
+mod copies;
 #[path = "driver/extract.rs"]
 mod extract;
 #[path = "driver/guard.rs"]
