@@ -1895,3 +1895,55 @@ fn cache_permission_errors_use_an_ephemeral_build() {
     assert!(temporary.starts_with(setup.path("runs")));
     assert!(!temporary.exists());
 }
+
+#[test]
+fn the_cache_has_one_absolute_path_even_when_the_setting_goes_through_a_parent() {
+    let mut setup = cached_setup("parent");
+    fs::create_dir(setup.path("sub")).unwrap();
+    setup.env("BLOODLUST_CACHE_DIR", "sub/../kept");
+    let first = assert_cache(&setup, "cold");
+    assert!(first.starts_with(setup.path("kept").canonicalize().unwrap()));
+    assert_eq!(assert_cache(&setup, "warm"), first);
+}
+
+#[test]
+fn an_unusable_usual_cache_is_replaced_and_a_chosen_one_is_an_error() {
+    let mut setup = cached_setup("location");
+    let entry = assert_cache(&setup, "cold");
+    let entry = entry.parent().unwrap().parent().unwrap().to_owned();
+    let file = setup.path("expect.json").to_str().unwrap().to_owned();
+
+    for (variables, reason) in [
+        // an empty variable counts as missing
+        ([("HOME", ""), ("XDG_CACHE_HOME", "")], "HOME"),
+        ([("HOME", &file), ("XDG_CACHE_HOME", "")], "Not a directory"),
+        ([("XDG_CACHE_HOME", &file), ("_", "")], "Not a directory"),
+    ] {
+        setup.env.clear();
+        for (name, value) in variables {
+            setup.env(name, value);
+        }
+        let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+        run.complete(0);
+        assert_eq!(run.stderr.matches("warning:").count(), 1, "{}", run.stderr);
+        assert!(run.stderr.contains(reason), "{}", run.stderr);
+        assert!(run.stderr.contains("temporary build"), "{}", run.stderr);
+        assert!(assert_cache(&setup, "cold").starts_with(setup.path("runs")));
+    }
+
+    setup.env.clear();
+    let chosen = format!("{file}/cache");
+    setup.env("BLOODLUST_CACHE_DIR", &chosen);
+    let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+    run.tool_failure(&format!(
+        "Check BLOODLUST_CACHE_DIR: `{chosen}`: Not a directory"
+    ));
+
+    // the place is fine here, but its content was replaced
+    setup.env.clear();
+    fs::remove_dir_all(&entry).unwrap();
+    symlink(setup.path("sub"), &entry).unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &CHECK)
+        .tool_failure("the cache entry must be a directory");
+}

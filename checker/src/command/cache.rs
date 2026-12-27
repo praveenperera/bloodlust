@@ -235,15 +235,69 @@ fn check_output(root: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn directory() -> io::Result<PathBuf> {
-    let configured = environment::var(DIRECTORY).map(PathBuf::from);
-    let root = configured.or_else(|| {
+/// Cache that this run cannot use
+pub(super) enum Refused {
+    /// Only the place is unusable, so a temporary build can replace it
+    Unavailable(io::Error),
+    /// The user has to act, or the content is suspicious
+    Failed(io::Error),
+}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                Self::Unavailable(error)
+            }
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+/// Directory of all cache entries and who decided on it
+enum Location {
+    /// Value of `BLOODLUST_CACHE_DIR`, where a mistake must not go unnoticed
+    Chosen(PathBuf),
+    /// Usual place, which a service or CI job may not have
+    Usual(PathBuf),
+}
+
+impl Location {
+    fn find() -> Result<Self, Refused> {
+        if let Some(path) = environment::var(DIRECTORY) {
+            return Ok(Self::Chosen(path.into()));
+        }
         environment::var("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".cache")))
-            .map(|p| p.join("bloodlust"))
-    });
-    path::absolute(root.ok_or_else(|| io::Error::other("set BLOODLUST_CACHE_DIR or HOME"))?)
+            .map(|cache| Self::Usual(cache.join("bloodlust")))
+            .ok_or_else(|| {
+                Refused::Unavailable(io::Error::other("set BLOODLUST_CACHE_DIR or HOME"))
+            })
+    }
+
+    /// Creates the entry `name` and returns its only absolute path, without links or `..`
+    fn prepare(self, name: &str) -> Result<PathBuf, Refused> {
+        let (Self::Chosen(root) | Self::Usual(root)) = &self;
+        create_entry(root, name).map_err(|error| {
+            let error = io::Error::new(error.kind(), format!("`{}`: {error}", root.display()));
+            match self {
+                Self::Chosen(_) => error.into(),
+                Self::Usual(_) => Refused::Unavailable(error),
+            }
+        })
+    }
+}
+
+fn create_entry(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut private = DirBuilder::new();
+    private.mode(0o700).recursive(true).create(root)?;
+    let entry = root.canonicalize()?.join(name);
+
+    match private.recursive(false).create(&entry) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(entry),
+    }
 }
 
 /// Only this file, written last and consumed before compilation, permits reuse
@@ -271,20 +325,16 @@ impl Build {
         run: &RunDirectory,
         deadline: Deadline,
         sources: blake3::Hash,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, Refused> {
         let mut context = Hasher::new();
         field(&mut context, env::current_dir()?.as_os_str().as_bytes());
         for arg in command.get_args() {
             field(&mut context, arg.as_bytes());
         }
-        let slot = directory()?.join(context.finalize().to_hex().as_str());
+        let slot = Location::find()?.prepare(context.finalize().to_hex().as_str())?;
         context.update(sources.as_bytes());
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&slot)?;
         if !slot.symlink_metadata()?.is_dir() {
-            return Err(io::Error::other("the cache entry must be a directory"));
+            return Err(io::Error::other("the cache entry must be a directory").into());
         }
         let lock = File::open(&slot)?;
         loop {
@@ -297,9 +347,10 @@ impl Build {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "timed out waiting for another check of this target",
-                    ));
+                    )
+                    .into());
                 }
-                Err(TryLockError::Error(error)) => return Err(error),
+                Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
 

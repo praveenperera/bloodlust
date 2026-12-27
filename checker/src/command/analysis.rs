@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use super::{
     arguments::Selection,
-    cache::Build,
+    cache::{Build, Refused},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
     selection::{FeatureListError, SelectedUnit, parse_features},
@@ -127,12 +127,7 @@ pub(super) fn analyze(
     }
     let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
         Ok(build) => Some(build),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) =>
-        {
+        Err(Refused::Unavailable(error)) => {
             super::print_error(&format!(
                 "warning: cannot use dependency cache ({error}), using a temporary build\n"
             ));
@@ -141,7 +136,7 @@ pub(super) fn analyze(
                 .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
             None
         }
-        Err(error) => return Err(AnalysisError::Cache(error)),
+        Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
     };
     let result = process::run("cargo check", &mut command, &messages_path, deadline);
     let evidence = Evidence::read(unit, &messages_path);
