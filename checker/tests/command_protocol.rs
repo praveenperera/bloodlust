@@ -4,12 +4,14 @@
 //! and must fail for the reason that the change introduced
 
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs::{self, Permissions},
+    io::{BufRead, BufReader, Read},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -51,6 +53,11 @@ fn lock_executables() -> MutexGuard<'static, ()> {
     EXECUTABLES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn spawn(command: &mut Command) -> Child {
+    let _guard = lock_executables();
+    command.spawn().unwrap()
+}
+
 /// Stand-in tools and inputs of one test, all inside one directory
 struct Setup {
     root: PathBuf,
@@ -60,6 +67,8 @@ struct Setup {
     messages: Vec<Value>,
     /// Shell code of `cargo metadata`, before it prints
     on_metadata: String,
+    /// Shell code that prints the `term.color` of Cargo configuration files as JSON
+    on_config: String,
     /// Shell code of `cargo check`, before it prints its messages
     on_build: String,
     /// Shell code of the driver for a compilation
@@ -114,6 +123,7 @@ impl Setup {
                 json!({"reason": "build-finished", "success": true}),
             ],
             on_metadata: String::new(),
+            on_config: "exit 101".to_owned(),
             on_build: BUILD_ONCE.to_owned(),
             on_compile: WRITE_REPORT.to_owned(),
             commit: COMMIT.to_owned(),
@@ -202,7 +212,12 @@ esac"#,
                 sysroot.display()
             ),
         );
-        let (on_metadata, on_build) = (&self.on_metadata, &self.on_build);
+        let Self {
+            on_metadata,
+            on_config,
+            on_build,
+            ..
+        } = self;
         self.script(
             &sysroot.join("bin/cargo"),
             &format!(
@@ -211,6 +226,8 @@ case "$1" in
 metadata)
 {on_metadata}
 cat "$ROOT/metadata.json" ;;
+-Zunstable-options)
+{on_config} ;;
 check)
 env > "$ROOT/build-env"
 {on_build}
@@ -228,7 +245,7 @@ esac"#
         );
     }
 
-    fn run_raw(&self, program: &Path, args: &[&str]) -> Outcome {
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -245,10 +262,14 @@ esac"#
         for (name, value) in &self.env {
             command.env(name, value);
         }
-        let child = {
-            let _guard = lock_executables();
-            command.spawn().unwrap()
-        };
+        command
+    }
+
+    fn run_raw(&self, program: &Path, args: &[&str]) -> Outcome {
+        self.finish(spawn(&mut self.command(program, args)))
+    }
+
+    fn finish(&self, child: Child) -> Outcome {
         let Output {
             status,
             stdout,
@@ -509,8 +530,8 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     )));
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
-         --message-format=json --config build.rustc-workspace-wrapper=\"\" \
-         --bin frame-demo --release\n"
+         --config build.rustc-workspace-wrapper=\"\" --bin frame-demo --release \
+         --message-format=json\n"
     )));
 }
 
@@ -780,7 +801,9 @@ fn the_built_features_must_equal_the_reviewed_ones() {
     let calls = setup.calls();
     let flags = "--no-default-features --features extra";
     assert!(calls.contains(&format!("--manifest-path Cargo.toml {flags}\n")));
-    assert!(calls.contains(&format!("--bin frame-demo {flags} --release\n")));
+    assert!(calls.contains(&format!(
+        "--bin frame-demo {flags} --release --message-format=json\n"
+    )));
 
     // the driver saw something else than Cargo reported
     setup.report["features"] = json!([]);
@@ -1189,7 +1212,11 @@ fn libraries_are_selected_by_kind() {
     use_library(&mut setup, json!(["cdylib", "rlib"]));
     let report = setup.run(&args).complete(0);
     assert_eq!(report.build().target.name.as_str(), "frame_lib");
-    assert!(setup.calls().contains("--lib --all-features\n"));
+    assert!(
+        setup
+            .calls()
+            .contains("--lib --all-features --message-format=json\n")
+    );
 
     use_library(&mut setup, json!(["proc-macro"]));
     setup.run(&args).tool_failure("is not a Rust library");
@@ -1986,4 +2013,179 @@ fn a_build_script_that_prevents_reuse_is_named() {
     assert_cache(&setup, "cold");
     let run = setup.run_raw(Path::new(COMMAND), &CHECK);
     assert!(!run.stderr.contains("build script"), "{}", run.stderr);
+}
+
+/// Returns a compiler message of the target as Cargo prints it
+fn compiler_message(text: &str) -> String {
+    json!({
+        "reason": "compiler-message", "package_id": PACKAGE_ID,
+        "manifest_path": "/work/frame-demo/Cargo.toml",
+        "target": {
+            "name": "frame-demo", "kind": ["bin"], "crate_types": ["bin"],
+            "src_path": "/work/frame-demo/src/main.rs", "edition": "2024",
+        },
+        "message": {
+            "message": text, "code": null, "level": "warning", "spans": [], "children": [],
+            "rendered": format!("{text}\n"),
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn compiler_messages_appear_once_and_while_cargo_runs() {
+    let mut setup = Setup::new("live");
+    let first = compiler_message("first message");
+    let (start, end) = first.split_at(first.len() / 2);
+    let last = compiler_message("last message");
+    // an unfinished line must wait for its end, and a stray process must not hold up the command
+    setup.on_build = format!(
+        r#"printf '%s' '{start}'
+sleep 0.1
+printf '%s\n' '{end}'
+sleep 30 &
+tries=0
+until test -e "$ROOT/seen"; do
+    tries=$((tries + 1))
+    test $tries -lt 200 || exit 1
+    sleep 0.1
+done
+{BUILD_ONCE}
+printf '%s\n' '{last}'"#
+    );
+    setup.install();
+    let started = Instant::now();
+    let mut child = spawn(&mut setup.command(Path::new(COMMAND), &CHECK));
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut text = String::new();
+    while !text.contains("first message") {
+        assert_ne!(stderr.read_line(&mut text).unwrap(), 0, "{text}");
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    fs::write(setup.path("seen"), "").unwrap();
+    stderr.read_to_string(&mut text).unwrap();
+    setup.finish(child).complete(0);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(text.matches("first message").count(), 1, "{text}");
+    assert_eq!(text.matches("last message").count(), 1, "{text}");
+    assert!(text.find("last message") < text.find("result: pass"));
+}
+
+#[test]
+fn compiler_messages_stay_above_later_lines_of_cargo() {
+    let mut setup = Setup::new("live-order");
+    let message = compiler_message("message NUMBER.");
+    let (start, end) = message.split_once("NUMBER").unwrap();
+    let (middle, end) = end.split_once("NUMBER").unwrap();
+    // without a pause, many pairs fall between two looks at the output
+    setup.on_build = format!(
+        r#"{BUILD_ONCE}
+number=0
+while test $number -lt 5000; do
+    printf '%s\n' '{start}'"$number"'{middle}'"$number"'{end}'
+    echo "summary $number." >&2
+    number=$((number + 1))
+done"#
+    );
+    let run = setup.check();
+    run.complete(0);
+    let mut messages = HashSet::new();
+    let mut summaries = 0;
+    for line in run.stderr.lines() {
+        if let Some(number) = line.strip_prefix("message ") {
+            assert!(messages.insert(number), "message {number} appears twice");
+        } else if let Some(number) = line.strip_prefix("summary ") {
+            assert!(messages.contains(number), "summary {number} is too early");
+            assert_eq!(number, format!("{summaries}."));
+            summaries += 1;
+        }
+    }
+    assert_eq!((messages.len(), summaries), (5000, 5000));
+}
+
+#[test]
+fn compiler_messages_survive_a_timeout() {
+    let mut setup = Setup::new("live-timeout");
+    let whole = compiler_message("whole message");
+    let cut = compiler_message("cut message");
+    let cut = &cut[..cut.len() - 1];
+    setup.on_build = format!("printf '%s\\n' '{whole}'\nprintf '%s' '{cut}'\nsleep 30");
+    let mut args = CHECK.to_vec();
+    args.extend(["--timeout", "1"]);
+    let run = setup.run(&args);
+    run.tool_failure("cargo check did not finish within 1 seconds");
+    assert_eq!(run.stderr.matches("whole message").count(), 1);
+    assert!(!run.stderr.contains("cut message"), "{}", run.stderr);
+
+    // many messages arrive between the last look at the output and the end of Cargo
+    setup.on_build =
+        format!("while :; do printf '%s\\n' '{whole}'; echo x >> \"$ROOT/written\"; done");
+    let run = setup.run(&args);
+    run.tool_failure("cargo check did not finish within 1 seconds");
+    let shown = run.stderr.matches("whole message").count();
+    let written = fs::read_to_string(setup.path("written"))
+        .unwrap()
+        .lines()
+        .count();
+    // the loop can be stopped between its two commands
+    assert!(
+        (written..=written + 1).contains(&shown),
+        "{shown} of {written}"
+    );
+}
+
+#[test]
+fn messages_follow_the_color_settings_of_cargo() {
+    const PLAIN: &str = " --message-format=json\n";
+    const COLORED: &str = " --message-format=json-diagnostic-rendered-ansi\n";
+
+    /// Color setting in the environment, in a configuration file, and `NO_COLOR`
+    type Settings = [&'static str; 3];
+
+    let cases: [(Settings, &str, &str); 8] = [
+        (["", "", ""], PLAIN, COLORED),
+        (["auto", "", ""], PLAIN, COLORED),
+        (["always", "never", "1"], COLORED, COLORED),
+        (["never", "always", ""], PLAIN, PLAIN),
+        (["", "always", "1"], COLORED, COLORED),
+        (["", "never", ""], PLAIN, PLAIN),
+        (["", "auto", ""], PLAIN, COLORED),
+        (["", "", "1"], PLAIN, PLAIN),
+    ];
+    let mut setup = Setup::new("color");
+    let build = setup.on_build.clone();
+    for ([variable, configured, no_color], piped, terminal) in cases {
+        setup.on_config = match configured {
+            "" => "echo 'error: not set' >&2; exit 101".to_owned(),
+            value => format!("echo '\"{value}\"'"),
+        };
+        setup.on_build =
+            format!("rm \"$ROOT/calls\"; echo \"cargo $*\" > \"$ROOT/calls\"\n{build}");
+        setup.env.clear();
+        setup
+            .env("CARGO_TERM_COLOR", variable)
+            .env("NO_COLOR", no_color)
+            .env("TERM", "xterm");
+        setup.install();
+
+        let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+        run.complete(0);
+        assert!(!run.stderr.contains("not set"), "{}", run.stderr);
+        assert!(setup.calls().contains(piped), "{variable} {configured}");
+
+        let command = format!("'{COMMAND}' {}", CHECK.join(" "));
+        let script = ["--quiet", "--return", "--command", &command, "/dev/null"];
+        setup
+            .run_raw(Path::new("/usr/bin/script"), &script)
+            .complete(0);
+        assert!(setup.calls().contains(terminal), "{variable} {configured}");
+    }
+    setup.env("TERM", "dumb").env("NO_COLOR", "");
+    setup.install();
+    let command = format!("'{COMMAND}' {}", CHECK.join(" "));
+    let script = ["--quiet", "--return", "--command", &command, "/dev/null"];
+    setup
+        .run_raw(Path::new("/usr/bin/script"), &script)
+        .complete(0);
+    assert!(setup.calls().contains(PLAIN));
 }

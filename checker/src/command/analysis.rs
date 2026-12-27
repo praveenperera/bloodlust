@@ -13,7 +13,8 @@ use thiserror::Error;
 use super::{
     arguments::Selection,
     cache::{Build, Refused},
-    process::{self, Deadline, ProcessError},
+    messages::Style,
+    process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
     selection::{FeatureListError, SelectedUnit, parse_features},
     sources::Reuse,
@@ -112,7 +113,6 @@ pub(super) fn analyze(
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
         .args(["--target", toolchain.pin.host.as_str()])
-        .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
@@ -139,7 +139,21 @@ pub(super) fn analyze(
         }
         Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
     };
-    let result = process::run("cargo check", &mut command, &messages_path, deadline);
+    // added after the arguments chose the cache entry, so a terminal and a pipe share one build
+    let style = Style::detect(toolchain, run, deadline);
+    command.arg(style.message_format());
+    let stderr_path = run.path("messages.txt");
+    let transcript = Transcript {
+        stdout: &messages_path,
+        stderr: (!style.has_progress()).then_some(stderr_path.as_path()),
+    };
+    let result = process::run_shown(
+        "cargo check",
+        &mut command,
+        &transcript,
+        deadline,
+        |shown| style.show(shown),
+    );
     let evidence = Evidence::read(unit, &messages_path);
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
@@ -204,17 +218,11 @@ impl Evidence {
         };
         for message in Message::parse_stream(BufReader::new(file)) {
             match message.map_err(at(messages))? {
-                Message::CompilerMessage(event) => {
-                    let message = event.message;
-                    if let Some(text) = &message.rendered {
-                        super::print_error(text);
-                    }
-                    match message.level {
-                        DiagnosticLevel::Error => evidence.compiler_error = true,
-                        DiagnosticLevel::Ice => evidence.is_sound = false,
-                        _ => {}
-                    }
-                }
+                Message::CompilerMessage(event) => match event.message.level {
+                    DiagnosticLevel::Error => evidence.compiler_error = true,
+                    DiagnosticLevel::Ice => evidence.is_sound = false,
+                    _ => {}
+                },
                 Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
                     evidence.artifacts.push(artifact);
                 }

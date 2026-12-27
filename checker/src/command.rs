@@ -13,6 +13,7 @@ mod analysis;
 mod arguments;
 mod cache;
 mod environment;
+mod messages;
 mod output;
 mod process;
 mod run_directory;
