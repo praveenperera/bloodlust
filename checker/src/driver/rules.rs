@@ -188,6 +188,9 @@ impl<'tcx> RuleBook<'tcx> {
         }
 
         let key = self.definition_key(def_id);
+        if let Some(rule) = self.zero_sized(&key, instance) {
+            return Some(matched(&rule, key, &[Assumption::PanicMachinery]));
+        }
         if let Some(rule) = self.standard.get(key.as_str()) {
             // the code of any other allocator says what it does, so nothing is stated for it
             if self.storage_of(def_id, instance) == Storage::Other {
@@ -220,6 +223,49 @@ impl<'tcx> RuleBook<'tcx> {
         self.find_adoption(def_id)
             .or_else(|| self.find_stream(def_id, instance))
             .or_else(|| self.find_panic(def_id, key))
+    }
+
+    /// Stops at the last typed storage operation, before RawVecInner erases the element
+    fn zero_sized(&self, key: &str, instance: Instance<'tcx>) -> Option<Rule> {
+        let coverage = match key {
+            // the outer methods still clone and drop elements, including on overflow
+            "alloc::vec::Vec::push"
+            | "alloc::vec::Vec::extend_from_slice"
+            | "alloc::vec::Vec::resize"
+            | "alloc::slice::[]::to_vec"
+            | "alloc::slice::[]::to_vec_in" => Coverage::Partial,
+            "alloc::boxed::Box::new"
+            | "alloc::boxed::Box::new_uninit"
+            | "alloc::boxed::Box::try_new_uninit_in"
+            | "alloc::boxed::Box::try_new_zeroed_in"
+            | "alloc::boxed::Box::try_new_uninit_slice_in"
+            | "alloc::boxed::Box::try_new_zeroed_slice_in"
+            | "alloc::vec::Vec::with_capacity"
+            | "alloc::vec::Vec::reserve"
+            | "alloc::vec::Vec::reserve_exact"
+            | "alloc::raw_vec::RawVec::with_capacity"
+            | "alloc::raw_vec::RawVec::with_capacity_in"
+            | "alloc::raw_vec::RawVec::with_capacity_zeroed"
+            | "alloc::raw_vec::RawVec::with_capacity_zeroed_in"
+            | "alloc::raw_vec::RawVec::try_with_capacity_in"
+            | "alloc::raw_vec::RawVec::grow_one"
+            | "alloc::raw_vec::RawVec::reserve"
+            | "alloc::raw_vec::RawVec::reserve_exact"
+            | "alloc::raw_vec::RawVec::try_reserve"
+            | "alloc::raw_vec::RawVec::try_reserve_exact"
+            | "alloc::raw_vec::RawVec::shrink_to_fit"
+            | "<alloc::boxed::Box as core::ops::drop::Drop>::drop"
+            | "<alloc::raw_vec::RawVec as core::ops::drop::Drop>::drop" => Coverage::Complete,
+            _ => return None,
+        };
+        let element = instance.args.types().next()?;
+        let layout = self
+            .tcx
+            .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(element))
+            .ok()?;
+        // unsized layouts give the size of the prefix, not the whole value
+        (layout.is_sized() && layout.size.bytes() == 0)
+            .then(|| rule("", "support::zero-sized", NONE, false, coverage))
     }
 
     /// Finds out who supplies the storage of an operation, from the bounds of its definition

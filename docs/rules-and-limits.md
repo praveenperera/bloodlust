@@ -151,6 +151,8 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 | `alloc::string-format` | `write!` into a `String` | none | yes | formatted values |
 | `alloc::path-join` | `Path::join` | none | yes | generic forms |
 
+`support::zero-sized` applies when the compiler gives the concrete element or boxed value a size of zero. Boxes and vector buffers need no storage in this case. The checker still follows element cloning and destruction. For other types, it cannot use a capacity or length of zero to rule out allocation. Use `Vec::new()` instead of `Vec::with_capacity(0)` or `[].to_vec()` to make an empty vector.
+
 Freeing storage is not a request. See `support::deallocate`.
 
 #### Vectors and boxes with their own allocator

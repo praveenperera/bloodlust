@@ -2041,3 +2041,41 @@ fn arithmetic_has_no_service_but_cpu_state_is_unknown() {
         .assert(&[], false, &[UnknownReason::InlineAssembly]);
     assert!(checked.0.assumptions.contains(&Assumption::PureAssembly));
 }
+
+#[test]
+fn zero_size_eliminates_storage_but_keeps_element_code() {
+    let checked = analyze(&marked(
+        r#"
+    use std::time::Instant;
+    #[repr(align(64))] struct Empty;
+    impl Clone for Empty {fn clone(&self)->Self{Instant::now();Empty}}
+    struct Dropped;
+    impl Drop for Dropped { fn drop(&mut self){Instant::now();} }
+    #[root] fn empty()->Box<Empty>{Box::new(Empty)}
+    #[root] fn unit()->Box<()>{Box::new(())}
+    #[root] fn bytes()->Box<u8>{Box::new(0)}
+    #[root] fn push(v:&mut Vec<Empty>){v.push(Empty); v.reserve(1);}
+    #[root] fn many()->Vec<()>{let mut v=Vec::with_capacity(5);v.resize(5,());v}
+    #[root] fn slice(s:&[()])->Vec<()>{s.to_vec()}
+    #[root] fn copied(s:&[Empty])->Vec<Empty>{s.to_vec()}
+    #[root] fn dropped(){drop(Box::new(Dropped))}
+    #[root] fn capacity()->Vec<u8>{Vec::with_capacity(0)}
+    #[root] fn empty_slice()->Vec<u8>{[].to_vec()}
+    "#,
+    ));
+    for name in ["empty", "unit", "push", "many", "slice"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["bytes", "capacity", "empty_slice"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], true, &[]);
+    }
+    for name in ["copied", "dropped"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+}
