@@ -52,19 +52,34 @@ use bloodlust::linear::{Abort, Closed, Open, Outcome, Resource, run};
 
 /// Lines that only count once they are committed
 struct Journal {
+    name: String,
     lines: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
-struct EmptyLine;
+enum JournalError {
+    NoName,
+    EmptyLine,
+}
+
+/// Every way in which nothing was saved
+#[derive(Debug, PartialEq)]
+enum SaveError {
+    Open(JournalError),
+    Commit(JournalError),
+    Aborted {
+        cause: Abort<JournalError>,
+        cleanup: Result<(), JournalError>,
+    },
+}
 
 /// All that a scope can do with the journal
 struct Lines<'a>(&'a mut Vec<String>);
 
 impl Lines<'_> {
-    fn append(&mut self, line: &str) -> Result<(), EmptyLine> {
+    fn append(&mut self, line: &str) -> Result<(), JournalError> {
         if line.is_empty() {
-            return Err(EmptyLine);
+            return Err(JournalError::EmptyLine);
         }
         self.0.push(line.to_owned());
         Ok(())
@@ -72,58 +87,79 @@ impl Lines<'_> {
 }
 
 impl Resource for Journal {
-    type Output = usize;
-    type Error = EmptyLine;
+    type Output = String;
+    type Error = JournalError;
     type View<'a> = Lines<'a>;
 
     fn view(&mut self) -> Lines<'_> {
         Lines(&mut self.lines)
     }
 
-    fn finish(self) -> Result<usize, EmptyLine> {
-        Ok(self.lines.len())
+    fn finish(self) -> Result<String, JournalError> {
+        Ok(format!("{}: {}", self.name, self.lines.join(", ")))
     }
 
-    fn abort(self) -> Result<(), EmptyLine> {
+    fn abort(self) -> Result<(), JournalError> {
         Ok(())
     }
 }
 
 /// The only way to open a journal, so nobody holds one outside a scope
+///
+/// The outer error means that it could not be opened, and then `body` does not run
 fn journal(
+    name: &str,
     body: impl for<'id> FnOnce(Open<'id, Journal>) -> Closed<'id, Journal>,
-) -> Outcome<usize, EmptyLine> {
-    run(Journal { lines: Vec::new() }, body)
+) -> Result<Outcome<String, JournalError>, JournalError> {
+    if name.is_empty() {
+        return Err(JournalError::NoName);
+    }
+    let journal = Journal {
+        name: name.to_owned(),
+        lines: Vec::new(),
+    };
+    Ok(run(journal, body))
 }
 
 /// Uses `?` freely, because it returns a plain `Result`
-fn write_all(mut lines: Lines<'_>, input: &[&str]) -> Result<(), EmptyLine> {
+fn write_all(mut lines: Lines<'_>, input: &[&str]) -> Result<(), JournalError> {
     for line in input {
         lines.append(line)?;
     }
     Ok(())
 }
 
-fn save(input: &[&str]) -> Outcome<usize, EmptyLine> {
-    journal(|mut open| match write_all(open.view(), input) {
+fn save(name: &str, input: &[&str]) -> Result<String, SaveError> {
+    let outcome = journal(name, |mut open| match write_all(open.view(), input) {
         Ok(()) => open.finish(),
         Err(error) => open.abort(Abort::Failed(error)),
-    })
+    });
+    match outcome.map_err(SaveError::Open)? {
+        Outcome::Finished(committed) => committed.map_err(SaveError::Commit),
+        Outcome::Aborted { cause, cleanup } => Err(SaveError::Aborted { cause, cleanup }),
+    }
 }
 
 fn main() {
-    assert_eq!(save(&["start", "stop"]), Outcome::Finished(Ok(2)));
     assert_eq!(
-        save(&["start", ""]),
-        Outcome::Aborted {
-            cause: Abort::Failed(EmptyLine),
+        save("log", &["start", "stop"]),
+        Ok("log: start, stop".to_owned())
+    );
+    assert_eq!(save("", &[]), Err(SaveError::Open(JournalError::NoName)));
+    assert_eq!(
+        save("log", &["start", ""]),
+        Err(SaveError::Aborted {
+            cause: Abort::Failed(JournalError::EmptyLine),
             cleanup: Ok(()),
-        }
+        })
     );
 }
 ```
 
 Keep the constructor private to the module of the adapter, and never return `&mut Self` from `view`. Both would let a caller avoid the scope.
+
+- Abort with `Abort::Failed(error)` after an error, and with `Abort::Cancelled` when the caller chose to stop
+- `finish` takes the resource, so `abort` never runs after a failed `finish`. Clean up inside `finish` before you return its error
 
 Stable Rust rejects a scope that drops the handle or leaves early.
 
@@ -193,5 +229,7 @@ fn main() {
     assert_eq!(counts["to"], 3);
 }
 ```
+
+`no_alloc` on `count` would fail the check, because the code for a new word can allocate. To declare it, give each key an index while you parse, reserve one slot for each, and let the hot function update a slice of slots.
 
 Fewer requests don't prove a faster program. Measure time on a fixed input before you claim a speedup.

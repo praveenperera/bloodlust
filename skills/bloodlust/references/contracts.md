@@ -87,6 +87,8 @@ fn main() {
 
 **In a library,** `no_alloc` and `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)` alone, or put the others behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
 
+**In an application,** `no_alloc` and `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use the same optional feature, or `effects(...)` alone.
+
 | Message | Cause |
 |---|---|
 | `this thread is not prepared` | The thread didn't call `prepare_thread()` |
@@ -210,6 +212,7 @@ Find the operation at the end of the path, then change the code.
 | A file, a socket, or the environment | Load and parse it in the caller, and pass bytes or a config type |
 | `println!` or a logger | Return the value, and print it in the caller |
 | `Vec`, `String`, or `format!` under `no_alloc` | Write into a slice from the caller and return the length. Do formatting outside |
+| A map or list that adds missing entries under `no_alloc` | Add them in the caller first. Pass a slice with one slot for each, and update it by index |
 | `Vec::with_capacity(0)` or `Box::new(())` under `no_alloc` | Use `Vec::new()`, or drop the box. The checker reports both although they request nothing |
 | `ok_or(error)` with `BL201` | Use `ok_or_else(\|\| error)`. An unused error is dropped, and another variant can hold a boxed error |
 | A dropped `io::Error` | Return the error to the caller |

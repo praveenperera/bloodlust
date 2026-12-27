@@ -72,7 +72,9 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 }
 ```
 
-The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now.
+The path of a contract includes its modules, as in `crate::video::fade`.
+
+The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
 The result goes to standard error, after Cargo's progress, and to the JSON file.
 
