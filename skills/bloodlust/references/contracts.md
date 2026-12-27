@@ -29,7 +29,7 @@ Prefer zero when it's possible, because it's the only heap limit that the checke
 
 Since 0.3.0, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
 
-Since 0.3.0, collecting `a.iter().copied()` or `a.iter().cloned()` into a vector counts as one logical copy, even through `take` or `rev`. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
+Since 0.3.0, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 
 Since 0.3.0, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 

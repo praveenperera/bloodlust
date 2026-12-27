@@ -1,9 +1,11 @@
 //! Logical operations at the call boundary, independent of the service rules
 
+#[path = "copies/bodies.rs"]
+pub(super) mod bodies;
 #[path = "copies/collections.rs"]
 pub(super) mod collections;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, num::NonZeroUsize};
 
 use collections::Decision;
 
@@ -161,14 +163,14 @@ fn custom_resize(walker: &Walker<'_>, id: DefId) -> bool {
 enum Transfer {
     Follow,
     Charge(Movement),
+    Collect(NonZeroUsize),
     Unreviewed,
 }
 
-fn raw_transfer(caller: Option<&str>) -> Transfer {
-    match caller {
-        None => Transfer::Charge(Movement::Copy { buffer: "raw buffer".into() }),
-        // the public operation above the forwarding or specialization layer owns the charge
-        Some("core::ptr::copy"
+fn pointer_wrapper(key: &str) -> bool {
+    matches!(
+        key,
+        "core::ptr::copy"
             | "core::ptr::copy_nonoverlapping"
             | "core::ptr::const_ptr::_::copy_to"
             | "core::ptr::const_ptr::_::copy_to_nonoverlapping"
@@ -176,7 +178,15 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
             | "core::ptr::mut_ptr::_::copy_from_nonoverlapping"
             | "core::ptr::mut_ptr::_::copy_to"
             | "core::ptr::mut_ptr::_::copy_to_nonoverlapping"
-            | "core::slice::copy_from_slice_impl"
+    )
+}
+
+fn raw_transfer(caller: Option<&str>) -> Transfer {
+    match caller {
+        None => Transfer::Charge(Movement::Copy { buffer: "raw buffer".into() }),
+        // the public operation above the forwarding or specialization layer owns the charge
+        Some(name) if pointer_wrapper(name) => Transfer::Follow,
+        Some("core::slice::copy_from_slice_impl"
             | "core::slice::[]::copy_within"
             | "<_ as alloc::slice::[]::to_vec_in::ConvertVec>::to_vec"
             | "<_ as core::clone::uninit::CopySpec>::clone_one"
@@ -188,11 +198,40 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
             | "core::slice::rotate::ptr_rotate_memmove"
             // specialization for borrowed input is charged at Extend, append consumes its source
             | "alloc::collections::vec_deque::VecDeque::copy_slice"
-            | "alloc::vec::Vec::insert_mut"
-            | "alloc::vec::Vec::try_remove"
-            | "<<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop::DropGuard as core::ops::drop::Drop>::drop"
+            | "alloc::collections::vec_deque::VecDeque::copy_slice_reversed::copy_nonoverlapping_reversed"
+            | "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::SpecExtendFromWithin>::spec_extend_from_within"
+            | "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::SpecExtendFromWithin>::spec_prepend_from_within"
             | "core::alloc::Allocator::grow"
             | "core::alloc::Allocator::shrink") => Transfer::Follow,
+        // these methods can each be called without the usual public wrapper
+        Some("alloc::vec::Vec::insert_mut"
+            | "alloc::vec::Vec::try_remove"
+            | "<<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop::DropGuard as core::ops::drop::Drop>::drop") =>
+            Transfer::Charge(Movement::Relocation),
+        // the stable sort permutes one slice. Scratch holds the other half of the
+        // move, and a panic guard closes any remaining gap. Tree nodes consume the
+        // old range when moving keys and values into position
+        Some("core::slice::sort::shared::smallsort::small_sort_general_with_scratch"
+            | "core::slice::sort::shared::smallsort::small_sort_network"
+            | "core::slice::sort::shared::smallsort::swap_if_less"
+            | "core::slice::sort::shared::smallsort::sort4_stable"
+            | "core::slice::sort::shared::smallsort::insert_tail"
+            | "core::slice::sort::shared::smallsort::merge_up"
+            | "core::slice::sort::shared::smallsort::merge_down"
+            | "core::slice::sort::shared::smallsort::bidirectional_merge"
+            | "<core::slice::sort::shared::smallsort::CopyOnDrop as core::ops::drop::Drop>::drop"
+            | "core::slice::sort::stable::merge::merge"
+            | "core::slice::sort::stable::merge::MergeState::merge_up"
+            | "core::slice::sort::stable::merge::MergeState::merge_down"
+            | "<core::slice::sort::stable::merge::MergeState as core::ops::drop::Drop>::drop"
+            | "core::slice::sort::stable::quicksort::stable_partition"
+            | "core::slice::sort::stable::quicksort::PartitionState::partition_one"
+            | "alloc::collections::btree::node::slice_insert"
+            | "alloc::collections::btree::node::slice_remove"
+            | "alloc::collections::btree::node::slice_shl"
+            | "alloc::collections::btree::node::slice_shr"
+            | "alloc::collections::btree::node::move_to_slice") =>
+            Transfer::Charge(Movement::Relocation),
         // moving a heap element leaves a hole. Drop fills that hole from the saved value
         Some("alloc::collections::binary_heap::Hole::move_to"
             | "<alloc::collections::binary_heap::Hole as core::ops::drop::Drop>::drop") =>
@@ -232,7 +271,8 @@ fn movement(caller: Option<&str>, key: &str, decision: Decision) -> Transfer {
         }
         SLICE_OWNED if caller == Some(STR_OWNED) => return Transfer::Follow,
         VEC_CLONE if caller == Some(STRING_CLONE) => return Transfer::Follow,
-        "alloc::collections::vec_deque::VecDeque::extend_from_within" => "VecDeque",
+        "alloc::collections::vec_deque::VecDeque::prepend_from_within"
+        | "alloc::collections::vec_deque::VecDeque::extend_from_within" => "VecDeque",
         "alloc::vec::Vec::try_extend_from_slice_of_bytes" => "slice",
         "hashbrown::raw::RawTableInner::prepare_rehash_in_place" => "table control bytes",
         "hashbrown::raw::RawTableInner::rehash_in_place"
@@ -240,33 +280,19 @@ fn movement(caller: Option<&str>, key: &str, decision: Decision) -> Transfer {
         | "alloc::collections::vec_deque::VecDeque::copy"
         | "alloc::collections::vec_deque::VecDeque::copy_nonoverlapping"
         | "core::slice::rotate::ptr_rotate_memmove"
-        | "alloc::vec::Vec::insert"
-        | "alloc::vec::Vec::remove"
-        | "alloc::vec::Vec::drain"
         | "alloc::string::String::insert"
         | "alloc::string::String::remove"
         | "alloc::string::String::drain" => return Transfer::Charge(Movement::Relocation),
         "core::intrinsics::copy"
         | "core::intrinsics::copy_nonoverlapping"
-        | "core::ptr::copy"
-        | "core::ptr::copy_nonoverlapping"
         | "core::intrinsics::volatile_copy_memory"
         | "core::intrinsics::volatile_copy_nonoverlapping_memory" => return raw_transfer(caller),
-        _ if key.starts_with("core::ptr::")
-            && matches!(
-                key.rsplit("::").next(),
-                Some(
-                    "copy_to" | "copy_from" | "copy_to_nonoverlapping" | "copy_from_nonoverlapping"
-                )
-            ) =>
-        {
-            return raw_transfer(caller);
-        }
+        _ if pointer_wrapper(key) => return raw_transfer(caller),
         _ => match decision {
             Decision::Follow => return Transfer::Follow,
             Decision::Unknown => return Transfer::Unreviewed,
             Decision::Duplicate(buffer) => buffer,
-            Decision::Collect => {
+            Decision::Collect(destinations) => {
                 // these implementations pass the same elements to the next collection layer
                 if matches!(
                     caller,
@@ -279,7 +305,7 @@ fn movement(caller: Option<&str>, key: &str, decision: Decision) -> Transfer {
                 ) {
                     return Transfer::Follow;
                 }
-                "borrowed elements"
+                return Transfer::Collect(destinations);
             }
         },
     };
@@ -304,6 +330,15 @@ pub(super) fn record<'tcx>(
         let mut add = |transfer, name: &str, site| {
             let movement = match transfer {
                 Transfer::Charge(movement) => movement,
+                Transfer::Collect(destinations) => {
+                    // one call site can fill several buffers. Report the site once
+                    current
+                        .events
+                        .extend((1..destinations.get()).map(|_| Event::Count(Metric::Copy)));
+                    Movement::Copy {
+                        buffer: "borrowed elements".into(),
+                    }
+                }
                 Transfer::Follow => return,
                 Transfer::Unreviewed => {
                     for metric in [Metric::Copy, Metric::Relocation] {
@@ -355,7 +390,14 @@ pub(super) fn record<'tcx>(
                 scope = data.inlined_parent_scope.or(data.parent_scope);
             }
             let mut outer = caller;
+            let mut transfer_site = info.span;
             for (id, instance, span, key) in chain.iter().rev() {
+                // an inlined pointer wrapper can span several precondition checks. Only the
+                // intrinsic moves data, and its semantics come from the wrapper's caller
+                if key.as_deref().is_some_and(pointer_wrapper) {
+                    transfer_site = *span;
+                    continue;
+                }
                 if observed.insert((bb, *id))
                     && !previous.is_some_and(|from| observed.contains(&(from, *id)))
                 {
@@ -373,7 +415,13 @@ pub(super) fn record<'tcx>(
                                 super::visit::instantiate(walker.tcx, owner, *instance).map_or(
                                     Decision::Unknown,
                                     |resolved| {
-                                        collections::classify(walker.tcx, &walker.rules, resolved)
+                                        collections::classify(
+                                            walker.tcx,
+                                            &walker.rules,
+                                            resolved,
+                                            &walker.copy_inventory,
+                                            key,
+                                        )
                                     },
                                 ),
                             ),
@@ -388,7 +436,7 @@ pub(super) fn record<'tcx>(
                 add(
                     raw_transfer(outer),
                     "ptr::copy_nonoverlapping",
-                    walker.location(info.span),
+                    walker.location(transfer_site),
                 );
             }
             if let Some(callee) = callee
@@ -397,7 +445,7 @@ pub(super) fn record<'tcx>(
                 add(
                     movement(outer, key, decision),
                     key,
-                    walker.location(info.span),
+                    walker.location(transfer_site),
                 );
             }
         };

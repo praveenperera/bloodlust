@@ -52,6 +52,7 @@ pub struct Walker<'tcx> {
     pub tcx: TyCtxt<'tcx>,
     /// Rules bound to that crate
     pub rules: RuleBook<'tcx>,
+    pub(super) copy_inventory: super::copies::bodies::Inventory,
     /// Boundaries that the graph relied on so far
     pub assumptions: BTreeSet<Assumption>,
     pub(super) input: super::extract::Input,
@@ -139,6 +140,7 @@ impl<'tcx> Walker<'tcx> {
         Self {
             tcx,
             rules: RuleBook::new(tcx),
+            copy_inventory: Default::default(),
             input: super::extract::Input::default(),
             limits,
             builder: GraphBuilder::new(),
@@ -225,8 +227,13 @@ impl<'tcx> Walker<'tcx> {
                 };
                 let node = self.builder.intern(label(instance), owner);
                 if let Some(key) = self.rules.trusted_key(instance.def_id()) {
-                    let decision =
-                        super::copies::collections::classify(self.tcx, &self.rules, instance);
+                    let decision = super::copies::collections::classify(
+                        self.tcx,
+                        &self.rules,
+                        instance,
+                        &self.copy_inventory,
+                        &key,
+                    );
                     self.input.identify(node, key, decision);
                 }
                 self.queue.push_back((call, node));

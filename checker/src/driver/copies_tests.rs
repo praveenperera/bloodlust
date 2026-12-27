@@ -431,3 +431,482 @@ use std::sync::Arc;
         );
     }
 }
+
+#[test]
+fn body_inventory() {
+    use crate::driver::{
+        copies::bodies,
+        rules::RuleBook,
+        tests::{Source, Workspace},
+    };
+    use rustc_hir::def::DefKind;
+    use rustc_span::def_id::{DefId, DefIndex};
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: "",
+        dependencies: &[],
+        is_inlined: false,
+    };
+    Workspace::new().compile(&source, |tcx| {
+        let book = RuleBook::new(tcx);
+        let mut count = 0;
+        let mut checked_omission = false;
+        let mut candidates = 0;
+        let mut iterators = 0;
+        let mut routes = std::collections::BTreeSet::new();
+        for &krate in tcx.crates(()) {
+            if !matches!(
+                tcx.crate_name(krate).as_str(),
+                "alloc" | "std" | "hashbrown" | "core"
+            ) {
+                continue;
+            }
+            for index in 0..tcx.num_extern_def_ids(krate) {
+                let id = DefId {
+                    krate,
+                    index: DefIndex::from_usize(index),
+                };
+                match tcx.def_kind(id) {
+                    DefKind::Impl { .. } if let Some(tr) = tcx.impl_opt_trait_ref(id) => {
+                        let tr = tr.skip_binder();
+                        if book.definition_key(tr.def_id)
+                            == "core::iter::traits::iterator::Iterator"
+                            && bodies::hidden(tcx, &book, tr.self_ty(), &mut Default::default())
+                        {
+                            let receiver = tr
+                                .self_ty()
+                                .ty_adt_def()
+                                .expect("new iterator representation");
+                            let name = book.definition_key(receiver.did());
+                            assert!(
+                                crate::driver::copies::collections::copies_items(&name),
+                                "unreviewed iterator {name}"
+                            );
+                            iterators += 1;
+                        }
+                    }
+                    DefKind::AssocFn | DefKind::Fn | DefKind::Closure
+                        if tcx.is_mir_available(id) =>
+                    {
+                        count += 1;
+                        let mir = tcx.optimized_mir(id);
+                        audit_forwarders(tcx, &book, mir, &mut routes);
+                        if bodies::requires_review(tcx, mir) {
+                            let name = book.definition_key(id);
+                            assert!(
+                                bodies::review(&name).is_some(),
+                                "unreviewed element transfers in {name}"
+                            );
+                            if name == "core::mem::maybe_uninit::[]::write_clone_of_slice" {
+                                // simulate a new library path for the same transfer
+                                let decision = bodies::Inventory::default()
+                                    .decision(tcx, &book, id, "new_path");
+                                assert_eq!(
+                                    decision,
+                                    crate::driver::copies::collections::Decision::Unknown
+                                );
+                                checked_omission = true;
+                            }
+                            candidates += 1;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        assert!(checked_omission);
+        assert_eq!((count, candidates, iterators), (31028, 206, 3));
+        let expected = PRIVATE_ROUTES
+            .iter()
+            .map(|&(callee, caller)| (callee.to_owned(), caller.to_owned()))
+            .collect();
+        assert_eq!(routes, expected);
+    });
+}
+
+// a new caller could bypass the operation that owns a raw transfer
+const PRIVATE_ROUTES: &[(&str, &str)] = &[
+    (
+        "<alloc::vec::Vec as alloc::vec::spec_extend::SpecExtend>::spec_extend",
+        "alloc::vec::Vec::extend_from_slice",
+    ),
+    (
+        "alloc::collections::SpecExtend::spec_extend",
+        "<alloc::collections::linked_list::LinkedList as core::iter::traits::collect::Extend>::extend",
+    ),
+    (
+        "alloc::collections::vec_deque::SpecExtendFromWithin::spec_extend_from_within",
+        "alloc::collections::vec_deque::VecDeque::extend_from_within",
+    ),
+    (
+        "alloc::collections::vec_deque::SpecExtendFromWithin::spec_prepend_from_within",
+        "alloc::collections::vec_deque::VecDeque::prepend_from_within",
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::copy_slice",
+        "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::spec_extend::SpecExtend>::spec_extend",
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::copy_slice",
+        "alloc::collections::vec_deque::VecDeque::append",
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::copy_slice",
+        "alloc::collections::vec_deque::spec_extend::prepend",
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::copy_slice_reversed",
+        "alloc::collections::vec_deque::spec_extend::prepend_reversed",
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::copy_slice_reversed::copy_nonoverlapping_reversed",
+        "alloc::collections::vec_deque::VecDeque::copy_slice_reversed",
+    ),
+    (
+        "alloc::collections::vec_deque::spec_extend::SpecExtend::spec_extend",
+        "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::spec_extend::SpecExtend>::spec_extend",
+    ),
+    (
+        "alloc::collections::vec_deque::spec_extend::SpecExtend::spec_extend",
+        "<alloc::collections::vec_deque::VecDeque as core::iter::traits::collect::Extend>::extend",
+    ),
+    (
+        "alloc::collections::vec_deque::spec_extend::SpecExtendFront::spec_extend_front",
+        "alloc::collections::vec_deque::VecDeque::extend_front",
+    ),
+    (
+        "alloc::collections::vec_deque::spec_extend::prepend",
+        "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::spec_extend::SpecExtendFront>::spec_extend_front",
+    ),
+    (
+        "alloc::collections::vec_deque::spec_extend::prepend_reversed",
+        "<alloc::collections::vec_deque::VecDeque as alloc::collections::vec_deque::spec_extend::SpecExtendFront>::spec_extend_front",
+    ),
+    (
+        "alloc::slice::SpecCloneIntoVec::clone_into",
+        "<[] as alloc::borrow::ToOwned>::clone_into",
+    ),
+    (
+        "alloc::slice::SpecCloneIntoVec::clone_into",
+        "<alloc::vec::Vec as core::clone::Clone>::clone_from",
+    ),
+    (
+        "alloc::slice::[]::to_vec_in::ConvertVec::to_vec",
+        "alloc::slice::[]::to_vec_in",
+    ),
+    (
+        "alloc::vec::ExtendFromWithinSpec::spec_extend_from_within",
+        "alloc::vec::Vec::extend_from_within",
+    ),
+    (
+        "alloc::vec::Vec::append_elements",
+        "<alloc::vec::Vec as alloc::vec::spec_extend::SpecExtend>::spec_extend",
+    ),
+    (
+        "alloc::vec::Vec::append_elements",
+        "alloc::vec::Vec::append",
+    ),
+    (
+        "alloc::vec::Vec::append_elements_unreserved",
+        "alloc::vec::Vec::append_elements",
+    ),
+    (
+        "alloc::vec::spec_extend::SpecExtend::spec_extend",
+        "<alloc::vec::Vec as alloc::vec::spec_extend::SpecExtend>::spec_extend",
+    ),
+    (
+        "alloc::vec::spec_extend::SpecExtend::spec_extend",
+        "<alloc::vec::Vec as alloc::vec::spec_from_iter::SpecFromIter>::from_iter",
+    ),
+    (
+        "alloc::vec::spec_extend::SpecExtend::spec_extend",
+        "<alloc::vec::Vec as alloc::vec::spec_from_iter_nested::SpecFromIterNested>::from_iter",
+    ),
+    (
+        "alloc::vec::spec_extend::SpecExtend::spec_extend",
+        "<alloc::vec::Vec as core::iter::traits::collect::Extend>::extend",
+    ),
+    (
+        "alloc::vec::spec_extend::SpecExtend::spec_extend",
+        "alloc::vec::Vec::extend_from_slice",
+    ),
+    (
+        "core::clone::uninit::CopySpec::clone_one",
+        "<_ as core::clone::CloneToUninit>::clone_to_uninit",
+    ),
+    (
+        "core::slice::CloneFromSpec::spec_clone_from",
+        "core::slice::[]::clone_from_slice",
+    ),
+    (
+        "core::slice::copy_from_slice_impl",
+        "<[] as core::slice::CloneFromSpec>::spec_clone_from",
+    ),
+    (
+        "core::slice::copy_from_slice_impl",
+        "core::slice::[]::copy_from_slice",
+    ),
+];
+
+#[test]
+fn collection_destinations_and_direct_transfers() {
+    use crate::driver::tests::{ExpansionLimits, Source, Workspace, try_analyze_in};
+    let text = r#"
+    #![feature(deque_extend_front,maybe_uninit_fill)]
+    use std::{collections::*,mem::MaybeUninit};
+    #[derive(Clone)] pub struct X(pub u8);
+    struct Wrap<'a>(std::iter::Copied<std::slice::Iter<'a,u8>>);
+    impl Iterator for Wrap<'_> {type Item=u8;fn next(&mut self)->Option<u8>{self.0.next()}}
+
+    #[zero] fn unzip(a:&[(u8,u8)])->(Vec<u8>,Vec<u8>){a.iter().copied().unzip()}
+    #[zero] fn tuple(a:&[(u8,u8)])->(Vec<u8>,Vec<u8>){a.iter().copied().collect()}
+    #[zero] fn partition(a:&[u8])->(Vec<u8>,Vec<u8>){a.iter().copied().partition(|x|*x>3)}
+    #[one] fn too_few(a:&[u8])->(Vec<u8>,Vec<u8>){a.iter().copied().partition(|x|*x>3)}
+    #[zero] fn triple(a:&[(u8,u8,u8)])->(Vec<u8>,Vec<u8>,Vec<u8>){a.iter().cloned().collect()}
+    #[zero] fn unary(a:&[(u8,)])->(Vec<u8>,){a.iter().cloned().collect()}
+    #[zero] fn nested(a:&[(u8,(u8,u8))])->(Vec<u8>,(Vec<u8>,Vec<u8>)){a.iter().copied().unzip()}
+    #[zero] fn mapped_unzip(a:&[(u8,u8)])->(Vec<u8>,Vec<u8>){a.iter().map(|&(x,y)|(y,x)).unzip()}
+    #[zero] fn borrowed_split(a:&[u8])->(Vec<u8>,Vec<u8>){a.iter().partition(|x|**x>3)}
+    #[zero] fn ref_split(a:&[u8])->(Vec<&u8>,Vec<&u8>){a.iter().partition(|x|**x>3)}
+    #[zero] fn mixed(a:&[u8])->(Vec<u8>,Vec<&u8>){a.iter().zip(a.iter()).unzip()}
+    #[zero] fn mapped_partition(a:&[u8])->(Vec<u8>,Vec<u8>){a.iter().copied().map(|x|x+1).partition(|x|*x>3)}
+    #[zero] fn bytes(a:&str)->Vec<u8>{a.bytes().collect()}
+    #[zero] fn bytes_copied(a:&str)->Vec<u8>{a.as_bytes().iter().copied().collect()}
+    #[zero] fn bytes_extend(a:&str,v:&mut Vec<u8>){v.extend(a.bytes())}
+    #[zero] fn deque_bytes(a:&str,v:&mut VecDeque<u8>){v.extend(a.bytes())}
+    #[zero] fn mapped_bytes(a:&str)->Vec<u8>{a.bytes().map(|x|x+1).collect()}
+    #[zero] fn wrapped(a:&[u8])->Vec<u8>{Wrap(a.iter().copied()).collect()}
+    #[zero] fn wrapped_rev(a:&[u8])->Vec<u8>{Wrap(a.iter().copied()).take(3).collect()}
+    #[zero] fn front(a:&[u8],v:&mut VecDeque<u8>){v.extend_front(a.iter().copied().filter(|_|true))}
+    #[zero] fn front_map(a:&[u8],v:&mut VecDeque<u8>){v.extend_front(a.iter().map(|x|*x))}
+
+    #[zero] fn front_slice(a:&[u8],v:&mut VecDeque<u8>){v.extend_front(a.iter().copied())}
+    #[zero] fn front_rev(a:&[u8],v:&mut VecDeque<u8>){v.extend_front(a.iter().copied().rev())}
+    #[zero] fn within(v:&mut VecDeque<u8>){v.extend_from_within(..)}
+    #[zero] fn prepend(v:&mut VecDeque<u8>){v.prepend_from_within(..)}
+    #[zero] fn write_iter(a:&[u8],out:&mut [MaybeUninit<u8>]){out.write_iter(a.iter().copied());}
+    #[zero] fn write_mapped(a:&[u8],out:&mut [MaybeUninit<u8>]){out.write_iter(a.iter().map(|x| *x));}
+    #[zero] fn write_clone(a:&[X],out:&mut [MaybeUninit<X>]){out.write_clone_of_slice(a);}
+    #[zero] fn write_copy(a:&[u8],out:&mut [MaybeUninit<u8>]){out.write_copy_of_slice(a);}
+    #[zero] fn clone_slice(a:&[X],out:&mut [X]){out.clone_from_slice(a);}
+    #[zero] fn fill(out:&mut [X]){out.fill(X(1));}
+    #[zero] fn resize(out:&mut Vec<X>){out.resize(15,X(1));}
+
+    #[zero] fn try_remove(v:&mut Vec<u8>)->Option<u8>{v.try_remove(0)}
+    #[zero] fn remove(v:&mut Vec<u8>)->u8{v.remove(0)}
+    #[zero] fn insert_mut(v:&mut Vec<u8>){*v.insert_mut(0,1)=2;}
+    #[zero] fn insert(v:&mut Vec<u8>){v.insert(0,1);}
+    #[zero] fn drain_param(d:std::vec::Drain<'_,u8>){drop(d)}
+    #[zero] fn drain(v:&mut Vec<u8>){drop(v.drain(..1))}
+    #[zero] fn forget(v:&mut Vec<u8>){std::mem::forget(v.drain(..1))}
+    #[zero] fn push_mut(v:&mut Vec<u8>){*v.push_mut(1)=2;}
+    #[zero] fn deque_insert_mut(v:&mut VecDeque<u8>){*v.insert_mut(1,1)=2;}
+    #[zero] fn deque_insert(v:&mut VecDeque<u8>){v.insert(1,1);}
+    #[zero] fn append(v:&mut Vec<u8>,a:&mut Vec<u8>){v.append(a)}
+    #[zero] fn append_deque(v:&mut VecDeque<u8>,a:&mut VecDeque<u8>){v.append(a)}
+    #[zero] fn swap(a:&mut [u8],b:&mut [u8]){a.swap_with_slice(b)}
+    #[zero] fn sort(a:&mut [u32]){a.sort()}
+
+    #[one] fn cow(a:&[u8])->std::borrow::Cow<'_,[u8]>{a.iter().copied().collect()}
+    #[one] fn tree(a:&[u32])->BTreeSet<u32>{a.iter().copied().collect()}
+    #[one] fn tree_map(a:&[(u32,u32)])->BTreeMap<u32,u32>{a.iter().copied().collect()}
+    #[zero] fn tree_clone(a:&BTreeSet<u32>)->BTreeSet<u32>{a.iter().cloned().collect()}
+    #[zero] fn union(a:&BTreeSet<u32>,b:&BTreeSet<u32>)->BTreeSet<u32>{a|b}
+    #[zero] fn intersection(a:&BTreeSet<u32>,b:&BTreeSet<u32>)->BTreeSet<u32>{a&b}
+    #[zero] fn difference(a:&BTreeSet<u32>,b:&BTreeSet<u32>)->BTreeSet<u32>{a-b}
+    #[zero] fn symmetric_difference(a:&BTreeSet<u32>,b:&BTreeSet<u32>)->BTreeSet<u32>{a^b}
+    #[zero] fn owned(a:[u32;4])->BTreeSet<u32>{a.into()}
+    #[zero] fn mapped_tree(a:&[u32])->BTreeSet<u32>{a.iter().map(|x|x+1).collect()}
+    "#;
+    let count = text.matches("#[zero]").count() + text.matches("#[one]").count();
+    let text = text
+        .replace(
+            "#[zero]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        )
+        .replace(
+            "#[one]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+        );
+    let mut failures = vec![];
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text: &text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), count);
+        for root in &roots {
+            let name = root.path().as_str().rsplit("::").next().unwrap();
+            let Quantities::Checked {
+                prefixes,
+                operations,
+                ..
+            } = root.bounds()
+            else {
+                panic!()
+            };
+            let maximum = match name {
+                "union" | "intersection" | "difference" | "symmetric_difference" => 1,
+                "front_slice" | "front_rev" | "within" | "prepend" | "write_iter" => 1,
+                "mixed" => 1,
+                "borrowed_split" | "unzip" | "partition" | "tuple" | "too_few" => 2,
+                "triple" | "nested" => 3,
+                "bytes" | "bytes_copied" | "bytes_extend" | "deque_bytes" | "write_clone"
+                | "write_copy" | "clone_slice" | "front" | "unary" | "cow" | "tree"
+                | "tree_map" | "tree_clone" => 1,
+                _ => 0,
+            };
+            let shifts = match name {
+                "remove" | "try_remove" | "drain" | "drain_param" | "push_mut" => Some(1),
+                "insert" | "insert_mut" => Some(2),
+                "forget" => Some(0),
+                _ => None,
+            };
+            let pass = maximum == 0 || matches!(name, "cow" | "tree" | "tree_map");
+            if prefixes.copies != (Count::Finite { maximum })
+                || shifts.is_some_and(|maximum| prefixes.relocations != (Count::Finite { maximum }))
+                || (root.verdict() == Verdict::Pass) != pass
+            {
+                failures.push(format!(
+                    "{is_inlined} {name} {:?} {:?} {:?}",
+                    prefixes.copies,
+                    prefixes.relocations,
+                    operations
+                        .iter()
+                        .filter(|op| matches!(op.movement, Movement::Copy { .. }))
+                        .map(|op| &op.name)
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn audit_forwarders<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    book: &crate::driver::rules::RuleBook<'tcx>,
+    body: &rustc_middle::mir::Body<'tcx>,
+    routes: &mut std::collections::BTreeSet<(String, String)>,
+) {
+    use rustc_middle::{mir::TerminatorKind, ty};
+    let mut inspect = |callee: rustc_span::def_id::DefId,
+                       scope: Option<rustc_middle::mir::SourceScope>| {
+        let Some(sym) = tcx.opt_item_name(callee) else {
+            return;
+        };
+        if !matches!(
+            sym.as_str(),
+            "copy_from_slice_impl"
+                | "spec_clone_from"
+                | "to_vec"
+                | "clone_one"
+                | "spec_extend_from_within"
+                | "append_elements_unreserved"
+                | "append_elements"
+                | "try_append_elements"
+                | "copy_slice"
+                | "copy_slice_reversed"
+                | "copy_nonoverlapping_reversed"
+                | "prepend"
+                | "spec_extend"
+                | "clone_into"
+                | "spec_extend_front"
+                | "prepend_reversed"
+                | "spec_prepend_from_within"
+        ) {
+            return;
+        }
+        let mut caller = body.source.def_id();
+        let mut current = scope;
+        while let Some(scope) = current {
+            let data = &body.source_scopes[scope];
+            if let Some((instance, _)) = data.inlined {
+                caller = instance.def_id();
+                break;
+            }
+            current = data.inlined_parent_scope.or(data.parent_scope);
+        }
+        let key = book.definition_key(callee);
+        if key == "alloc::slice::[]::to_vec"
+            || (sym.as_str() == "clone_into" && key != "alloc::slice::SpecCloneIntoVec::clone_into")
+        {
+            return;
+        }
+        routes.insert((key, book.definition_key(caller)));
+    };
+    for scope in &body.source_scopes {
+        if let Some((instance, _)) = scope.inlined {
+            inspect(
+                instance.def_id(),
+                scope.inlined_parent_scope.or(scope.parent_scope),
+            );
+        }
+    }
+    for data in body.basic_blocks.iter() {
+        let term = data.terminator();
+        if let TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } =
+            &term.kind
+            && let ty::FnDef(id, _) = func.ty(&body.local_decls, tcx).kind()
+        {
+            inspect(*id, Some(term.source_info.scope));
+        }
+    }
+}
+
+#[test]
+fn pointer_wrappers_charge_the_underlying_transfer_once() {
+    use crate::driver::tests::{ExpansionLimits, Source, Workspace, try_analyze_in};
+    let methods = [
+        "std::ptr::copy(p,q,n)",
+        "std::ptr::copy_nonoverlapping(p,q,n)",
+        "p.cast_const().copy_to(q,n)",
+        "p.cast_const().copy_to_nonoverlapping(q,n)",
+        "p.copy_to(q,n)",
+        "p.copy_to_nonoverlapping(q,n)",
+        "q.copy_from(p,n)",
+        "q.copy_from_nonoverlapping(p,n)",
+    ];
+    let text = methods
+        .iter()
+        .enumerate()
+        .map(|(i, call)| {
+            format!(
+                r#"
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        fn transfer_{i}(p:*mut u8,q:*mut u8,n:usize){{unsafe{{{call}}}}}
+    "#
+            )
+        })
+        .collect::<String>();
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text: &text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), methods.len());
+        for root in &roots {
+            let Quantities::Checked { prefixes, .. } = root.bounds() else {
+                panic!()
+            };
+            assert_eq!(
+                prefixes.copies,
+                Count::Finite { maximum: 1 },
+                "{} {is_inlined}",
+                root.path().as_str()
+            );
+            assert_eq!(root.verdict(), Verdict::Fail);
+        }
+    }
+}

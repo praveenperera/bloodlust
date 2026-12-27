@@ -2,6 +2,7 @@
 
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, Instance, Ty, TyCtxt};
+use std::num::NonZeroUsize;
 
 use super::RuleBook;
 
@@ -13,7 +14,7 @@ mod clones;
 pub(in crate::driver) enum Decision {
     Follow,
     Duplicate(&'static str),
-    Collect,
+    Collect(NonZeroUsize),
     Unknown,
 }
 
@@ -125,58 +126,140 @@ fn adapter(book: &RuleBook<'_>, ty: Ty<'_>) -> Option<String> {
     book.trusted_key(ty.ty_adt_def()?.did())
 }
 
-/// Inspect both arms of Chain. Map changes the item, even for an identity closure
-fn elements(book: &RuleBook<'_>, iterator: Ty<'_>) -> Decision {
-    use Decision::{Collect, Follow, Unknown};
-    let ty::Adt(_, args) = iterator.kind() else {
+/// Whether the consumer receives duplicated elements or new values
+#[derive(Clone, Copy)]
+enum Elements {
+    Copied,
+    Produced,
+    Unknown,
+}
+
+/// Library iterators that duplicate borrowed items, including private adaptors
+pub(in crate::driver) fn copies_items(name: &str) -> bool {
+    matches!(name, COPIED | CLONED | "core::str::iter::Bytes")
+}
+
+/// Inspect both arms of Chain. A map or a user iterator defines its own output
+fn elements<'tcx>(tcx: TyCtxt<'tcx>, book: &RuleBook<'tcx>, iterator: Ty<'tcx>) -> Elements {
+    use Elements::{Copied, Produced, Unknown};
+    let ty::Adt(def, args) = iterator.kind() else {
         return match iterator.kind() {
-            ty::Ref(_, inner, _) => elements(book, *inner),
+            ty::Ref(_, inner, _) => elements(tcx, book, *inner),
             ty::Param(_) | ty::Alias(..) | ty::Dynamic(..) => Unknown,
-            _ => Follow,
+            _ => Produced,
         };
     };
-    match adapter(book, iterator).as_deref() {
-        Some(COPIED | CLONED) => Collect,
-        Some("core::iter::adapters::map::Map") => Follow,
-        Some(
-            "core::iter::adapters::take::Take"
-            | "core::iter::adapters::skip::Skip"
-            | "core::iter::adapters::rev::Rev"
-            | "core::iter::adapters::filter::Filter"
-            | "core::iter::adapters::step_by::StepBy"
-            | "core::iter::adapters::peekable::Peekable"
-            | "core::iter::adapters::fuse::Fuse"
-            | "core::iter::adapters::inspect::Inspect",
-        ) => elements(book, args.type_at(0)),
-        Some("core::iter::adapters::chain::Chain") => {
+    if !book.is_standard(def.did()) {
+        return Produced;
+    }
+    match book.definition_key(def.did()).as_str() {
+        name if copies_items(name) => Copied,
+        "core::iter::adapters::map::Map" => Produced,
+        "core::iter::adapters::take::Take"
+        | "core::iter::adapters::skip::Skip"
+        | "core::iter::adapters::rev::Rev"
+        | "core::iter::adapters::filter::Filter"
+        | "core::iter::adapters::step_by::StepBy"
+        | "core::iter::adapters::peekable::Peekable"
+        | "core::iter::adapters::fuse::Fuse"
+        | "core::iter::adapters::inspect::Inspect" => elements(tcx, book, args.type_at(0)),
+        "core::iter::adapters::chain::Chain" => {
             match (
-                elements(book, args.type_at(0)),
-                elements(book, args.type_at(1)),
+                elements(tcx, book, args.type_at(0)),
+                elements(tcx, book, args.type_at(1)),
             ) {
                 (Unknown, _) | (_, Unknown) => Unknown,
-                (Collect, _) | (_, Collect) => Collect,
-                _ => Follow,
+                (Copied, _) | (_, Copied) => Copied,
+                _ => Produced,
             }
         }
-        // an unfamiliar wrapper may still pass borrowed elements through unchanged
+        // an unreviewed library wrapper can hide the adaptor behind private fields
         _ if iterator.walk().any(|arg| {
             arg.as_type()
-                .is_some_and(|ty| matches!(adapter(book, ty).as_deref(), Some(COPIED | CLONED)))
-        }) =>
+                .is_some_and(|ty| adapter(book, ty).as_deref().is_some_and(copies_items))
+        }) || super::bodies::hidden(tcx, book, iterator, &mut Default::default()) =>
         {
             Unknown
         }
-        _ => Follow,
+        _ => Produced,
     }
 }
 
+/// Partition and tuple Extend distribute items one at a time. The destination
+/// decides whether an item of type &T is stored as a reference or copied as T
+fn distribute<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    book: &RuleBook<'tcx>,
+    iterator: Ty<'tcx>,
+    output: Ty<'tcx>,
+    copies_per_leaf: usize,
+) -> Decision {
+    let elements = elements(tcx, book, iterator);
+    if matches!(elements, Elements::Unknown) {
+        return Decision::Unknown;
+    }
+    let Some(id) = tcx.get_diagnostic_item(rustc_span::sym::IntoIteratorItem) else {
+        return Decision::Unknown;
+    };
+    let item = Ty::new_projection(tcx, ty::IsRigid::No, id, [iterator]);
+    let Ok(item) = tcx.try_normalize_erasing_regions(
+        ty::TypingEnv::fully_monomorphized(),
+        ty::Unnormalized::new(item),
+    ) else {
+        return Decision::Unknown;
+    };
+    let mut pending = vec![(output, item)];
+    let mut count = 0;
+    // shared type aliases can describe exponentially many destinations
+    for _ in 0..4096 {
+        let Some((out, input)) = pending.pop() else {
+            return NonZeroUsize::new(count).map_or(Decision::Follow, Decision::Collect);
+        };
+        match (out.kind(), input.kind()) {
+            (ty::Tuple(fields), ty::Tuple(items)) if fields.len() == items.len() => {
+                pending.extend(fields.iter().zip(items.iter()));
+            }
+            (ty::Tuple(_) | ty::Alias(..) | ty::Param(_), _)
+            | (_, ty::Alias(..) | ty::Param(_)) => return Decision::Unknown,
+            _ if matches!(elements, Elements::Copied) => count += copies_per_leaf,
+            (ty::Adt(def, args), _) if book.is_standard(def.did()) && borrowed(input) => {
+                // a map stores pairs, and a string stores bytes even for borrowed chars
+                let by_reference = matches!(
+                    book.definition_key(def.did()).as_str(),
+                    VEC | DEQUE | LIST | SET | HEAP | HASH_SET
+                ) && args.types().next() == Some(input);
+                if !by_reference {
+                    count += copies_per_leaf;
+                }
+            }
+            _ => {}
+        }
+    }
+    Decision::Unknown
+}
+
+fn collect<'tcx>(tcx: TyCtxt<'tcx>, book: &RuleBook<'tcx>, iterator: Option<Ty<'tcx>>) -> Decision {
+    match iterator.map(|ty| elements(tcx, book, ty)) {
+        Some(Elements::Produced) => Decision::Follow,
+        Some(Elements::Copied) => Decision::Collect(NonZeroUsize::MIN),
+        _ => Decision::Unknown,
+    }
+}
+
+/// Decide which transfer belongs to this instance before walking its callees
 pub(in crate::driver) fn classify<'tcx>(
     tcx: TyCtxt<'tcx>,
     book: &RuleBook<'tcx>,
     instance: Instance<'tcx>,
+    inventory: &super::bodies::Inventory,
+    key: &str,
 ) -> Decision {
     use Decision::{Collect, Duplicate, Follow, Unknown};
     let id = instance.def_id();
+    let body = inventory.decision(tcx, book, id, key);
+    if body != Follow {
+        return body;
+    }
     if tcx.def_kind(id) != DefKind::AssocFn {
         return Follow;
     }
@@ -184,6 +267,29 @@ pub(in crate::driver) fn classify<'tcx>(
     let Some(method) = book.trusted_key(method) else {
         return Follow;
     };
+    match method.as_str() {
+        // partition uses two extend_one calls in a fold. unzip passes its iterator to
+        // the tuple's Extend implementation, which owns that charge instead
+        "core::iter::traits::iterator::Iterator::partition" => {
+            return distribute(
+                tcx,
+                book,
+                instance.args.type_at(0),
+                instance.args.type_at(1),
+                2,
+            );
+        }
+        // set operators send cloned items directly to the sorted constructor
+        // whereas ordinary collection passes a consumed vector
+        "alloc::collections::btree::set::BTreeSet::from_sorted_iter"
+        | "core::mem::maybe_uninit::[]::write_iter"
+        | "alloc::collections::vec_deque::VecDeque::extend_front"
+        | "alloc::vec::Vec::splice"
+        | "alloc::collections::vec_deque::VecDeque::splice" => {
+            return collect(tcx, book, instance.args.types().last());
+        }
+        _ => (),
+    }
     let Some(tr) = book.implemented_trait(id) else {
         // the default clone_from calls clone. Compiler shims clone the fields
         return Follow;
@@ -211,12 +317,26 @@ pub(in crate::driver) fn classify<'tcx>(
         "core::iter::traits::collect::FromIterator::from_iter"
         | "core::iter::traits::collect::Extend::extend" => {
             let name = adapter(book, receiver);
+            let from_iter = method.ends_with("::from_iter");
+            if let ty::Tuple(fields) = receiver.kind() {
+                // the unary impl maps away the tuple before extending. Larger tuples
+                // delegate from_iter to extend, then distribute with extend_one
+                if from_iter && fields.len() > 1 {
+                    return Follow;
+                }
+                let Some(output) = super::super::visit::instantiate(tcx, instance, receiver) else {
+                    return Unknown;
+                };
+                let Some(input) = instance.args.types().last() else {
+                    return Unknown;
+                };
+                return distribute(tcx, book, input, output, 1);
+            }
             if !name.as_deref().is_some_and(collection) {
-                return if matches!(receiver.kind(), ty::Tuple(..))
-                    || matches!(
-                        name.as_deref(),
-                        Some("core::option::Option" | "core::result::Result")
-                    ) {
+                return if matches!(
+                    name.as_deref(),
+                    Some("core::option::Option" | "core::result::Result")
+                ) {
                     Follow
                 } else {
                     Unknown
@@ -225,10 +345,9 @@ pub(in crate::driver) fn classify<'tcx>(
             let item = tr.args.type_at(1);
             // the trees, boxed slices, heap and deque collect through a vector. The list,
             // hash tables and character collector pass the iterator straight to extend
-            let from_iter = method.ends_with("::from_iter");
             let forwards = match name.as_deref() {
                 Some(HEAP | HASH_MAP | HASH_SET) => true,
-                Some(BOX | DEQUE | TREE) => from_iter,
+                Some(BOX | DEQUE | TREE | COW) => from_iter,
                 Some(SET | LIST) => from_iter || borrowed(item),
                 Some(STRING) => {
                     matches!(item.peel_refs().kind(), ty::Char) && (from_iter || borrowed(item))
@@ -240,13 +359,9 @@ pub(in crate::driver) fn classify<'tcx>(
             }
             // Extend<T> on Vec<&T> stores references. Only the declared Extend<&T> duplicates T
             if borrowed(item) {
-                Collect
+                Collect(NonZeroUsize::MIN)
             } else {
-                instance
-                    .args
-                    .types()
-                    .last()
-                    .map_or(Unknown, |ty| elements(book, ty))
+                collect(tcx, book, instance.args.types().last())
             }
         }
         "core::convert::From::from" if borrowed(tr.args.type_at(1)) => {

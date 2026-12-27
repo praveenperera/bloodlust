@@ -111,6 +111,7 @@ pub(super) fn follows_fields(name: &str) -> bool {
             | "core::mem::manually_drop::ManuallyDrop"
             | "core::num::nonzero::NonZero"
             | "core::ops::range::Bound"
+            | "core::ops::index_range::IndexRange"
             | "core::ops::range::Range"
             | "core::ops::range::RangeFrom"
             | "core::ops::range::RangeFull"

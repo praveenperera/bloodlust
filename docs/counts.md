@@ -15,22 +15,28 @@ A loop or recursive call that can repeat a request gives no numeric bound, even 
 
 `#[contract(effects(), budget(copies = 2))]` allows at most two logical copies on any path, including a panic. `no_copy` means zero. Both clauses need the checker. The runtime never checks these counts. An unknown, overflow, cycle that can repeat a copy, or bound above the limit fails the clause. A large bound can reflect alternatives that never coincide on real inputs.
 
-One logical copy duplicates buffer contents and leaves the source usable. Each call counts once, independent of length. A clone of a nested buffer can add more copies. The checker follows the library implementation to find these operations.
+One logical copy duplicates buffer contents and leaves the source usable. The count depends on the number of destination buffers, regardless of their length. A clone of a nested buffer can add more copies. The checker follows the library implementation to find these operations.
 
 | Operation | Count |
 |---|---|
-| Slice `copy_from_slice`, `clone_from_slice`, `copy_within`, vector `extend_from_slice`, `extend_from_within`, `extend` with borrowed elements, string `push_str` | One per call |
+| Slice `copy_from_slice`, `clone_from_slice`, `copy_within`, `write_clone_of_slice`, `write_copy_of_slice`, vector `extend_from_slice`, `extend_from_within`, `extend` with borrowed elements, string `push_str` | One per call |
 | Slice `to_vec`, `to_vec_in`, slice or string `to_owned`, string slice `to_string` | One per call |
 | Cloning a vector, string, boxed slice, deque, linked list, binary heap, B-tree map or B-tree set | One per buffer or collection |
-| Collecting or extending a library collection from `copied()` or `cloned()` | One per operation, plus any buffers cloned by the elements |
+| Collecting or extending a library collection from `copied()`, `cloned()` or `str::bytes()` | One per destination collection, plus any buffers cloned by the elements |
+| Collecting copied items into a pair of vectors with `unzip`, `partition` or tuple `collect` | Two, even when one vector can be empty |
+| Collecting copied bytes into `Cow<[u8]>` | One for the owned vector |
+| Collecting copied items into a B-tree set or map | One for the input vector. Sorting and moving entries into the tree can add relocations |
+| Set union, intersection, difference and symmetric difference with `\|`, `&`, `-` and `^` on borrowed B-tree sets | One for the cloned elements, plus any copies inside each clone |
 | Explicit raw pointer copies in application code | One per call |
 | Moving a value, passing a scalar, cloning an `Rc` or `Arc`, formatting, reading a device | No logical copy for the operation itself |
 
-An iterator such as `a.iter().copied().rev().take(3)` still supplies copies. This also applies through `skip`, `filter`, `chain`, `step_by`, `peekable`, `fuse` and `inspect`. A `map` produces new values. The checker still follows calls in the mapping function.
+An iterator such as `a.iter().copied().rev().take(3)` still supplies copies. This also applies through `skip`, `filter`, `chain`, `step_by`, `peekable`, `fuse` and `inspect`. A `map` produces new values. The checker still follows calls in the mapping function. When a partition fills two `Vec<u8>` values from a slice iterator, each vector copies the referenced bytes. Two `Vec<&u8>` values store the references instead.
 
-The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice` also makes no copy.
+A user-defined iterator also defines its own items. For example, consider `struct Wrap<'a>(std::iter::Copied<std::slice::Iter<'a, u8>>);` with a `next` method that returns `self.0.next()`. Collecting `Wrap(a.iter().copied())` adds no buffer copy for the iterator. The checker still follows `next` and counts any buffer operations inside it.
 
-A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. A deque can also move elements across the end of its ring when it grows or changes shape. A binary heap shifts elements when it restores their order. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
+The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice`, filling a slice with a single value and resizing a vector with a single value also make no buffer copy of their own.
+
+A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. A deque can also move elements across the end of its ring when it grows or changes shape. A binary heap shifts elements when it restores their order. Vector `remove` and `try_remove` can shift the tail once. Both `insert` and `insert_mut` can also grow the vector, for a total of two possible relocations. Dropping a vector drain can shift the tail even when another function created the drain. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
 
 Every contract lists copy sites with a path from the root. Look for a buffer inside a derived clone, `Cow::into_owned`, `resize` with vector elements and `cloned().collect()`. The checker follows the compiler's control flow through ordinary calls. An unreviewed library clone, collection conversion or rule that replaces code gives an unknown copy count. This does not change service or allocation findings.
 
