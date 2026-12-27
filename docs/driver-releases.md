@@ -70,7 +70,7 @@ The local build produces checksums only. The library hash in the manifest identi
 
 ## Release work
 
-The [manual workflow](../.github/workflows/drivers.yml) runs one Linux job. It builds each driver with its own compiler, then builds the command with the driver digests. It checks the binary requirements and tests the extracted archive with a new minimal Rust installation per release. The tests include loader errors, driver substitutions, the fixture matrix, compiler diagnostics and the second unchanged check. The workflow has read access and does not publish artifacts.
+The [archive workflow](../.github/workflows/drivers.yml) runs one Linux job for every push to `master`, for every release and on request. It builds each driver with its own compiler, then builds the command with the driver digests. It checks the binary requirements and tests the extracted archive with a new minimal Rust installation per release. The tests include loader errors, driver substitutions, the fixture matrix, compiler diagnostics and the second unchanged check. The workflow has read access and does not publish artifacts.
 
 The checker currently supports Rust 1.101.0 on x86-64 Linux. The library and macros support Rust 1.100 and later. Each patch release also needs an exact match. For each new release:
 

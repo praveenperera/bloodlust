@@ -25,7 +25,7 @@
 
    `just prove` needs [three provers](verification.md#run-the-proofs) that nothing else needs. A release needs its result, so do not skip it.
 
-5. Commit, push `master` and wait until the workflows CI and Proofs pass.
+5. Commit, push `master` and wait until the workflows CI, Proofs and Check driver archive pass.
 6. Tag that commit.
 
    ```sh
