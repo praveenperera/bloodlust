@@ -13,6 +13,9 @@ table=proofs/scratch/properties.json
 features=(--no-default-features --features scratch)
 kani=(cargo kani "${features[@]}" -Z stubbing -Z unstable-options --harness-timeout "${timeout}s" --output-format terse)
 
+# the status of the replay when the code and the model differ, see Replay.lean
+differs=3
+
 # proven, refuted by a failed check, or undecided, for each harness in the JSON of Kani
 #
 # every case of a proof has to happen. Those of a claim are checked by the claim `Reached` next to it
@@ -89,16 +92,26 @@ model() {
         fail "a theorem depends on more than the axioms of Lean"
     fi
     [[ $(wc -l < "$out/axioms") == $(wc -l < "$out/theorems") ]] || fail "not every theorem was checked"
-    replay "$PWD" > "$out/replay" || fail "the code and the model differ"
+    local status=0
+    record "$PWD" "$out/trace" 2> "$out/record.log" || { cat "$out/record.log" >&2; fail "no steps were recorded, so nothing was compared"; }
+    replay "$out/trace" > "$out/replay" || status=$?
+    case "$status" in
+        0) ;;
+        "$differs") fail "the code and the model differ" ;;
+        *) fail "the replay did not finish" ;;
+    esac
 }
 
-# run the recorder of a source tree and compare its trace with the model
-replay() {
-    local trace
-    trace=$(mktemp -p "$out")
-    (cd "$1" && SCRATCH_TRACE=$trace cargo +stable test --quiet --locked --test scratch_trace -- --ignored) > "$trace.log" 2>&1 \
-        || { cat "$trace.log" >&2; return 1; }
-    proofs/scratch/lean/.lake/build/bin/replay "$trace"
+# write the steps of the allocator in a source tree to a file
+record() { # source tree, trace
+    (cd "$1" && SCRATCH_TRACE=$2 cargo +stable test --quiet --locked "${features[@]}" --test scratch_trace -- --ignored) >&2 || return 1
+    # the last line shows that the recorder reached its end
+    [[ "$(tail -n 1 "$2")" == end ]] || { echo "the recorder wrote no complete trace" >&2; return 1; }
+}
+
+# repeat a trace in the model, with the status $differs when the two disagree
+replay() { # trace
+    proofs/scratch/lean/.lake/build/bin/replay "$1"
 }
 
 # print what the parts that ran have shown, for each property
@@ -128,7 +141,7 @@ report() {
 
 # break the real code in one way, and require that the named proof finds it
 mutation() {
-    local name=$1 tree=$out/$1 file breaks harness status=0
+    local name=$1 tree=$out/$1 file breaks by="" status=0
     file=$(jq -er --arg name "$name" '.mutations[$name].file' "$table")
     breaks=$(jq -er --arg name "$name" '.mutations[$name].breaks' "$table")
     mkdir "$tree"
@@ -145,12 +158,24 @@ mutation() {
         echo "$name: $breaks did not refute it"
         return 1
     fi
-    if jq -e --arg name "$name" '.mutations[$name].replay' "$table" > /dev/null && replay "$tree" > "$tree/replay.log" 2>&1; then
-        echo "$name: the replay did not notice it"
-        return 1
+    if jq -e --arg name "$name" '.mutations[$name].replay' "$table" > /dev/null; then
+        # only a difference counts, a recorder that fails has shown nothing
+        if ! record "$tree" "$tree/trace" 2> "$tree/record.log"; then
+            tail -n 20 "$tree/record.log"
+            echo "$name: no steps were recorded, so the replay shows nothing"
+            return 1
+        fi
+        status=0
+        replay "$tree/trace" > "$tree/replay.log" 2>&1 || status=$?
+        if [[ "$status" != "$differs" ]]; then
+            tail -n 20 "$tree/replay.log"
+            echo "$name: the replay reported no difference"
+            return 1
+        fi
+        by=" and by the replay, $(tail -n 1 "$tree/replay.log")"
     fi
     rm -rf "$tree/target"
-    echo "$name: found by $breaks"
+    echo "$name: found by $breaks$by"
 }
 
 mutations() {
@@ -161,11 +186,11 @@ mutations() {
         | if any(.properties[]; .mutations == []) then error("a property has no mutation")
           elif $used != (.mutations | keys) then error("mutations and properties do not match")
           else $used[] end' "$table" > "$out/mutations"
-    export -f mutation replay
-    export out table verdicts timeout
-    export KANI="${kani[*]}"
+    export -f mutation record replay
+    export out table verdicts differs
+    export KANI="${kani[*]}" FEATURES="${features[*]}"
     # shellcheck disable=SC2016
-    xargs -P "$jobs" -I '{}' bash -euo pipefail -c 'read -ra kani <<< "$KANI"; mutation "$1"' _ '{}' < "$out/mutations" \
+    xargs -P "$jobs" -I '{}' bash -euo pipefail -c 'read -ra kani <<< "$KANI"; read -ra features <<< "$FEATURES"; mutation "$1"' _ '{}' < "$out/mutations" \
         || fail "a proof does not notice a defect that it has to find"
     echo "$(wc -l < "$out/mutations") mutations, all found"
 }
