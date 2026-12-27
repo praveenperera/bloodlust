@@ -158,19 +158,22 @@ pub(super) fn analyze(
     if selection.profile == Profile::Release {
         command.arg("--release");
     }
-    let cache = match Build::acquire(&mut command, toolchain, run, deadline, plan.sources.key) {
+    let cache = match Build::acquire(&command, toolchain, run, deadline, plan.sources.key) {
         Ok(build) => Some(build),
         Err(Refused::Unavailable(error)) => {
             super::print_error(&format!(
                 "warning: cannot use dependency cache ({error}), using a temporary build\n"
             ));
-            command
-                .env("CARGO_TARGET_DIR", run.path("target"))
-                .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
             None
         }
         Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
     };
+    let root = cache.as_ref().map_or_else(|| run.path(""), Build::root);
+    let target = root.join("target");
+    let build = root.join("build");
+    command
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &build);
     // added after the arguments chose the cache entry, so a terminal and a pipe share one build
     let style = Style::detect(toolchain, run, deadline);
     command.arg(style.message_format());
@@ -186,7 +189,8 @@ pub(super) fn analyze(
         deadline,
         |shown| style.show(shown),
     );
-    let evidence = Evidence::read(plan, &messages_path);
+    let target_dirs = [target, build].map(|dir| dir.join(toolchain.pin.host.as_str()));
+    let evidence = Evidence::read(plan, &messages_path, &target_dirs);
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
         // complete stream before keeping any dependencies of an unsuccessful build
@@ -252,7 +256,11 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn read(plan: &BuildPlan, messages: &Path) -> Result<Self, AnalysisError> {
+    fn read(
+        plan: &BuildPlan,
+        messages: &Path,
+        target_dirs: &[PathBuf],
+    ) -> Result<Self, AnalysisError> {
         let file = File::open(messages).map_err(at(messages))?;
         let mut evidence = Self {
             finished: None,
@@ -269,8 +277,15 @@ impl Evidence {
                     DiagnosticLevel::Ice => evidence.reusable = None,
                     _ => {}
                 },
+                // a macro or build script can also link the selected library for the host
+                // only --target units put their outputs under the target triple
                 Message::CompilerArtifact(artifact)
-                    if plan.units.iter().any(|unit| is_selected(unit, &artifact)) =>
+                    if plan.units.iter().any(|unit| is_selected(unit, &artifact))
+                        && artifact.filenames.iter().all(|path| {
+                            target_dirs
+                                .iter()
+                                .any(|dir| path.as_std_path().starts_with(dir))
+                        }) =>
                 {
                     evidence.artifacts.push(artifact);
                 }

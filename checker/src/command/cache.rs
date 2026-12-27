@@ -353,7 +353,7 @@ pub(super) struct Build {
 impl Build {
     /// Select a private generation from Cargo arguments and other stable build inputs
     pub(super) fn acquire(
-        command: &mut Command,
+        command: &Command,
         toolchain: &Toolchain,
         run: &RunDirectory,
         deadline: Deadline,
@@ -448,11 +448,6 @@ impl Build {
                 (run.id().clone(), Inventory::default())
             }
         };
-        let root = slot.join(generation.as_str());
-        command
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("CARGO_BUILD_BUILD_DIR", root.join("build"));
-
         Ok(Self {
             _lock: lock,
             slot,
@@ -460,6 +455,10 @@ impl Build {
             context,
             inventory,
         })
+    }
+
+    pub(super) fn root(&self) -> PathBuf {
+        self.slot.join(self.generation.as_str())
     }
 
     /// Retain every surviving artifact even if this run chose another profile override
@@ -470,7 +469,7 @@ impl Build {
         targets: &[Artifact],
         scripts: &[PathBuf],
     ) -> io::Result<()> {
-        let root = self.slot.join(self.generation.as_str());
+        let root = self.root();
         self.inventory.outputs.retain(|path, _| path.exists());
         self.inventory.scripts = scripts.iter().cloned().collect();
         for (artifact, policy) in artifacts {
