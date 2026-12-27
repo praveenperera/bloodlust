@@ -40,7 +40,6 @@ pub(super) fn failure(path: &Path) -> Option<CompilerErrors> {
             continue;
         };
         let message = event.message;
-        render(&message);
         if !matches!(message.level, DiagnosticLevel::Error | DiagnosticLevel::Ice)
             || message.message.starts_with("aborting due to ")
         {

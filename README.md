@@ -195,6 +195,7 @@ pass crate::host_time
 pass crate::copy_frame
   note: the allocation budget is only checked when the code runs
 assumes: panic-machinery, allocator-internals, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```
 

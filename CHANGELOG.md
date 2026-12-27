@@ -17,7 +17,7 @@ Lists and boxes without the heap.
 
 ## 0.1.1
 
-The checker now uses `cargo check` and keeps dependencies in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache). It analyzes the selected target on every run. Run `cargo build` separately to check code generation and linking.
+The checker now uses `cargo check` and keeps dependencies in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache). If the cache is read-only or access is denied, the command warns once and uses a temporary build. It analyzes the selected target on every run. Run `cargo build` separately to check code generation and linking.
 
 Fixed a checker bug that stopped valid crates from compiling. Projects that used `thiserror` could get an error about `extern crate std as core`. Calls to a crate’s own exported macros through `crate::` could cause an error or a future compatibility warning. The checker also accepts crates that register their own tools or enable the same nightly features.
 
