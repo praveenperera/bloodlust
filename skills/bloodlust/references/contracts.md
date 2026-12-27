@@ -1,0 +1,209 @@
+# Contracts and budgets
+
+## Is a contract worth it?
+
+Use one where a regression would hurt and is easy to miss in review.
+
+- A hot loop, a frame, or an audio callback that must not allocate
+- Parsing, pricing, or a decision that must depend on its arguments alone
+- One function that is allowed to use a service, while the code around it isn't
+- A copy or a render step whose heap use must stay below a known bound
+
+Skip it for glue, setup code, and functions whose whole job is I/O. A few contracts at the top of important call trees cover the helpers below them. Every contract needs a reviewed line in the expectation file, so don't annotate everything.
+
+## Choose the clause
+
+| You want | Write | Stable Rust | `cargo bloodlust check` |
+|---|---|---|---|
+| Only the named services are reachable | `effects(clock)`, or `effects()` for none | Checks the syntax only | Follows every call |
+| No heap request | `effects(), no_alloc` | Panics after a call that made one | Fails when a request is possible |
+| A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Doesn't judge the limit |
+| The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
+
+`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
+
+Prefer `no_alloc` when zero is possible, because it's the only heap limit that the checker judges. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+
+## Where it can go
+
+A contract needs a synchronous, safe, free function with a body. Lifetime parameters are fine. The macro rejects methods, type and const parameters, `impl Trait` arguments, `async fn`, `const fn`, `unsafe fn`, and other ABIs. The checker reports one on an associated function as `BL202`.
+
+Put the contract on a small concrete function. It can call generic helpers, methods, and closures, and the checker follows them.
+
+## Set up the allocator and threads
+
+Code with only `effects(...)` or `linear` needs no setup. `no_alloc`, `budget`, and `check` need two things, or they stop before the body runs.
+
+1. The final executable wraps its existing global allocator in `Counting`, once. Each test, example, and benchmark is an executable of its own
+2. Every thread that enters a budget calls `prepare_thread()` first
+
+```rust
+use std::thread;
+
+use bloodlust::{Counting, contract, prepare_thread};
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
+
+struct Mixer {
+    gain: i16,
+}
+
+impl Mixer {
+    fn mix(&self, samples: &mut [i16]) {
+        mix(self, samples);
+    }
+}
+
+/// Carries the contract of [`Mixer::mix`], because a method cannot
+#[contract(effects(), no_alloc)]
+fn mix(mixer: &Mixer, samples: &mut [i16]) {
+    for sample in samples {
+        *sample = sample.saturating_mul(mixer.gain);
+    }
+}
+
+fn main() {
+    prepare_thread().expect("Counting is the global allocator");
+
+    let mixer = Mixer { gain: 2 };
+    let (mut left, mut right) = ([1, 2, 3], [20_000, 5, 6]);
+    mixer.mix(&mut left);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // a prepared parent does not prepare its children
+            prepare_thread().expect("Counting is the global allocator");
+            mixer.mix(&mut right);
+        });
+    });
+    assert_eq!((left, right), ([2, 4, 6], [i16::MAX, 10, 12]));
+}
+```
+
+- A test runner starts each test on its own thread, so call `prepare_thread()` in every test that enters a budget
+- Prepare the workers of a pool in its start hook, such as `start_handler` in Rayon or `on_thread_start` in Tokio
+- A budget sees only its own thread. Work handed to a pool isn't counted
+
+**In a library,** `no_alloc` and `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)` alone, or put the others behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
+
+| Message | Cause |
+|---|---|
+| `this thread is not prepared` | The thread didn't call `prepare_thread()` |
+| `the probe allocation was not observed` | This executable has no `Counting` allocator, wraps it twice, or has two versions of `bloodlust`. See `cargo tree -d` |
+
+## Measure, then choose a limit
+
+Never guess a budget. Run the real function through `check` with the largest input that it accepts, in the profile you ship. First remove requests that aren't needed, then take the limit from the bound of the input.
+
+```rust
+use std::{alloc::System, fmt::Write};
+
+use bloodlust::{Counting, Limits, Run, Usage, check, contract, prepare_thread};
+
+#[global_allocator]
+static HEAP: Counting<System> = Counting::new(System);
+
+const MAX_ROWS: usize = 64;
+/// A name of 20 bytes, a space, a `u32`, and a line break
+const MAX_ROW_BYTES: usize = 32;
+
+/// Grows again and again while it writes
+fn render_growing(rows: &[(&str, u32)]) -> String {
+    let mut out = String::new();
+    write_rows(&mut out, rows);
+    out
+}
+
+/// Reserves once, and takes its budget from the bounds above: 64 rows of 32 bytes
+#[contract(effects(), budget(allocations = 1, bytes = 2048))]
+fn render(rows: &[(&str, u32)]) -> String {
+    let mut out = String::with_capacity(rows.len().min(MAX_ROWS) * MAX_ROW_BYTES);
+    write_rows(&mut out, rows);
+    out
+}
+
+fn write_rows(out: &mut String, rows: &[(&str, u32)]) {
+    for (name, count) in rows {
+        writeln!(out, "{name} {count}").expect("writing to a string cannot fail");
+    }
+}
+
+/// Counts the requests of one call without stopping it
+fn measure<T>(body: impl FnOnce() -> T) -> Usage {
+    match check(Limits::requests(u64::MAX), body) {
+        Ok(Run::Within { usage, .. }) => usage,
+        Ok(_) => panic!("no limit was set, so the accounting is incomplete"),
+        Err(error) => panic!("not measured: {error}"),
+    }
+}
+
+fn main() {
+    prepare_thread().expect("Counting is the global allocator");
+
+    let rows = [("twenty-characters-ab", u32::MAX); MAX_ROWS];
+    assert!(measure(|| render_growing(&rows)).requests() > 1);
+
+    let usage = measure(|| render(&rows));
+    println!(
+        "render: {} request, {} bytes",
+        usage.requests(),
+        usage.bytes()
+    );
+}
+```
+
+```text
+render: 1 request, 2048 bytes
+```
+
+Each `alloc` and `realloc` is one request, and a `realloc` adds its whole new size. Freeing gives nothing back, so this isn't peak memory. Destructors of parameters run after the count has ended, but the checker still judges them.
+
+Keep a test that goes over the limit, so you know that the budget works.
+
+```rust,should_panic
+use std::alloc::System;
+
+use bloodlust::{Counting, contract, prepare_thread};
+
+#[global_allocator]
+static HEAP: Counting<System> = Counting::new(System);
+
+#[contract(effects(), budget(allocations = 1, bytes = 4096))]
+fn copy_frame(frame: &[u8]) -> Vec<u8> {
+    frame.to_vec()
+}
+
+fn main() {
+    prepare_thread().expect("Counting is the global allocator");
+    assert_eq!(copy_frame(&[7; 4096]).len(), 4096);
+    copy_frame(&[7; 6000]);
+}
+```
+
+```text
+bloodlust: contract budget exceeded in `demo::copy_frame`: 6000 of 4096 allowed bytes
+```
+
+**Observed:** what these calls requested on this thread, in this build. **Not proven:** other inputs and paths. The panic comes after the body, so the allocation and everything else that the body did has already happened.
+
+## Repair a failure without weakening the contract
+
+Find the operation at the end of the path, then change the code.
+
+| The contract reaches | Do this |
+|---|---|
+| The clock | Take an `Instant`, a `Duration`, or a sample as an argument |
+| A file, a socket, or the environment | Load and parse it in the caller, and pass bytes or a config type |
+| `println!` or a logger | Return the value, and print it in the caller |
+| `Vec`, `String`, or `format!` under `no_alloc` | Write into a slice from the caller and return the length. Do formatting outside |
+| `Vec::with_capacity(0)` or `Box::new(())` under `no_alloc` | Use `Vec::new()`, or drop the box. The checker reports both although they request nothing |
+| `ok_or(error)` with `BL201` | Use `ok_or_else(\|\| error)`. An unused error is dropped, and another variant can hold a boxed error |
+| A dropped `io::Error` | Return the error to the caller |
+| A parameter with a destructor | Borrow it |
+| `dyn Trait` or a function pointer | Call a generic helper with a concrete type or a closure |
+| A thread, a thread local, or a `OnceLock` | Start or read it in the caller, and pass the value in |
+
+Loosen a contract only when the function is meant to do more now. Change the contract and the expectation file together, and name the change in your summary, so that a person can refuse it. Never delete a contract, raise a limit to the last measured number, or catch the panic to get a green run.
+
+A contract is no sandbox. It finds mistakes in code that you build, and doesn't stop hostile code, unsafe code, or a linked C library. Use the isolation of the operating system for those.
