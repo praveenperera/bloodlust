@@ -11,7 +11,7 @@ use super::{
     flow::block,
     scc::{Components, Link},
 };
-use crate::graph::{GraphBuilder, NodeBody, NodeId, UnknownReason};
+use crate::graph::{GraphBuilder, NodeBody, NodeId, Owner, UnknownReason};
 
 const CUTOFF: u128 = 1 << 64;
 
@@ -163,7 +163,7 @@ fn example(function: NodeId, callee: NodeId, mask: u8) -> Body {
 fn lean_certificates() {
     let mut builder = GraphBuilder::new();
     let [a, b] = ["a", "b"].map(|name| {
-        let id = builder.intern(name);
+        let id = builder.intern(name, Owner::Local);
         builder
             .describe(
                 id,
