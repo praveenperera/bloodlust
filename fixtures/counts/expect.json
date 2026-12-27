@@ -8,6 +8,15 @@
   "features": [],
   "roots": [
     {
+      "path": "crate::advance",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 0,
+      "steps": true
+    },
+    {
       "path": "crate::append",
       "effects": [],
       "allocation": {

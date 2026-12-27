@@ -180,5 +180,7 @@ fn transfers_survive_mir_optimization() {
     }
 }
 
+#[path = "charges_tests.rs"]
+mod charges;
 #[path = "copies_tests.rs"]
 mod copies;

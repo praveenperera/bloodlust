@@ -14,6 +14,7 @@ use crate::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
         Violation, Witness,
     },
+    work::Coverage,
 };
 
 /// Explains a report
@@ -89,6 +90,7 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         prefixes,
         returns,
         operations,
+        steps,
         ..
     } = root.bounds()
     {
@@ -133,6 +135,44 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 )?;
             } else {
                 writeln!(out, "  proven: within {limit} logical copies")?;
+            }
+        }
+        if let Some(work) = steps {
+            match &work.coverage {
+                Coverage::Acyclic {} => writeln!(out, "  steps: no cycle")?,
+                Coverage::Metered {} => {
+                    writeln!(out, "  steps: every cycle spends from the caller's budget")?
+                }
+                Coverage::Unticked { .. } => {}
+                Coverage::Unknown { reason, at, .. } => {
+                    writeln!(
+                        out,
+                        "  {} unknown step coverage ({})",
+                        reason.code().as_str(),
+                        wire_name(reason)
+                    )?;
+                    write_path(out, std::slice::from_ref(at))?;
+                }
+            }
+            for cycle in work.coverage.cycles() {
+                writeln!(
+                    out,
+                    "  BL105 loop or recursion can skip every successful tick"
+                )?;
+                write_path(out, cycle)?;
+            }
+            for path in &work.created {
+                writeln!(out, "  BL106 creates a new step budget")?;
+                write_path(out, path)?;
+            }
+            for rule in &work.library {
+                writeln!(
+                    out,
+                    "  assumes {} is {}{}",
+                    rule.operation,
+                    rule.assumption,
+                    describe_site(rule.at.site.as_ref())
+                )?;
             }
         }
         for op in operations {
@@ -357,7 +397,9 @@ fn describe_contract(contract: Contract) -> String {
     if !budget.is_empty() {
         clauses.push(format!("budget({})", budget.join(", ")));
     }
-
+    if contract.steps {
+        clauses.push("steps".to_owned());
+    }
     clauses.join(", ")
 }
 

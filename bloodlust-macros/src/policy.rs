@@ -127,12 +127,15 @@ pub struct Policy {
     pub allocation: Option<AllocationClause>,
     /// Maximum logical copies, with zero for no_copy
     pub copies: Option<u64>,
+    /// Require every cycle to spend caller steps
+    pub steps: bool,
 }
 
 impl Parse for Policy {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
         let mut services = None;
         let mut allocation = None;
+        let mut steps = false;
         let mut budget_seen = false;
         let mut copies = None;
 
@@ -151,6 +154,13 @@ impl Parse for Policy {
                     services = Some(parse_services(&arguments)?);
                 }
                 "no_alloc" => set_allocation(&mut allocation, &clause, Allocation::None)?,
+                "steps" if steps => {
+                    return Err(Error::new(
+                        clause.span(),
+                        "duplicate `steps`, keep one clause",
+                    ));
+                }
+                "steps" => steps = true,
                 "no_copy" => set_copies(&mut copies, &clause, 0)?,
                 "budget" => {
                     if budget_seen {
@@ -174,7 +184,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_copy` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_copy`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -194,6 +204,7 @@ impl Parse for Policy {
             services,
             allocation,
             copies,
+            steps,
         })
     }
 }
@@ -437,6 +448,7 @@ mod tests {
                 "effects(), budget(copies = 1, copies = 2)",
                 "duplicate budget field",
             ),
+            ("effects(), steps, steps", "duplicate `steps`"),
             ("", "missing `effects(...)`"),
             ("effects", "`effects` needs parentheses"),
             ("effects[]", "`effects` needs parentheses"),

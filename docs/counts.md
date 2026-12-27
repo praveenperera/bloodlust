@@ -46,3 +46,28 @@ The [counts example](../fixtures/counts/src/main.rs) compares both bounds with o
 | Allocate at each level of recursion | 256 | None | The checker does not prove the depth |
 
 The slice makes one logical copy. The text makes two. The three bulk copies and the three buffers in a derived clone each give a count of three. Insertion, removal and draining a prefix can shift live contents without making copies. A possible growth counts as a relocation even if the old buffer was empty or the allocator extended it in place. The measurement counts a move only when live contents change address.
+
+## Check every loop
+
+Use `#[contract(effects(), steps)]` to require a successful charge on every reachable cycle. Stable Rust enforces the calls to `Steps`. Only `cargo bloodlust check` checks cycle coverage.
+
+```rust
+use bloodlust::{Steps, StepsExhausted, contract};
+
+#[contract(effects(), steps)]
+fn skip(input: &mut &[u8], steps: &mut Steps<'_>) -> Result<(), StepsExhausted> {
+    while input.first() == Some(&b' ') {
+        steps.tick()?;
+        *input = &input[1..];
+    }
+    Ok(())
+}
+```
+
+One unit means what the author chooses. It does not measure time or instructions. A successful `tick` or a `tick_n` with a known positive amount can cover a loop. A failed charge cannot. For example, `let _ = steps.tick();` permits an infinite loop after exhaustion. Returning an error with `?`, leaving the loop on `Err`, or panicking on error makes that difference visible to the checker.
+
+The budget must come from a parameter or a loan through `Steps::lend`. The checker follows moves and reborrows for each call. A tick on an unrelated value cannot establish the claim. Creating a new budget is a separate finding even in straight-line code. The checker can reject a valid loop if it loses track of a reference, an amount or the result of the charge. Use a direct reborrow and test the result immediately.
+
+The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
+
+The report lists exceptions for reviewed library code. The byte and UTF-8 scans advance over a finite slice. Substring search advances a position in the needle or the search window. Integer conversion and arithmetic helpers have a fixed word width. Bulk memory operations have an explicit length. These operations can run between charges, so one step can do more work on longer inputs. A callback or an iterator written by the caller has no such exception.

@@ -88,12 +88,16 @@ pub struct Operation {
 pub struct BoundFindings {
     /// The copy clause failed or could not be established
     pub copies: Option<DiagnosticCode>,
+    /// An unchecked cycle or missing evidence
+    pub steps: Option<DiagnosticCode>,
+    /// A new budget was created within the contract
+    pub creation: Option<DiagnosticCode>,
 }
 
 impl BoundFindings {
     /// Whether every requested check passed
     pub const fn is_empty(&self) -> bool {
-        self.copies.is_none()
+        self.copies.is_none() && self.steps.is_none() && self.creation.is_none()
     }
 }
 
@@ -112,6 +116,9 @@ pub enum Quantities {
         returns: Option<Box<Counts>>,
         /// Copy and shift sites, including hidden clones
         operations: Vec<Operation>,
+        /// Cycle coverage when the contract requests it
+        #[serde(deserialize_with = "Option::deserialize")]
+        steps: Option<Box<crate::work::Work>>,
     },
 }
 
@@ -127,6 +134,27 @@ impl Quantities {
             },
             (Some(_), Self::Unchecked {}) => Some(DiagnosticCode::UnresolvedCall),
         };
-        BoundFindings { copies }
+        let (steps, creation) = match (contract.steps, self) {
+            (false, _) => (None, None),
+            (
+                true,
+                Self::Checked {
+                    steps: Some(work), ..
+                },
+            ) => (
+                work.violation(),
+                if work.created.is_empty() {
+                    None
+                } else {
+                    Some(DiagnosticCode::FreshBudget)
+                },
+            ),
+            (true, _) => (Some(DiagnosticCode::UnresolvedCall), None),
+        };
+        BoundFindings {
+            copies,
+            steps,
+            creation,
+        }
     }
 }

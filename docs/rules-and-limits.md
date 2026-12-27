@@ -27,8 +27,9 @@ A contract does not say that a function is deterministic, free of panics, free o
 | `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
 | Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
+| `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 
-A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
 ## Rules
 

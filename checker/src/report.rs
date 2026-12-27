@@ -44,6 +44,12 @@ pub enum DiagnosticCode {
     /// A copy limit can be exceeded
     #[serde(rename = "BL104")]
     CopyLimit,
+    /// A cycle can run without a successful charge
+    #[serde(rename = "BL105")]
+    UnmeteredCycle,
+    /// A new step budget can be created
+    #[serde(rename = "BL106")]
+    FreshBudget,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -68,6 +74,8 @@ impl DiagnosticCode {
             Self::ForbiddenService => "BL101",
             Self::PotentialAllocation => "BL102",
             Self::CopyLimit => "BL104",
+            Self::UnmeteredCycle => "BL105",
+            Self::FreshBudget => "BL106",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",

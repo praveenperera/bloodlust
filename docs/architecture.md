@@ -143,7 +143,7 @@ The driver sets the variable, together with the flags that register the `bloodlu
 One marker is added to the function. The instrumented body stays the same in both builds.
 
 ```text
-marker  = "#[bloodlust_check::v1(schema = 1, " effects ", " alloc [ ", copies = " u64 ] ")]"
+marker  = "#[bloodlust_check::v1(schema = 1, " effects ", " alloc [ ", copies = " u64 ] [ ", steps" ] ")]"
 effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
@@ -249,6 +249,16 @@ The analysis adds the facts of each callee to its callers until nothing changes.
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
+### Counts and step coverage
+
+The driver records block successors and events while it walks each instance. It uses the same callee for the graph and the block. A call has separate continuations for normal return and cleanup. The checker can split an allocation guard into a region with a limit on return and a wrapper for the rest of the call. Only the wrapper runs the later drops. Failure of the guard cannot resume normal execution.
+
+A copy review is independent of the service rule. Missing reviews yield unknown counts. A copy operation in the report includes the buffer type and a call path. See [counts](counts.md) for the units and controls.
+
+For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
+
+The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. The optional `bound_findings` field lists failures of the new clauses. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
+
 ### Diagnostics
 
 | Code | Meaning | Exit status |
@@ -256,6 +266,8 @@ The analysis adds the facts of each callee to its callers until nothing changes.
 | `BL101` | The root can use a service it does not declare | 1 |
 | `BL102` | The root has a zero limit and can allocate | 1 |
 | `BL104` | The logical copy count exceeds the limit, repeats or overflows | 1 |
+| `BL105` | A cycle can skip every successful step charge | 1 |
+| `BL106` | A call creates a step budget inside a `steps` contract | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
 | `BL301` | An expected root was not found | 2 |
@@ -272,7 +284,7 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 ### Expectation file, schema 1
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
-The optional `copies` field is an unsigned 64-bit count. `no_copy` and `budget(copies = 0)` both emit zero. A missing field makes no claim. Older readers reject the extra field.
+The optional `copies` field is an unsigned 64-bit count. `no_copy` and `budget(copies = 0)` both emit zero. The optional boolean `steps` requires each cycle to spend from the caller’s budget when true. It defaults to false. Older readers reject the extra fields.
 
 `allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` or `{"kind": "limited"}` with `allocations`, `bytes` or both.
 

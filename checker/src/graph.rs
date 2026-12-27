@@ -686,6 +686,7 @@ mod tests {
             path: "crate::draw".parse().unwrap(),
             contract: Contract {
                 copies: None,
+                steps: false,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },

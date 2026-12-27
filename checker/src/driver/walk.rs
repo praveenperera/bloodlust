@@ -91,6 +91,7 @@ impl<'tcx> Walker<'tcx> {
 
     /// Describes everything that the marked items can reach
     pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
+        self.input.needs_steps = items.iter().any(|item| item.contract.steps);
         for item in items {
             let entry = match item.form {
                 RootForm::Supported => {

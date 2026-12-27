@@ -86,6 +86,9 @@ fn proven_limits_cover_the_observed_calls() {
                 bounds["returns"]["allocations"]["maximum"],
                 bounds["prefixes"]["allocations"]["maximum"]
             );
+            if name == "advance" {
+                assert_eq!(bounds["steps"]["coverage"]["kind"], "metered");
+            }
             if name == "caller" {
                 assert_eq!(measured, 3);
                 assert_eq!(bounds["returns"]["allocations"]["maximum"], 3);

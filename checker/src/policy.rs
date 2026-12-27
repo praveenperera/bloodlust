@@ -467,6 +467,9 @@ pub struct Contract {
         deserialize_with = "copy_limit"
     )]
     pub copies: Option<u64>,
+    /// Require a successful charge on each reachable cycle
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steps: bool,
 }
 
 fn copy_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
@@ -488,6 +491,8 @@ pub struct MarkerRecord {
     pub allocations: Option<u64>,
     /// Value of `bytes`, when present
     pub bytes: Option<u64>,
+    /// Presence of `steps`
+    pub steps: bool,
     /// Value of `copies`, when present
     pub copies: Option<u64>,
 }
@@ -547,6 +552,7 @@ impl TryFrom<MarkerRecord> for Contract {
             effects,
             allocation,
             copies: record.copies,
+            steps: record.steps,
         })
     }
 }
@@ -726,6 +732,8 @@ struct ExpectedRootWire {
         deserialize_with = "copy_limit"
     )]
     copies: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    steps: bool,
 }
 
 impl From<ExpectationFile> for ExpectationWire {
@@ -738,6 +746,7 @@ impl From<ExpectationFile> for ExpectationWire {
                 effects: contract.effects,
                 allocation: contract.allocation,
                 copies: contract.copies,
+                steps: contract.steps,
             })
             .collect();
 
@@ -768,6 +777,7 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
                     effects: root.effects,
                     allocation: root.allocation,
                     copies: root.copies,
+                    steps: root.steps,
                 },
             })
             .collect();
@@ -872,12 +882,14 @@ mod tests {
             allocations,
             bytes,
             copies: None,
+            steps: false,
         };
 
         assert_eq!(
             Contract::try_from(record(&["clock"], "limited", None, Some(8))),
             Ok(Contract {
                 copies: None,
+                steps: false,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()

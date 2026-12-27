@@ -9,10 +9,11 @@ use bloodlust_checker::{
     },
     quantities::{Count, Counts, Operation, Position, Quantities},
     report::RootReport,
+    work::{Coverage, LibraryLoop, Work},
 };
 use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
 
-use super::{copies, guard::Guard, rules::RuleMatch, walk::Walker};
+use super::{charges, copies, guard::Guard, rules::RuleMatch, walk::Walker, work};
 
 /// Independent facts that an opaque call can hide
 fn unknown(reason: UnknownReason) -> Vec<Event> {
@@ -49,6 +50,7 @@ fn leaf(rule: &RuleMatch) -> Vec<Event> {
         });
     }
     copies::record_rule(&rule.id, &mut events, true);
+    work::review(rule, &mut events);
     events
 }
 
@@ -106,6 +108,7 @@ pub(super) struct Recording {
     stop: BlockId,
     ret: BlockId,
     unmetered: bool,
+    library: Vec<work::Boundary>,
 }
 
 impl Recording {
@@ -123,11 +126,15 @@ impl Recording {
             stop: at(size + 1),
             ret: at(size + 2),
             unmetered: false,
+            library: vec![],
         }
     }
 
     /// Preserve the effects of skipped inline scopes on every path through them
     pub(super) fn inline(&mut self, bb: BasicBlock, reviewed: &RuleMatch) {
+        if let Some(boundary) = work::boundary(reviewed, None) {
+            self.library.push(boundary);
+        }
         self.unmetered |= reviewed.id.as_str().starts_with("alloc::system-");
         self.body.blocks[bb.as_usize()]
             .events
@@ -251,6 +258,23 @@ impl Recording {
     }
 
     pub(super) fn finish<'tcx>(mut self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
+        if walker.input.needs_steps {
+            let plan = charges::Plan::read(walker, self.function, mir, &mut self.body);
+            walker.input.plans.insert(self.function, plan);
+            for scope in &mir.source_scopes {
+                if let Some((instance, span)) = scope.inlined
+                    && walker.rules.trusted_key(instance.def_id()).as_deref() == Some(charges::NEW)
+                {
+                    self.library.push(work::Boundary {
+                        site: walker.locate(span),
+                        kind: work::Kind::Fresh,
+                    });
+                }
+            }
+            if !self.library.is_empty() {
+                walker.input.boundaries.insert(self.function, self.library);
+            }
+        }
         let operations = copies::record(walker, self.function, mir, &mut self.body);
         if !operations.is_empty() {
             walker.input.operations.insert(self.function, operations);
@@ -269,10 +293,13 @@ impl Recording {
 /// Compiler-independent input collected in the instance namespace of the walk
 #[derive(Debug, Default)]
 pub(super) struct Input {
+    pub(super) needs_steps: bool,
+    pub(super) plans: HashMap<NodeId, charges::Plan>,
+    boundaries: HashMap<NodeId, Vec<work::Boundary>>,
     pub(super) boxed: HashSet<NodeId>,
     operations: HashMap<NodeId, Vec<copies::Operation>>,
     keys: HashMap<NodeId, String>,
-    bodies: HashMap<NodeId, Body>,
+    pub(super) bodies: HashMap<NodeId, Body>,
     guards: HashMap<NodeId, Guard>,
     unmetered: HashSet<NodeId>,
 }
@@ -292,6 +319,19 @@ impl Input {
         if matches!(node, NodeBody::Reviewed(rule) if rule.rule.as_str().starts_with("alloc::system-"))
         {
             self.unmetered.insert(id);
+        }
+        if self.needs_steps {
+            let boundary = if self.key(id) == Some(charges::NEW) {
+                Some(work::Boundary {
+                    site: None,
+                    kind: work::Kind::Fresh,
+                })
+            } else {
+                rule.as_ref().and_then(|rule| work::boundary(rule, None))
+            };
+            if let Some(boundary) = boundary {
+                self.boundaries.entry(id).or_default().push(boundary);
+            }
         }
         let (events, callee) = match node {
             NodeBody::Opaque { missing, .. } => (unknown(missing.reason), None),
@@ -338,6 +378,7 @@ impl Input {
                 }
             }
         }
+        let steps = charges::specialize(&mut self, graph, &mut namespace);
         let mut entries = HashMap::new();
         for &id in namespace.original.clone().iter() {
             let Some(guard) = self.guards.remove(&id) else {
@@ -367,6 +408,18 @@ impl Input {
                 };
                 let summary = analysis.summary(entry);
                 report.with_bounds(Quantities::Checked {
+                    steps: root
+                        .contract
+                        .steps
+                        .then(|| {
+                            source.work(
+                                root.entry,
+                                steps.get(&root.entry).copied().unwrap_or(entry),
+                                &self.boundaries,
+                                &analysis,
+                            )
+                        })
+                        .map(Box::new),
                     operations: source.operations(root.entry, &self.operations),
                     prefixes: Box::new(source.counts(&summary.prefixes)),
                     returns: match summary.returns {
@@ -380,7 +433,7 @@ impl Input {
 }
 
 // separate the synthetic regions from the public graph and its instance and edge counts
-struct Namespace {
+pub(super) struct Namespace {
     builder: GraphBuilder,
     original: Vec<NodeId>,
     labels: Vec<String>,
@@ -415,7 +468,7 @@ impl Namespace {
         id
     }
 
-    fn extra(&mut self, id: NodeId) -> NodeId {
+    pub(super) fn extra(&mut self, id: NodeId) -> NodeId {
         self.add(self.labels[id.index()].clone())
     }
 }
@@ -468,6 +521,91 @@ impl Sources<'_> {
         }
     }
 
+    fn path(&self, mut id: NodeId, site: Option<SourceLocation>) -> Vec<Position> {
+        let mut path = vec![Position {
+            function: self.graph.nodes()[id.index()].label.clone(),
+            site,
+        }];
+        while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
+            path.push(Position {
+                function: self.graph.nodes()[caller.index()].label.clone(),
+                site: edge.site.clone(),
+            });
+            id = caller;
+        }
+        path.reverse();
+        path
+    }
+
+    fn work(
+        &self,
+        root: NodeId,
+        entry: NodeId,
+        boundaries: &HashMap<NodeId, Vec<work::Boundary>>,
+        analysis: &bounds::Analysis,
+    ) -> Work {
+        let cycles = analysis
+            .unticked(entry)
+            .iter()
+            .map(|r| r.witness.path.iter().map(|&at| self.position(at)).collect())
+            .collect();
+        let coverage = match analysis.summary(entry).steps {
+            bounds::Steps::Acyclic => Coverage::Acyclic {},
+            bounds::Steps::Metered => Coverage::Metered {},
+            bounds::Steps::Unticked(_) => Coverage::Unticked { cycles },
+            bounds::Steps::Unknown(reason) => {
+                let Count::Unknown { reason, at } = self.count(&Bound::Unknown(reason)) else {
+                    unreachable!()
+                };
+                Coverage::Unknown { reason, at, cycles }
+            }
+        };
+        let mut created = vec![];
+        let mut library = vec![];
+        let mut owners = self
+            .paths
+            .incoming
+            .keys()
+            .copied()
+            .chain([root])
+            .filter(|id| boundaries.contains_key(id))
+            .collect::<Vec<_>>();
+        owners.sort_by_key(|id| id.index());
+        for id in owners {
+            for boundary in &boundaries[&id] {
+                match &boundary.kind {
+                    work::Kind::Fresh => created.push(self.path(id, boundary.site.clone())),
+                    work::Kind::Library {
+                        operation,
+                        assumption,
+                    } => {
+                        let at = self
+                            .path(id, boundary.site.clone())
+                            .into_iter()
+                            .rev()
+                            .find(|point| point.site.is_some())
+                            .unwrap_or_else(|| {
+                                self.position(BlockId {
+                                    function: id,
+                                    index: 0,
+                                })
+                            });
+                        library.push(LibraryLoop {
+                            at,
+                            operation: operation.clone(),
+                            assumption: (*assumption).to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+        Work {
+            coverage,
+            created,
+            library,
+        }
+    }
+
     fn operations(
         &self,
         root: NodeId,
@@ -485,19 +623,7 @@ impl Sources<'_> {
         owners.sort_by_key(|id| id.index());
         for owner in owners {
             for op in &operations[&owner] {
-                let mut id = owner;
-                let mut path = vec![Position {
-                    function: self.graph.nodes()[owner.index()].label.clone(),
-                    site: op.site.clone(),
-                }];
-                while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
-                    path.push(Position {
-                        function: self.graph.nodes()[caller.index()].label.clone(),
-                        site: edge.site.clone(),
-                    });
-                    id = caller;
-                }
-                path.reverse();
+                let path = self.path(owner, op.site.clone());
                 result.push(Operation {
                     movement: op.movement.clone(),
                     name: op.name.clone(),

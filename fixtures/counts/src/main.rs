@@ -129,6 +129,14 @@ fn recursion(n: usize) {
     }
 }
 
+#[contract(effects(), steps, no_copy)]
+fn advance(steps: &mut bl::Steps<'_>, n: usize) -> Result<(), bl::StepsExhausted> {
+    for _ in 0..n {
+        steps.tick()?;
+    }
+    Ok(())
+}
+
 fn measure<T>(name: &str, run: impl FnOnce(&mut Counts) -> T) {
     let mut count = Counts::default();
     let Run::Within { value, usage } =
@@ -149,6 +157,9 @@ fn main() {
     prepare_thread().unwrap();
     for n in [0, 1, 2, 64, 256] {
         let input = vec![1; n];
+        let mut steps = bl::Steps::new(n as u64);
+        measure("advance", |_| advance(&mut steps, n).unwrap());
+        assert_eq!(steps.used(), n as u64);
         measure("capacity", |_| capacity(n));
         measure("slice", |count| slice(&input, count));
         measure("boxed", |_| boxed(n));

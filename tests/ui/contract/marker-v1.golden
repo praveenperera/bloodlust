@@ -12,3 +12,4 @@ effects(), budget(allocations = 18446744073709551615, bytes = 184467440737095516
 effects(), no_copy => #[bloodlust_check::v1(schema = 1, effects(), alloc = "unlimited", copies = 0)]
 effects(), budget(copies = 3) => #[bloodlust_check::v1(schema = 1, effects(), alloc = "unlimited", copies = 3)]
 effects(), budget(copies = 1, allocations = 4) => #[bloodlust_check::v1(schema = 1, effects(), alloc = "limited", allocations = 4, copies = 1)]
+effects(), steps => #[bloodlust_check::v1(schema = 1, effects(), alloc = "unlimited", steps)]

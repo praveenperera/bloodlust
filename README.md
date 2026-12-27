@@ -4,6 +4,7 @@ Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` and `budget(...)` cap heap requests for a call
+- `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
 - `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
@@ -229,7 +230,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)` or `linear` needs neither.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, copy limits, `steps` or `linear` needs neither.
 
 ## What a result means
 

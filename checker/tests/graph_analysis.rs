@@ -401,6 +401,7 @@ fn unknown(reason: UnknownReason, dimension: UnknownDimension) -> Unknown {
 fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
     Contract {
         copies: None,
+        steps: false,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -996,6 +997,7 @@ impl Random {
 
         Contract {
             copies: None,
+            steps: false,
             effects,
             allocation,
         }

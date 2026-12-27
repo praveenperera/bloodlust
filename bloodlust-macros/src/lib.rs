@@ -10,12 +10,13 @@ mod expand;
 mod function;
 mod policy;
 
-/// Declares the host services and allocation budget of a function
+/// Declares host services, heap and copy limits and step coverage for a function
 ///
 /// ```text
 /// #[contract(effects(<service>, ...))]
 /// #[contract(effects(<service>, ...), no_alloc)]
 /// #[contract(effects(<service>, ...), no_copy)]
+/// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>))]
 /// ```
 ///
@@ -33,7 +34,8 @@ mod policy;
 /// Without it they are a compile error, so no limit is ever accepted and then not enforced
 ///
 /// On stable Rust the macro checks the syntax and enforces heap limits at run time.
-/// Use `cargo bloodlust check` for service and copy checks
+/// Use `cargo bloodlust check` for services, copies and `steps`. The `steps` clause requires
+/// every cycle to spend from a step budget supplied by the caller or a loan from that budget
 ///
 /// # Panics
 ///
