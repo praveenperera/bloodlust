@@ -69,7 +69,7 @@ pub enum CheckStatus {
     Pass,
     /// Every expected root was judged and at least one failed
     Findings,
-    /// At least one target could not be judged or had no reviewed contracts
+    /// The run had an error, differed from review or judged no contracts
     ToolFailure,
 }
 

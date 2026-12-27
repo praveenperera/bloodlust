@@ -223,7 +223,7 @@ Only add the service to `effects(...)` if the function is actually supposed to u
 
 ### Running in CI
 
-Use [one check for several targets](docs/cli.md#several-targets) with `--workspace` or repeated `-p`, `--lib` and `--bin`. Review one expectation file for each selection and feature set. Fail CI on any non-zero status. Status 1 means a finding. Status 2 means at least one target could not be judged, had no contracts or differed from the review.
+Use [one check for several targets](docs/cli.md#several-targets) with `--workspace` or repeated `-p`, `--lib` and `--bin`. Review one expectation file for each selection and feature set. Keep entries for targets without contracts. They appear in the summary and do not count as passes. Fail CI on any non-zero status. Status 1 means a finding. Status 2 means a tool failed, the inventory differs or no contract was judged.
 
 The two commands under [Install](#install) set up a CI runner too.
 

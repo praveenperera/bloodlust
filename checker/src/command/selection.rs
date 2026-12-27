@@ -80,7 +80,7 @@ pub enum SelectionError {
     },
     /// The library is not an ordinary Rust library
     #[error(
-        "the library of `{0}` is not a Rust library, only crate types `lib` and `rlib` can be checked"
+        "cannot check the library of `{0}`. Add the `rlib` crate type or select other packages with `-p`"
     )]
     UnsupportedLibrary(PackageName),
     /// Cargo returned a name outside the supported form
@@ -115,11 +115,74 @@ pub(super) struct SelectedUnit {
     pub(super) resolved_features: FeatureSet,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct UnsupportedLibrary {
     pub(super) package: PackageName,
     pub(super) target: Target,
+    pub(super) features: FeatureSet,
+    pub(super) contracts: ContractAccess,
+}
+
+/// Whether a library that the driver cannot inspect can declare a contract
+pub(super) enum ContractAccess {
+    Absent,
+    Possible,
+}
+
+impl UnsupportedLibrary {
+    fn resolve(
+        metadata: &Metadata,
+        id: &PackageId,
+        package: PackageName,
+        name: TargetName,
+    ) -> Result<Self, SelectionError> {
+        let unresolved = || SelectionError::Unresolved(package.clone());
+        let graph = metadata.resolve.as_ref().ok_or_else(unresolved)?;
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == *id)
+            .ok_or_else(unresolved)?;
+        Ok(Self {
+            contracts: ContractAccess::resolve(metadata, graph, node).ok_or_else(unresolved)?,
+            package,
+            target: Target {
+                kind: TargetKind::Lib,
+                name,
+            },
+            features: parse_features(node.features.iter().map(ToString::to_string))?,
+        })
+    }
+}
+
+impl ContractAccess {
+    fn resolve<'a>(
+        metadata: &Metadata,
+        graph: &'a cargo_metadata::Resolve,
+        node: &'a cargo_metadata::Node,
+    ) -> Option<Self> {
+        // start with edges, since the macro crate cannot use its own attribute
+        let mut pending = vec![node];
+        let mut visited = BTreeSet::new();
+        while let Some(current) = pending.pop() {
+            for dep in &current.deps {
+                if !dep
+                    .dep_kinds
+                    .iter()
+                    .any(|kind| kind.kind == DependencyKind::Normal)
+                    || !visited.insert(&dep.pkg)
+                {
+                    continue;
+                }
+                // resolve the package ID because a dependency can be renamed or re-exported
+                let dependency = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
+                if matches!(dependency.name.as_str(), "bloodlust" | "bloodlust-macros") {
+                    return Some(Self::Possible);
+                }
+                pending.push(graph.nodes.iter().find(|n| n.id == dep.pkg)?);
+            }
+        }
+        Some(Self::Absent)
+    }
 }
 
 pub(super) struct BuildPlan {
@@ -199,16 +262,13 @@ impl BuildPlan {
                 missing.remove(&selector);
                 let unit =
                     match SelectedUnit::new(&metadata, package, name, target, selector.kind()) {
-                        Err(SelectionError::UnsupportedLibrary(package))
-                            if selection.is_batch() =>
-                        {
-                            unsupported.push(UnsupportedLibrary {
-                                package,
-                                target: Target {
-                                    kind: TargetKind::Lib,
-                                    name: TargetName::try_from(target.name.clone())?,
-                                },
-                            });
+                        Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
+                            unsupported.push(UnsupportedLibrary::resolve(
+                                &metadata,
+                                &package.id,
+                                name,
+                                TargetName::try_from(target.name.clone())?,
+                            )?);
                             continue;
                         }
                         other => other?,

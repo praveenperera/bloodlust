@@ -776,26 +776,8 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
     .unwrap();
 
     reuse::cargo(&root, &["generate-lockfile"]);
-    let invoke = |action, selection: &[&str], expected| {
-        let mut cmd = clean_command(Path::new(COMMAND));
-        cmd.current_dir(&root)
-            .env("BLOODLUST_CACHE_DIR", project.root.path("cache"))
-            .arg(action)
-            .args(["--manifest-path", "Cargo.toml"])
-            .args(selection);
-        let path = if action == "inventory" {
-            let _ = fs::remove_file(root.join("review.json"));
-            cmd.args(["--out", "review.json"]);
-            "review.json"
-        } else {
-            cmd.args(["--expect", "review.json", "--json", "results.json"]);
-            "results.json"
-        };
-        let output = cmd.output().unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(expected), "{stderr}");
-        let json: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
-        (json, stderr)
+    let invoke = |action: &str, selection: &[&str], expected| {
+        batch_command(&root, action, selection, expected)
     };
     let packages = [
         "-p", "one", "-p", "two", "--lib", "--lib", "--bin", "one", "--bin", "two",
@@ -820,16 +802,22 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
     assert!(missing.contains("missing package `shared`"), "{missing}");
 
     let (mut all, _) = invoke("inventory", &["--workspace"], 0);
-    let (result, text) = invoke("check", &["--workspace"], 2);
+    let (result, text) = invoke("check", &["--workspace"], 1);
     assert!(text.contains("has no contracts"), "{text}");
     let targets = result["targets"].as_array().unwrap();
     assert_eq!(targets.len(), 5);
-    assert_eq!(all["unsupported_libraries"][0]["package"], "derive");
+    assert_eq!(all["targets"].as_array().unwrap().len(), 5);
     let unsupported = targets
         .iter()
         .find(|target| target["package"] == "derive")
         .unwrap();
-    assert_eq!(unsupported["outcome"]["result"], "tool-failure");
+    assert_eq!(unsupported["outcome"]["result"], "no-contracts");
+    assert_eq!(
+        text.lines().last(),
+        Some(
+            "total: targets judged 3, without contracts 2, with errors 0, contracts passed 2, failed 1"
+        )
+    );
     let empty = targets
         .iter()
         .find(|target| target["package"] == "shared")
@@ -872,7 +860,11 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
         "fn main() { let _: u8 = false; }",
     )
     .unwrap();
-    let (failed, _) = invoke("check", &bins, 2);
+    let (failed, text) = invoke("check", &bins, 2);
+    assert!(
+        text.ends_with("with errors 2, no contracts were judged\n"),
+        "{text}"
+    );
     let errors = failed["targets"].as_array().unwrap();
     assert_eq!(errors.len(), 2);
     for entry in errors {
@@ -882,4 +874,163 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
             "E0308"
         );
     }
+}
+
+fn batch_command(root: &Path, action: &str, selection: &[&str], expected: i32) -> (Value, String) {
+    let mut cmd = clean_command(Path::new(COMMAND));
+    cmd.current_dir(root)
+        .env("BLOODLUST_CACHE_DIR", root.parent().unwrap().join("cache"))
+        .arg(action)
+        .args(["--manifest-path", "Cargo.toml"])
+        .args(selection);
+    let path = if action == "inventory" {
+        let _ = fs::remove_file(root.join("review.json"));
+        cmd.args(["--out", "review.json"]);
+        "review.json"
+    } else {
+        cmd.args(["--expect", "review.json", "--json", "results.json"]);
+        "results.json"
+    };
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(expected), "{stderr}");
+    let json: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+    (json, stderr)
+}
+
+#[test]
+fn workspace_requires_a_judgment_even_for_the_runtime_and_its_macro() {
+    let project = Consumer::new("empty-workspace");
+    let root = project.root.path("consumer");
+    let (inventory, _) = batch_command(&root, "inventory", &["--workspace"], 0);
+    let entries = inventory["targets"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["roots"] == serde_json::json!([])),
+        "{entries:?}"
+    );
+    let (result, text) = batch_command(&root, "check", &["--workspace"], 2);
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .all(|t| t["outcome"]["result"] == "no-contracts"),
+        "{targets:?}"
+    );
+    assert!(text.contains("package `bloodlust-macros`"), "{text}");
+    assert!(text.ends_with("no contracts were judged\n"), "{text}");
+}
+
+#[test]
+fn workspace_empty_targets_are_neutral_only_when_reviewed_and_contract_free() {
+    let project = Consumer::new("mixed");
+    let root = project.root.path("consumer/mixed");
+    for name in ["corelib", "plain", "derive"] {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(root.join(name).join("src/lib.rs"), "").unwrap();
+        let options = if name == "derive" {
+            "[lib]\nproc-macro=true\n[dependencies]\nreader={package='corelib',path='../corelib',optional=true}\n[dev-dependencies]\nbloodlust={path='../..'}"
+        } else {
+            "[dependencies]\nbloodlust={path='../..'}"
+        };
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\n{options}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['corelib','plain','derive']\n",
+    )
+    .unwrap();
+    let contract = "#[bloodlust::contract(effects())] pub fn read() {}";
+    fs::write(root.join("corelib/src/lib.rs"), contract).unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let workspace = ["--workspace"];
+    let (inventory, _) = batch_command(&root, "inventory", &workspace, 0);
+    let entries = inventory["targets"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    for name in ["derive", "plain"] {
+        let entry = entries.iter().find(|e| e["package"] == name).unwrap();
+        assert_eq!(entry["roots"], serde_json::json!([]));
+    }
+    let (checked, text) = batch_command(&root, "check", &workspace, 0);
+    let targets = checked["targets"].as_array().unwrap();
+    assert_eq!(
+        targets
+            .iter()
+            .filter(|t| t["outcome"]["result"] == "no-contracts")
+            .count(),
+        2
+    );
+    assert_eq!(
+        text.lines().last(),
+        Some(
+            "total: targets judged 1, without contracts 2, with errors 0, contracts passed 1, failed 0"
+        )
+    );
+
+    fs::write(root.join("plain/src/lib.rs"), contract).unwrap();
+    let (added, text) = batch_command(&root, "check", &workspace, 2);
+    assert!(
+        added["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["package"] == "plain" && t["outcome"]["result"] == "inventory-mismatch")
+    );
+    assert!(
+        text.ends_with("with errors 1, contracts passed 1, failed 0\n"),
+        "{text}"
+    );
+    fs::write(root.join("plain/src/lib.rs"), "").unwrap();
+    fs::write(
+        root.join("corelib/src/lib.rs"),
+        contract.replace("{}", "{ let _ = std::time::Instant::now(); }"),
+    )
+    .unwrap();
+    let (_, text) = batch_command(&root, "check", &workspace, 1);
+    assert!(text.ends_with("contracts passed 0, failed 1\n"), "{text}");
+
+    // the optional edge through an alias now reaches bloodlust transitively
+    let enabled = ["--workspace", "--all-features"];
+    let (unknown, text) = batch_command(&root, "check", &enabled, 2);
+    assert!(
+        text.contains("Add the `rlib` crate type") && text.contains("`-p`"),
+        "{text}"
+    );
+    assert!(
+        unknown["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["package"] == "derive" && t["outcome"]["result"] == "tool-failure")
+    );
+    let (inventory, _) = batch_command(&root, "inventory", &enabled, 0);
+    let entry = inventory["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["package"] == "derive")
+        .unwrap();
+    assert_eq!(entry.get("roots"), Some(&Value::Null));
+    let (_, text) = batch_command(&root, "check", &enabled, 2);
+    assert!(
+        text.ends_with("with errors 1, contracts passed 0, failed 1\n"),
+        "{text}"
+    );
+
+    // a renamed macro package alone is enough to make a cdylib unsafe to skip
+    fs::write(root.join("derive/Cargo.toml"), "[package]\nname='derive'\nversion='1.0.0'\nedition='2024'\n[lib]\ncrate-type=['cdylib']\n[dependencies]\nattr={package='bloodlust-macros',path='../../bloodlust-macros'}\n").unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    batch_command(&root, "inventory", &workspace, 0);
+    let (_, text) = batch_command(&root, "check", &workspace, 2);
+    assert!(
+        text.contains("cannot check the library of `derive`"),
+        "{text}"
+    );
 }

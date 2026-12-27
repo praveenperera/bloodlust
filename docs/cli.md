@@ -87,13 +87,15 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml \
   --expect reviewed.json --json result.json
 ```
 
-A workspace selection, several distinct packages or several distinct target options use a file with a `targets` array. Each element is a [single expectation](#expectation-file). When a target has no contracts, its entry contains `package`, `target`, `features` and an empty `roots` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
+A workspace selection, several distinct packages or several distinct target options use one expectation file with a `targets` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
 
-Libraries with an unsupported crate type, such as a procedural macro, appear in a separate `unsupported_libraries` array in the expectation file. Keep these entries when you review the file. Each gets a tool failure in the result. The checker still analyzes the supported targets.
+For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If someone later adds a contract, the check reports an inventory mismatch.
 
-The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The latter names a target with no contracts in either the source or the reviewed file. A contract added or removed since review causes an inventory mismatch.
+For libraries the checker cannot inspect, such as procedural macros and libraries that only produce a `cdylib`, the checker follows normal dependencies for the selected features. If neither `bloodlust` nor `bloodlust-macros` is a direct or transitive dependency, the library gets an empty `roots` array. Otherwise `inventory` writes `"roots": null` and `check` reports a tool failure. Add `rlib` to the crate types where possible, or select packages with `-p`.
 
-Status 2 takes precedence over 1, and 1 over 0. A target without contracts gives status 2. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
+The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The last line counts judged targets, targets without contracts, targets with errors, and contracts that passed or failed.
+
+A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If no contract was judged, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
 
 ## `inventory`
 
@@ -112,9 +114,9 @@ The list shows what the source declares, not what was approved, and a contract t
 
 | Status | Meaning |
 |---|---|
-| 0 | Every expected contract was judged and passed. Also a successful `inventory`, `--help` or `--version` |
+| 0 | At least one contract was judged and all expected contracts passed. Also a successful `inventory`, `--help` or `--version` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | At least one target could not be judged or has no contracts, or the inventory differs |
+| 2 | A tool failed, the inventory differs or no contract was judged |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 

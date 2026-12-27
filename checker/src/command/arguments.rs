@@ -45,7 +45,7 @@ Options:
 Exit status:
   0  Every expected contract was judged and passed
   1  Every expected contract was judged and at least one failed
-  2  A target could not be judged, has no contracts, or differs from the review
+  2  A check failed to run, differed from review or judged no contracts
 ";
 
 /// Parsed command line

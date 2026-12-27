@@ -1267,7 +1267,9 @@ fn libraries_are_selected_by_kind() {
     );
 
     use_library(&mut setup, json!(["proc-macro"]));
-    setup.run(&args).tool_failure("is not a Rust library");
+    setup
+        .run(&args)
+        .tool_failure("Add the `rlib` crate type or select other packages with `-p`");
 }
 
 // environment and toolchain
