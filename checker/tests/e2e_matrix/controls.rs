@@ -42,6 +42,8 @@ pub enum Area {
     Integration,
     /// A library with only some of its features
     Features,
+    /// Call shims, attributes and library operations stabilized in Rust 1.101
+    Rust101,
 }
 
 /// One check and the judgment of every contract in its target
@@ -343,8 +345,173 @@ pub const DEPENDENCY_MIX: Case = case(
     ],
 );
 
+const RUST_101: &str = "static-matrix/rust-101/src/lib.rs";
+const RUST_101_ROOTS: &[Root] = &[
+    holds("crate::pass_direct", Area::Rust101),
+    holds("crate::pass_generic", Area::Rust101),
+    holds("crate::pass_iterator", Area::Rust101),
+    holds("crate::pass_declared", Area::Rust101),
+    breaks(
+        "crate::bad_direct",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_generic",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::apply", "Fn<", "matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_once",
+        Area::Rust101,
+        &[clock(
+            &[
+                "matrix_rust_101::apply_once",
+                "FnOnce<",
+                "matrix_rust_101::clock_system",
+            ],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_iterator",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["FnMut<", "matrix_rust_101::heap"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    breaks(
+        "crate::bad_option",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["FnOnce<", "matrix_rust_101::heap_unwind"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_pointer",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &["matrix_rust_101::apply"],
+            "call through extern \"C\" fn",
+            (RUST_101, "f(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_dyn",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &["matrix_rust_101::dynamic"],
+            "dynamic call",
+            (RUST_101, "f(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_foreign",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "raw-ffi",
+            &["FnOnce<"],
+            "matrix_rust_101::abs",
+            (RUST_101, "x.map(abs)"),
+        )],
+    ),
+    holds("crate::pass_below", Area::Rust101),
+    holds("crate::pass_above", Area::Rust101),
+    holds("crate::pass_budget", Area::Rust101),
+    breaks(
+        "crate::bad_speed",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::clock_speed"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_none",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["matrix_rust_101::heap_none"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    holds("crate::pass_into_chars", Area::Rust101),
+    holds("crate::pass_try_remove", Area::Rust101),
+    holds("crate::pass_split", Area::Rust101),
+    breaks(
+        "crate::bad_split",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["split_once", "bad_split::{closure"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(1u8)"),
+        )],
+    ),
+    holds("crate::pass_funnel", Area::Rust101),
+    holds("crate::pass_pointers", Area::Rust101),
+    holds("crate::pass_nonzero", Area::Rust101),
+    holds("crate::pass_sync_view", Area::Rust101),
+    breaks(
+        "crate::bad_boxed_exact",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["into_boxed_slice"],
+            "alloc::alloc::Global::shrink_impl",
+            (RUST_101, "x.into_boxed_slice()"),
+        )],
+    ),
+    breaks(
+        "crate::bad_boxed",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["into_boxed_slice"],
+            "alloc::alloc::Global::shrink_impl",
+            (RUST_101, "x.into_boxed_slice()"),
+        )],
+    ),
+    holds("crate::pass_into_iter", Area::Rust101),
+];
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
+    case(
+        "matrix-rust-101",
+        Lib,
+        "",
+        "static-matrix/rust-101/expect.json",
+        RUST_101_ROOTS,
+    ),
     case(
         "frame-demo",
         Bin,

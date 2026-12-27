@@ -383,6 +383,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "matrix-rust-101"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+]
+
+[[package]]
 name = "matrix-support"
 version = "0.0.0"
 

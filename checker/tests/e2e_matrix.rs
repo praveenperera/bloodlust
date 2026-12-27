@@ -29,7 +29,7 @@ mod harness;
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 13] = [
+const EXPECTED: [(Area, usize); 14] = [
     (Area::Downstream, 28),
     (Area::Positive, 9),
     (Area::ServiceFamily, 7),
@@ -43,6 +43,7 @@ const EXPECTED: [(Area, usize); 13] = [
     (Area::Scratch, 7),
     (Area::Integration, 18),
     (Area::Features, 11),
+    (Area::Rust101, 28),
 ];
 
 /// Cargo builds that run at the same time

@@ -157,6 +157,8 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 
 Freeing storage is not a request. See `support::deallocate`.
 
+With the global allocator, `Vec::into_boxed_slice` can shrink the allocation and fails `no_alloc`. Rust guarantees in-place conversion when `len() == capacity()`. The checker does not track that equality, even inside a branch that tests it.
+
 #### Vectors and boxes with their own allocator
 
 A rule of this table means the heap. It applies to a `Vec` or `Box` whose allocator is `Global` or `System`, the two that stand for the heap. The compiler says which type parameters of an operation are allocators, so this holds for every operation in the standard library and does not depend on a name.
