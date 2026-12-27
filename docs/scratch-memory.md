@@ -1,6 +1,6 @@
 # Scratch memory
 
-In Bloodlust 0.1.0, a function with `#[contract(effects(), no_alloc)]` can lend each helper a slice of storage that already exists. Size the buffer for the parts that must fit **at the same time**.
+A function with `#[contract(effects(), no_alloc)]` can lend each helper a slice of storage that already exists. Size the buffer for the parts that must fit **at the same time**.
 
 | Choose | When |
 |---|---|
@@ -71,7 +71,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p scratch-memory \
 
 The library passes. The check covers `count_matches` and its callees. It does not cover the caller's setup.
 
-If you use a vector, pass `&mut buffer[..]` after setting its length. Capacity alone gives an empty vector no elements to borrow. The 0.1.0 checker reports possible `Vec` growth for **any allocator**. For example, it reported `BL102` for `push` on a vector backed by `bump-scope`, even with space reserved for the push.
+If you use a vector, pass `&mut buffer[..]` after setting its length. Capacity alone gives an empty vector no elements to borrow. The checker reports possible `Vec` growth for **any allocator**. For example, it reported `BL102` for `push` on a vector backed by `bump-scope`, even with space reserved for the push.
 
 ## Read the result
 

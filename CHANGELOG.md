@@ -16,6 +16,8 @@ The command now runs `cargo check` instead of `cargo build`, so it no longer rep
 
 `cargo bloodlust --version` prints the version of the checker and its pinned toolchain.
 
+The repository has a [skill for coding agents](https://github.com/praveenperera/bloodlust/blob/master/README.md#skill-for-coding-agents). It teaches them to design with Bloodlust, choose and repair contracts, and read the checker’s results.
+
 ## 0.1.1
 
 Fixed a checker bug that stopped valid crates from compiling. Projects that used `thiserror` could get an error about `extern crate std as core`. Calls to a crate’s own exported macros through `crate::` could cause an error or a future compatibility warning. The checker also accepts crates that register their own tools or enable the same nightly features.
