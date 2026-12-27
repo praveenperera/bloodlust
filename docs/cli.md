@@ -49,7 +49,7 @@ If the analysis alone detects a compiler error, such as a failed constant assert
 
 ### Cost
 
-Each selected check runs one extra metadata check in the [dependency cache](#dependency-cache). The first run builds dependencies there. Later runs check their inputs and always analyze the selected crate. An ordinary Cargo build may already have cached dependencies without their MIR. Reusing those artifacts cannot give the same evidence.
+Each selected check runs one extra metadata check in the [dependency cache](#dependency-cache). The first run builds dependencies there. Later runs check their inputs and always analyze the selected crate. Cargo then checks the crates that depend on it again, even when no source changed. An ordinary Cargo build may already have cached dependencies without their MIR. Reusing those artifacts cannot give the same evidence.
 
 On one library with one arithmetic contract, Rust 1.101.0, two Cargo jobs and a release checker on a shared Ryzen 9 9950X, the first enabled check took 6.70 seconds with a warm ordinary Cargo build and an empty analysis cache. Six alternating pairs per case gave these warm wall times.
 
@@ -58,7 +58,9 @@ On one library with one arithmetic contract, Rust 1.101.0, two Cargo jobs and a 
 | Unchanged | 0.01 s | 0.41 s | 0.35–0.49 s |
 | One literal edited | 0.04 s | 0.46 s | 0.36–0.61 s |
 
-These times include Cargo startup. The host was busy. Dependency count, build scripts and the size of the reachable graph can change both costs.
+In a second run, two small workspace libraries each called the checked library. The first enabled check took 3.47 seconds. Cargo checked all three libraries on each enabled run. In six alternating pairs, the unchanged median rose from 10 ms to 360 ms. After editing one literal in the base library, the median rose from 45 ms to 345 ms.
+
+Both measurements include Cargo startup. The timer resolution was 10 ms. The host load varied between runs. The number and size of dependent crates, build scripts and the size of the reachable graph can change both costs.
 
 ## `check`
 
