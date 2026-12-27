@@ -86,7 +86,7 @@ On one library with one arithmetic contract, Rust 1.101.0, two Cargo jobs and a 
 
 In a second run, two small workspace libraries each called the checked library. The first enabled check took 3.47 seconds. Cargo checked all three libraries on each enabled run. In six alternating pairs, the unchanged median rose from 10 ms to 360 ms. After editing one literal in the base library, the median rose from 45 ms to 345 ms.
 
-Both measurements include Cargo startup. The timer resolution was 10 ms. The host load varied between runs. The number and size of dependent crates, build scripts and the size of the reachable graph can change both costs.
+Those wall times predate [compiler query reuse and the new CPU measurements](performance.md#automatic-checks-after-031). Both measurements include Cargo startup. The timer resolution was 10 ms. The host load varied between runs. The number and size of dependent crates, build scripts and the size of the reachable graph can change both costs.
 
 To see which checker is installed and which compiler it needs, use `--version` or `-V`. This works without the pinned toolchain.
 

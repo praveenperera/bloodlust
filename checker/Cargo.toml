@@ -46,3 +46,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+
+# skip local thin LTO to shorten installs and rebuilds of both binaries
+[profile.release]
+lto = "off"

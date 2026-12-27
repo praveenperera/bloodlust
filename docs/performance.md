@@ -627,6 +627,74 @@ Reading and decoding that report varied from 1.55 to 93.45 ms. Three
 samples cannot establish a stable saving on that input. Even removing
 the entire solver would save only 1.8 ms on B's warm dev check.
 
+### Building the checker after 0.3.1
+
+Turning off local thin LTO (link-time optimization within a crate) in
+the checker's release profile cut **clean install CPU time by 20%**.
+A rebuild after a checker library edit used 32% less CPU. The two installed
+binaries grew from 7.66 to 8.98 MiB together. This profile belongs to the
+checker workspace. It does not affect programs that use Bloodlust.
+
+Each clean run installed both binaries with `cargo install --path checker
+--locked --all-features --offline` into an empty root with fresh target
+and build directories. Sources were already downloaded. Compiler wrappers
+were off. Cargo used four jobs on the same four logical CPUs. The one-minute
+load was 12 to 20. The rebuild test changed an integer constant in the
+checker library, ran `cargo build --release --locked --all-features` and
+repeated the build without an edit. Load was 11 to 14. Both tests used
+the same compiler and five alternating blocks as the checks above.
+
+| Operation and setting | CPU s | Paired change, % [95% CI] | Elapsed s | Largest process, MiB |
+|---|---:|---:|---:|---:|
+| Clean install, default release | 63.99 | — | 19.34 | 621 |
+| Same install against itself | 64.23 | +1.2 [−3.7, +5.5] | 19.21 | 621 |
+| Clean install, LTO off | 51.15 | −19.9 [−22.1, −16.6] | 15.77 | 625 |
+| Clean install, optimization level 1 | 51.12 | −20.7 [−21.0, −20.1] | 15.86 | 558 |
+| Clean install, level 2 and dependencies at 1 | 74.59 | +16.7 [+13.0, +21.9] | 22.64 | 623 |
+| Clean install, four diagnostic dependencies at 0 | 60.63 | −4.5 [−8.1, +4.1] | 18.44 | 619 |
+| Library edit, default release | 34.94 | — | 12.15 | 612 |
+| Same edit against itself | 35.02 | −0.9 [−6.1, +7.5] | 12.39 | 612 |
+| Library edit, LTO off | 23.62 | −32.4 [−36.8, −27.2] | 9.14 | 612 |
+| Unchanged, default release | 0.02 | — | 0.03 | 34 |
+| Unchanged against itself | 0.02 | 0 [−33, +50] | 0.03 | 34 |
+| Unchanged, LTO off | 0.02 | 0 [−33, +50] | 0.03 | 34 |
+
+Level 1 saved about as much CPU, but produced 9.51 MiB of binaries.
+Disabling LTO kept level 3 and gave the smaller pair. A separate build
+with per-process timers spent 21.64 CPU seconds in the checker library,
+20.72 in the driver and 9.28 in `object`, `backtrace`, `gimli` and
+`tracing-subscriber`. Lowering optimization for just those four had no
+clear benefit. The checker keeps the default error reporting features.
+The two versions of `cpufeatures` required by the hash libraries took
+about 0.01 CPU seconds together.
+
+With query reuse on, five more alternating blocks found no clear change
+to the cost of running the checker. On B the warm dev median went from
+2.55 to 2.77 s (+3% paired [−8, +24], self −3% [−6, +1]). Release stayed
+at 2.54 s (0% [−16, +10], self −6% [−18, +4]). Paired changes on the other
+three inputs ranged from −6% to +2%, all within noise. Load was 8 to 19.
+All 192 checks matched their reference reports. The combined changes
+also passed the same byte comparison on all 88 control files.
+
+### Automatic checks after 0.3.1
+
+On a library with one arithmetic contract, [automatic mode](cli.md#automatic-checks)
+added 143 ms of CPU to an unchanged `cargo check` and 135 ms after changing
+one literal. Plain Cargo can skip an unchanged target. The wrapper must
+run the extra metadata check and issue a fresh judgment. Adding a call
+to the clock failed the check and removing it restored the pass.
+
+Eight alternating blocks used the same logical CPU, one Cargo job and
+warm caches. The one-minute load was 8.5. Values are median process-tree
+CPU milliseconds with the observed range of paired differences.
+
+| Input | Plain | Comparison | Added CPU ms [range] |
+|---|---:|---:|---:|
+| Unchanged against itself | 27 | 26 | 0 [−2, +1] |
+| Unchanged with automatic checks | 27 | 169 | +143 [140, 147] |
+| Edit against itself | 38 | 37.5 | −0.5 [−2, +5] |
+| Edit with automatic checks | 38 | 172 | +134.5 [131, 140] |
+
 ## Environment
 
 | Part | Value |
