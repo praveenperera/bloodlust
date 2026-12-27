@@ -536,6 +536,46 @@ fn findings_are_a_complete_run_with_status_1() {
 }
 
 #[test]
+fn findings_explain_empty_storage_and_erased_panic_payloads() {
+    for rule in ["alloc::vec-with-capacity", "alloc::slice-to-vec"] {
+        let mut setup = Setup::new("empty-storage");
+        fail_draw(
+            &mut setup.report,
+            DiagnosticCode::PotentialAllocation.as_str(),
+            json!({"kind": "potential-allocation"}),
+            json!({"effects": [], "may_allocate": true, "unknowns": []}),
+        );
+        setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
+        let outcome = setup.check();
+        outcome.complete(1);
+        assert!(
+            outcome
+                .stderr
+                .contains("use `Vec::new()` for an empty vector")
+        );
+    }
+
+    let mut setup = Setup::new("panic-payload");
+    let unknown = json!({"reason": "dynamic-dispatch", "dimension": "both"});
+    fail_draw(
+        &mut setup.report,
+        DiagnosticCode::UnresolvedCall.as_str(),
+        json!({"kind": "unknown", "unknown": unknown}),
+        json!({"effects": [], "may_allocate": false, "unknowns": [unknown]}),
+    );
+    let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
+    witness["rule"] = Value::Null;
+    witness["operation"] = json!("dynamic drop of dyn core::any::Any + core::marker::Send");
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome
+            .stderr
+            .contains("For catch_unwind, return the result")
+    );
+}
+
+#[test]
 fn only_a_zero_limit_explains_exhaustion() {
     let mut setup = Setup::new("exhaustion");
     let exhaustion = |callee: &str| {

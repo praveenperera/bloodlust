@@ -132,11 +132,24 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
                 "move the call to the caller and pass its result in, or declare `{service}` and update the expectation file"
             ),
         ),
-        Violation::PotentialAllocation {} => (
-            "can allocate, but declares a limit of zero".to_owned(),
-            "pass in preallocated storage, or declare a budget and update the expectation file"
-                .to_owned(),
-        ),
+        Violation::PotentialAllocation {} => {
+            let advice = if finding.witnesses().iter().any(|witness| {
+                witness.rule.as_ref().is_some_and(|rule| {
+                    matches!(
+                        rule.as_str(),
+                        "alloc::vec-with-capacity" | "alloc::slice-to-vec"
+                    )
+                })
+            }) {
+                "use `Vec::new()` for an empty vector. The checker does not track the capacity or slice length"
+            } else {
+                "pass in preallocated storage, or declare a budget and update the expectation file"
+            };
+            (
+                "can allocate, but declares a limit of zero".to_owned(),
+                advice.to_owned(),
+            )
+        }
         Violation::Unknown { unknown } => {
             let affected = match unknown.dimension {
                 UnknownDimension::Effects => "services",
@@ -144,10 +157,21 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
                 UnknownDimension::Both => "services and allocation",
             };
 
-            (
-                format!("{affected} unknown because of `{}`", wire_name(&unknown.reason)),
+            let advice = if finding.witnesses().iter().any(|witness| {
+                witness
+                    .operation
+                    .starts_with("dynamic drop of dyn core::any::Any")
+            }) {
+                "dropping a Box<dyn Any + Send> can run an unknown destructor. For catch_unwind, return the result to the caller"
+            } else {
                 "replace the operation with a direct call that can be followed, or move it out of the contract"
-                    .to_owned(),
+            };
+            (
+                format!(
+                    "{affected} unknown because of `{}`",
+                    wire_name(&unknown.reason)
+                ),
+                advice.to_owned(),
             )
         }
     };
