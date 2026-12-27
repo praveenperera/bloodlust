@@ -1,7 +1,8 @@
 //! Groups of operations with the same boundary on the pinned Linux target
 
 use super::{
-    Coverage::{Complete, Missing, Partial, PartialPath},
+    Callback,
+    Coverage::{Complete, Invoke, Missing, Partial},
     Rule,
     inventory::{ENV, FS, NET, NONE, PROCESS, STDIO, rule},
 };
@@ -131,7 +132,7 @@ pub(super) const SERVICES: &[Rule] = families! {
     "support::time-arithmetic", NONE, false, Complete => {
         "std::time::SystemTime": saturating_add, saturating_sub, saturating_duration_since;
     }
-    "support::once", NONE, false, super::Coverage::InvokeOnce(super::Callback::Once) => {
+    "support::once", NONE, false, Invoke(Callback::Once) => {
         "std::sync::once::Once": call_once, call_once_force;
     }
     "support::lock", NONE, false, Complete => {
@@ -139,7 +140,7 @@ pub(super) const SERVICES: &[Rule] = families! {
         "std::sys::sync::once::futex::Once": wait;
     }
     // a caught panic allocates its payload before the caller's guard closes
-    "support::catch-unwind", NONE, true, super::Coverage::InvokeOnce(super::Callback::Catch) => {
+    "support::catch-unwind", NONE, true, Invoke(Callback::Catch) => {
         "std::panic": catch_unwind;
     }
     "support::lazy", NONE, false, super::Coverage::LazyFunction => {
@@ -149,7 +150,7 @@ pub(super) const SERVICES: &[Rule] = families! {
     "tls::local-key", NONE, false, super::Coverage::PartialThreadLocal => {
         "std::thread::local::LocalKey": with, try_with, initialize_with, set, get, take, replace, update, with_borrow, with_borrow_mut;
     }
-    "tls::register", NONE, false, super::Coverage::InvokeOnce(super::Callback::Local) => {
+    "tls::register", NONE, false, Invoke(Callback::Local) => {
         "std::sys::thread_local::native::lazy::Storage": get_or_init_slow;
     }
     "tls::register", NONE, true, Complete => {
@@ -244,7 +245,7 @@ pub(super) const SERVICES: &[Rule] = families! {
             set_multicast_hop_limit_v6, multicast_hop_limit_v6, join_multicast_v4, join_multicast_v6,
             leave_multicast_v4, leave_multicast_v6, take_error, peek, set_nonblocking;
     }
-    "net::unix", NET, false, PartialPath => {
+    "net::unix", NET, false, Invoke(Callback::UnixPath) => {
         "std::os::unix::net::stream::UnixStream": connect;
         "std::os::unix::net::listener::UnixListener": bind;
         "std::os::unix::net::datagram::UnixDatagram": bind, connect, send_to, send_vectored_with_ancillary_to;

@@ -18,7 +18,7 @@ use rustc_middle::{
         print::{with_no_visible_paths, with_resolve_crate_name},
     },
 };
-use rustc_span::{Span, def_id::DefId};
+use rustc_span::{Span, def_id::DefId, sym};
 
 use super::{
     Analysis,
@@ -171,14 +171,13 @@ impl<'tcx> Walker<'tcx> {
                         may_exhaust: rule.may_exhaust,
                     });
                 }
-                Coverage::InvokeOnce(callback) => return self.invoke_once(instance, callback),
+                Coverage::Invoke(callback) => return self.invoke_callback(instance, callback),
                 Coverage::LazyFunction => {
                     return opaque(Vec::new(), UnknownReason::FunctionPointer);
                 }
                 Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
                 Coverage::Partial
                 | Coverage::PartialAddress
-                | Coverage::PartialPath
                 | Coverage::PartialThreadLocal
                 | Coverage::FormatArgument => {}
             }
@@ -217,15 +216,20 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    /// Uses the same tuple of arguments as the FnOnce bound, including the OnceState reference
-    fn invoke_once(&mut self, instance: Instance<'tcx>, callback: Callback) -> NodeBody {
+    /// Resolve the single method of the callback bound with the actual argument types
+    fn invoke_callback(&mut self, instance: Instance<'tcx>, callback: Callback) -> NodeBody {
         let tcx = self.tcx;
         let id = instance.def_id();
         let site = self.locate(tcx.def_span(id));
         let Some((method, args)) = (|| {
-            let once = tcx.lang_items().fn_once_trait()?;
+            let trait_id = match callback {
+                Callback::UnixPath => tcx.get_diagnostic_item(sym::AsRef)?,
+                Callback::Once | Callback::Local | Callback::Catch => {
+                    tcx.lang_items().fn_once_trait()?
+                }
+            };
             let method = tcx
-                .associated_items(once)
+                .associated_items(trait_id)
                 .in_definition_order()
                 .find(|it| it.is_fn())?
                 .def_id;
@@ -235,7 +239,7 @@ impl<'tcx> Walker<'tcx> {
                 .all_clauses(tcx)
                 .iter()
                 .filter_map(|clause| clause.as_trait_clause())
-                .find(|bound| bound.skip_binder().def_id() == once)?;
+                .find(|bound| bound.skip_binder().def_id() == trait_id)?;
             let bound = tcx.instantiate_bound_regions_with_erased(bound);
             let args =
                 ty::EarlyBinder::bind(tcx, bound.trait_ref.args).instantiate(tcx, instance.args);
@@ -247,15 +251,17 @@ impl<'tcx> Walker<'tcx> {
             return opaque(Vec::new(), UnknownReason::UnresolvedGeneric);
         };
         let call = self.resolve(method, args);
-        let unused = (callback != Callback::Catch).then(|| self.resolve_glue(args.type_at(0)));
+        // a completed Once drops the unused initializer. Socket operations borrow the
+        // path for the conversion and then drop it, even when the system call fails
+        let argument_drop =
+            (callback != Callback::Catch).then(|| self.resolve_glue(args.type_at(0)));
         // a recursive initializer can install a value while the outer one runs
         let replaced =
             (callback == Callback::Local).then(|| self.resolve_glue(instance.args.type_at(0)));
         let mut visit = BodyVisit::new(self, instance);
-        // an already completed Once drops its argument without invoking it
         for (callee, kind) in [
             (Some(call), EdgeKind::Call),
-            (unused, EdgeKind::Drop),
+            (argument_drop, EdgeKind::Drop),
             (replaced, EdgeKind::Drop),
         ] {
             if let Some(callee) = callee

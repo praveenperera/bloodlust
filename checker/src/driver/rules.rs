@@ -47,6 +47,8 @@ pub enum Callback {
     Once,
     /// Invoke or drop the initializer and drop a recursively initialized value
     Local,
+    /// Borrow a Unix socket path through AsRef and drop the owned argument
+    UnixPath,
 }
 
 /// How much of an operation a rule accounts for
@@ -60,12 +62,10 @@ pub enum Coverage {
     Partial,
     /// Everything when the address type belongs to the standard library, otherwise like `Partial`
     PartialAddress,
-    /// Unix socket addresses convert the path and drop it before returning
-    PartialPath,
     /// Only the stated facts, and the visited body can start lazy thread-local initialization
     PartialThreadLocal,
-    /// The operation erases a single FnOnce callback
-    InvokeOnce(Callback),
+    /// The library operation is known except for the callback and associated drops
+    Invoke(Callback),
     /// The initializer is a pointer stored in an immutable static
     LazyFunction,
     /// Stores the formatting function of its type parameter, which a sink calls later
@@ -245,7 +245,6 @@ impl<'tcx> RuleBook<'tcx> {
             let is_complete = match rule.coverage {
                 Coverage::FormatArgument => self.is_builtin_format(parameter?),
                 Coverage::PartialAddress => self.is_standard_address(parameter?),
-                Coverage::PartialPath => self.is_standard_path(parameter?),
                 _ => false,
             };
             let coverage = if is_complete {
@@ -253,7 +252,7 @@ impl<'tcx> RuleBook<'tcx> {
             } else {
                 rule.coverage
             };
-            let may_allocate = if rule.coverage == Coverage::InvokeOnce(Callback::Local) {
+            let may_allocate = if rule.coverage == Coverage::Invoke(Callback::Local) {
                 let state = instance.args.types().nth(1)?;
                 if !state.is_unit() && !state.is_never() {
                     return None;
@@ -586,22 +585,6 @@ impl<'tcx> RuleBook<'tcx> {
         Some(matched(&rule, self.definition_key(method.def_id()), &[]))
     }
 
-    fn is_standard_path(&self, ty: Ty<'tcx>) -> bool {
-        let ty = ty.peel_refs();
-        ty.is_str()
-            || self.is_string(ty)
-            || ty.ty_adt_def().is_some_and(|adt| {
-                [
-                    "std::path::Path",
-                    "std::path::PathBuf",
-                    "std::ffi::os_str::OsStr",
-                    "std::ffi::os_str::OsString",
-                ]
-                .iter()
-                .any(|path| self.is_definition(adt.did(), path))
-            })
-    }
-
     fn resolves_name(&self, ty: Ty<'tcx>) -> bool {
         let ty = ty.peel_refs();
         ty.is_str()
@@ -740,14 +723,13 @@ fn matched(rule: &Rule, operation: String, assumptions: &'static [Assumption]) -
             Shortage::Derived,
             Coverage::Complete
             | Coverage::ExceptArguments
-            | Coverage::InvokeOnce(_)
+            | Coverage::Invoke(_)
             | Coverage::Missing(_),
         ) => rule.may_allocate,
         (
             Shortage::Derived,
             Coverage::Partial
             | Coverage::PartialAddress
-            | Coverage::PartialPath
             | Coverage::PartialThreadLocal
             | Coverage::LazyFunction
             | Coverage::FormatArgument,

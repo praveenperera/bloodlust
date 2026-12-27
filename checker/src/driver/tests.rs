@@ -2194,6 +2194,14 @@ fn service_rules_keep_path_code_and_separate_numbers_from_names() {
     }
     #[root] fn path()->io::Result<bool>{fs::exists(Custom)}
     #[root] fn socket()->io::Result<UnixStream>{UnixStream::connect(Custom)}
+    use std::{borrow::Cow,os::unix::net::{UnixDatagram, UnixListener}};
+    #[root] fn cow(p:Cow<'_,Path>)->io::Result<UnixStream>{UnixStream::connect(p)}
+    #[root] fn boxed(p:Box<Path>)->io::Result<UnixStream>{UnixStream::connect(p)}
+    #[root] fn datagram(s:&UnixDatagram,p:Cow<'_,Path>)->io::Result<usize>{s.send_to(b"x",p)}
+    struct Owned;
+    impl AsRef<Path> for Owned { fn as_ref(&self)->&Path {Path::new("socket")} }
+    impl Drop for Owned {fn drop(&mut self){Instant::now();}}
+    #[root] fn dropped_path()->io::Result<UnixListener>{UnixListener::bind(Owned)}
     #[root] fn timed(a:&SocketAddr)->io::Result<TcpStream>{TcpStream::connect_timeout(a,Duration::from_secs(1))}
     #[root] fn numeric(a:SocketAddr)->io::Result<TcpStream>{TcpStream::connect(a)}
     #[root] fn ip(a:SocketAddr)->io::Result<impl Iterator<Item=SocketAddr>>{a.to_socket_addrs()}
@@ -2211,13 +2219,15 @@ fn service_rules_keep_path_code_and_separate_numbers_from_names() {
     checked
         .root("crate::path")
         .assert(&[Service::Fs, Service::Clock], true, &[]);
-    for name in ["socket", "timed"] {
-        let root = checked.root(&format!("crate::{name}"));
-        assert!(
-            root.services().contains(&Service::Net) && root.services().contains(&Service::Clock),
-            "{}",
-            root.dump()
-        );
+    for name in ["socket", "timed", "dropped_path"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Net, Service::Clock], false, &[]);
+    }
+    for name in ["cow", "boxed", "datagram"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Net], false, &[]);
     }
     checked
         .root("crate::numeric")

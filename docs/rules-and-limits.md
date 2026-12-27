@@ -86,7 +86,7 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 | `net::handle-drop` | Dropping a TCP, UDP or Unix socket | `net` | no | no |
 | `net::hostname` | Host name of this machine | `net` | yes | no |
 | `net::socket` | Addresses, cloning, shutdown, peeking, multicast membership, socket options and errors | `net` | no | no |
-| `net::unix` | Unix stream, listener and datagram creation, connections, accept, advancing `Incoming`, options, addresses, credentials and I/O including ancillary data | `net` | no | own path types |
+| `net::unix` | Unix stream, listener and datagram creation, connections, accept, advancing `Incoming`, options, addresses, credentials and I/O including ancillary data | `net` | no | the path's `AsRef<Path>` conversion and destructor |
 | `net::resolve` | `ToSocketAddrs` on text or a host and port | `net` | yes | no |
 | `support::numeric-address` | Parsing ASCII addresses and `ToSocketAddrs` on socket addresses, IP and port pairs and socket address slices | none | no | no |
 

@@ -144,14 +144,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
             Coverage::Complete => return true,
-            Coverage::InvokeOnce(_) => {
+            Coverage::Invoke(_) => {
                 if self
-                    .link(
-                        Callee::Known(callee),
-                        EdgeKind::Call,
-                        EdgePath::Normal,
-                        site.clone(),
-                    )
+                    .connect(callee, EdgeKind::Call, EdgePath::Normal, site.clone())
                     .is_err()
                 {
                     self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
@@ -161,7 +156,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::LazyFunction => {
                 self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
             }
-            Coverage::Partial | Coverage::PartialAddress | Coverage::PartialPath => {}
+            Coverage::Partial | Coverage::PartialAddress => {}
             Coverage::PartialThreadLocal => {
                 if self.inside_key() {
                     return false;
@@ -462,10 +457,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         // the call site is what a user can change, so a partial rule is recorded here
         if let Some(rule) = self.walker.rules.find(instance) {
             match rule.coverage {
-                Coverage::InvokeOnce(_)
-                | Coverage::Partial
-                | Coverage::PartialAddress
-                | Coverage::PartialPath => self.observations.extend(facts(&rule, site.clone())),
+                Coverage::Invoke(_) | Coverage::Partial | Coverage::PartialAddress => {
+                    self.observations.extend(facts(&rule, site.clone()))
+                }
                 Coverage::PartialThreadLocal => {
                     self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                 }
