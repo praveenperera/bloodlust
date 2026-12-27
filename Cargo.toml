@@ -23,7 +23,7 @@ scratch = []
 
 [dependencies]
 # the expansion calls hidden items of this exact version of the library
-bloodlust-macros = { path = "bloodlust-macros", version = "=0.1.0", optional = true }
+bloodlust-macros = { path = "bloodlust-macros", version = "=0.1.2", optional = true }
 
 [dev-dependencies]
 mimalloc = "0.1"
@@ -58,7 +58,7 @@ members = ["bloodlust-macros"]
 exclude = ["checker", "fixtures", "measure"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/praveenperera/bloodlust"

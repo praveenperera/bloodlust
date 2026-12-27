@@ -22,11 +22,12 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 6] = [
+pub const JOBS: [(&str, Sequence); 7] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
+    ("another default profile", default_profile),
     ("third-party dependencies", dependency_mix),
     ("generated source", generated_source),
 ];
@@ -265,6 +266,47 @@ fn limit_without_guard(profile: Profile) -> Vec<Control> {
     }]
 }
 
+/// Reads the clock only in the selected profile while Cargo is configured to default to the other one
+fn default_profile(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("default-profile");
+    let (condition, default) = match profile {
+        Profile::Dev => ("debug_assertions", "release"),
+        Profile::Release => ("not(debug_assertions)", "dev"),
+    };
+    consumer.edit(
+        EXAMPLE,
+        "    t ^ 0x55\n",
+        &format!(
+            "    #[cfg({condition})]\n    \
+             let t = t ^ (Instant::now().elapsed().as_secs() / u64::MAX) as u8;\n    \
+             t ^ 0x55\n"
+        ),
+    );
+    let finds_clock = |vars: &[(&str, &str)]| {
+        let checked = consumer.check_with_env(DEMO_WITH_CLOCK.selection, profile, vars);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let draw = "FAIL crate::draw\n  BL101: can use the undeclared service `clock`";
+        assert!(checked.stderr.contains(draw), "{}", checked.stderr);
+    };
+
+    finds_clock(&[("CARGO_BUILD_PROFILE", default)]);
+
+    // Cargo reads the configuration above the directory that the check starts in
+    let config = consumer.fixtures().join("../../.cargo");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("[build]\nprofile = \"{default}\"\n"),
+    )
+    .unwrap();
+    finds_clock(&[]);
+
+    vec![
+        control(profile, "default profile from the environment"),
+        control(profile, "default profile from a configuration file"),
+    ]
+}
+
 fn assert_success(output: &Output, stdout: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(text(&output.stdout), stdout);
@@ -352,7 +394,7 @@ fn generated_source(profile: Profile) -> Vec<Control> {
     let changed = consumer.check_with_env(
         RENDERER.selection,
         profile,
-        [(
+        &[(
             "GENERATED_PIXEL",
             "{ let _ = std::time::Instant::now(); sample }",
         )],

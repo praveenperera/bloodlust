@@ -255,7 +255,21 @@ _docs-check:
     done
 
     failed=0
-    for page in README.md CHANGELOG.md docs/*.md {bloodlust-macros,checker,fixtures}/README.md; do
+    just _links README.md CHANGELOG.md docs/*.md {bloodlust-macros,checker,fixtures}/README.md || failed=1
+
+    services='clock|fs|net|stdio|env|process|alloc|task|tls|support|error|format|meter'
+    if ! diff <(grep -oE "\"($services)::[a-z0-9-]+\"" checker/src/driver/rules.rs | tr -d '"' | sort -u) \
+        <(grep -oE "\`($services)::[a-z0-9-]+\`" docs/rules-and-limits.md | tr -d '`' | sort -u); then
+        echo "error: docs/rules-and-limits.md does not list exactly the rules of the checker" >&2
+        failed=1
+    fi
+    exit "$failed"
+
+# check the relative links and headings of the given pages
+[script]
+_links +pages:
+    failed=0
+    for page in {{ pages }}; do
         while read -r link; do
             path=${link%%#*}
             target=$(dirname "$page")/$path
@@ -276,13 +290,6 @@ _docs-check:
             fi
         done < <(grep -oE '\]\([^)]+\)' "$page" | sed 's/^](//; s/)$//' | grep -vE '^https?://')
     done
-
-    services='clock|fs|net|stdio|env|process|alloc|task|tls|support|error|format|meter'
-    if ! diff <(grep -oE "\"($services)::[a-z0-9-]+\"" checker/src/driver/rules.rs | tr -d '"' | sort -u) \
-        <(grep -oE "\`($services)::[a-z0-9-]+\`" docs/rules-and-limits.md | tr -d '`' | sort -u); then
-        echo "error: docs/rules-and-limits.md does not list exactly the rules of the checker" >&2
-        failed=1
-    fi
     exit "$failed"
 
 # install the checker toolchain into its private home, which nothing else does
@@ -455,7 +462,187 @@ package: _stable-check _pin-check
         exit 1
     fi
 
-# fail unless every published crate and the changelog have the version of a tag such as v0.1.0
+# check that the skill for agents fits this version, and that its examples do what its text says
+skill: _skill-version _skill-links _skill-examples
+
+# fail unless the skill and its installation in the README name one version and the pinned compiler
+[script]
+_skill-version: _stable-check
+    version=$(cargo +{{ stable }} metadata --no-deps --locked --format-version 1 \
+        | jq -er '.packages[] | select(.name == "bloodlust").version')
+    failed=0
+    if ! grep -qF -- "Written for Bloodlust $version." skills/bloodlust/SKILL.md; then
+        echo "error: skills/bloodlust/SKILL.md is not written for $version" >&2
+        failed=1
+    fi
+    # the text needs no other full version number, so each one is a version of Bloodlust,
+    # and only these words can introduce one that differs
+    number='[0-9]+\.[0-9]+\.[0-9]+'
+    compared="([Bb]efore|[Ss]ince|also covers) $number"
+    if find skills/bloodlust -type f -exec sed -E "s/$compared//g" {} + \
+        | grep -oE ".{0,40}$number" | grep -v "[^0-9]${version//./\\.}\$"; then
+        echo "error: the lines above name another version than $version" >&2
+        failed=1
+    fi
+    while read -r older; do
+        if ! grep -qxF -- "## $older" CHANGELOG.md; then
+            echo "error: the skill compares with $older, which is not in CHANGELOG.md" >&2
+            failed=1
+        fi
+    done < <(grep -rhoE "$compared" skills/bloodlust | grep -oE "$number" | sort -u)
+    if grep -rnoE 'nightly-[0-9-]+' skills/bloodlust | grep -vE ':{{ pin_channel }}$'; then
+        echo "error: the lines above name another compiler than {{ pin_channel }}" >&2
+        failed=1
+    fi
+    tags=$(grep -oE "v$number" README.md | sort -u)
+    if [[ "$tags" != "v$version" ]]; then
+        echo "error: README.md has to install the skill from v$version, found:" ${tags:-none} >&2
+        failed=1
+    fi
+    exit "$failed"
+
+# an installed skill has nothing around it, so its links stay inside or name a file of its release
+[script]
+_skill-links:
+    just _links skills/bloodlust/SKILL.md skills/bloodlust/references/*.md
+    failed=0
+    if grep -rnE '\]\((/|[^)]*\.\./)' skills/bloodlust; then
+        echo "error: the links above leave the skill" >&2
+        failed=1
+    fi
+    for guide in skills/bloodlust/references/*.md; do
+        if ! grep -qF "](references/${guide##*/})" skills/bloodlust/SKILL.md; then
+            echo "error: SKILL.md does not link to $guide" >&2
+            failed=1
+        fi
+    done
+    while read -r path; do
+        if [[ ! -e "$path" ]]; then
+            echo "error: the skill links to $path, which this repository does not have" >&2
+            failed=1
+        fi
+    done < <(grep -rhoE 'bloodlust/blob/v[^/]+/[^)#]+' skills/bloodlust | cut -d/ -f4-)
+    exit "$failed"
+
+# every guide has a consumer of its own, so they are checked at the same time
+[script]
+_skill-examples: _stable-check _pin-check
+    {{ pinned }} build --manifest-path checker/Cargo.toml --all-features --locked
+    printf '%s\n' skills/bloodlust/references/*.md | xargs -n 1 -P 3 just _skill-guide
+
+# run the examples of one guide in order, and compare each with the output shown below it
+[script]
+_skill-guide guide:
+    commands=$(cargo +{{ stable }} metadata --manifest-path checker/Cargo.toml --no-deps --format-version 1 | jq -er .target_directory)
+    export PATH="$commands/debug:$PATH" BLOODLUST_PIN_HOME={{ quote(pin_home) }}
+    root=$PWD
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    export BLOODLUST_CACHE_DIR=$out/cache
+    touch "$out/output"
+    fail() {
+        echo "error: $1" >&2
+        cat "$out/output" >&2
+        exit 1
+    }
+
+    name=$(basename "{{ guide }}" .md)
+    blocks=$out/blocks
+    mkdir -p "$blocks" "$out/demo/src"
+    cp Cargo.lock "$out/demo"
+    printf '%s\n' '[package]' 'name = "demo"' 'edition = "2024"' '[dependencies]' \
+        'bloodlust = "*"' 'mimalloc = "0.1"' '[patch.crates-io]' \
+        "bloodlust = { path = \"$root\" }" \
+        "bloodlust-macros = { path = \"$root/bloodlust-macros\" }" > "$out/demo/Cargo.toml"
+    cd "$out/demo"
+
+    # `03.rust,compile_fail` is the third block of its guide
+    awk -v blocks="$blocks" '
+        /^ *```/ {
+            if (inside) { inside = 0; close(file); next }
+            inside = 1
+            file = sprintf("%s/%02d.%s", blocks, ++count, substr($0, index($0, "```") + 3))
+            printf "" > file
+            next
+        }
+        inside { print > file }' "$root/{{ guide }}"
+
+    # the command prints its result after the progress of Cargo, on standard error
+    judge() {
+        bash -euo pipefail "$1" 2>&1 | sed -n '/^bloodlust: /,$p' > "$out/output"
+    }
+
+    ran=0
+    for block in "$blocks"/*; do
+        kind=${block##*/??.}
+        number=$(basename "$block" ".$kind")
+        printf -v next '%s/%02d.text' "$blocks" "$((10#$number + 1))"
+        label="$name, block $number ($kind)"
+        status=0
+        : > "$out/output"
+        case "$kind" in
+            rust | rust,should_panic | rust,compile_fail)
+                cp "$block" src/main.rs
+                # a compiler can only judge the style of a program that it accepts
+                cargo +{{ stable }} fmt --check &> "$out/output" || fail "$label is not formatted"
+                if [[ "$kind" != rust,compile_fail ]]; then
+                    cargo +{{ stable }} clippy --quiet -- -D warnings &> "$out/output" || fail "$label has warnings"
+                    cargo +{{ stable }} build --quiet &> "$out/output" || fail "$label does not compile"
+                fi
+                cargo +{{ stable }} run --quiet &> "$out/output" || status=$?
+                case "$kind:$status" in
+                    rust:0 | rust,should_panic:101 | rust,compile_fail:101) ;;
+                    *) fail "$label ended with status $status" ;;
+                esac
+                if [[ -e "$next" ]]; then
+                    while read -r line; do
+                        grep -qF -- "$line" "$out/output" || fail "$label did not print: $line"
+                    done < "$next"
+                elif [[ "$kind" != rust ]]; then
+                    fail "$label does not show its error"
+                fi
+                ;;
+            sh)
+                # the installation is replaced by the checker of this revision, the version check reads it
+                if ! grep -q '^rustup toolchain install' "$block"; then
+                    judge "$block" || fail "$label failed"
+                    if [[ -e "$next" ]]; then
+                        diff "$next" "$out/output" || fail "$label printed something else"
+                    fi
+                    [[ "$(<"$block")" != *"cargo bloodlust check"* ]] || check=$block
+                fi
+                ;;
+            json)
+                diff <(jq -S . "$block") <(jq -S . expect.json) || fail "$label is not the inventory"
+                ;;
+            diff)
+                # the finding below the change decides which status its check needs
+                case "$(<"$next")" in
+                    *BL30?:*) expected=2 ;;
+                    *BL[12]0?:*) expected=1 ;;
+                    *) fail "$label shows no finding" ;;
+                esac
+                cp src/main.rs "$out/main.rs"
+                patch --quiet --strip 1 --fuzz 0 --input "$block" &> "$out/output" || fail "$label does not apply"
+                cargo +{{ stable }} run --quiet &> "$out/output" || fail "$label does not run on stable"
+                judge "$check" || status=$?
+                [[ "$status" == "$expected" ]] || fail "$label ended with status $status"
+                diff "$next" "$out/output" || fail "$label was judged differently"
+                cp "$out/main.rs" src/main.rs
+                ;;
+            text)
+                continue
+                ;;
+            *)
+                fail "$label has no check"
+                ;;
+        esac
+        echo "$label: ok"
+        ran=$((ran + 1))
+    done
+    [[ "$ran" != 0 ]] || fail "$name has no example"
+
+# fail unless every published crate, the changelog and the skill have the version of a tag such as v0.1.0
 [script]
 release-check $tag:
     version=${tag#v}
@@ -472,6 +659,7 @@ release-check $tag:
         echo "error: CHANGELOG.md has no entry for $version" >&2
         exit 1
     fi
+    just _skill-version
     echo "$tag: {{ published }}"
 
 # a release waits for CI, so CI has to run every recipe of `accept`
@@ -484,5 +672,5 @@ _ci-check:
     fi
 
 # run every acceptance gate
-accept: fmt-check clippy stable features checker downstream miri package
+accept: fmt-check clippy stable features checker skill downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi

@@ -250,6 +250,26 @@ Every thread that enters a budget has to call `prepare_thread()` first, includin
 
 Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or thread isolation. It isn't a security boundary, and it doesn't reproduce the Blood language in Rust.
 
+## Skill for coding agents
+
+[`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. Every release since 0.1.2 has one, and this one also covers 0.1.1. The part after `#` is the Git tag of the release.
+
+```sh
+npx skills add 'praveenperera/bloodlust#v0.1.2' --skill bloodlust --agent claude-code codex --yes
+```
+
+This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
+
+With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
+
+```sh
+git clone --depth 1 --branch v0.1.2 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+mkdir -p .claude/skills
+cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
+```
+
+When you upgrade Bloodlust, install the skill again with the tag of the new version. If you copied it, delete the old directory first.
+
 ## Work on Bloodlust
 
 The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just pin-install` to install the nightly compiler into a repo-local directory without touching `~/.rustup`.
@@ -258,6 +278,7 @@ The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](
 just stable       # library, examples, and documentation
 just features     # library with single features
 just checker      # command, and static checks for all example consumers
+just skill        # version, links, and examples of the skill for agents
 just downstream   # example consumers at runtime
 just package      # packages as crates.io gets them, installed and used
 just accept       # everything, including format, lint, and Miri

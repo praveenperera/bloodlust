@@ -531,7 +531,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     )));
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
-         --config build.rustc-workspace-wrapper=\"\" --bin frame-demo --release \
+         --config build.rustc-workspace-wrapper=\"\" --bin frame-demo --profile release \
          --message-format=json\n"
     )));
 }
@@ -850,7 +850,7 @@ fn the_built_features_must_equal_the_reviewed_ones() {
     let flags = "--no-default-features --features extra";
     assert!(calls.contains(&format!("--manifest-path Cargo.toml {flags}\n")));
     assert!(calls.contains(&format!(
-        "--bin frame-demo {flags} --release --message-format=json\n"
+        "--bin frame-demo {flags} --profile release --message-format=json\n"
     )));
 
     // the driver saw something else than Cargo reported
@@ -1263,7 +1263,7 @@ fn libraries_are_selected_by_kind() {
     assert!(
         setup
             .calls()
-            .contains("--lib --all-features --message-format=json\n")
+            .contains("--lib --all-features --profile dev --message-format=json\n")
     );
 
     use_library(&mut setup, json!(["proc-macro"]));

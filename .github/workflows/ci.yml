@@ -38,6 +38,8 @@ jobs:
             pin: true
           - recipe: checker
             pin: true
+          - recipe: skill
+            pin: true
           - recipe: downstream
           - recipe: miri
             miri: true

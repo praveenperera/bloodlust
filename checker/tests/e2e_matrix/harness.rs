@@ -157,14 +157,14 @@ impl Consumer {
     ///
     /// Only a directory with the two binaries is added to the path of the system
     pub fn check(&self, selection: Selection, profile: Profile) -> Checked {
-        self.check_with_env(selection, profile, [])
+        self.check_with_env(selection, profile, &[])
     }
 
-    pub fn check_with_env<const N: usize>(
+    pub fn check_with_env(
         &self,
         selection: Selection,
         profile: Profile,
-        vars: [(&str, &str); N],
+        vars: &[(&str, &str)],
     ) -> Checked {
         let tools = self.root.path("tools");
         let unrelated = self.root.path("unrelated");
@@ -187,7 +187,7 @@ impl Consumer {
         command
             .arg("bloodlust")
             .current_dir(&unrelated)
-            .envs(vars)
+            .envs(vars.iter().copied())
             .env(MARKERS, "1")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
         let result = self.root.path("result.json");

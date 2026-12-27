@@ -33,7 +33,11 @@ Repeated checks are much faster. `cargo bloodlust` now keeps dependency builds i
 
 The command now runs `cargo check` instead of `cargo build`, so it no longer reports errors from code generation or linking of the selected target. Run `cargo build` separately to find them.
 
+Fixed a check of the wrong profile. When a project set `build.profile = "release"` or `CARGO_BUILD_PROFILE=release`, a check without `--release` analyzed the release build but reported the dev profile, so code that exists only in dev builds could pass unseen. The command now ignores both settings. Versions 0.1.0 and 0.1.1 are affected.
+
 `cargo bloodlust --version` prints the version of the checker and its pinned toolchain.
+
+The repository has a [skill for coding agents](https://github.com/praveenperera/bloodlust/blob/master/README.md#skill-for-coding-agents). It teaches them to design with Bloodlust, choose and repair contracts, and read the checker’s results.
 
 ## 0.1.1
 
