@@ -310,8 +310,8 @@
       "file": "src/scratch.rs",
       "breaks": "levels::count_allocate::Used",
       "replay": true,
-      "from": "                scope.peak.set(scope.peak().max(used));\n                level = scope.parent;",
-      "to": "                scope.peak.set(scope.peak().max(used));\n                level = None;"
+      "from": "            scope.peak.set(scope.peak().max(used));\n            level = scope.parent;",
+      "to": "            scope.peak.set(scope.peak().max(used));\n            level = None;"
     },
     "forget-peak": {
       "file": "src/scratch.rs",
@@ -344,14 +344,14 @@
     "double-too-little": {
       "file": "src/scratch/fallible.rs",
       "breaks": "values::reserve_bytes::Room",
-      "from": "            && additional < capacity + spare\n",
+      "from": " && needed < 2 * capacity",
       "to": ""
     },
     "push-without-room": {
       "file": "src/scratch/fallible.rs",
       "breaks": "values::push_byte::Added",
-      "from": "if additional <= spare {",
-      "to": "if additional <= spare + 1 {"
+      "from": "if additional <= spare ||",
+      "to": "if additional <= spare + 1 ||"
     }
   }
 }

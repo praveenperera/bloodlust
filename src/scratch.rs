@@ -199,20 +199,23 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
         }
     }
 
+    fn claim_usage(&self, bytes: usize) {
+        // disjoint reservations keep each total within its buffer length
+        let mut level = Some(self);
+        while let Some(scope) = level {
+            let used = scope.used() + bytes;
+            scope.used.set(used);
+            scope.peak.set(scope.peak().max(used));
+            level = scope.parent;
+        }
+    }
+
     fn commit(&self, blocks: Blocks) {
         let old = self.blocks.replace(blocks);
         if blocks.end < old.end {
             self.release_usage(old.end - blocks.end);
-        } else {
-            // disjoint reservations keep each total within its buffer length
-            let bytes = blocks.end - old.end;
-            let mut level = Some(self);
-            while let Some(scope) = level {
-                let used = scope.used() + bytes;
-                scope.used.set(used);
-                scope.peak.set(scope.peak().max(used));
-                level = scope.parent;
-            }
+        } else if blocks.end > old.end {
+            self.claim_usage(blocks.end - old.end);
         }
     }
 }
@@ -271,6 +274,24 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
             }
         }
         self.commit(blocks);
+    }
+
+    /// Adds `bytes` to the live nonempty block that ends at the address `end`
+    ///
+    /// Returns false without any change when it is not the last block, or when
+    /// the bytes do not fit
+    fn extend_last(&self, end: usize, bytes: usize) -> bool {
+        let blocks = self.blocks.get();
+        let last = self.base.addr().get() + blocks.end == end;
+        if !last || bytes > self.scopes.ceiling() - blocks.end {
+            return false;
+        }
+        self.blocks.set(Blocks {
+            end: blocks.end + bytes,
+            ..blocks
+        });
+        self.claim_usage(bytes);
+        true
     }
 
     /// Requires a live block from this allocator with its exact old layout
