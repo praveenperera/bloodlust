@@ -147,12 +147,12 @@ impl Workspace {
         self.compile(&source, |_| ());
     }
 
-    /// Compiles the real runtime crate, with an empty stand-in for its attribute
+    /// Compiles the real runtime crate with stand-ins for its attribute macros
     fn runtime(&self, features: &[&str]) {
         self.dependency(
             "bloodlust_macros",
             "bloodlust-macros",
-            "pub fn contract() {}",
+            "pub fn contract() {} pub fn __bloodlust_contracted() {}",
         );
         let source = Source {
             name: "bloodlust",
