@@ -2000,6 +2000,9 @@ fn constant_function_pointers_are_resolved() {
     assert_eq!(checked.paths().len(), 9);
 }
 
+#[path = "tests/public_api.rs"]
+mod public_api;
+
 #[test]
 fn initializers_and_unwind_callbacks_include_first_use_and_drops() {
     let checked = analyze(&marked(
@@ -2170,4 +2173,67 @@ fn zero_size_eliminates_storage_but_keeps_element_code() {
             .root(&format!("crate::{name}"))
             .assert(&[Service::Clock], false, &[]);
     }
+}
+
+#[test]
+fn service_rules_keep_path_code_and_separate_numbers_from_names() {
+    let checked = analyze(&marked(
+        r#"
+    use std::{fs,io,net::{TcpStream, SocketAddr,ToSocketAddrs},os::unix::net::UnixStream,path::Path,time::{Instant,Duration}};
+    struct Custom;
+    impl AsRef<Path> for Custom {
+        fn as_ref(&self)->&Path {Instant::now(); Path::new("socket")}
+    }
+    #[root] fn path()->io::Result<bool>{fs::exists(Custom)}
+    #[root] fn socket()->io::Result<UnixStream>{UnixStream::connect(Custom)}
+    #[root] fn timed(a:&SocketAddr)->io::Result<TcpStream>{TcpStream::connect_timeout(a,Duration::from_secs(1))}
+    #[root] fn numeric(a:SocketAddr)->io::Result<TcpStream>{TcpStream::connect(a)}
+    #[root] fn ip(a:SocketAddr)->io::Result<impl Iterator<Item=SocketAddr>>{a.to_socket_addrs()}
+    #[root] fn host(s:&str)->io::Result<impl Iterator<Item=SocketAddr>>{(s,123).to_socket_addrs()}
+    #[root] fn id()->u32{std::process::id()}
+    #[root] fn sync(f:&fs::File)->io::Result<()>{f.sync_all()}
+    #[root] fn accept(l:&std::net::TcpListener)->Option<io::Result<TcpStream>>{l.incoming().next()}
+    #[root] fn relay(f:&mut fs::File,s:&mut TcpStream)->io::Result<u64>{io::copy(f,s)}
+    impl io::Read for Custom {
+        fn read(&mut self,_:&mut [u8])->io::Result<usize>{Instant::now(); Ok(0)}
+    }
+    #[root] fn custom_copy(s:&mut TcpStream)->io::Result<u64>{io::copy(&mut Custom,s)}
+    "#,
+    ));
+    checked
+        .root("crate::path")
+        .assert(&[Service::Fs, Service::Clock], true, &[]);
+    for name in ["socket", "timed"] {
+        let root = checked.root(&format!("crate::{name}"));
+        assert!(
+            root.services().contains(&Service::Net) && root.services().contains(&Service::Clock),
+            "{}",
+            root.dump()
+        );
+    }
+    checked
+        .root("crate::numeric")
+        .assert(&[Service::Net], false, &[]);
+    checked.root("crate::ip").assert(&[], false, &[]);
+    checked
+        .root("crate::host")
+        .assert(&[Service::Net], true, &[]);
+    checked
+        .root("crate::id")
+        .assert(&[Service::Process], false, &[]);
+    checked
+        .root("crate::sync")
+        .assert(&[Service::Fs], false, &[]);
+    checked
+        .root("crate::accept")
+        .assert(&[Service::Net], false, &[]);
+    checked
+        .root("crate::relay")
+        .assert(&[Service::Fs, Service::Net], false, &[]);
+    let custom = checked.root("crate::custom_copy");
+    assert!(
+        custom.services().contains(&Service::Clock),
+        "{}",
+        custom.dump()
+    );
 }

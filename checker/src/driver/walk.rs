@@ -178,6 +178,7 @@ impl<'tcx> Walker<'tcx> {
                 Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
                 Coverage::Partial
                 | Coverage::PartialAddress
+                | Coverage::PartialPath
                 | Coverage::PartialThreadLocal
                 | Coverage::FormatArgument => {}
             }

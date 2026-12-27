@@ -4,12 +4,12 @@ use bloodlust_checker::{graph::UnknownReason, policy::Service};
 /// Coverage of an operation on a descriptor that no type assigns to a service
 pub(super) const UNKNOWN_DESCRIPTOR: Coverage = Coverage::Missing(UnknownReason::RawFfi);
 
-const FS: &[Service] = &[Service::Fs];
-const NET: &[Service] = &[Service::Net];
-const STDIO: &[Service] = &[Service::Stdio];
+pub(super) const FS: &[Service] = &[Service::Fs];
+pub(super) const NET: &[Service] = &[Service::Net];
+pub(super) const STDIO: &[Service] = &[Service::Stdio];
 const CLOCK: &[Service] = &[Service::Clock];
-const ENV: &[Service] = &[Service::Env];
-const PROCESS: &[Service] = &[Service::Process];
+pub(super) const ENV: &[Service] = &[Service::Env];
+pub(super) const PROCESS: &[Service] = &[Service::Process];
 pub(super) const NONE: &[Service] = &[];
 
 pub(super) const fn rule(
@@ -211,31 +211,36 @@ pub(super) const RULES: &[Rule] = &[
     complete(
         "std::net::tcp::TcpStream::connect_timeout",
         "net::tcp-connect",
-        NET,
-        true,
+        &[Service::Net, Service::Clock],
+        false,
     ),
     address("std::net::tcp::TcpListener::bind", "net::tcp-bind"),
     complete(
         "std::net::tcp::TcpListener::accept",
         "net::tcp-accept",
         NET,
-        true,
+        false,
     ),
     address("std::net::udp::UdpSocket::bind", "net::udp-bind"),
     address("std::net::udp::UdpSocket::connect", "net::udp-connect"),
     address("std::net::udp::UdpSocket::send_to", "net::udp-send"),
-    complete("std::net::udp::UdpSocket::send", "net::udp-send", NET, true),
+    complete(
+        "std::net::udp::UdpSocket::send",
+        "net::udp-send",
+        NET,
+        false,
+    ),
     complete(
         "std::net::udp::UdpSocket::recv",
         "net::udp-receive",
         NET,
-        true,
+        false,
     ),
     complete(
         "std::net::udp::UdpSocket::recv_from",
         "net::udp-receive",
         NET,
-        true,
+        false,
     ),
     // standard streams, where the first use allocates the shared buffer
     complete("std::io::stdio::stdin", "stdio::stdin", STDIO, true),
@@ -372,6 +377,10 @@ pub(super) const RULES: &[Rule] = &[
     allocates("alloc::string::String::push_str", "alloc::string-grow"),
     allocates("alloc::string::String::push", "alloc::string-grow"),
     allocates("alloc::string::String::reserve", "alloc::string-grow"),
+    requests(
+        "alloc::string::String::try_reserve",
+        "alloc::string-try-reserve",
+    ),
     allocates(
         "alloc::string::String::with_capacity",
         "alloc::string-with-capacity",
@@ -508,6 +517,8 @@ pub(super) const RUNTIME_RULES: &[Rule] = &[
 
 /// Owners of an operating system resource and the service behind their reads, writes and drops
 pub(super) const HANDLES: &[(&str, Service)] = &[
+    ("std::fs::ReadDir", Service::Fs),
+    ("std::fs::DirEntry", Service::Fs),
     ("std::fs::File", Service::Fs),
     ("std::fs::Dir", Service::Fs),
     ("std::net::tcp::TcpStream", Service::Net),
@@ -536,6 +547,57 @@ pub(super) const HEAPS: &[&str] = &["alloc::alloc::Global", "std::alloc::System"
 
 /// Stream methods that only move bytes between a handle and memory, and whether they can allocate
 pub(super) const STREAM_METHODS: &[(&str, bool, Coverage)] = &[
+    (
+        "std::os::unix::fs::FileExt::read_exact_at",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "std::os::unix::fs::FileExt::read_buf_exact_at",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "std::os::unix::fs::FileExt::write_all_at",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "std::io::stdio::IsTerminal::is_terminal",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "alloc::io::read::Read::read_buf_exact",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "core::io::write::Write::write_all_vectored",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "alloc::io::buf_read::BufRead::skip_until",
+        false,
+        Coverage::Complete,
+    ),
+    ("core::io::seek::Seek::rewind", false, Coverage::Complete),
+    (
+        "core::io::seek::Seek::stream_len",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "core::io::seek::Seek::stream_position",
+        false,
+        Coverage::Complete,
+    ),
+    (
+        "core::io::seek::Seek::seek_relative",
+        false,
+        Coverage::Complete,
+    ),
     ("alloc::io::read::Read::read", false, Coverage::Complete),
     (
         "alloc::io::read::Read::read_vectored",

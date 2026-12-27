@@ -159,7 +159,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::LazyFunction => {
                 self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
             }
-            Coverage::Partial | Coverage::PartialAddress => {}
+            Coverage::Partial | Coverage::PartialAddress | Coverage::PartialPath => {}
             Coverage::PartialThreadLocal => {
                 if self.inside_key() {
                     return false;
@@ -462,7 +462,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             match rule.coverage {
                 Coverage::InvokeOnce(_)
                 | Coverage::Partial
-                | Coverage::PartialAddress => self.observations.extend(facts(&rule, site.clone())),
+                | Coverage::PartialAddress
+                | Coverage::PartialPath => self.observations.extend(facts(&rule, site.clone())),
                 Coverage::PartialThreadLocal => {
                     self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                 }

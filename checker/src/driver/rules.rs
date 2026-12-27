@@ -60,6 +60,8 @@ pub enum Coverage {
     Partial,
     /// Everything when the address type belongs to the standard library, otherwise like `Partial`
     PartialAddress,
+    /// Unix socket addresses convert the path and drop it before returning
+    PartialPath,
     /// Only the stated facts, and the visited body can start lazy thread-local initialization
     PartialThreadLocal,
     /// The operation erases a single FnOnce callback
@@ -210,6 +212,23 @@ impl<'tcx> RuleBook<'tcx> {
         }
 
         let key = self.definition_key(def_id);
+        if key == "alloc::io::copy::copy" {
+            // concrete handles use kernel transfer or the fixed stack buffer. Other
+            // readers and writers can run arbitrary callbacks, so follow their MIR
+            let mut services = instance
+                .args
+                .types()
+                .map(|ty| self.handle_service(ty.peel_refs()));
+            return Some(RuleMatch {
+                id: rule_id("support::stream-copy"),
+                operation: key,
+                services: ServiceSet::from_iter([services.next()??, services.next()??]),
+                may_allocate: false,
+                may_exhaust: false,
+                coverage: Coverage::Complete,
+                assumptions: &[],
+            });
+        }
         if let Some(rule) = self.zero_sized(&key, instance) {
             return Some(matched(&rule, key, &[Assumption::PanicMachinery]));
         }
@@ -226,6 +245,7 @@ impl<'tcx> RuleBook<'tcx> {
             let is_complete = match rule.coverage {
                 Coverage::FormatArgument => self.is_builtin_format(parameter?),
                 Coverage::PartialAddress => self.is_standard_address(parameter?),
+                Coverage::PartialPath => self.is_standard_path(parameter?),
                 _ => false,
             };
             let coverage = if is_complete {
@@ -239,6 +259,8 @@ impl<'tcx> RuleBook<'tcx> {
                     return None;
                 }
                 state.is_unit()
+            } else if rule.coverage == Coverage::PartialAddress && is_complete {
+                self.resolves_name(parameter?)
             } else {
                 rule.may_allocate
             };
@@ -398,6 +420,17 @@ impl<'tcx> RuleBook<'tcx> {
             return None;
         }
         let method = self.definition_key(method);
+        if method == "std::net::socket_addr::ToSocketAddrs::to_socket_addrs"
+            && self.is_standard_address(receiver)
+        {
+            let resolves = self.resolves_name(receiver);
+            let rule = if resolves {
+                rule("", "net::resolve", inventory::NET, true, Coverage::Complete)
+            } else {
+                inert("", "support::numeric-address")
+            };
+            return Some(matched(&rule, self.definition_key(def_id), &[]));
+        }
         if method == STRING_WRITE && self.is_string(receiver.peel_refs()) {
             let rule = rule(
                 "",
@@ -411,6 +444,28 @@ impl<'tcx> RuleBook<'tcx> {
         }
         let (name, may_allocate, coverage) =
             STREAM_METHODS.iter().find(|(name, ..)| *name == method)?;
+        if receiver.peel_refs().ty_adt_def().is_some_and(|adt| {
+            [
+                "std::io::pipe::PipeReader",
+                "std::io::pipe::PipeWriter",
+                "std::os::fd::owned::OwnedFd",
+                "std::os::fd::owned::BorrowedFd",
+            ]
+            .iter()
+            .any(|path| self.is_definition(adt.did(), path))
+        }) {
+            return Some(matched(
+                &rule(
+                    "",
+                    "support::bare-descriptor",
+                    NONE,
+                    *may_allocate,
+                    UNKNOWN_DESCRIPTOR,
+                ),
+                self.definition_key(def_id),
+                &[],
+            ));
+        }
         let service = self.handle_service(receiver.peel_refs())?;
         let operation = format!("<{} as {name}>", self.type_key(receiver.peel_refs()),);
 
@@ -529,6 +584,29 @@ impl<'tcx> RuleBook<'tcx> {
             .needs_drop(self.tcx, ty::TypingEnv::fully_monomorphized());
         let rule = rule("", "tls::register", NONE, registers, Coverage::Complete);
         Some(matched(&rule, self.definition_key(method.def_id()), &[]))
+    }
+
+    fn is_standard_path(&self, ty: Ty<'tcx>) -> bool {
+        let ty = ty.peel_refs();
+        ty.is_str()
+            || self.is_string(ty)
+            || ty.ty_adt_def().is_some_and(|adt| {
+                [
+                    "std::path::Path",
+                    "std::path::PathBuf",
+                    "std::ffi::os_str::OsStr",
+                    "std::ffi::os_str::OsString",
+                ]
+                .iter()
+                .any(|path| self.is_definition(adt.did(), path))
+            })
+    }
+
+    fn resolves_name(&self, ty: Ty<'tcx>) -> bool {
+        let ty = ty.peel_refs();
+        ty.is_str()
+            || self.is_string(ty)
+            || matches!(ty.kind(),ty::Tuple(parts) if parts.iter().any(|part|self.resolves_name(part)))
     }
 
     /// Returns whether resolving an address runs only code of the standard library
@@ -669,6 +747,7 @@ fn matched(rule: &Rule, operation: String, assumptions: &'static [Assumption]) -
             Shortage::Derived,
             Coverage::Partial
             | Coverage::PartialAddress
+            | Coverage::PartialPath
             | Coverage::PartialThreadLocal
             | Coverage::LazyFunction
             | Coverage::FormatArgument,
@@ -781,7 +860,14 @@ pub fn panics_of_alloc(tcx: TyCtxt<'_>) -> Vec<String> {
 
 #[cfg(test)]
 mod test_support {
-    use super::intrinsics::X86;
+    use super::{RuleBook, intrinsics::X86};
+
+    impl RuleBook<'_> {
+        /// Removes one rule so the public API test can prove that it detects a missing body
+        pub fn remove_for_test(&mut self, path: &str) {
+            assert!(self.standard.remove(path).is_some());
+        }
+    }
 
     #[test]
     fn each_x86_operation_can_be_found_by_symbol() {
