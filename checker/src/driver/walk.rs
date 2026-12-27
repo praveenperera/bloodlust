@@ -13,7 +13,7 @@ use bloodlust_checker::{
 };
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
-    mir::{Body, interpret::ErrorHandled},
+    mir::{Body, Local, interpret::ErrorHandled},
     ty::{
         self, CallerBoundsIterator, EarlyBinder, GenericArgs, Instance, InstanceKind, ShimKind, Ty,
         TyCtxt, TypingEnv,
@@ -57,9 +57,27 @@ pub struct Walker<'tcx> {
     limits: ExpansionLimits,
     builder: GraphBuilder,
     places: HashMap<(Span, Operation<'tcx>), PlaceId>,
-    nodes: HashMap<Instance<'tcx>, NodeId>,
-    queue: VecDeque<(Instance<'tcx>, NodeId)>,
+    nodes: HashMap<Invocation<'tcx>, NodeId>,
+    queue: VecDeque<(Invocation<'tcx>, NodeId)>,
     edges: usize,
+}
+
+/// A direct call can supply the method table of one borrowed argument
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Binding<'tcx> {
+    /// Local number of the argument in the callee
+    pub parameter: Local,
+    /// The trait object type before any possible upcast
+    pub object: Ty<'tcx>,
+    /// Principal trait with the concrete receiver type
+    pub table: ty::TraitRef<'tcx>,
+}
+
+/// The same helper may also be reached with a different or unknown implementation
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Invocation<'tcx> {
+    instance: Instance<'tcx>,
+    binding: Option<Binding<'tcx>>,
 }
 
 /// The run reached one of its [`ExpansionLimits`]
@@ -88,6 +106,8 @@ pub enum Operation<'tcx> {
 pub enum Callee<'tcx> {
     /// Instance that gets its own node
     Known(Instance<'tcx>),
+    /// The first argument must supply the method table for this slot
+    Virtual { slot: usize, operation: String },
     /// Nothing runs
     Nothing,
     /// The code that runs is not known here
@@ -116,7 +136,10 @@ impl<'tcx> Walker<'tcx> {
             let entry = match item.form {
                 RootForm::Supported => {
                     let instance = Instance::mono(self.tcx, item.def_id.to_def_id());
-                    self.intern(instance)
+                    self.intern(Invocation {
+                        instance,
+                        binding: None,
+                    })
                 }
                 RootForm::Unsupported(form) => self.unsupported_root(&item, form)?,
             };
@@ -128,11 +151,11 @@ impl<'tcx> Walker<'tcx> {
         }
 
         let mut expanded = 0;
-        while let Some((instance, node)) = self.queue.pop_front() {
+        while let Some((call, node)) = self.queue.pop_front() {
             let body = if expanded >= self.limits.instances || self.edges >= self.limits.edges {
                 opaque(Vec::new(), UnknownReason::ExpansionCap)
             } else {
-                self.expand(instance)
+                self.expand(call)
             };
             expanded += 1;
             self.builder.describe(node, body)?;
@@ -158,8 +181,9 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Returns the node of an instance and queues it when it is new
-    fn intern(&mut self, instance: Instance<'tcx>) -> NodeId {
-        match self.nodes.entry(instance) {
+    fn intern(&mut self, call: Invocation<'tcx>) -> NodeId {
+        let instance = call.instance;
+        match self.nodes.entry(call) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let owner = match instance.def {
@@ -170,25 +194,31 @@ impl<'tcx> Walker<'tcx> {
                     _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
-                self.queue.push_back((instance, node));
+                self.queue.push_back((call, node));
                 *entry.insert(node)
             }
         }
     }
 
     /// Reserves one edge to an instance, unless the run would outgrow its limits
-    pub fn connect(&mut self, instance: Instance<'tcx>) -> Result<NodeId, CapReached> {
-        let is_new = !self.nodes.contains_key(&instance);
+    pub fn connect(
+        &mut self,
+        instance: Instance<'tcx>,
+        binding: Option<Binding<'tcx>>,
+    ) -> Result<NodeId, CapReached> {
+        let call = Invocation { instance, binding };
+        let is_new = !self.nodes.contains_key(&call);
         if self.edges >= self.limits.edges || (is_new && self.nodes.len() >= self.limits.instances)
         {
             return Err(CapReached);
         }
         self.edges += 1;
 
-        Ok(self.intern(instance))
+        Ok(self.intern(call))
     }
 
-    fn expand(&mut self, instance: Instance<'tcx>) -> NodeBody {
+    fn expand(&mut self, call: Invocation<'tcx>) -> NodeBody {
+        let instance = call.instance;
         let rule = self.rules.find(instance);
         if let Some(rule) = &rule {
             self.assumptions.extend(rule.assumptions);
@@ -255,6 +285,7 @@ impl<'tcx> Walker<'tcx> {
 
         let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
         let mut visit = BodyVisit::new(self, instance);
+        visit.binding = call.binding;
         visit.links_reified = is_argument;
         match visit.run(body) {
             Ok(()) => visit.finish(),
@@ -407,10 +438,10 @@ impl<'tcx> Walker<'tcx> {
         let env = TypingEnv::fully_monomorphized();
         match Instance::try_resolve(self.tcx, env, def_id, args) {
             Ok(Some(instance)) => match instance.def {
-                InstanceKind::Virtual(..) => Callee::Unresolved(
-                    UnknownReason::DynamicDispatch,
-                    format!("dynamic call of {}", label(instance)),
-                ),
+                InstanceKind::Virtual(_, slot) => Callee::Virtual {
+                    slot,
+                    operation: format!("dynamic call of {}", label(instance)),
+                },
                 InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => self.resolve_glue(ty),
                 InstanceKind::Shim(ShimKind::DropGlue(_, None)) => Callee::Nothing,
                 _ => Callee::Known(instance),

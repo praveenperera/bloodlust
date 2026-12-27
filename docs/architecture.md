@@ -242,6 +242,10 @@ For operations that erase a callback, the driver resolves the `FnOnce` implement
 
 For a zero-size element, the driver checks the concrete layout before a vector passes it to untyped storage code. It still follows user code that handles elements.
 
+For a virtual call the driver traces the receiver through copies and reborrows to a single unsizing coercion from a concrete reference. It reads the selected slot in the compiler's method table. A reassignment, a mutable or raw borrow of the reference slot, a field load, a call result or a trait upcast stops the trace. A drop through a trait object stays unknown.
+
+A direct call can carry one known method table into an ordinary function or method. The graph key includes the argument position, trait object type and concrete trait reference. A helper called with a different table or with no known table has a separate node. Repeated calls with the same key reuse the node and the same expansion limits apply.
+
 Before a heap rule applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph

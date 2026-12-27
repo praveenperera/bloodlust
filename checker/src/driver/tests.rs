@@ -2577,3 +2577,6 @@ fn borrowed_lazy_values_keep_their_own_initializers() {
     });
     assert_eq!(actual, [(vec![], vec![]), (vec![Service::Clock], vec![])]);
 }
+
+#[path = "tests/maps.rs"]
+mod maps;

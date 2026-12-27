@@ -552,6 +552,42 @@ const RUST_101_ROOTS: &[Root] = &[
         )],
     ),
     holds("crate::pass_into_iter", Area::Rust101),
+    holds("crate::pass_lookup", Area::Rust101),
+    breaks(
+        "crate::bad_lookup",
+        Area::Rust101,
+        &[
+            clock(&["HashMap", "PartialEq>::eq"], RUST_101, "Instant::now()"),
+            finding(
+                "BL102",
+                "allocation",
+                &["HashMap", "Hash>::hash"],
+                "alloc::boxed::Box::new",
+                (RUST_101, "Box::new(self.0)"),
+            ),
+        ],
+    ),
+    holds("crate::pass_dyn", Area::Rust101),
+    breaks(
+        "crate::bad_dyn",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::dynamic", "matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::either_dyn",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &["matrix_rust_101::dynamic"],
+            "dynamic call",
+            (RUST_101, "f(x)"),
+        )],
+    ),
 ];
 
 /// Every check of the static matrix

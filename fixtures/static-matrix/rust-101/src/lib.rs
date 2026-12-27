@@ -1,6 +1,8 @@
 //! Rust 1.101 call shims, optimization attributes and standard library operations
 
 use bloodlust::contract;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 use std::{alloc::Allocator, num::NonZero, ptr::NonNull, sync::SyncView};
 
@@ -188,4 +190,52 @@ fn first<A: Allocator>(v: Vec<u32, A>) -> Option<u32> {
 #[contract(effects(), no_alloc)]
 pub fn pass_into_iter(v: Vec<u32>) -> Option<u32> {
     first(v)
+}
+
+/// A lookup can compare keys through a borrowed closure
+#[contract(effects(), no_alloc)]
+pub fn pass_lookup(map: &HashMap<u32, u32>, set: &HashSet<u32>, key: u32) -> bool {
+    set.contains(&key) && map.get(&key).is_some_and(|value| *value != 0)
+}
+
+/// A key with visible work in both lookup callbacks
+#[derive(Eq)]
+pub struct Key(pub u32);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        let _ = Instant::now();
+        self.0 == other.0
+    }
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::hint::black_box(Box::new(self.0)).hash(state);
+    }
+}
+
+/// The key hashes on the heap and reads the clock during equality checks
+#[contract(effects(), no_alloc)]
+pub fn bad_lookup(map: &HashMap<Key, u32>, key: &Key) -> Option<u32> {
+    map.get(key).copied()
+}
+
+/// A known callback stays visible when the helper takes a trait object
+#[contract(effects(), no_alloc)]
+pub fn pass_dyn(x: u32) -> u32 {
+    dynamic(&clean, x)
+}
+
+/// The same helper can receive a different method table
+#[contract(effects(), no_alloc)]
+pub fn bad_dyn(x: u32) -> u32 {
+    dynamic(&clock, x)
+}
+
+/// Two possible method tables keep this call unresolved
+#[contract(effects(), no_alloc)]
+pub fn either_dyn(flag: bool, x: u32) -> u32 {
+    let f: &dyn Fn(u32) -> u32 = if flag { &clean } else { &clock };
+    dynamic(f, x)
 }

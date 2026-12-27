@@ -15,6 +15,7 @@ Lists and boxes without the heap.
 - `no_alloc(static)` gives the same heap check as `no_alloc` in `cargo bloodlust check`, with no run-time guard, counting allocator, or thread setup. It needs only the `contract` feature
 - `TcpStream::connect_timeout` needs `clock` as well as `net`. Home directory lookups need `fs` as well as `env`
 - The checker follows initializers of `Once`, `OnceLock`, `LazyLock` and `thread_local!` values. It follows the closure in `catch_unwind` and reports a possible allocation for the caught panic
+- The checker follows `HashMap` and `HashSet` lookups, including the key's hashing and equality checks. Growing a table still gives an unknown result
 - The checker accepts reviewed x86 arithmetic and assembly that promises `pure` with `nomem` or `readonly`. Assembly outputs can still change the target of a function pointer
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - The checker uses the private compiler interfaces of Rust 1.101.0 on x86-64 Linux. The library and macros require Rust 1.100 or later
