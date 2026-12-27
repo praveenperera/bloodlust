@@ -7,7 +7,7 @@
 
 # Bloodlust
 
-Bloodlust checks contracts on Rust functions.
+Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood) programming language to Rust. Put a contract on a function to say what it may do and how much, and Bloodlust checks it.
 
 - `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
