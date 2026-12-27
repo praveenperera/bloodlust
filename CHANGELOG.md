@@ -5,6 +5,8 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 ## 0.3.0
 
 - The `steps` feature, on by default, adds `Steps` to limit work, lend part of a budget and return `StepsExhausted` when a charge does not fit
+- `try_push` and `try_extend` do less work for each value. Filling one long list with `try_push` takes 25% less time, and many lists that grow in turn 15% less, or 9% less with `push`
+- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-in-03) has all numbers
 
 ## 0.2.1
 

@@ -193,7 +193,9 @@ Pick the simplest storage that fits.
 
 - **A slice from the caller** for one or two results whose length you can compute first
 - **`Scratch`** for several lists or boxes whose lengths are only known at the end. It lends a fixed buffer to the standard `Vec` and `Box`
-- **A list that you `clear` and use again** when allocating is acceptable. It's the fastest of the three, but it can't have `no_alloc`
+- **A list on the heap that you `clear` and use again** when allocating is acceptable. It can't have `no_alloc`
+
+Keep a list and `clear` it instead of making a new one when you can. That was the fastest choice on the heap and in `Scratch`, where kept lists take about the same time as on the heap with `push` and `extend`. A list in `Scratch` can be kept until its `Scratch` is reset or its scope ends.
 
 ```rust
 use std::{alloc::System, mem::MaybeUninit};
