@@ -24,6 +24,7 @@ One logical copy duplicates buffer contents and leaves the source usable. The co
 | Cloning a vector, string, boxed slice, deque, linked list, binary heap, B-tree map or B-tree set | One per buffer or collection |
 | Collecting or extending a library collection from `copied()`, `cloned()` or `str::bytes()` | One per destination collection, plus any buffers cloned by the elements |
 | Collecting copied items into a pair of vectors with `unzip`, `partition` or tuple `collect` | Two, even when one vector can be empty |
+| Collecting copied items into `(Count, Vec<u8>)` when `Count` only counts items | One for the vector. Two counters would add no copies |
 | Collecting copied bytes into `Cow<[u8]>` | One for the owned vector |
 | Collecting copied items into a B-tree set or map | One for the input vector. Sorting and moving entries into the tree can add relocations |
 | Set union, intersection, difference and symmetric difference with `\|`, `&`, `-` and `^` on borrowed B-tree sets | One for the cloned elements, plus any copies inside each clone |
@@ -35,6 +36,8 @@ An iterator such as `a.iter().copied().rev().take(3)` still supplies copies. Thi
 A user-defined iterator also defines its own items. For example, consider `struct Wrap<'a>(std::iter::Copied<std::slice::Iter<'a, u8>>);` with a `next` method that returns `self.0.next()`. Collecting `Wrap(a.iter().copied())` adds no buffer copy for the iterator. The checker still follows `next` and counts any buffer operations inside it.
 
 The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice`, filling a slice with a single value and resizing a vector with a single value also make no buffer copy of their own.
+
+For a user-defined collector, the checker follows its `Extend` implementation. Suppose `struct Output(Vec<u8>);` forwards `extend(items)` to `self.0.extend(items)`. A direct call to `out.extend(a.iter().copied())` counts one copy. A call to `a.iter().copied().partition::<Output, _>(predicate)` gives each collector one item at a time. Like a loop with `push`, this adds no buffer copy. A call to `copy_from_slice` inside the collector still counts each time it runs.
 
 A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. A deque can also move elements across the end of its ring when it grows or changes shape. A binary heap shifts elements when it restores their order. Vector `remove` and `try_remove` can shift the tail once. Both `insert` and `insert_mut` can also grow the vector, for a total of two possible relocations. Dropping a vector drain can shift the tail even when another function created the drain. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
 

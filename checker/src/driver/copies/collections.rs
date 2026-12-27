@@ -185,8 +185,48 @@ fn elements<'tcx>(tcx: TyCtxt<'tcx>, book: &RuleBook<'tcx>, iterator: Ty<'tcx>) 
     }
 }
 
-/// Partition and tuple Extend distribute items one at a time. The destination
-/// decides whether an item of type &T is stored as a reference or copied as T
+/// A collection can store the item itself, or copy a value from a borrowed item
+enum Destination {
+    StoresItem,
+    ConvertsItem,
+    User,
+    Discard,
+    Unknown,
+}
+
+fn destination<'tcx>(book: &RuleBook<'tcx>, output: Ty<'tcx>, input: Ty<'tcx>) -> Destination {
+    if output.is_unit() {
+        return Destination::Discard;
+    }
+    let ty::Adt(def, args) = output.kind() else {
+        return Destination::Unknown;
+    };
+    if !book.is_standard(def.did()) {
+        return Destination::User;
+    }
+    let name = book.definition_key(def.did());
+    if !collection(&name) {
+        return Destination::Unknown;
+    }
+    // compare only the stored types. Allocators and hash builders are independent
+    let stores_item = match name.as_str() {
+        VEC | DEQUE | LIST | SET | HEAP | HASH_SET | "hashbrown::set::HashSet" => {
+            args.types().next() == Some(input)
+        }
+        TREE | HASH_MAP | "hashbrown::map::HashMap" => {
+            matches!(input.kind(), ty::Tuple(pair) if pair.iter().eq(args.types().take(2)))
+        }
+        _ => false,
+    };
+    if stores_item {
+        Destination::StoresItem
+    } else {
+        Destination::ConvertsItem
+    }
+}
+
+/// Partition and tuple Extend distribute items one at a time. Only a reviewed
+/// buffer destination owns a charge. User collectors retain their own call edges
 fn distribute<'tcx>(
     tcx: TyCtxt<'tcx>,
     book: &RuleBook<'tcx>,
@@ -195,9 +235,6 @@ fn distribute<'tcx>(
     copies_per_leaf: usize,
 ) -> Decision {
     let elements = elements(tcx, book, iterator);
-    if matches!(elements, Elements::Unknown) {
-        return Decision::Unknown;
-    }
     let Some(id) = tcx.get_diagnostic_item(rustc_span::sym::IntoIteratorItem) else {
         return Decision::Unknown;
     };
@@ -215,24 +252,32 @@ fn distribute<'tcx>(
         let Some((out, input)) = pending.pop() else {
             return NonZeroUsize::new(count).map_or(Decision::Follow, Decision::Collect);
         };
-        match (out.kind(), input.kind()) {
-            (ty::Tuple(fields), ty::Tuple(items)) if fields.len() == items.len() => {
-                pending.extend(fields.iter().zip(items.iter()));
+        let out = out.peel_refs();
+        if let ty::Tuple(fields) = out.kind()
+            && !fields.is_empty()
+        {
+            let ty::Tuple(items) = input.kind() else {
+                return Decision::Unknown;
+            };
+            if fields.len() != items.len() {
+                return Decision::Unknown;
             }
-            (ty::Tuple(_) | ty::Alias(..) | ty::Param(_), _)
-            | (_, ty::Alias(..) | ty::Param(_)) => return Decision::Unknown,
-            _ if matches!(elements, Elements::Copied) => count += copies_per_leaf,
-            (ty::Adt(def, args), _) if book.is_standard(def.did()) && borrowed(input) => {
-                // a map stores pairs, and a string stores bytes even for borrowed chars
-                let by_reference = matches!(
-                    book.definition_key(def.did()).as_str(),
-                    VEC | DEQUE | LIST | SET | HEAP | HASH_SET
-                ) && args.types().next() == Some(input);
-                if !by_reference {
-                    count += copies_per_leaf;
-                }
+            pending.extend(fields.iter().zip(items.iter()));
+            continue;
+        }
+        use Destination::{ConvertsItem, Discard, StoresItem, Unknown, User};
+        match (destination(book, out, input), elements) {
+            (User | Discard, _) => {}
+            (Unknown, _) | (StoresItem | ConvertsItem, Elements::Unknown) => {
+                return Decision::Unknown;
             }
-            _ => {}
+            (StoresItem | ConvertsItem, Elements::Copied) => count += copies_per_leaf,
+            (StoresItem, Elements::Produced) => {}
+            (ConvertsItem, Elements::Produced) => match input.kind() {
+                ty::Alias(..) | ty::Param(_) => return Decision::Unknown,
+                _ if borrowed(input) => count += copies_per_leaf,
+                _ => {}
+            },
         }
     }
     Decision::Unknown

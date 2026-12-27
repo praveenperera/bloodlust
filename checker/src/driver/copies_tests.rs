@@ -910,3 +910,118 @@ fn pointer_wrappers_charge_the_underlying_transfer_once() {
         }
     }
 }
+
+#[test]
+fn collectors_charge_only_the_buffers_they_fill() {
+    use crate::driver::tests::{ExpansionLimits, Source, Workspace, try_analyze_in};
+    let text = r#"
+    #![feature(allocator_ext)]
+    use std::{alloc::{Allocator, Layout, AllocError}, ptr::NonNull, time::Duration};
+
+    #[derive(Default)]
+    struct Count(usize);
+    impl<T> Extend<T> for Count {
+        fn extend<I: IntoIterator<Item=T>>(&mut self, items:I) {
+            for _ in items { self.0 += 1; }
+        }
+    }
+
+    #[derive(Default)]
+    struct Forward(Vec<u8>);
+    impl Extend<u8> for Forward {
+        fn extend<I: IntoIterator<Item=u8>>(&mut self, items:I) {
+            self.0.extend(items);
+        }
+    }
+
+    #[derive(Default)]
+    struct Duplicate([u8;4]);
+    impl Extend<u8> for Duplicate {
+        fn extend<I: IntoIterator<Item=u8>>(&mut self, items:I) {
+            for x in items { self.0.copy_from_slice(&[x;4]); }
+        }
+    }
+
+    #[derive(Clone,Copy)]
+    struct Local;
+    impl Extend<Local> for Duration {
+        fn extend<I: IntoIterator<Item=Local>>(&mut self, _:I) {}
+    }
+
+    struct Storage;
+    unsafe impl Allocator for Storage {
+        fn allocate(&self,_:Layout) -> Result<NonNull<[u8]>,AllocError> { Err(AllocError) }
+        unsafe fn deallocate(&self,_:NonNull<u8>,_:Layout) {}
+    }
+
+    #[zero] fn scalar(a:&[u8])->(Count,Count){a.iter().copied().partition(|x|*x>3)}
+    #[zero] fn tuple(a:&[(u8,u8)])->(Count,Count){a.iter().cloned().collect()}
+    #[zero] fn unzip(a:&[(u8,u8)])->(Count,Count){a.iter().copied().unzip()}
+    #[zero] fn direct(a:&[u8],out:&mut Count){out.extend(a.iter().copied())}
+    #[zero] fn scalar_borrowed(a:&[u8])->(Count,Count){a.iter().partition(|x|**x>3)}
+    #[zero] fn unit(a:&[()])->((),()){a.iter().copied().partition(|_|true)}
+    #[one] fn mixed(a:&[(u8,u8)])->(Count,Vec<u8>){a.iter().copied().unzip()}
+    #[one] fn mixed_borrowed(a:&[u8])->(Count,Vec<u8>){a.iter().zip(a.iter()).unzip()}
+    #[one] fn skip_unit(a:&[((),u8)])->((),Vec<u8>){a.iter().cloned().collect()}
+    #[zero] fn nested(a:&[(u8,(u8,u8))])->(Vec<u8>,(Count,Vec<u8>)){a.iter().copied().collect()}
+    #[zero] fn both(a:&[(u8,u8)])->(Vec<u8>,Vec<u8>){a.iter().copied().unzip()}
+    #[one] fn custom(a:&[(u8,u8)],out:&mut (Count,Vec<u8,Storage>)){out.extend(a.iter().copied())}
+    #[one] fn behind_ref(a:&[u8],out:&mut &mut Vec<u8>){out.extend(a.iter().copied())}
+    #[zero] fn forward_parts(a:&[u8])->(Forward,Forward){a.iter().copied().partition(|x|*x>3)}
+    #[zero] fn forward_all(a:&[u8],out:&mut Forward){out.extend(a.iter().copied())}
+    #[zero] fn duplicate(a:&[u8])->(Duplicate,Duplicate){a.iter().copied().partition(|x|*x>3)}
+    #[zero] fn unreviewed(a:&[Local])->(Duration,Duration){a.iter().copied().partition(|_|true)}
+    "#;
+    let text = text
+        .replace(
+            "#[zero]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        )
+        .replace(
+            "#[one]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+        );
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text: &text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), 17);
+        for root in roots {
+            let name = root.path().as_str().rsplit("::").next().unwrap();
+            let Quantities::Checked { prefixes, .. } = root.bounds() else {
+                panic!()
+            };
+            let copies = &prefixes.copies;
+            let (expected, verdict) = match name {
+                "scalar" | "tuple" | "unzip" | "direct" | "scalar_borrowed" | "unit"
+                | "forward_parts" => (
+                    matches!(copies, Count::Finite { maximum: 0 }),
+                    Verdict::Pass,
+                ),
+                "mixed" | "mixed_borrowed" | "skip_unit" | "custom" | "behind_ref" => (
+                    matches!(copies, Count::Finite { maximum: 1 }),
+                    Verdict::Pass,
+                ),
+                "forward_all" => (
+                    matches!(copies, Count::Finite { maximum: 1 }),
+                    Verdict::Fail,
+                ),
+                "nested" | "both" => (
+                    matches!(copies, Count::Finite { maximum: 2 }),
+                    Verdict::Fail,
+                ),
+                "duplicate" => (matches!(copies, Count::Repeated { .. }), Verdict::Fail),
+                "unreviewed" => (matches!(copies, Count::Unknown { .. }), Verdict::Fail),
+                _ => panic!("{name}"),
+            };
+            assert!(expected, "{name} {is_inlined} {copies:?}");
+            assert_eq!(root.verdict(), verdict, "{name} {is_inlined}");
+        }
+    }
+}
