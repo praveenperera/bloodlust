@@ -20,7 +20,7 @@ use crate::{
     policy,
 };
 use crate::{
-    graph::{EdgeKind, EdgePath, SourceLocation, Unknown, UnknownDimension},
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, Unknown, UnknownDimension},
     policy::{
         AllocationCheckMode, CompilerCommit, Contract, FeatureSet, HostTriple, PackageName,
         Profile, RootPath, RuleId, RunId, Service, ServiceSet, Target,
@@ -52,9 +52,9 @@ pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
 /// Environment variable that makes `#[contract]` emit markers when its value is `1`
 pub const EMIT_MARKERS_ENV: &str = "BLOODLUST_EMIT_MARKERS";
 
-/// Largest number of example paths stored per finding
+/// Largest number of paths through distinct places stored per finding
 #[cfg_attr(verus_only, verus_verify)]
-pub const MAX_WITNESSES: usize = 3;
+pub const MAX_WITNESSES: usize = 16;
 
 /// Stable identity of a diagnostic
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -238,6 +238,8 @@ impl Violation {
 pub struct WitnessStep {
     /// Called function as shown to a user
     pub callee: String,
+    /// Origin of the callee, independent of the names of its concrete type arguments
+    pub owner: Owner,
     /// How control passes to it
     pub kind: EdgeKind,
     /// Ordinary or cleanup path
@@ -246,7 +248,7 @@ pub struct WitnessStep {
     pub site: Option<SourceLocation>,
 }
 
-/// Shortest path from a root to one source of a fact
+/// A shortest path through one place in the checked crate
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(
@@ -256,6 +258,8 @@ pub struct WitnessStep {
     verifier::external_derive(Deserialize)
 )]
 pub struct Witness {
+    /// Index of the call to change in `steps`, or `steps.len()` for the final operation
+    pub place: usize,
     /// Calls after the root, empty when the root body itself is the source
     pub steps: Vec<WitnessStep>,
     /// Operation at the end of the path, such as `std::time::Instant::now`
@@ -264,6 +268,16 @@ pub struct Witness {
     pub rule: Option<RuleId>,
     /// Where it happens, or `null` without a source position
     pub site: Option<SourceLocation>,
+}
+
+impl Witness {
+    /// Returns the call or operation to change, and its position when available
+    pub fn at_place(&self) -> (&str, Option<&SourceLocation>) {
+        match self.steps.get(self.place) {
+            Some(step) => (&step.callee, step.site.as_ref()),
+            None => (&self.operation, self.site.as_ref()),
+        }
+    }
 }
 
 /// Proof that a root can reach a fact
@@ -282,29 +296,40 @@ pub struct Evidence {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Evidence {
-    /// Combines the exact number of sources with some example paths
+    /// Combines the exact number of places with the first paths
     ///
     /// # Errors
     ///
-    /// Fails without a witness, or with more than [`MAX_WITNESSES`] or `sources` of them
+    /// Fails when the count or a place index disagrees with the paths
     #[cfg_attr(verus_only, verus_spec(built => ensures
-        (0 < witnesses@.len() <= MAX_WITNESSES && witnesses@.len() <= sources@) ==> built is Ok,
-        built is Ok ==> built->Ok_0.paths() == witnesses@ && witnesses@.len() > 0))]
+        (0 < witnesses@.len() <= MAX_WITNESSES && witnesses@.len() <= sources@
+            && (witnesses@.len() == MAX_WITNESSES || witnesses@.len() == sources@)
+            && (forall|i: int| 0 <= i < witnesses@.len() ==> (#[trigger] witnesses@[i]).place <= witnesses@[i].steps@.len())) ==> built is Ok,
+        built is Ok ==> built->Ok_0.paths() == witnesses@ && witnesses@.len() > 0 && built->Ok_0.total() == sources@))]
     pub fn new(sources: NonZeroU64, witnesses: Vec<Witness>) -> Result<Self, ReportError> {
         let count = witnesses.len();
-        if count == 0 || count > MAX_WITNESSES || count as u64 > sources.get() {
+        if count == 0
+            || count > MAX_WITNESSES
+            || count as u64 > sources.get()
+            || (count < MAX_WITNESSES && (count as u64) < sources.get())
+        {
             return Err(ReportError::WitnessCount { count, sources });
         }
 
+        for witness in &witnesses {
+            if witness.place > witness.steps.len() {
+                return Err(ReportError::InvalidPlace);
+            }
+        }
         Ok(Self { sources, witnesses })
     }
 
-    /// Returns the exact number of reachable sources
+    /// Returns the exact number of places in the checked crate
     pub const fn sources(&self) -> NonZeroU64 {
         self.sources
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] example paths
+    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
     pub fn witnesses(&self) -> &[Witness] {
         &self.witnesses
     }
@@ -313,6 +338,7 @@ impl Evidence {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvidenceWire {
+    omitted: u64,
     sources: NonZeroU64,
     witnesses: Vec<Witness>,
 }
@@ -320,6 +346,7 @@ struct EvidenceWire {
 impl From<Evidence> for EvidenceWire {
     fn from(evidence: Evidence) -> Self {
         Self {
+            omitted: evidence.sources.get() - evidence.witnesses.len() as u64,
             sources: evidence.sources,
             witnesses: evidence.witnesses,
         }
@@ -330,7 +357,11 @@ impl TryFrom<EvidenceWire> for Evidence {
     type Error = ReportError;
 
     fn try_from(wire: EvidenceWire) -> Result<Self, Self::Error> {
-        Self::new(wire.sources, wire.witnesses)
+        let evidence = Self::new(wire.sources, wire.witnesses)?;
+        if evidence.sources.get() - evidence.witnesses.len() as u64 != wire.omitted {
+            return Err(ReportError::WrongOmissions);
+        }
+        Ok(evidence)
     }
 }
 
@@ -369,12 +400,12 @@ impl Finding {
         &self.evidence
     }
 
-    /// Returns the exact number of reachable sources
+    /// Returns the exact number of places in the checked crate
     pub const fn sources(&self) -> NonZeroU64 {
         self.evidence.sources()
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] example paths
+    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
     pub fn witnesses(&self) -> &[Witness] {
         self.evidence.witnesses()
     }
@@ -383,6 +414,7 @@ impl Finding {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FindingWire {
+    omitted: u64,
     code: DiagnosticCode,
     violation: Violation,
     sources: NonZeroU64,
@@ -394,6 +426,7 @@ impl From<Finding> for FindingWire {
         Self {
             code: finding.violation.code(),
             violation: finding.violation,
+            omitted: finding.evidence.sources.get() - finding.evidence.witnesses.len() as u64,
             sources: finding.evidence.sources,
             witnesses: finding.evidence.witnesses,
         }
@@ -410,7 +443,12 @@ impl TryFrom<FindingWire> for Finding {
 
         Ok(Self::new(
             wire.violation,
-            Evidence::new(wire.sources, wire.witnesses)?,
+            EvidenceWire {
+                sources: wire.sources,
+                omitted: wire.omitted,
+                witnesses: wire.witnesses,
+            }
+            .try_into()?,
         ))
     }
 }
@@ -906,6 +944,12 @@ impl TryFrom<DriverReportWire> for DriverReport {
     verifier::external_derive(Error)
 )]
 pub enum ReportError {
+    /// A witness points past its operation
+    #[error("place index is outside the path")]
+    InvalidPlace,
+    /// The number of omitted places disagrees with the evidence
+    #[error("wrong number of omitted places")]
+    WrongOmissions,
     /// The record has another version
     #[error("report schema {0} is not supported, expected {REPORT_SCHEMA}")]
     Schema(u32),
@@ -919,11 +963,11 @@ pub enum ReportError {
     #[error("the findings of root `{0}` do not match its facts")]
     FindingsMismatch(RootPath),
     /// The evidence of a finding is missing or excessive
-    #[error("a finding with {sources} sources cannot have {count} witnesses")]
+    #[error("invalid witness count {count} for a place count of {sources}")]
     WitnessCount {
         /// Number of witnesses
         count: usize,
-        /// Exact number of sources
+        /// Exact number of places
         sources: NonZeroU64,
     },
     /// A diagnostic code belongs to another violation
@@ -1199,7 +1243,19 @@ mod tests {
         );
         rejected(
             |v| v["roots"][0]["findings"][0]["witnesses"] = json!([]),
-            "cannot have 0 witnesses",
+            "invalid witness count 0",
+        );
+        rejected(
+            |v| v["roots"][1]["exhaustion"]["omitted"] = json!(1),
+            "wrong number of omitted places",
+        );
+        rejected(
+            |v| v["roots"][0]["findings"][0]["witnesses"][0]["place"] = json!(2),
+            "place index is outside the path",
+        );
+        rejected(
+            |v| v["roots"][0]["findings"][0]["sources"] = json!(2),
+            "invalid witness count 1",
         );
         rejected(
             |v| v["roots"][1]["exhaustion"]["sources"] = json!(0),
@@ -1207,7 +1263,7 @@ mod tests {
         );
         rejected(
             |v| v["roots"][1]["exhaustion"]["witnesses"] = json!([]),
-            "cannot have 0 witnesses",
+            "invalid witness count 0",
         );
         rejected(
             |v| {

@@ -208,7 +208,10 @@ An operation such as `push` cannot return an error, so it ends the program when 
 ```text
 pass crate::grow
   note: aborts when an allocator has no storage left, in 1 place
+    calls alloc::vec::Vec::push at src/lib.rs:12:5
 ```
+
+Calls to the same handler at different positions count separately. [Reading a call path](cli.md#reading-a-call-path) explains the limits on the list.
 
 The checker does not judge whether there is enough storage. `push` keeps the note after a successful `try_reserve`, because the call is still in its code. To avoid it, reserve with `try_reserve_exact`, write into `spare_capacity_mut` and then call `set_len`, as `try_append` in the example does. The absence of the note only says something about a contract without unknown operations. A panic or an abort in the code of the allocator itself is not included.
 

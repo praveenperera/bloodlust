@@ -2,6 +2,8 @@
 
 The `cargo bloodlust` command. It checks that functions with a [Bloodlust](https://github.com/praveenperera/bloodlust) contract reach no undeclared service, such as the clock, files or the network, and no undeclared allocation.
 
+Each finding points to the calls to change in your crate. The text shows up to eight places and the JSON report gives up to 16 with a shortest path through each one. Both give the exact total. An unknown result fails the check and is counted separately from a violation.
+
 It runs on `x86_64-unknown-linux-gnu` and needs one exact nightly compiler. Your default toolchain stays as it is.
 
 ```sh

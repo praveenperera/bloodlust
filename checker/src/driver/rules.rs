@@ -630,6 +630,11 @@ impl<'tcx> RuleBook<'tcx> {
             .map(|(_, service)| *service)
     }
 
+    /// Whether the compiler loaded this definition from its own core, alloc or std
+    pub fn is_standard(&self, id: DefId) -> bool {
+        self.origin(id.krate) == Origin::Standard
+    }
+
     /// Returns where a crate was loaded from, never judging by its name alone
     fn origin(&self, krate: CrateNum) -> Origin {
         if let Some(origin) = self.origins.borrow().get(&krate) {

@@ -7,11 +7,11 @@ use serde_json::Value;
 
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
-    graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
-        Violation, Witness,
+        Violation, Witness, WitnessStep,
     },
 };
 
@@ -33,7 +33,26 @@ pub(super) fn describe(report: &CheckReport) -> String {
 
 fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     write_header(out, report)?;
+    let mut violated = 0;
+    let mut undecided = 0;
     for root in report.roots() {
+        let label = match root.verdict() {
+            Verdict::Pass => "pass",
+            Verdict::Fail
+                if root
+                    .findings()
+                    .iter()
+                    .any(|f| !matches!(f.violation(), Violation::Unknown { .. })) =>
+            {
+                violated += 1;
+                "FAIL"
+            }
+            Verdict::Fail => {
+                undecided += 1;
+                "UNKNOWN"
+            }
+        };
+        writeln!(out, "{label} {}", root.path())?;
         write_root(out, root)?;
     }
 
@@ -47,16 +66,13 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     }
 
     let roots = report.roots().len();
-    let failed = report
-        .roots()
-        .iter()
-        .filter(|root| root.verdict() == Verdict::Fail)
-        .count();
+    let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
+        Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
         Verdict::Pass => writeln!(out, "result: pass, all {roots} contracts hold"),
         Verdict::Fail => writeln!(
             out,
-            "result: fail, {failed} of {roots} contracts do not hold"
+            "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
     }
 }
@@ -75,11 +91,6 @@ fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
 }
 
 fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
-    let verdict = match root.verdict() {
-        Verdict::Pass => "pass",
-        Verdict::Fail => "FAIL",
-    };
-    writeln!(out, "{verdict} {}", root.path())?;
     for finding in root.findings() {
         write_finding(out, root, finding)?;
     }
@@ -106,16 +117,14 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     Ok(())
 }
 
-/// Explains with the shortest path that a full allocator ends the program
+/// Names the calls that can end the program when storage runs out
 fn write_exhaustion(out: &mut String, root: &RootReport, exhaustion: &Evidence) -> fmt::Result {
     let sources = describe_sources(exhaustion);
     writeln!(
         out,
         "  note: aborts when an allocator has no storage left, in {sources}"
     )?;
-    for witness in exhaustion.witnesses().iter().take(1) {
-        write_witness(out, root, witness)?;
-    }
+    write_places(out, root, exhaustion, None)?;
 
     writeln!(
         out,
@@ -190,44 +199,132 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
     let code = finding.violation().code().as_str();
     let sources = describe_sources(finding.evidence());
     writeln!(out, "  {code}: {problem}, in {sources}")?;
-    for witness in finding.witnesses() {
-        write_witness(out, root, witness)?;
-    }
+    write_places(out, root, finding.evidence(), Some(finding.violation()))?;
 
     writeln!(out, "    help: {advice}")
 }
 
-fn write_witness(out: &mut String, root: &RootReport, witness: &Witness) -> fmt::Result {
-    writeln!(out, "    {}", root.path())?;
-    for step in &witness.steps {
-        let kind = match step.kind {
-            EdgeKind::Call => "calls",
-            EdgeKind::TailCall => "tail-calls",
-            EdgeKind::Drop => "drops",
+/// Only findings need an explanation of the operation behind the call
+fn write_places(
+    out: &mut String,
+    root: &RootReport,
+    evidence: &Evidence,
+    violation: Option<Violation>,
+) -> fmt::Result {
+    const TEXT_LIMIT: usize = 8;
+    let places = evidence.witnesses().iter().take(TEXT_LIMIT);
+    let omitted = evidence.sources().get() - places.len() as u64;
+    for witness in places {
+        let (original, site) = witness.at_place();
+        let step = witness.steps.get(witness.place);
+        let kind = match step.map(|step| step.kind) {
+            Some(EdgeKind::Call) => "calls ",
+            Some(EdgeKind::TailCall) => "tail-calls ",
+            Some(EdgeKind::Drop) => "drops ",
+            None => "",
         };
-        let path = match step.path {
-            EdgePath::Normal => "",
-            EdgePath::Cleanup => " while unwinding",
+        let cleanup = if step.is_some_and(|step| step.path == EdgePath::Cleanup) {
+            " while unwinding"
+        } else {
+            ""
         };
-        let site = describe_site(step.site.as_ref());
-        writeln!(out, "      {kind} {}{path}{site}", step.callee)?;
+        let name = if step.is_some_and(|step| step.kind == EdgeKind::Drop) {
+            original.strip_prefix("drop of ").unwrap_or(original)
+        } else {
+            original
+        };
+        let name = short_name(name);
+        write!(out, "    {kind}{name}{cleanup}{}", describe_site(site))?;
+        if site.is_none() {
+            let before = &witness.steps[..witness.place];
+            if let Some(last) = last_call(before) {
+                write!(out, " (last known call{})", position(last))?;
+            } else {
+                let caller = before.last().map_or(root.path().as_str(), |s| &s.callee);
+                if caller != original && caller != name {
+                    write!(out, " ({caller})")?;
+                }
+            }
+        }
+        writeln!(out)?;
+        if let (Some(violation), Some(step)) = (violation, step) {
+            write_operation(out, witness, step, violation)?;
+        }
     }
+    if omitted != 0 {
+        let noun = if omitted == 1 { "place" } else { "places" };
+        writeln!(out, "    {omitted} more {noun} omitted")?;
+    }
+    Ok(())
+}
 
-    let rule = witness
-        .rule
-        .as_ref()
-        .map(|rule| format!(" [{rule}]"))
-        .unwrap_or_default();
-    let site = describe_site(witness.site.as_ref());
+/// Show what a dependency does without repeating the call or expanding ordinary library calls
+fn write_operation(
+    out: &mut String,
+    witness: &Witness,
+    call: &WitnessStep,
+    violation: Violation,
+) -> fmt::Result {
+    let operation = &witness.operation;
+    if witness.place + 1 == witness.steps.len()
+        && (call.callee == *operation || short_name(&call.callee) == *operation)
+    {
+        return Ok(());
+    }
+    // a standard library method can call a dependency's Clone, Drop or other implementation
+    let dependency = witness.steps[witness.place..]
+        .iter()
+        .find(|step| step.owner == Owner::Dependency);
+    let verb = match violation {
+        Violation::Unknown { .. } => "cannot follow",
+        _ if dependency.is_none() => return Ok(()),
+        _ => "reaches",
+    };
+    write!(out, "      {verb} {operation}")?;
+    if call.owner == Owner::StandardLibrary
+        && let Some(step) = dependency
+        && step.callee != *operation
+    {
+        write!(out, " via {}", short_name(&step.callee))?;
+    }
+    if let Some(site) = &witness.site {
+        write!(out, "{}", position(site))?;
+    } else if let Some(site) = last_call(&witness.steps) {
+        write!(out, " (last known call{})", position(site))?;
+    }
+    writeln!(out)
+}
 
-    writeln!(out, "      reaches {}{site}{rule}", witness.operation)
+fn last_call(steps: &[WitnessStep]) -> Option<&SourceLocation> {
+    steps.iter().rev().find_map(|step| step.site.as_ref())
+}
+
+/// A collection method stays recognizable without its concrete allocator and element type
+fn short_name(name: &str) -> String {
+    if let Some((owner, rest)) = name.split_once("::<")
+        && !owner.contains(['<', '>', ' '])
+        // an impl identifies the receiver. Removing it can name a different free function
+        && !rest.starts_with("impl ")
+        && !rest.contains("::<")
+    {
+        if rest.ends_with('>') && !rest.contains(">::") {
+            return owner.to_owned();
+        }
+        if let Some((_, method)) = rest.rsplit_once(">::")
+            && !method.contains(['<', '>', ':'])
+        {
+            return format!("{owner}::{method}");
+        }
+    }
+    name.to_owned()
 }
 
 fn describe_site(site: Option<&SourceLocation>) -> String {
-    match site {
-        Some(SourceLocation { file, line, column }) => format!(" at {file}:{line}:{column}"),
-        None => " in generated code".to_owned(),
-    }
+    site.map_or_else(|| " in generated code".to_owned(), position)
+}
+
+fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
+    format!(" at {file}:{line}:{column}")
 }
 
 fn write_mismatches(
@@ -303,5 +400,27 @@ fn wire_name(value: &impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(Value::String(name)) => name,
         _ => "unnamed".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn shortened_names_keep_the_receiver_and_method() {
+        for name in [
+            "scene::fast::<impl scene::Mesh>::draw",
+            "scene::fast::<impl scene::Mesh>::draw::<u8>",
+            "<scene::Mesh as scene::Paint>::draw",
+            "scene::fast::<impl scene::Mesh>::draw::{closure#0}",
+            "scene::Mesh::<u8>::draw::<u8>",
+        ] {
+            assert_eq!(short_name(name), name);
+        }
+        assert_eq!(
+            short_name("alloc::vec::Vec::<u8>::push"),
+            "alloc::vec::Vec::push"
+        );
     }
 }

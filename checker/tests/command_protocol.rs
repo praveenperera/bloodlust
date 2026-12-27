@@ -383,14 +383,16 @@ fn fail_draw(report: &mut Value, code: &str, violation: Value, inferred: Value) 
     draw["findings"] = json!([{
         "code": code,
         "violation": violation,
-        "sources": 2,
+        "sources": 1,
+        "omitted": 0,
         "witnesses": [{
+            "place": 0,
             "steps": [
                 {
-                    "callee": "scene::shade", "kind": "call", "path": "normal",
+                    "callee": "scene::shade", "owner": "dependency", "kind": "call", "path": "normal",
                     "site": {"file": "src/main.rs", "line": 13, "column": 17},
                 },
-                {"callee": "scene::Guard", "kind": "drop", "path": "cleanup", "site": null},
+                {"callee": "scene::Guard", "owner": "dependency", "kind": "drop", "path": "cleanup", "site": null},
             ],
             "operation": "the operation",
             "rule": "clock::instant-now",
@@ -514,17 +516,27 @@ fn findings_are_a_complete_run_with_status_1() {
         assert_eq!(report.verdict(), Verdict::Fail);
         assert_eq!(report.roots()[0].path().as_str(), "crate::draw");
         assert_eq!(report.roots()[0].findings()[0].violation().code(), code);
+        let unknown = matches!(
+            code,
+            DiagnosticCode::UnresolvedCall | DiagnosticCode::UnsupportedForm
+        );
         for line in [
-            "FAIL crate::draw",
+            if unknown {
+                "UNKNOWN crate::draw"
+            } else {
+                "FAIL crate::draw"
+            },
             &format!("  {}: ", code.as_str()),
             explanation,
-            "in 2 places",
-            "      calls scene::shade at src/main.rs:13:17",
-            "      drops scene::Guard while unwinding in generated code",
-            "      reaches the operation at src/scene.rs:20:5 [clock::instant-now]",
+            "in 1 place",
+            "    calls scene::shade at src/main.rs:13:17",
             "    help: ",
             "pass crate::host_time",
-            "result: fail, 1 of 3 contracts do not hold",
+            if unknown {
+                "result: fail, 0 of 3 contracts violated, 1 could not be decided"
+            } else {
+                "result: fail, 1 of 3 contracts violated, 0 could not be decided"
+            },
         ] {
             assert!(
                 outcome.stderr.contains(line),
@@ -597,10 +609,12 @@ fn only_a_zero_limit_explains_exhaustion() {
     let mut setup = Setup::new("exhaustion");
     let exhaustion = |callee: &str| {
         json!({
-            "sources": 2,
+            "sources": 1,
+            "omitted": 0,
             "witnesses": [{
+                "place": 0,
                 "steps": [{
-                    "callee": callee, "kind": "call", "path": "normal",
+                    "callee": callee, "owner": "dependency", "kind": "call", "path": "normal",
                     "site": {"file": "src/main.rs", "line": 13, "column": 17},
                 }],
                 "operation": "alloc::raw_vec::handle_error",
@@ -618,15 +632,13 @@ fn only_a_zero_limit_explains_exhaustion() {
     let sources = |root: usize| report.roots()[root].exhaustion().map(|e| e.sources().get());
     assert_eq!(
         [sources(0), sources(1), sources(2)],
-        [Some(2), None, Some(2)]
+        [Some(1), None, Some(1)]
     );
     assert!(
         outcome.stderr.contains(
             "pass crate::draw\n  \
-             note: aborts when an allocator has no storage left, in 2 places\n    \
-             crate::draw\n      \
-             calls scene::shade at src/main.rs:13:17\n      \
-             reaches alloc::raw_vec::handle_error in generated code [support::storage-exhaustion]\n    \
+             note: aborts when an allocator has no storage left, in 1 place\n    \
+             calls scene::shade at src/main.rs:13:17\n    \
              help: request storage with `try_reserve`"
         ),
         "{}",
@@ -637,6 +649,189 @@ fn only_a_zero_limit_explains_exhaustion() {
         "{}",
         outcome.stderr
     );
+}
+
+#[test]
+fn mixed_violations_count_once_and_only_unknowns_are_undecided() {
+    let mut setup = Setup::new("mixed");
+    let unknown = json!({"reason":"function-pointer","dimension":"both"});
+    fail_draw(
+        &mut setup.report,
+        "BL201",
+        json!({"kind":"unknown","unknown":unknown}),
+        json!({"effects":[], "may_allocate":false, "unknowns":[unknown]}),
+    );
+    let roots = &mut setup.report["roots"];
+    roots[1]["inferred"] = roots[0]["inferred"].clone();
+    roots[1]["findings"] = roots[0]["findings"].clone();
+    roots[1]["verdict"] = json!("fail");
+    let mut allocation = roots[0]["findings"][0].clone();
+    allocation["code"] = json!("BL102");
+    allocation["violation"] = json!({"kind":"potential-allocation"});
+    roots[0]["findings"]
+        .as_array_mut()
+        .unwrap()
+        .push(allocation);
+    roots[0]["inferred"]["may_allocate"] = json!(true);
+    setup.report["stats"]["failed_roots"] = json!(2);
+
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(outcome.stderr.contains("FAIL crate::draw"));
+    assert!(outcome.stderr.contains("UNKNOWN crate::host_time"));
+    assert!(
+        outcome
+            .stderr
+            .contains("result: fail, 1 of 3 contracts violated, 1 could not be decided")
+    );
+}
+
+#[test]
+fn generated_places_name_the_owner_and_the_operation() {
+    let mut setup = Setup::new("generated");
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+    );
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    finding["sources"] = json!(3);
+    finding["witnesses"][0]["place"] = json!(1);
+    finding["witnesses"].as_array_mut().unwrap().push(json!({
+        "place": 0, "steps": [], "operation": "create a buffer", "rule": null, "site": null
+    }));
+    finding["witnesses"].as_array_mut().unwrap().push(json!({
+        "place": 0, "steps": [], "operation": "crate::draw", "rule": null, "site": null
+    }));
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome
+            .stderr
+            .contains("drops scene::Guard while unwinding in generated code (last known call at src/main.rs:13:17)")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("create a buffer in generated code (crate::draw)")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("    crate::draw in generated code\n")
+    );
+}
+
+#[test]
+fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
+    let mut setup = Setup::new("inside-std");
+    let unknown = json!({"reason":"dynamic-dispatch","dimension":"both"});
+    fail_draw(
+        &mut setup.report,
+        "BL201",
+        json!({"kind":"unknown","unknown":unknown}),
+        json!({"effects":[], "may_allocate":false, "unknowns":[unknown]}),
+    );
+    let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
+    witness["steps"][0]["callee"] = json!("alloc::vec::Vec::push");
+    witness["steps"][1]["callee"] = json!("alloc::vec::Vec");
+    for step in witness["steps"].as_array_mut().unwrap() {
+        step["owner"] = json!("standard-library");
+    }
+    witness["operation"] = json!("dynamic call of Allocator::allocate");
+    witness["site"] = Value::Null;
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome.stderr.contains(
+            "    calls alloc::vec::Vec::push at src/main.rs:13:17\n      \
+         cannot follow dynamic call of Allocator::allocate (last known call at src/main.rs:13:17)\n"
+        ),
+        "{}",
+        outcome.stderr
+    );
+
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+    );
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    let mut direct = finding["witnesses"][0].clone();
+    direct["steps"].as_array_mut().unwrap().truncate(1);
+    direct["operation"] = json!("scene::shade");
+    direct["site"] = Value::Null;
+    let mut paths = vec![direct];
+    for (line, callee) in [
+        (14, "std::fs::read"),
+        (15, "alloc::vec::Vec::push"),
+        (16, "core::slice::sort"),
+    ] {
+        let mut path = finding["witnesses"][0].clone();
+        path["steps"][0]["callee"] = json!(callee);
+        path["steps"][1]["callee"] = json!("alloc::vec::Vec");
+        for step in path["steps"].as_array_mut().unwrap() {
+            step["owner"] = json!("standard-library");
+        }
+        path["steps"][0]["site"]["line"] = json!(line);
+        paths.push(path);
+    }
+    let mut lookalike = finding["witnesses"][0].clone();
+    lookalike["steps"][0]["callee"] = json!("std::shade");
+    lookalike["steps"][0]["site"]["line"] = json!(17);
+    paths.push(lookalike);
+    finding["sources"] = json!(paths.len());
+    finding["witnesses"] = json!(paths);
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome.stderr.contains(
+            "    calls scene::shade at src/main.rs:13:17\n    \
+         calls std::fs::read at src/main.rs:14:17\n    \
+         calls alloc::vec::Vec::push at src/main.rs:15:17\n    \
+         calls core::slice::sort at src/main.rs:16:17\n    \
+         calls std::shade at src/main.rs:17:17\n      reaches the operation"
+        ),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn both_limits_state_the_number_omitted() {
+    let mut setup = Setup::new("many");
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+    );
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    let paths = (1..=16)
+        .map(|line| {
+            let mut witness = finding["witnesses"][0].clone();
+            witness["steps"][0]["site"]["line"] = json!(line);
+            witness
+        })
+        .collect::<Vec<_>>();
+    finding["sources"] = json!(40);
+    finding["omitted"] = json!(24);
+    finding["witnesses"] = json!(paths);
+    let outcome = setup.check();
+    let report = outcome.complete(1);
+    assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 16);
+    assert_eq!(outcome.stderr.matches("calls scene::shade").count(), 8);
+    assert_eq!(
+        outcome
+            .stderr
+            .matches("reaches the operation at src/scene.rs:20:5")
+            .count(),
+        8
+    );
+    assert!(outcome.stderr.contains("in 40 places"));
+    assert!(outcome.stderr.contains("32 more places omitted"));
 }
 
 // inventory

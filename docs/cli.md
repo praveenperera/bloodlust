@@ -152,17 +152,47 @@ A result from an earlier run is removed before a new check starts, so an interru
 
 ## Reading a call path
 
+In this example, `Instant::now().elapsed()` reads the clock twice. Both calls start at the same position.
+
 ```text
 FAIL crate::draw
-  BL101: can use the undeclared service `clock`, in 1 place
-    crate::draw
-      calls frame_demo::shade at frame-demo/src/main.rs:13:17
-      calls std::time::Instant::now at frame-demo/src/main.rs:20:20
-      reaches std::time::Instant::now in generated code [clock::instant-now]
+  BL101: can use the undeclared service `clock`, in 2 places
+    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
-Read it from top to bottom. The first line is the contract, each following line is one call, and the last one is the operation. The name in brackets is the rule that recognized it. `drops` marks a destructor, and `while unwinding` marks a path that only runs during a panic. At most three shortest paths are shown for each problem.
+The last line of the full result counts contracts, even if one contract has several findings.
+
+```text
+result: fail, 1 of 3 contracts violated, 0 could not be decided
+```
+
+Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
+
+Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. When the same drop occurs on both a normal path and an equally short cleanup path, the checker shows the normal one.
+
+When a helper crate does the work, the next line names the operation. If the place or the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
+
+```text
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)
+```
+
+An unknown names the operation the checker could not follow, even inside the standard library. For example, if `palette` calls a function pointer instead, the checker can point to the call itself.
+
+```text
+UNKNOWN crate::draw
+  BL201: services and allocation unknown because of `function-pointer`, in 1 place
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      cannot follow call through fn(u8) -> u8 at palette/src/lib.rs:7:5
+```
+
+There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
+
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-2) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+
+`UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 
 A `note` below a contract is no problem and does not change the status. `aborts when an allocator has no storage left` is described in [When storage runs out](rules-and-limits.md#when-storage-runs-out).
 

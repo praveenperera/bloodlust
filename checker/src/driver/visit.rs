@@ -8,10 +8,7 @@ mod initializers;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
-    graph::{
-        Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, SourceLocation, Unknown,
-        UnknownReason,
-    },
+    graph::{Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, Site, Unknown, UnknownReason},
     report::Assumption,
 };
 use rustc_ast::InlineAsmOptions;
@@ -30,7 +27,7 @@ use rustc_span::{Span, Spanned};
 
 use super::{
     rules::{Coverage, UNKNOWN_DIMENSION},
-    walk::{Callee, CapReached, Walker, facts, label, printed, printed_path},
+    walk::{Callee, CapReached, Operation, Walker, facts, label, printed, printed_path},
 };
 
 /// Visit of one monomorphic body
@@ -131,7 +128,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     /// Records the rule of an inlined call, and returns whether it is complete
     fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
-        let site = self.walker.locate(span);
+        let site = self.walker.locate(span, Operation::Inlined(callee));
         let Some(callee) = self.monomorphize(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
@@ -209,7 +206,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     return Ok(());
                 }
                 let operation = format!("thread local {}", printed_path(self.walker.tcx, *def_id));
-                let site = self.walker.locate(info.span);
+                let site = self
+                    .walker
+                    .locate(info.span, Operation::ThreadLocal(*def_id));
                 self.unknown(UnknownReason::TlsInit, operation, site);
                 Ok(())
             }
@@ -219,7 +218,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 _,
             ) if self.links_reified => {
                 let callee = self.callee(body, operand);
-                let site = self.walker.locate(info.span);
+                let ty = operand.ty(&body.local_decls, self.walker.tcx);
+                let site = self.walker.locate(info.span, Operation::Call(ty));
                 self.link(callee, EdgeKind::Call, path, site)
             }
             // no other cast runs code, a coerced pointer is judged where it is called
@@ -260,18 +260,21 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         terminator: &Terminator<'tcx>,
         path: EdgePath,
     ) -> Result<(), CapReached> {
-        let site = self.walker.locate(terminator.source_info.span);
+        let span = terminator.source_info.span;
         match &terminator.kind {
             TerminatorKind::Call { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::Call, path, site)
+                self.call(body, func, args, EdgeKind::Call, path, span)
             }
             TerminatorKind::TailCall { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::TailCall, path, site)
+                self.call(body, func, args, EdgeKind::TailCall, path, span)
             }
-            TerminatorKind::Drop {
-                place, drop: None, ..
-            } => {
+            TerminatorKind::Drop { place, drop, .. } => {
                 let ty = place.ty(&body.local_decls, self.walker.tcx).ty;
+                let site = self.walker.locate(span, Operation::Drop(ty));
+                if drop.is_some() {
+                    self.unknown(UnknownReason::Coroutine, "async drop".to_owned(), site);
+                    return Ok(());
+                }
                 let callee = match self.monomorphize(ty) {
                     Some(ty) => self.walker.resolve_glue(ty),
                     None => Callee::Unresolved(
@@ -281,11 +284,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 };
                 self.link(callee, EdgeKind::Drop, path, site)
             }
-            TerminatorKind::Drop { drop: Some(_), .. } => {
-                self.unknown(UnknownReason::Coroutine, "async drop".to_owned(), site);
-                Ok(())
-            }
             TerminatorKind::Yield { .. } | TerminatorKind::CoroutineDrop => {
+                let site = self.walker.locate(span, Operation::Suspension);
                 self.unknown(
                     UnknownReason::Coroutine,
                     "suspension point".to_owned(),
@@ -301,6 +301,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 Ok(())
             }
             TerminatorKind::InlineAsm { .. } => {
+                let site = self.walker.locate(span, Operation::Assembly);
                 let operation = "inline assembly".to_owned();
                 self.unknown(UnknownReason::InlineAssembly, operation, site);
                 Ok(())
@@ -327,8 +328,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         args: &[Spanned<Operand<'tcx>>],
         kind: EdgeKind,
         path: EdgePath,
-        site: Option<SourceLocation>,
+        span: Span,
     ) -> Result<(), CapReached> {
+        let ty = func.ty(&body.local_decls, self.walker.tcx);
+        let site = self.walker.locate(span, Operation::Call(ty));
         let callee = self.callee(body, func);
         if let Callee::Known(instance) = callee
             && let Some(rule) = self.walker.rules.find(instance)
@@ -443,7 +446,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         callee: Callee<'tcx>,
         kind: EdgeKind,
         path: EdgePath,
-        site: Option<SourceLocation>,
+        site: Option<Site>,
     ) -> Result<(), CapReached> {
         let instance = match callee {
             Callee::Known(instance) => instance,
@@ -479,7 +482,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         instance: Instance<'tcx>,
         kind: EdgeKind,
         path: EdgePath,
-        site: Option<SourceLocation>,
+        site: Option<Site>,
     ) -> Result<(), CapReached> {
         let callee = self.walker.connect(instance)?;
         self.edges.push(Edge {
@@ -492,7 +495,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         Ok(())
     }
 
-    fn unknown(&mut self, reason: UnknownReason, operation: String, site: Option<SourceLocation>) {
+    fn unknown(&mut self, reason: UnknownReason, operation: String, site: Option<Site>) {
         self.observations.push(Observation {
             fact: Fact::Unknown(Unknown {
                 reason,

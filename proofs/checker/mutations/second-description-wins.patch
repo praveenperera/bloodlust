@@ -5,7 +5,7 @@ fails in: describe
 +++ b/checker/src/graph.rs
 @@ -585,5 +585,5 @@
          }
-         let (label, slot) = &mut self.nodes[node.0];
+         let (label, slot, _) = &mut self.nodes[node.0];
 -        if slot.is_some() {
 +        if false {
              return Err(GraphError::DescribedTwice(label.clone()));
