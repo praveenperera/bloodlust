@@ -130,7 +130,7 @@ mod oracle {
     fn is_violated(contract: Contract, violation: Violation) -> bool {
         let is_zero = match contract.allocation {
             AllocationPolicy::Unlimited => false,
-            AllocationPolicy::None => true,
+            AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
             AllocationPolicy::Limited(limits) => {
                 limits.allocations() == Some(0) || limits.bytes() == Some(0)
             }
@@ -803,6 +803,7 @@ fn a_missing_allocation_fact_only_matters_under_a_zero_limit() {
         (limited(None, Some(0)), Verdict::Fail),
         (limited(Some(1), Some(0)), Verdict::Fail),
         (AllocationPolicy::None, Verdict::Fail),
+        (AllocationPolicy::StaticOnly, Verdict::Fail),
     ];
 
     let mut sketch = Sketch::default();
@@ -1046,6 +1047,7 @@ impl Random {
         let allocation = self.pick(&[
             AllocationPolicy::Unlimited,
             AllocationPolicy::None,
+            AllocationPolicy::StaticOnly,
             limited(Some(2), None),
             limited(Some(0), Some(8)),
         ]);

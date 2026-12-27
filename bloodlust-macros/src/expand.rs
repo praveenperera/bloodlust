@@ -1,4 +1,4 @@
-//! Expansion of a contract into a guarded function and an optional marker
+//! Expansion of a contract with an optional guard and checker marker
 
 use std::{
     env,
@@ -49,7 +49,7 @@ pub fn runtime_crate(span: Span) -> Result<TokenStream> {
         Err(error) => {
             return Err(Error::new(
                 Span::call_site(),
-                format!("a budget needs `bloodlust` as a direct dependency: {error}"),
+                format!("this contract needs `bloodlust` as a direct dependency: {error}"),
             ));
         }
     };
@@ -73,7 +73,7 @@ pub fn contract(
 
     let expansion = match (policy, Function::try_from(&parsed)) {
         (Ok(policy), Ok(function)) => {
-            instrument(policy.allocation, &function, runtime_crate).map(|function| {
+            instrument(policy.allocation, &function, &parsed, runtime_crate).map(|function| {
                 let marker = match markers {
                     Markers::Emit => Some(marker(&policy)),
                     Markers::Omit => None,
@@ -100,11 +100,11 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 
 /// Adds the budget guard, or keeps the original statements when there is no budget
 ///
-/// This crate has no features and cannot tell which ones the runtime has. It asks the runtime for
-/// a guard in any case, and a runtime without the `budget` feature answers with an error
+/// Only the runtime knows its features, so every guarded clause asks it for a guard
 fn instrument(
     clause: Option<AllocationClause>,
     function: &Function,
+    item: &Item,
     runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
     let Some(clause) = clause else {
@@ -115,6 +115,7 @@ fn instrument(
     // hygiene of the definition site keeps the path global even in an edition 2015 crate
     let at_clause = span.located_at(clause.span);
     let limits = match clause.allocation {
+        Allocation::StaticOnly => return item.without_guard(runtime_crate),
         Allocation::None => quote_spanned!(span=> NONE),
         Allocation::Limited(budget) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
@@ -169,6 +170,7 @@ fn marker(policy: &Policy) -> TokenStream {
     let (kind, budget) = match policy.allocation.map(|clause| clause.allocation) {
         None => ("unlimited", None),
         Some(Allocation::None) => ("none", None),
+        Some(Allocation::StaticOnly) => ("none-static-only", None),
         Some(Allocation::Limited(budget)) => ("limited", Some(budget)),
     };
     let allocations = budget.and_then(Budget::allocations).map(|limit| {
@@ -201,7 +203,7 @@ mod tests {
     /// Contract arguments and the exact marker for each, shared with the end-to-end tests
     const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v1.golden");
 
-    /// What every accepted contract leaves at the start of the body
+    /// What a contract that rebuilds the body leaves at its start
     const NOTE: &str = "#[cfg(any())] const _: &str = \"bloodlust contract\";";
 
     /// Drops the spacing between tokens, which depends on how a stream was built
@@ -225,6 +227,18 @@ mod tests {
             expand(args, item, Markers::Omit),
             compact(&tokens(expected))
         );
+    }
+
+    #[test]
+    fn checker_only_keeps_the_original_body_without_looking_up_the_runtime() {
+        let item = tokens("fn f<'a>(x: &'a u8) -> &'a u8 { #![allow(unused)] x }");
+        let result = contract(
+            tokens("effects(), no_alloc(static)"),
+            item.clone(),
+            Markers::Omit,
+            |_| panic!("static checking needs no runtime"),
+        );
+        assert_eq!(result.to_string(), item.to_string());
     }
 
     #[test]
@@ -344,7 +358,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 10);
+        assert_eq!(cases.len(), 11);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

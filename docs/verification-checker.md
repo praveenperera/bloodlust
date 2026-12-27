@@ -17,6 +17,8 @@ The proofs use [Verus](https://github.com/verus-lang/verus). They read the sourc
 
 An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time.
 
+The proofs cover both forms of `no_alloc`. They check that each selects a zero limit for analysis and that only `no_alloc(static)` selects the checker-only mode. Tests cover the macro expansion and the text and JSON that identify the mode.
+
 A pass also means the reverse: a contract that is satisfied by the graph always passes.
 
 ## What is not proven

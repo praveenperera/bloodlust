@@ -31,7 +31,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
 - `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
-- `__private::{BudgetGuard, enter_budget, guard}`, hidden and reserved for the macro
+- `__private::{BudgetGuard, enter_budget, guard, __bloodlust_contracted}`, hidden and reserved for the macro
 
 `Limits` cannot be empty. `Limits::NONE` means zero requests and zero bytes, not an absent limit. `SetupError` and `IncompleteReason` can gain variants. `Run` and `Excess` cannot.
 
@@ -46,13 +46,13 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
-A limit must never be accepted without its guard, whatever features the crates of a build turn on. Therefore only the library decides. `bloodlust-macros` has no features and always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+For plain `no_alloc` and `budget(...)`, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
 
 [`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
 ### Guard and expansion
 
-A contract with a budget expands to this shape. A contract without one gets the first statement and no guard.
+A contract with a run-time budget expands to this shape. A contract with only `effects(...)` gets the first statement and no guard. With `no_alloc(static)`, the macro returns the original signature and body. If other attributes remain, a final attribute called `__bloodlust_contracted` lets a second contract detect the first, even under an alias. That attribute returns the item unchanged.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
@@ -146,6 +146,7 @@ effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
+        | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 u64     = unsuffixed decimal integer literal
 ```
@@ -153,6 +154,7 @@ u64     = unsuffixed decimal integer literal
 ```rust,ignore
 #[bloodlust_check::v1(schema = 1, effects(clock), alloc = "unlimited")]
 #[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]
+#[bloodlust_check::v1(schema = 1, effects(), alloc = "none-static-only")]
 #[bloodlust_check::v1(schema = 1, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096)]
 ```
 
@@ -162,7 +164,7 @@ The macro writes fields in this order and services in the order of the `service`
 |---|---|
 | A second marker on one item, a repeated, missing or unknown field, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
-| `unlimited` or `none` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
+| Any kind except `limited` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
@@ -196,8 +198,8 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 | Type | Rule |
 |---|---|
 | `ServiceSet` | Iterates and serializes as `fs`, `net`, `stdio`, `clock`, `env`, `process`. Input can use any order without repeats |
-| `AllocationPolicy` | `Unlimited`, `None` or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
-| `AllocationCheckMode` | Derived from the policy. `static-zero-and-runtime` for `None` or any zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
+| `AllocationPolicy` | `Unlimited`, `None`, `StaticOnly`, or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
+| `AllocationCheckMode` | Derived from the policy. `static-zero-only` for `StaticOnly`, `static-zero-and-runtime` for `None` or a budget with a zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
 
 ### Driver
 
@@ -270,7 +272,7 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 
-`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` or `{"kind": "limited"}` with `allocations`, `bytes` or both.
+`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` for plain `no_alloc`, `{"kind": "none-static-only"}` for `no_alloc(static)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both. The checker compares the full declaration so removing a run-time guard requires review.
 
 ### Command and driver handshake
 

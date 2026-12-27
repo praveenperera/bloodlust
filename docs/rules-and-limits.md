@@ -23,11 +23,16 @@ A contract does not say that a function is deterministic, free of panics, free o
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
 | `effects(...)` | Syntax only | Every service that the function can reach must be declared |
-| No budget | No claim | Allocation is reported in the result file, but never judged |
-| `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
+| No allocation clause | No claim | Allocation is reported in the result file, but never judged |
+| `no_alloc(static)` | Syntax only, no guard | The function must never request heap storage |
+| `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | The function must never request heap storage |
 | Positive limits | Panics after the body when it went over a limit | Not judged, and the output says so |
 
 A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+
+Choose `no_alloc(static)` for a library whose callers use their own allocator or cannot prepare each thread. Run the checker for each build you rely on. Choose plain `no_alloc` when you also need to catch a heap request during execution. Both forms allow fixed storage, and both fail the check if the checker cannot resolve an allocation.
+
+The choice applies to one function. A guarded caller counts requests made inside a `no_alloc(static)` function. A guarded callee still needs `Counting` and a prepared thread, even when its caller uses `no_alloc(static)`.
 
 ## Rules
 
