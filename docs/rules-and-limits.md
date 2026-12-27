@@ -216,7 +216,7 @@ The checker does not judge whether there is enough storage. `push` keeps the not
 | `tls::local-key` | `LocalKey` access, including cell methods | Follow the accessor of a constant key and the callback. A key supplied at run time gives `tls-init` |
 | `tls::register` | Register a thread-local destructor, including for output capture | Can allocate. The Linux fallback grows a list with the system allocator |
 | `support::once` | `Once::call_once`, `call_once_force` and initialization through `OnceLock` | Follow the initializer and the drop of an unused closure |
-| `support::lazy` | Dereference or force a `LazyLock` | Follow a typed initializer or the function stored in a shared static. A foreign static with no visible initializer gives `function-pointer` |
+| `support::lazy` | Dereference or force a `LazyLock` | Follow a typed initializer or a function pointer stored in a shared static whose type is `LazyLock`. A foreign static or a lock inside a struct or array can leave the pointer unknown |
 
 A contract covers every call, including the first. The checker follows lazy initializers even if an earlier call usually ran them. A `const` thread-local value needs no run-time initializer. `LocalKey::set` supplies its own initial value. Either form can register a destructor. Destruction at thread exit is outside the call. Destruction during the call, including replacement after recursive initialization, counts.
 
