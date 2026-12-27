@@ -21,9 +21,15 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Doesn't judge the limit |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
-`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
+`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
 
 Prefer zero when it's possible, because it's the only heap limit that the checker judges. Take `no_alloc(static)` only where the checker runs in CI, because nothing else enforces it. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+
+## Copy and step limits
+
+Since 0.3.0, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
+
+Since 0.3.0, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
 ## Where it can go
 
@@ -33,7 +39,7 @@ Put the contract on a small concrete function. It can call generic helpers, meth
 
 ## Set up the allocator and threads
 
-Code with only `effects(...)`, `no_alloc(static)`, `linear` or `Scratch` needs no setup. `no_alloc`, `budget`, and `check` need two things, or they stop before the body runs.
+Code with only `effects(...)`, `no_alloc(static)`, `linear` or `Scratch` needs no setup. `no_alloc`, a heap `budget`, and `check` need two things, or they stop before the body runs.
 
 1. The final executable wraps its existing global allocator in `Counting`, once. Each test, example, and benchmark is an executable of its own
 2. Every thread that enters a budget calls `prepare_thread()` first
@@ -86,9 +92,9 @@ fn main() {
 - Prepare the workers of a pool in its start hook, such as `start_handler` in Rayon or `on_thread_start` in Tokio
 - A budget sees only its own thread. Work handed to a pool isn't counted
 
-**In a library,** `no_alloc` and `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.2", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
+**In a library,** `no_alloc` and a heap `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.2", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
 
-**In an application,** `no_alloc` and `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
+**In an application,** `no_alloc` and a heap `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
 
 | Message | Cause |
 |---|---|
@@ -220,7 +226,8 @@ Find the operation at the end of the path, then change the code.
 | A dropped `io::Error` | Return the error to the caller |
 | A parameter with a destructor | Borrow it |
 | `dyn Trait` or a function pointer | Call a generic helper with a concrete type or a closure. A `&dyn Trait` made from one concrete type in the same function also passes |
-| `HashMap::new()`, `insert`, or `entry` with `BL201` | Create and fill the map or set in the caller, and pass it in. Looking up, removing, and iterating pass with plain keys |
+| `HashMap::new()` or `HashSet::new()` with `BL101` for `fs` | The default hasher can read `/dev/urandom`. Pass in the table, or declare `effects(fs)` when the contract permits file access. Use a fixed hasher only for trusted keys |
+| `insert`, `entry` or `reserve` with `BL102` | Growth can allocate. Pass a populated table in for lookups under `no_alloc`. When allocation is allowed, `try_reserve` lets you handle a failed request |
 | A new thread | Start it in the caller, and put the contract on the work that it does |
 | The first use of a `OnceLock`, `LazyLock`, or thread local | The checker follows the initializer. Run it in the caller when it needs more than the contract allows |
 

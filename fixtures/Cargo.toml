@@ -18,6 +18,8 @@ members = [
     "stable-only-violation",
     "static-matrix/clean",
     "static-matrix/effects",
+    "static-matrix/hashbrown",
+    "static-matrix/maps",
     "static-matrix/incomplete",
     "static-matrix/rust-101",
     "static-matrix/support",

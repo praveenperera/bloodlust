@@ -11,6 +11,8 @@ use super::rules::RuleMatch;
 /// either a needle index or the search window. Both inputs are finite slices
 pub(super) fn review(rule: &RuleMatch, events: &mut Vec<Event>) -> Option<&'static str> {
     match rule.id.as_str() {
+        // storage without a destructor runs only the initializer and displaced value edges
+        "tls::register" if !rule.may_allocate => None,
         "alloc::string-clone" => Some("bounded by the byte length of the string"),
         "support::text-scan" => Some("bounded by the input slices"),
         "support::number-text" | "support::integer-arithmetic" => {

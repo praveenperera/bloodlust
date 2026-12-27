@@ -35,10 +35,10 @@ To compile the checker from crates.io, install the compiler development files an
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.0 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.1 --all-features --locked
 ```
 
-`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.2.0` with `--path checker`.
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.2.1` with `--path checker`.
 
 To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 
@@ -298,7 +298,7 @@ Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or t
 [`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
 
 ```sh
-npx skills add 'praveenperera/bloodlust#v0.2.0' --skill bloodlust --agent claude-code codex --yes
+npx skills add 'praveenperera/bloodlust#v0.2.1' --skill bloodlust --agent claude-code codex --yes
 ```
 
 This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
@@ -306,7 +306,7 @@ This writes to the current project, so you can commit it for your team. Add `--g
 With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
 
 ```sh
-git clone --depth 1 --branch v0.2.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+git clone --depth 1 --branch v0.2.1 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
 mkdir -p .claude/skills
 cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
 ```

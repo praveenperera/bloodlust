@@ -1317,6 +1317,8 @@ mod tests {
         );
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
         rejected(|v| v["rules_version"] = json!(4), "rules version 4");
+        rejected(|v| v["rules_version"] = json!(5), "rules version 5");
+        rejected(|v| v["rules_version"] = json!(6), "rules version 6");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");

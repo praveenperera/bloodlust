@@ -49,7 +49,7 @@ fn leaf(rule: &RuleMatch) -> Vec<Event> {
             ),
         });
     }
-    copies::record_rule(&rule.id, &mut events, true);
+    copies::record_rule(rule, &mut events, true);
     work::review(rule, &mut events);
     events
 }
@@ -171,7 +171,7 @@ impl Recording {
     }
 
     pub(super) fn partial(&mut self, bb: BasicBlock, rule: &RuleMatch) {
-        copies::record_rule(&rule.id, &mut self.body.blocks[bb.as_usize()].events, false);
+        copies::record_rule(rule, &mut self.body.blocks[bb.as_usize()].events, false);
     }
 
     /// Preserve the effects of skipped inline scopes on every path through them
@@ -298,6 +298,90 @@ impl Recording {
         };
     }
 
+    /// A first access can run the initializer before the method. On a panic the method's
+    /// cleanup can still drop the user's closure, so include its cost on that path too
+    pub(super) fn local_key(&mut self, bb: BasicBlock, init: NodeId) {
+        let at = |index| BlockId {
+            function: self.function,
+            index,
+        };
+        let first = self.body.blocks.len();
+        let current = &mut self.body.blocks[bb.as_usize()];
+        let End::Call {
+            callee,
+            normal,
+            unwind,
+        } = current.end
+        else {
+            current.events.extend(unknown(UnknownReason::TlsInit));
+            return;
+        };
+        let site = current.site.clone();
+        current.end = branch([Edge::Normal(at(first)), Edge::Normal(at(first + 1))]);
+        for end in [
+            End::Call {
+                callee: init,
+                normal: Some(at(first + 1)),
+                unwind: at(first + 2),
+            },
+            End::Call {
+                callee,
+                normal,
+                unwind,
+            },
+            End::Call {
+                callee,
+                normal: Some(unwind),
+                unwind,
+            },
+        ] {
+            self.body.blocks.push(Block {
+                site: site.clone(),
+                events: vec![],
+                end,
+            });
+        }
+    }
+
+    /// The graph needs one edge to element drop glue. The guard can run that drop
+    /// for every remaining bucket on unwind, including none if rehash finished
+    pub(super) fn rehash_cleanup(&mut self, bb: BasicBlock) {
+        let head = BlockId {
+            function: self.function,
+            index: bb.as_usize(),
+        };
+        let drop = BlockId {
+            function: self.function,
+            index: self.body.blocks.len(),
+        };
+        let current = &mut self.body.blocks[head.index];
+        let End::Call {
+            callee,
+            normal: Some(next),
+            unwind,
+        } = current.end
+        else {
+            // trivial elements still have the loop that restores bucket tags
+            let exit = std::mem::replace(
+                &mut current.end,
+                branch([Edge::Normal(head), Edge::Normal(drop)]),
+            );
+            self.body.blocks.push(block(exit));
+            return;
+        };
+        current.end = branch([Edge::Normal(next), Edge::Normal(drop)]);
+        let site = current.site.clone();
+        self.body.blocks.push(Block {
+            site,
+            events: vec![],
+            end: End::Call {
+                callee,
+                normal: Some(head),
+                unwind,
+            },
+        });
+    }
+
     pub(super) fn finish<'tcx>(mut self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
         if walker.input.needs_steps {
             let plan = charges::Plan::read(walker, self.function, mir, &mut self.body);
@@ -383,7 +467,7 @@ impl Input {
             } => {
                 if let Some(body) = self.bodies.get_mut(&id) {
                     if let Some(rule) = rule {
-                        copies::record_rule(&rule.id, &mut body.blocks[0].events, false);
+                        copies::record_rule(&rule, &mut body.blocks[0].events, false);
                     }
                     return;
                 }

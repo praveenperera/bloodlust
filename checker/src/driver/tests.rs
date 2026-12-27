@@ -114,10 +114,19 @@ impl Workspace {
         source: &Source<'_>,
         inspect: impl FnOnce(TyCtxt<'_>) -> T + Send,
     ) -> T {
+        self.compile_with_flags(source, &["--edition=2024".into()], inspect)
+    }
+
+    fn compile_with_flags<T: Send>(
+        &self,
+        source: &Source<'_>,
+        flags: &[String],
+        inspect: impl FnOnce(TyCtxt<'_>) -> T + Send,
+    ) -> T {
         let file = self.0.join(format!("{}.rs", source.name));
         fs::write(&file, source.text).unwrap();
 
-        self.compile_file(&file, source, &["--edition=2024".into()], inspect)
+        self.compile_file(&file, source, flags, inspect)
     }
 
     fn compile_file<T: Send>(

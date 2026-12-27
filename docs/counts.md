@@ -31,6 +31,10 @@ Every contract lists copy sites with a path from the root. Look for a buffer ins
 
 For an explicit raw transfer the checker charges the application call. Inside the standard library it checks which operation owns the transfer. For example, the raw transfer inside slice `to_vec` is part of that copy. The shift inside vector `remove` is a relocation. A transfer without such a review, for example inside slice `repeat`, gives an unknown count. Extending a vector from another vector consumes the source. Extending it from borrowed elements leaves the source usable.
 
+A hash table can grow by moving buckets to a new block or by rebuilding the table in place. Either operation counts as one possible relocation. The in-place rebuild also duplicates a group of control bytes at the end of the table. That counts as one logical copy. Reading a single hash word or SIMD register does not duplicate a buffer. The checker follows the hasher and includes repeated element drops if hashing panics.
+
+The default hasher can read a fresh seed from the operating system. This does not duplicate a buffer. The Linux read can retry after each interruption, so the checker gives no step guarantee for it. The loops in insertion and reserve can also run without a tick.
+
 The checker counts operations in the compiler representation. It cannot recognize a new buffer algorithm from its intent, for example a series of scalar assignments that duplicates a buffer.
 
 ## Measured controls

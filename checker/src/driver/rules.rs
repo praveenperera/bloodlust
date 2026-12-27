@@ -1,7 +1,8 @@
 //! Reviewed classification of operations in the pinned standard library and the bloodlust runtime
 //!
-//! A rule names one definition in a reviewed sysroot library or a verified build of the runtime.
-//! A user function, module or crate with the same name never matches
+//! A rule names one definition by its crate and definition path. The crate must be a
+//! reviewed library loaded from the compiler's own sysroot, or a verified build of the reviewed
+//! runtime. A user function, module or crate with the same name never matches
 
 #[path = "rules/intrinsics.rs"]
 mod intrinsics;
@@ -32,7 +33,10 @@ use rustc_hir_id::definitions::DefPathData;
 use rustc_middle::ty::{self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
-use super::{from_sysroot, runtime};
+use super::{runtime, standard};
+
+/// Table error handler whose behavior depends on the request mode
+const TABLE_ERROR: &str = "hashbrown::raw::Fallibility::alloc_err";
 
 /// Code that also runs at a callback boundary
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +143,7 @@ pub struct RuleBook<'tcx> {
 /// Verified provenance of a crate
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
-    /// `core`, `alloc`, `std` or `std_detect` from the sysroot of this compiler
+    /// Reviewed library from the sysroot of this compiler
     Standard,
     /// Verified dependency compiled from the reviewed runtime
     Runtime,
@@ -275,9 +279,11 @@ impl<'tcx> RuleBook<'tcx> {
                 ..**rule
             };
             let assumptions: &[Assumption] = match rule.id {
-                PANIC_RULE | "support::catch-unwind" | "support::once" | "support::lazy" => {
-                    &[Assumption::PanicMachinery]
-                }
+                PANIC_RULE
+                | "support::catch-unwind"
+                | "support::once"
+                | "support::lazy"
+                | "fs::hash-seed" => &[Assumption::PanicMachinery],
                 EXIT_RULE => &[Assumption::ProcessTermination],
                 EXHAUSTION_RULE => &[Assumption::PanicMachinery, Assumption::ProcessTermination],
                 id if id.starts_with("alloc::") || id == "support::deallocate" => {
@@ -376,8 +382,13 @@ impl<'tcx> RuleBook<'tcx> {
             .is_some_and(|adt| HEAPS.iter().any(|heap| self.is_definition(adt.did(), heap)))
     }
 
+    /// Only this error handler can return when the first argument is Fallible
+    pub(super) fn is_table_error(&self, id: DefId) -> bool {
+        self.is_definition(id, TABLE_ERROR)
+    }
+
     /// Returns whether a definition of the standard library has a path
-    fn is_definition(&self, def_id: DefId, path: &str) -> bool {
+    pub(super) fn is_definition(&self, def_id: DefId, path: &str) -> bool {
         self.origin(def_id.krate) == Origin::Standard && self.definition_key(def_id) == path
     }
 
@@ -633,7 +644,7 @@ impl<'tcx> RuleBook<'tcx> {
             .map(|(_, service)| *service)
     }
 
-    /// Whether the compiler loaded this definition from its own reviewed libraries
+    /// Whether this definition belongs to a reviewed library from the compiler's sysroot
     pub fn is_standard(&self, id: DefId) -> bool {
         self.origin(id.krate) == Origin::Standard
     }
@@ -659,12 +670,7 @@ impl<'tcx> RuleBook<'tcx> {
                 Origin::Other
             };
         }
-        if krate == LOCAL_CRATE || !matches!(name.as_str(), "core" | "alloc" | "std" | "std_detect")
-        {
-            return Origin::Other;
-        }
-
-        if from_sysroot(tcx, krate) {
+        if krate != LOCAL_CRATE && standard::reviewed(tcx, krate) {
             Origin::Standard
         } else {
             Origin::Other

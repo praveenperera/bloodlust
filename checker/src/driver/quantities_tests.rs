@@ -279,3 +279,93 @@ fn cpu_detection_is_specific_to_the_reviewed_library() {
     }
     assert_eq!(roots.len(), 2);
 }
+
+#[test]
+fn growing_tables_keep_transfers_loops_and_cleanup_drops() {
+    use super::{ExpansionLimits, Source, try_analyze_in};
+    use bloodlust_checker::{report::Verdict, work::Coverage};
+    let text = r#"
+        use std::collections::HashMap;
+        type Map = HashMap<u32,u32>;
+        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",copies=0)]
+        fn empty() -> Map { Map::new() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",steps)]
+        fn seed() -> Map { Map::new() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        fn grow(m:&mut Map) { m.insert(1, 2); }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]
+        fn fallible(m:&mut Map, n:usize) -> bool { m.try_reserve(n).is_ok() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]
+        fn scan(m:&mut Map) { m.insert(1, 2); }
+        struct T(Vec<u8>);
+        impl Drop for T {fn drop(&mut self) {drop(self.0.clone())}}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=2)]
+        fn cleanup(m:&mut HashMap<u32,T>, n:usize) {m.reserve(n)}
+    "#;
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), 6);
+        for root in &roots {
+            let name = root.path().as_str().rsplit("::").next().unwrap();
+            let Quantities::Checked {
+                prefixes, steps, ..
+            } = root.bounds()
+            else {
+                panic!()
+            };
+            match name {
+                "empty" => assert_eq!(prefixes.copies, Count::Finite { maximum: 0 }),
+                "seed" => assert!(matches!(
+                    &steps.as_ref().unwrap().coverage,
+                    Coverage::Unknown { at, .. } if at.function.contains("hashmap_random_keys")
+                )),
+                "grow" | "fallible" => {
+                    assert_eq!(prefixes.allocations, Count::Finite { maximum: 1 });
+                    assert_eq!(prefixes.copies, Count::Finite { maximum: 1 });
+                    assert_eq!(prefixes.relocations, Count::Finite { maximum: 1 });
+                }
+                "scan" => assert!(matches!(
+                    &steps.as_ref().unwrap().coverage,
+                    Coverage::Unticked { cycles } if cycles.iter().flatten().any(|p| p.site.is_some())
+                )),
+                "cleanup" => {
+                    assert!(matches!(prefixes.allocations, Count::Repeated { .. }));
+                    assert!(matches!(prefixes.copies, Count::Repeated { .. }));
+                }
+                _ => panic!(),
+            }
+            assert_eq!(
+                root.verdict() == Verdict::Pass,
+                matches!(name, "empty" | "fallible"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn first_thread_local_access_includes_the_initializer_and_the_callback() {
+    let roots = reports(analyze(&marked(
+        r#"
+        thread_local!(static SLOT: usize = {
+            std::hint::black_box([1u8, 2].to_vec()).len()
+        });
+        #[root] fn read(bytes:&[u8]) -> usize {
+            SLOT.with(|n| *n + std::hint::black_box(bytes.to_vec()).len())
+        }
+    "#,
+    )));
+    let Quantities::Checked { prefixes, .. } = result(&roots, "read") else {
+        panic!()
+    };
+    assert_eq!(prefixes.copies, Count::Finite { maximum: 2 });
+    assert_eq!(prefixes.allocations, Count::Finite { maximum: 2 });
+}

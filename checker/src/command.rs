@@ -54,9 +54,16 @@ use crate::{
     policy::{ExpectationError, ExpectationFile, ExpectedRoot},
     report::{
         CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, NoMismatch,
-        ReportSchema, Verdict,
+        ReportSchema, Verdict, Witness,
     },
 };
+
+/// Explains why a standard hash table needs file access in this build
+pub fn hash_seed_help(witness: &Witness) -> Option<&'static str> {
+    witness.rule.as_ref().filter(|rule| rule.as_str() == "fs::hash-seed").map(|_| {
+        "RandomState can read /dev/urandom to seed a map or set. A fixed hasher avoids this file access. Use one only for trusted keys."
+    })
+}
 
 pub use self::{
     analysis::AnalysisError,

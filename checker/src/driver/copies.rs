@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use bloodlust_checker::{
     bounds::{Body, End, Event, Fact, Metric},
     graph::{NodeId, SourceLocation, UnknownReason},
-    policy::RuleId,
     quantities::Movement,
 };
 use rustc_hir::def::DefKind;
@@ -15,7 +14,10 @@ use rustc_middle::{
 };
 use rustc_span::def_id::DefId;
 
-use super::{rules::RuleBook, walk::Walker};
+use super::{
+    rules::{RuleBook, RuleMatch},
+    walk::Walker,
+};
 
 enum Review {
     Follow,
@@ -25,8 +27,11 @@ enum Review {
 }
 
 /// Closed list of reviewed summaries. A new service rule conveys no evidence about copies
-fn review(id: &RuleId) -> Review {
-    match id.as_str() {
+fn review(rule: &RuleMatch) -> Review {
+    match rule.id.as_str() {
+        // the initializer, user callback and any displaced value have their own edges
+        "tls::register" if !rule.may_allocate => Review::Follow,
+        "tls::local-key" => Review::Follow,
         // these container rules are partial. Follow the actual allocator and element code
         "support::zero-sized"
         | "alloc::vec-with-capacity"
@@ -64,6 +69,8 @@ fn review(id: &RuleId) -> Review {
         | "support::time-arithmetic"
         | "support::error-kind"
         | "support::cpu-features"
+        // the Linux seed fills fresh storage from the operating system
+        | "fs::hash-seed"
         | "support::lock"
         | "clock::instant-now"
         | "clock::instant-elapsed"
@@ -82,8 +89,8 @@ fn review(id: &RuleId) -> Review {
 
 /// Only complete rulings replace the allocator implementation. An observation at a call
 /// can also come from a partial rule whose body was inlined into its caller
-pub(super) fn record_rule(id: &RuleId, events: &mut Vec<Event>, at_leaf: bool) {
-    match review(id) {
+pub(super) fn record_rule(rule: &RuleMatch, events: &mut Vec<Event>, at_leaf: bool) {
+    match review(rule) {
         Review::Resize if at_leaf => events.push(Event::Count(Metric::Relocation)),
         Review::Follow | Review::Resize => {}
         Review::Formatting => {
@@ -183,6 +190,14 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
             | "<<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop::DropGuard as core::ops::drop::Drop>::drop"
             | "core::alloc::Allocator::grow"
             | "core::alloc::Allocator::shrink") => Transfer::Follow,
+        // the whole-table operation accounts for moving buckets or mirroring the tags
+        Some("hashbrown::raw::RawTableInner::resize_inner"
+            | "hashbrown::raw::RawTableInner::rehash_in_place"
+            | "hashbrown::raw::RawTableInner::prepare_rehash_in_place") => Transfer::Follow,
+        // these are unaligned loads into a single integer or SIMD register
+        Some("core::core_arch::x86::sse2::_mm_loadu_si128"
+            | "<core::hash::sip::Hasher as core::hash::Hasher>::write"
+            | "core::hash::sip::u8to64_le") => Transfer::Follow,
         Some(_) => Transfer::Unreviewed,
     }
 }
@@ -209,7 +224,10 @@ fn movement(caller: Option<&str>, key: &str, duplicates: bool) -> Transfer {
         BOX_CLONE if duplicates => "boxed slice",
         EXTEND if duplicates => "borrowed elements",
         "alloc::vec::Vec::try_extend_from_slice_of_bytes" => "slice",
-        "alloc::vec::Vec::insert"
+        "hashbrown::raw::RawTableInner::prepare_rehash_in_place" => "table control bytes",
+        "hashbrown::raw::RawTableInner::rehash_in_place"
+        | "hashbrown::raw::RawTableInner::resize_inner"
+        | "alloc::vec::Vec::insert"
         | "alloc::vec::Vec::remove"
         | "alloc::vec::Vec::drain"
         | "alloc::string::String::insert"
