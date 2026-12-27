@@ -4,6 +4,11 @@
   "target": {"kind": "lib", "name": "matrix_effects"},
   "features": [],
   "roots": [
+    {"path": "crate::guarded_clock", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::local_clock", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::lazy_clock", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::first_clock", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::file_exists", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::direct_fs", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::two_hop_fs", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::direct_clock", "effects": [], "allocation": {"kind": "unlimited"}},

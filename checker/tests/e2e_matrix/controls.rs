@@ -546,6 +546,10 @@ pub const CASES: &[Case] = &[
             holds("crate::harmless_names", Area::Positive),
             holds("crate::borrowed_parameter", Area::Positive),
             holds("crate::shared_dependency", Area::Positive),
+            holds("crate::first_use", Area::Positive),
+            holds("crate::guarded_sum", Area::Positive),
+            holds("crate::no_storage", Area::Positive),
+            holds("crate::rotate_sum", Area::Positive),
         ],
     ),
     case(
@@ -743,6 +747,41 @@ const SCRATCH_ROOTS: &[Root] = &[
 ];
 
 const EFFECT_ROOTS: &[Root] = &[
+    breaks(
+        "crate::file_exists",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "fs",
+            &[],
+            "std::fs::exists",
+            (EFFECTS, "fs::exists(path)"),
+        )],
+    ),
+    breaks(
+        "crate::first_clock",
+        Area::CallForm,
+        &[clock(&["get_or_init"], EFFECTS, "START.get_or_init")],
+    ),
+    breaks(
+        "crate::lazy_clock",
+        Area::CallForm,
+        &[clock(&[], EFFECTS, "*START")],
+    ),
+    breaks(
+        "crate::local_clock",
+        Area::CallForm,
+        &[clock(&[], EFFECTS, "Instant::now()")],
+    ),
+    breaks(
+        "crate::guarded_clock",
+        Area::CallForm,
+        &[clock(
+            &["catch_unwind"],
+            EFFECTS,
+            "catch_unwind(Instant::now)",
+        )],
+    ),
     breaks(
         "crate::direct_fs",
         Area::ServiceFamily,
@@ -1028,6 +1067,17 @@ const EFFECT_ROOTS: &[Root] = &[
 ];
 
 const INCOMPLETE_ROOTS: &[Root] = &[
+    breaks(
+        "crate::cycles",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "unmodeled-intrinsic",
+            &["_rdtsc"],
+            "core::core_arch::x86::rdtsc::rdtsc",
+            (INCOMPLETE, "_rdtsc()"),
+        )],
+    ),
     breaks(
         "crate::dynamic_dispatch",
         Area::Incomplete,
