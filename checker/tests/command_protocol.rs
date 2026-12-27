@@ -511,7 +511,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
          --message-format=json --config build.rustc-workspace-wrapper=\"\" \
-         --bin frame-demo --release\n"
+         --bin frame-demo --profile release\n"
     )));
 }
 
@@ -828,7 +828,7 @@ fn the_built_features_must_equal_the_reviewed_ones() {
     let calls = setup.calls();
     let flags = "--no-default-features --features extra";
     assert!(calls.contains(&format!("--manifest-path Cargo.toml {flags}\n")));
-    assert!(calls.contains(&format!("--bin frame-demo {flags} --release\n")));
+    assert!(calls.contains(&format!("--bin frame-demo {flags} --profile release\n")));
 
     // the driver saw something else than Cargo reported
     setup.report["features"] = json!([]);
@@ -1237,7 +1237,7 @@ fn libraries_are_selected_by_kind() {
     use_library(&mut setup, json!(["cdylib", "rlib"]));
     let report = setup.run(&args).complete(0);
     assert_eq!(report.build().target.name.as_str(), "frame_lib");
-    assert!(setup.calls().contains("--lib --all-features\n"));
+    assert!(setup.calls().contains("--lib --all-features --profile dev\n"));
 
     use_library(&mut setup, json!(["proc-macro"]));
     setup.run(&args).tool_failure("is not a Rust library");

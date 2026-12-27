@@ -21,6 +21,7 @@ mod selection;
 mod sources;
 mod summary;
 mod toolchain;
+pub mod unit;
 
 use std::{
     collections::BTreeMap,
@@ -217,10 +218,14 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
     let reviewed = read_expectation(&arguments.expect)?;
     let session = Session::open(&arguments.selection)?;
 
-    judge(&session, &reviewed)
+    judge(&session, &reviewed, None)
 }
 
-fn judge(session: &Session<'_>, reviewed: &ExpectationFile) -> Result<CheckReport, CommandError> {
+fn judge(
+    session: &Session<'_>,
+    reviewed: &ExpectationFile,
+    outer: Option<&unit::UnitOptions>,
+) -> Result<CheckReport, CommandError> {
     let unit = &session.unit;
     require_same(
         "package",
@@ -242,7 +247,7 @@ fn judge(session: &Session<'_>, reviewed: &ExpectationFile) -> Result<CheckRepor
         return Err(foreign_features(reviewed, describe_features(resolved)));
     }
 
-    let report = session.analyze()?;
+    let report = session.analyze(outer)?;
     let built = &report.build().features;
     if reviewed.features() != built {
         return Err(foreign_features(reviewed, describe_features(built)));
@@ -259,7 +264,7 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
         return Err(CommandError::InventoryExists(out.clone()));
     }
 
-    let report = Session::open(&arguments.selection)?.analyze()?;
+    let report = Session::open(&arguments.selection)?.analyze(None)?;
     let build = report.build();
     let roots = report
         .roots()
@@ -327,13 +332,14 @@ impl<'a> Session<'a> {
     }
 
     /// The session keeps the report alive until the compiler has recorded its input
-    fn analyze(&self) -> Result<DriverReport, AnalysisError> {
+    fn analyze(&self, outer: Option<&unit::UnitOptions>) -> Result<DriverReport, AnalysisError> {
         analysis::analyze(
             self.selection,
             &self.unit,
             &self.toolchain,
             &self.run,
             self.deadline,
+            outer,
         )
     }
 }

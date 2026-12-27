@@ -33,6 +33,8 @@ cargo bloodlust disable
 
 `enable` uses `expect.json` by default. Create and review the file with [inventory](#inventory) first. The package and target inside the file select the unit. Use the same features for `cargo check`. In a workspace, select that package with `-p` if it is outside the default members. Commands that do not compile that target do not check it. Use explicit `cargo bloodlust check` in CI to require a specific target even if it is removed or renamed.
 
+Cargo can enable extra dependency features when it builds several workspace members together. The automatic check compares the dependency features of both builds, including transitive dependencies. If they differ or Cargo does not provide the records, the check stops. Select the package alone or run `cargo bloodlust check` for the exact package and features you want to review.
+
 The command adds `build.rustc-workspace-wrapper` to the local `.cargo/config.toml` (or legacy `.cargo/config`), creates a local link to the installed command and saves the selection in `.cargo/bloodlust.json`. These files refer to this checkout and installation. Keep the changes local. `disable` removes the setting, selection and link, preserving other settings. It refuses to remove a replacement wrapper. Disable before moving a project or installation. Cargo reads project configuration from the current directory and its parents. Start Cargo and your editor there. An environment or command-line override that bypasses the wrapper also bypasses these checks.
 
 The mode starts off. It cannot share a compiler wrapper with sccache. Remove that setting before enabling or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. Test harnesses, cross-compilation and custom profiles are outside the scope of this mode.
@@ -80,6 +82,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 `--option=value` is accepted for the long options. Unknown, repeated, empty and conflicting arguments are errors.
 
 Check one package, target, profile and feature set per run. Run the command again with another expectation file for another feature set.
+The explicit command always requests the dev profile unless you pass `--release`. This takes precedence over `build.profile` and `CARGO_BUILD_PROFILE`.
 
 ## `inventory`
 

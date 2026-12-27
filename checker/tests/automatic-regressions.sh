@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# exercise the wrapper from a clean consumer without global Cargo configuration
+set -euo pipefail
+repo=$PWD
+tools=${1:?supply the directory of the command and driver}
+sysroot=${2:?supply a reviewed Rust sysroot}
+work=$(mktemp -d /tmp/bloodlust-check-XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"/{cargo,src,.cargo,helper/src,other/src,middle/src}
+ln -s "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo/registry"
+export CARGO_HOME=$work/cargo BLOODLUST_CACHE_DIR=$work/cache PATH="$tools:$sysroot/bin:/usr/bin:/bin"
+export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTC CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
+unset BLOODLUST_PIN_HOME BLOODLUST_DRIVER BLOODLUST_PIN_RUSTC BLOODLUST_PIN_CARGO CARGO_BUILD_PROFILE
+cd "$work"
+cp "$repo/Cargo.lock" .
+cat >Cargo.toml <<TOML
+[workspace]
+members = ["other"]
+default-members = [".", "other"]
+[package]
+name = "probe"
+version = "0.2.0"
+edition = "2024"
+[dependencies]
+bloodlust = { path = "$repo" }
+helper = { path = "helper" }
+TOML
+for name in helper other middle; do
+    printf '[package]\nname="%s"\nversion="0.1.0"\nedition="2024"\n' "$name" >"$name/Cargo.toml"
+done
+printf '[features]\nclock=[]\n' >>helper/Cargo.toml
+echo 'pub fn work() { #[cfg(feature="clock")] let _ = std::time::Instant::now(); }' >helper/src/lib.rs
+printf '[dependencies]\nhelper={path="../helper",features=["clock"]}\n' >>other/Cargo.toml
+echo 'pub fn other() { helper::work(); }' >other/src/lib.rs
+printf '[dependencies]\nhelper={path="../helper"}\n' >>middle/Cargo.toml
+echo 'pub fn work() { helper::work(); }' >middle/src/lib.rs
+echo '{"schema":1,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"}}]}' >expect.json
+source_file() {
+    printf '#[bloodlust::contract(effects())]\npub fn run() { %s }\n' "$1" >src/lib.rs
+}
+check=(cargo bloodlust check --manifest-path Cargo.toml -p probe --lib --expect expect.json --json result.json)
+reject() {
+    local label=$1 expected=$2 code=0
+    shift 2
+    "$@" >out 2>err || code=$?
+    if [[ $code == 0 ]] || ! grep -Eq "$expected" err; then
+        echo "$label failed, exit $code, expected $expected" >&2
+        tail -16 err >&2
+        return 1
+    fi
+    echo "$label rejected with $expected"
+}
+source_file 'let _ = std::time::Instant::now();'
+cargo check -q -p probe
+case ${3:-all} in
+all|types)
+    cp Cargo.toml base
+    for types in '"cdylib","rlib"' '"rlib","cdylib"' '"lib"' '"staticlib","rlib"'; do
+        cp base Cargo.toml
+        printf '\n[lib]\ncrate-type=[%s]\n' "$types" >>Cargo.toml
+        cargo bloodlust enable
+        reject "$types" BL101 cargo check -p probe
+        cargo bloodlust disable
+    done
+    cp base Cargo.toml
+    ;;
+esac
+case ${3:-all} in
+all|features)
+    source_file 'helper::work();'
+    cargo bloodlust enable
+    cargo check -p probe
+    reject workspace 'helper.*clock.*cargo bloodlust check' cargo check
+    reject features 'helper.*clock.*cargo bloodlust check' cargo check -p probe --features helper/clock
+    sed -i 's/^helper = { path = "helper" }/middle = { path = "middle" }/' Cargo.toml
+    source_file 'middle::work();'
+    cargo check -p probe
+    reject transitive 'helper.*clock.*cargo bloodlust check' cargo check
+    sed -i 's/,features=\["clock"\]//' other/Cargo.toml
+    cargo check
+    cargo bloodlust disable
+    ;;
+esac
+case ${3:-all} in
+all|profiles)
+    source_file '#[cfg(debug_assertions)] let _ = std::time::Instant::now();'
+    printf '[build]\nprofile = "release"\n' >.cargo/config.toml
+    reject config BL101 "${check[@]}"
+    cargo bloodlust enable
+    reject automatic-config BL101 cargo check --profile dev -p probe
+    cargo bloodlust disable
+    rm .cargo/config.toml
+    reject env BL101 env CARGO_BUILD_PROFILE=release "${check[@]}"
+    cargo bloodlust enable
+    reject automatic-env BL101 env CARGO_BUILD_PROFILE=release cargo check --profile dev -p probe
+    cargo bloodlust disable
+    printf '[build]\nprofile = "dev"\n' >.cargo/config.toml
+    "${check[@]}" --release
+    jq -e '.report.profile=="release" and .report.verdict=="pass"' result.json
+    ;;
+esac
+case ${3:-all} in
+all|editor)
+    source_file 'let _x: u32 = true;'
+    cargo bloodlust enable
+    if cargo check -p probe --message-format=json >out 2>err; then exit 1; fi
+    jq -es 'any(.[]; .message.code.code=="E0308" and any(.message.spans[]; .is_primary and .line_start==2))' out
+    source_file 'let unused = 3;'
+    cargo check -p probe --message-format=json >out 2>err
+    jq -es 'map(select(.message.code.code=="unused_variables"))|length==1' out
+    if grep -F 'unused variable' err; then exit 1; fi
+    source_file ''
+    sed -i 's/crate::run/crate::missing/' expect.json
+    if cargo check -p probe --message-format=json >out 2>err; then exit 1; fi
+    for code in BL301 BL302; do
+        jq -es --arg code "$code" 'any(.[]; .message.level=="error" and (.message.message | contains($code)))' out
+    done
+    sed -i 's/crate::missing/crate::run/' expect.json
+    cargo bloodlust disable
+    ;;
+esac
+case ${3:-all} in
+all|older)
+    # a nested Cargo must not treat probe 0.1 as another primary unit
+    mkdir -p old/src
+    printf '[package]\nname="probe"\nversion="0.1.0"\nedition="2024"\n' >old/Cargo.toml
+    echo 'const _: () = assert!(option_env!("CARGO_PRIMARY_PACKAGE").is_none()); pub fn work() {}' >old/src/lib.rs
+    sed -i '/^\[workspace\]/a exclude=["old"]' Cargo.toml
+    printf 'old={package="probe",path="old"}\n' >>Cargo.toml
+    source_file 'old::work();'
+    cargo check -p probe@0.2.0
+    cargo bloodlust enable
+    cargo check -p probe@0.2.0
+    cargo bloodlust disable
+    ;;
+esac
+case ${3:-all} in
+all|example)
+    mkdir examples
+    echo 'fn main() {}' >examples/probe.rs
+    rm src/lib.rs
+    printf '#[bloodlust::contract(effects())]\npub fn run() { let _ = std::time::Instant::now(); }\nfn main() {}\n' >src/main.rs
+    sed -i 's/"kind":"lib"/"kind":"bin"/' expect.json
+    cargo bloodlust enable
+    cargo check -p probe@0.2.0 --examples
+    reject binary BL101 cargo check -p probe@0.2.0 --bin probe
+    cargo bloodlust disable
+    ;;
+esac

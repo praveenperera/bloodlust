@@ -275,6 +275,24 @@ impl Toolchain {
     pub(super) fn cargo(&self) -> Command {
         let mut command = Command::new(&self.cargo);
         self.apply(&mut command);
+        // Cargo only sets some variables on primary units and binaries. A dependency
+        // must never inherit its caller's identity, even if both have the same name
+        for (name, _) in env::vars_os() {
+            let Some(key) = name.to_str() else { continue };
+            if matches!(
+                key,
+                "CARGO_PRIMARY_PACKAGE"
+                    | "CARGO_CRATE_NAME"
+                    | "CARGO_BIN_NAME"
+                    | "OUT_DIR"
+                    | "CARGO_TARGET_TMPDIR"
+            ) || ["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_EXE_"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+            {
+                command.env_remove(name);
+            }
+        }
         // a nested Cargo must not wait for the jobserver permit held by its caller
         command
             .env_remove("CARGO_MAKEFLAGS")

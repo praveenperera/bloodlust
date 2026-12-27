@@ -1,15 +1,10 @@
 //! Cargo's `RUSTC_WRAPPER` convention, parsed once into what to do with a unit
 
-use std::{
-    env,
-    ffi::OsString,
-    fs, io,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, ffi::OsString, fs, io, path::Path, process::Command};
 
+pub(super) use bloodlust_checker::command::unit::UnitOptions;
 use bloodlust_checker::{
-    policy::{CompilerCommit, InvalidValue, TargetKind},
+    policy::{CompilerCommit, InvalidValue},
     report::{DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 use thiserror::Error;
@@ -23,8 +18,8 @@ pub enum WrapperError {
     MissingCompiler,
     #[error("`{0}` is not valid UTF-8")]
     NotUnicode(String),
-    #[error("cannot read the argument file `{}`", path.display())]
-    ArgumentFile { path: PathBuf, source: io::Error },
+    #[error("cannot read compiler arguments")]
+    Arguments(#[from] io::Error),
     #[error("a target unit was started without `{REQUEST_ENV}`")]
     MissingRequest,
     #[error("cannot read the request `{path}`")]
@@ -84,10 +79,8 @@ impl Invocation {
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
         };
         let options = UnitOptions::parse(&args)?;
-        let unit = match options.target {
-            Some(_) if !options.is_probe => {
-                Unit::classify(&options, &cargo, Some(read_request()?))?
-            }
+        let unit = match options.target() {
+            Some(_) => Unit::classify(&options, &cargo, Some(read_request()?))?,
             _ => Unit::Forward,
         };
 
@@ -120,7 +113,7 @@ impl Unit {
         cargo: &CargoUnit,
         request: Option<DriverRequest>,
     ) -> Result<Self, WrapperError> {
-        let Some(target) = options.target.as_deref().filter(|_| !options.is_probe) else {
+        let Some(target) = options.target() else {
             return Ok(Self::Forward);
         };
         let request = request.ok_or(WrapperError::MissingRequest)?;
@@ -128,99 +121,19 @@ impl Unit {
             return Ok(Self::Forward);
         }
 
-        if options.selects(cargo, &request) {
+        if cargo.is_primary
+            && options.selects(cargo.package.as_deref(), &request.package, &request.target)
+        {
             return Ok(Self::Selected(Box::new(request)));
         }
         if cargo.package.as_deref() == Some("bloodlust")
             && cargo.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
-            && options.crate_name.as_deref() == Some("bloodlust")
-            && !options.is_test
-            && matches!(options.crate_types.as_slice(), [kind] if matches!(kind.as_str(), "lib" | "rlib"))
+            && options.is_runtime_library()
         {
             return Ok(Self::Runtime(Candidate::default()));
         }
         Ok(Self::Dependency)
     }
-}
-
-/// The compiler options that separate probes, host units and target units
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnitOptions {
-    is_probe: bool,
-    is_test: bool,
-    target: Option<String>,
-    crate_name: Option<String>,
-    crate_types: Vec<String>,
-}
-
-impl UnitOptions {
-    /// Reads the options from a rustc command line
-    pub fn parse(args: &[OsString]) -> Result<Self, WrapperError> {
-        let mut options = Self::default();
-        let mut args = expand(args)?.into_iter();
-        while let Some(arg) = args.next() {
-            let (name, inline) = match arg.split_once('=') {
-                Some((name, value)) if name.starts_with("--") => {
-                    (name.to_owned(), Some(value.to_owned()))
-                }
-                _ => (arg, None),
-            };
-            match name.as_str() {
-                "-vV" | "-Vv" | "-V" | "--version" | "-h" | "--help" | "--print" | "--explain" => {
-                    options.is_probe = true;
-                }
-                "--test" => options.is_test = true,
-                "--target" => options.target = inline.or_else(|| args.next()),
-                "--crate-name" => options.crate_name = inline.or_else(|| args.next()),
-                "--crate-type" => {
-                    let types = inline.or_else(|| args.next()).unwrap_or_default();
-                    options
-                        .crate_types
-                        .extend(types.split(',').map(str::to_owned));
-                }
-                _ => {}
-            }
-        }
-
-        Ok(options)
-    }
-
-    fn selects(&self, cargo: &CargoUnit, request: &DriverRequest) -> bool {
-        let has_kind = self.crate_types.iter().any(|kind| {
-            matches!(
-                (request.target.kind, kind.as_str()),
-                (TargetKind::Lib, "lib" | "rlib") | (TargetKind::Bin, "bin")
-            )
-        });
-        let crate_name = request.target.name.as_str().replace('-', "_");
-
-        cargo.is_primary
-            && !self.is_test
-            && cargo.package.as_deref() == Some(request.package.as_str())
-            && self.crate_name.as_deref() == Some(&crate_name)
-            && has_kind
-    }
-}
-
-/// Expands argument files, which Cargo uses when a command line is too long
-fn expand(args: &[OsString]) -> Result<Vec<String>, WrapperError> {
-    let mut expanded = Vec::with_capacity(args.len());
-    for arg in args {
-        let arg = utf8(arg)?;
-        match arg.strip_prefix('@') {
-            Some(path) => {
-                let text =
-                    fs::read_to_string(path).map_err(|source| WrapperError::ArgumentFile {
-                        path: PathBuf::from(path),
-                        source,
-                    })?;
-                expanded.extend(text.lines().map(str::to_owned));
-            }
-            None => expanded.push(arg),
-        }
-    }
-
-    Ok(expanded)
 }
 
 fn utf8(arg: &OsString) -> Result<String, WrapperError> {

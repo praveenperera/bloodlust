@@ -17,6 +17,7 @@ use super::{
     selection::{FeatureListError, SelectedUnit, parse_features},
     sources::Reuse,
     toolchain::Toolchain,
+    unit::UnitOptions,
 };
 use crate::{
     policy::{FeatureSet, Profile, Target, TargetKind},
@@ -47,6 +48,9 @@ pub enum AnalysisError {
     /// Cargo or a compiler failed
     #[error("the build failed, so no contract was judged")]
     Build(#[source] ProcessError),
+    /// The private build failed before rustc could diagnose a source error
+    #[error("the analysis build failed: {0}")]
+    Cargo(String),
     /// Cargo exited successfully without saying that the build finished
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
@@ -59,6 +63,16 @@ pub enum AnalysisError {
     /// Cargo returned an invalid feature list
     #[error(transparent)]
     Features(#[from] FeatureListError),
+    /// Cargo selected other dependency features, or did not record enough to compare them
+    #[error(
+        "cannot verify dependency features for {package}: {reason}. Run cargo bloodlust check for the selected package"
+    )]
+    Dependencies {
+        /// Selected package
+        package: String,
+        /// Missing evidence or differing features
+        reason: String,
+    },
     /// The driver did not write a report
     #[error("the build succeeded but bloodlust-driver wrote no report for the selected target")]
     MissingReport,
@@ -86,6 +100,7 @@ pub(super) fn analyze(
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
+    outer: Option<&UnitOptions>,
 ) -> Result<DriverReport, AnalysisError> {
     let report_path = run.path("report.json");
     let request_path = run.path("request.json");
@@ -122,9 +137,7 @@ pub(super) fn analyze(
         .env(REQUEST_ENV, &request_path);
     selection.target.apply(&mut command);
     selection.features.apply(&mut command);
-    if selection.profile == Profile::Release {
-        command.arg("--release");
-    }
+    command.args(["--profile", profile_name(selection.profile)]);
     let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
         Ok(build) => Some(build),
         Err(error)
@@ -143,8 +156,13 @@ pub(super) fn analyze(
         }
         Err(error) => return Err(AnalysisError::Cache(error)),
     };
+    // only the outer Cargo should print progress and warnings in an editor
+    let log = run.path("cargo.stderr");
+    if outer.is_some() {
+        command.stderr(File::create(&log).map_err(at(&log))?);
+    }
     let result = process::run("cargo check", &mut command, &messages_path, deadline);
-    let evidence = Evidence::read(unit, &messages_path);
+    let evidence = Evidence::read(unit, &messages_path, outer.is_none());
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
         // complete stream before keeping any dependencies of an unsuccessful build
@@ -154,11 +172,17 @@ pub(super) fn analyze(
             && evidence.compiler_error
         {
             evidence.publish(cache, &unit.workspace);
+        } else if outer.is_some()
+            && let Ok(text) = fs::read_to_string(log)
+            && !text.trim().is_empty()
+        {
+            return Err(AnalysisError::Cargo(format!("{error}\n{text}")));
         }
         return Err(AnalysisError::Build(error));
     }
     let evidence = evidence?;
-    let features = evidence.built_features()?;
+    let artifact = evidence.built_artifact()?;
+    let features = parse_features(artifact.features.clone())?;
 
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -179,8 +203,19 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
+    // the private build stays locked until its dependency records have been read
+    let comparison = outer
+        .map(|options| {
+            super::automatic::compare(options, artifact, toolchain.pin.host.as_str())
+                .map_err(|error| AnalysisError::Dependencies {
+                    package: unit.package.to_string(),
+                    reason: error.to_string(),
+                })
+        })
+        .transpose();
     evidence.publish(cache, &unit.workspace);
 
+    comparison?;
     Ok(report)
 }
 
@@ -192,7 +227,7 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn read(unit: &SelectedUnit, messages: &Path) -> Result<Self, AnalysisError> {
+    fn read(unit: &SelectedUnit, messages: &Path, render: bool) -> Result<Self, AnalysisError> {
         let file = File::open(messages).map_err(at(messages))?;
         let mut evidence = Self {
             finished: None,
@@ -204,7 +239,7 @@ impl Evidence {
             match message.map_err(at(messages))? {
                 Message::CompilerMessage(event) => {
                     let message = event.message;
-                    if let Some(text) = &message.rendered {
+                    if render && let Some(text) = &message.rendered {
                         super::print_error(text);
                     }
                     match message.level {
@@ -236,7 +271,7 @@ impl Evidence {
         Ok(evidence)
     }
 
-    fn built_features(&self) -> Result<FeatureSet, AnalysisError> {
+    fn built_artifact(&self) -> Result<&Artifact, AnalysisError> {
         if self.finished != Some(true) {
             return Err(AnalysisError::UnconfirmedBuild);
         }
@@ -246,7 +281,7 @@ impl Evidence {
         if artifact.fresh {
             return Err(AnalysisError::ReusedArtifact);
         }
-        Ok(parse_features(artifact.features.clone())?)
+        Ok(artifact)
     }
 
     fn publish(&self, cache: Option<Build>, workspace: &Path) {

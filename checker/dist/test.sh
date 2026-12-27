@@ -23,7 +23,7 @@ if [[ $channel == "$(jq -er .channel checker/toolchain-pin.json)" ]]; then
     bash checker/dist/mismatches.sh "$root/consumer"
 fi
 tar --exclude=target -cf - Cargo.toml Cargo.lock src examples bloodlust-macros fixtures | tar -xf - -C "$root/consumer"
-cp checker/tests/automatic.sh "$root/"
+cp checker/tests/automatic{,-regressions}.sh "$root/"
 clean=(env -i HOME="$root/home" CARGO_HOME="$root/cargo" RUSTUP_HOME="$root/rustup"
     RUSTUP_AUTO_INSTALL=0 CUDA_VISIBLE_DEVICES="" TMPDIR="$root/tmp" PATH=/usr/bin:/bin)
 rustup=$(command -v rustup)
@@ -45,3 +45,4 @@ printf '[build]\njobs = 6\n' > "$root/cargo/config.toml"
 cd consumer
 # a test project below the builder's home would inherit its ancestor .cargo/config.toml
 "${clean[@]}" TMPDIR=/tmp bash ../automatic.sh "$root/consumer/bin" "$sysroot"
+"${clean[@]}" TMPDIR=/tmp bash ../automatic-regressions.sh "$root/consumer/bin" "$sysroot"

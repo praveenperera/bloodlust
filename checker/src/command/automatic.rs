@@ -1,12 +1,13 @@
 //! Cargo has no hook for fresh dependencies, so each selected check starts a verified analysis
 
+mod dependencies;
+pub(super) use dependencies::compare;
 mod project;
 
 use std::{
     env,
     ffi::OsString,
     fmt::Display,
-    fs,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
@@ -49,66 +50,50 @@ impl Selection {
     }
 }
 
-/// Cargo also uses response files when a command line exceeds the system limit
-fn expand(args: &[OsString]) -> Result<Vec<String>, CommandError> {
-    let mut expanded = Vec::new();
-    for arg in args {
-        let arg = arg
-            .to_str()
-            .ok_or_else(|| settings("invalid UTF-8 in compiler arguments"))?;
-        if let Some(file) = arg.strip_prefix('@') {
-            expanded.extend(
-                fs::read_to_string(file)
-                    .map_err(settings)?
-                    .lines()
-                    .map(str::to_owned),
-            );
-        } else {
-            expanded.push(arg.to_owned());
-        }
-    }
-    Ok(expanded)
-}
-
-fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.iter().enumerate().find_map(|(index, arg)| {
-        if arg == flag {
-            args.get(index + 1).map(String::as_str)
-        } else {
-            arg.strip_prefix(flag)?.strip_prefix('=')
-        }
-    })
-}
-
 pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus, CommandError> {
-    let forward = || Err(settings(Command::new(&compiler).args(&args).exec()));
-    if env::var_os("CARGO_PKG_NAME").is_none() {
-        return forward();
+    let mut original = Command::new(&compiler);
+    original.args(&args);
+    let Some(package) = env::var_os("CARGO_PKG_NAME") else {
+        return Err(settings(original.exec()));
+    };
+    match check(&compiler, &args, package.to_str()) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => Err(settings(original.exec())),
+        Err(error) => {
+            // even when analysis failed, the editor needs rustc's original spans and codes
+            let result = original.status();
+            let message = format!("Bloodlust: {}", super::explain(&error));
+            diagnostic(&message);
+            if let Err(error) = result {
+                diagnostic(&format!("cannot start rustc: {error}"));
+            }
+            Ok(CheckStatus::ToolFailure)
+        }
     }
-    let options = expand(&args)?;
-    let output = option(&options, "--emit")
-        .unwrap_or_default()
-        .split(',')
-        .collect::<Vec<_>>();
-    if output.contains(&"link")
-        || !output.contains(&"metadata")
-        || options.iter().any(|arg| arg == "--test")
-    {
-        return forward();
-    }
+}
 
+// Cargo expects one rustc JSON diagnostic per stderr line, even for human output
+fn diagnostic(message: &str) {
+    let value = serde_json::json!({
+        "$message_type": "diagnostic", "message": message, "level": "error",
+        "code": null, "spans": [], "children": [], "rendered": format!("error: {message}\n")
+    });
+    eprintln!("{value}");
+}
+
+fn check(
+    compiler: &Path,
+    args: &[OsString],
+    package: Option<&str>,
+) -> Result<Option<CheckStatus>, CommandError> {
+    let options = super::unit::UnitOptions::parse(args).map_err(settings)?;
+    if !options.is_check() {
+        return Ok(None);
+    }
     let (root, project) = Project::load().map_err(settings)?;
-    let kind = option(&options, "--crate-type");
-    if env::var("CARGO_PKG_NAME").as_deref() != Ok(project.package.as_str())
-        || option(&options, "--crate-name") != Some(&project.target.name.as_str().replace('-', "_"))
-        || !matches!(
-            (project.target.kind, kind),
-            (TargetKind::Lib, Some("lib" | "rlib")) | (TargetKind::Bin, Some("bin"))
-        )
-    {
-        return forward();
+    if !options.named(package, &project.package, &project.target) {
+        return Ok(None);
     }
-
     let reviewed = read_expectation(&root.join(project.expect))?;
     require_same(
         "package",
@@ -121,26 +106,37 @@ pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus
         describe_target(&project.target),
     )?;
     let mut selection = Selection::automatic(&root, &reviewed);
-    // Cargo does not pass the profile name directly to rustc. Recognize both reviewed layouts
-    let output_dir = option(&options, "--out-dir").ok_or_else(|| settings("missing --out-dir"))?;
-    let profile = Path::new(output_dir)
-        .ancestors()
-        .find(|dir| dir.ends_with("build") || dir.ends_with("deps"))
-        .and_then(Path::parent)
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
-    selection.profile = match profile {
-        Some("debug") => Profile::Dev,
-        Some("release") => Profile::Release,
-        _ => return Err(settings("use cargo check with the dev or release profile")),
-    };
-    let session = Session::open_for(&selection, Some(&compiler))?;
-    if let Some(target) = option(&options, "--target")
+    let output = options
+        .output
+        .as_deref()
+        .ok_or_else(|| settings("missing --out-dir"))?;
+    selection.profile = dependencies::profile(output).map_err(settings)?;
+    let session = Session::open_for(&selection, Some(compiler))?;
+    let source = options
+        .source
+        .as_deref()
+        .ok_or_else(|| settings("missing compiler input"))?;
+    if source.canonicalize().map_err(settings)?
+        != session
+            .unit
+            .cargo_target
+            .src_path
+            .as_std_path()
+            .canonicalize()
+            .map_err(settings)?
+    {
+        // an example and a binary can share both their crate name and their crate type
+        return Ok(None);
+    }
+    if !options.selects(package, &project.package, &project.target) {
+        return Err(settings("unrecognized crate type for the reviewed target"));
+    }
+    if let Some(target) = options.target()
         && target != session.toolchain.pin.host.as_str()
     {
         return Err(settings("only the compiler host can be checked"));
     }
-    let report = judge(&session, &reviewed)?;
+    let report = judge(&session, &reviewed, Some(&options))?;
     if !matches!(report, CheckReport::Complete { .. }) {
         return Err(settings(summary::describe(&report)));
     }
@@ -151,9 +147,11 @@ pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus
         .args(args)
         .status()
         .map_err(settings)?;
-    if status.success() && CheckStatus::from(&report) == CheckStatus::Pass {
-        Ok(CheckStatus::Pass)
-    } else {
-        Ok(CheckStatus::Findings)
-    }
+    Ok(Some(
+        if status.success() && CheckStatus::from(&report) == CheckStatus::Pass {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Findings
+        },
+    ))
 }

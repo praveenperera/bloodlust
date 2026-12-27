@@ -25,6 +25,8 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 In [automatic mode](cli.md#automatic-checks), Cargo uses a project-specific workspace wrapper. Only a metadata check of the selected library or binary triggers a separate analysis. The analysis disables the workspace wrapper and uses the same driver and verified dependency cache as an explicit check. The driver then compiles the ordinary unit with its original options. A callback checks the enabled features and converts witness positions back to compiler spans. The report path is a tracked compiler input. The wrapper deletes that report after compilation so even a previous pass requires another check. Each enable creates a new wrapper path to separate the first check from any older Cargo artifacts.
 
+The wrapper compares the source path with the selected Cargo target. It follows the dependency fingerprints beside the compiler inputs and the analyzed artifact. For each reachable unit it compares the package, target, path, enabled features and dependency edges, including the host tools. Missing or ambiguous records fail the check. The nested Cargo starts without the calling unit’s package, target, primary status or build script output directory.
+
 ## Runtime API
 
 `bloodlust` exports exactly these names. [`tests/public_api.rs`](../tests/public_api.rs) holds the signatures in place.
