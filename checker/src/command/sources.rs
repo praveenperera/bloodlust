@@ -32,6 +32,7 @@ pub(super) enum Reuse {
 pub(super) struct Sources {
     origins: HashMap<PackageId, Origin>,
     expanders: HashSet<PackageId>,
+    names: HashMap<PackageId, String>,
     pub(super) key: blake3::Hash,
 }
 
@@ -124,9 +125,15 @@ impl Sources {
                 u8::from(expanders.contains(id)),
             ]);
         }
+        let names = metadata
+            .packages
+            .iter()
+            .map(|package| (package.id.clone(), package.name.to_string()))
+            .collect();
         Self {
             origins,
             expanders,
+            names,
             key: key.finalize(),
         }
     }
@@ -139,6 +146,11 @@ impl Sources {
         } else {
             Reuse::Track
         }
+    }
+
+    /// Returns the name for people, or the whole ID of a package that the metadata does not list
+    pub(super) fn name<'a>(&'a self, id: &'a PackageId) -> &'a str {
+        self.names.get(id).unwrap_or(&id.repr)
     }
 }
 

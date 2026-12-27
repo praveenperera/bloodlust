@@ -1,6 +1,7 @@
 //! The analyzed Cargo build and the evidence it has to leave behind
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
@@ -183,7 +184,11 @@ struct Evidence {
     finished: Option<bool>,
     compiler_error: bool,
     artifacts: Vec<Artifact>,
-    reusable: Option<Vec<(Artifact, Reuse)>>,
+    dependencies: Vec<(Artifact, Reuse)>,
+    /// False after a compiler crash or a message of unknown form
+    is_sound: bool,
+    /// Packages whose build scripts can change files that nobody tracks
+    editable_scripts: BTreeSet<String>,
 }
 
 impl Evidence {
@@ -193,7 +198,9 @@ impl Evidence {
             finished: None,
             compiler_error: false,
             artifacts: Vec::new(),
-            reusable: Some(Vec::new()),
+            dependencies: Vec::new(),
+            is_sound: true,
+            editable_scripts: BTreeSet::new(),
         };
         for message in Message::parse_stream(BufReader::new(file)) {
             match message.map_err(at(messages))? {
@@ -204,7 +211,7 @@ impl Evidence {
                     }
                     match message.level {
                         DiagnosticLevel::Error => evidence.compiler_error = true,
-                        DiagnosticLevel::Ice => evidence.reusable = None,
+                        DiagnosticLevel::Ice => evidence.is_sound = false,
                         _ => {}
                     }
                 }
@@ -212,18 +219,17 @@ impl Evidence {
                     evidence.artifacts.push(artifact);
                 }
                 Message::CompilerArtifact(artifact) => {
-                    if let Some(deps) = &mut evidence.reusable {
-                        let reuse = unit.sources.reuse(&artifact.package_id);
-                        deps.push((artifact, reuse));
-                    }
+                    let reuse = unit.sources.reuse(&artifact.package_id);
+                    evidence.dependencies.push((artifact, reuse));
                 }
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
                     if unit.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        evidence.reusable = None;
+                        let name = unit.sources.name(&script.package_id);
+                        evidence.editable_scripts.insert(name.to_owned());
                     }
                 }
-                Message::TextLine(_) => evidence.reusable = None,
+                Message::TextLine(_) => evidence.is_sound = false,
                 Message::BuildFinished(finished) => evidence.finished = Some(finished.success),
                 _ => {}
             }
@@ -245,8 +251,18 @@ impl Evidence {
     }
 
     fn publish(&self, cache: Option<Build>, workspace: &Path) {
-        if let (Some(cache), Some(deps)) = (cache, &self.reusable)
-            && let Err(error) = cache.publish(workspace, deps, &self.artifacts)
+        let Some(cache) = cache else { return };
+        if let Some(first) = self.editable_scripts.first() {
+            let subject = match self.editable_scripts.len() - 1 {
+                0 => format!("`{first}` runs a build script"),
+                1 => format!("`{first}` and 1 other package run build scripts"),
+                others => format!("`{first}` and {others} other packages run build scripts"),
+            };
+            super::print_error(&format!(
+                "note: {subject} from editable sources, so dependencies are checked from scratch each time\n"
+            ));
+        } else if self.is_sound
+            && let Err(error) = cache.publish(workspace, &self.dependencies, &self.artifacts)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }

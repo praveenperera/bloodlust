@@ -1947,3 +1947,43 @@ fn an_unusable_usual_cache_is_replaced_and_a_chosen_one_is_an_error() {
         .run_raw(Path::new(COMMAND), &CHECK)
         .tool_failure("the cache entry must be a directory");
 }
+
+#[test]
+fn a_build_script_that_prevents_reuse_is_named() {
+    let mut setup = cached_setup("scripts");
+    let ids = ["quote", "zeta", "anyhow"]
+        .map(|name| setup.dependency(PACKAGE_ID, name, "1.0.0", name, None));
+    let script = |id: &String| {
+        json!({
+            "reason": "build-script-executed", "package_id": id, "linked_libs": [],
+            "linked_paths": [], "cfgs": [], "env": [], "out_dir": "/work/out",
+        })
+    };
+    let artifact = setup.messages.clone();
+    for (count, subject) in [
+        (1, "`quote` runs a build script"),
+        (2, "`quote` and 1 other package run build scripts"),
+        (3, "`anyhow` and 2 other packages run build scripts"),
+    ] {
+        setup.messages = ids.iter().take(count).map(script).collect();
+        // one script can run for the host and for the target
+        setup.messages.push(script(&ids[0]));
+        setup.messages.extend(artifact.clone());
+        setup.install();
+        for _ in 0..2 {
+            assert_cache(&setup, "cold");
+            let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+            run.complete(0);
+            let note = format!(
+                "note: {subject} from editable sources, so dependencies are checked from scratch each time\n"
+            );
+            assert_eq!(run.stderr.matches(&note).count(), 1, "{}", run.stderr);
+            assert_eq!(run.stderr.matches("note: ").count(), 2, "{}", run.stderr);
+        }
+    }
+    setup.messages = artifact;
+    setup.install();
+    assert_cache(&setup, "cold");
+    let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+    assert!(!run.stderr.contains("build script"), "{}", run.stderr);
+}
