@@ -27,14 +27,16 @@ The library and macros require Rust 1.100 or later. The checker requires Rust 1.
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
-`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
+`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). Use the same version as the library. The [GitHub release archive](docs/cli.md#requirements) needs only a minimal Rust 1.101.0 installation. Verify its attestation before extracting it. There is no compiler to download with the archive and no need for `rustc-dev` or `RUSTC_BOOTSTRAP`.
+
+To compile the checker from crates.io, install the compiler development files and LLVM tools first. Use your library version in place of the example version.
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.0 --all-features --locked
 ```
 
-`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. Only the driver build needs access to unstable compiler interfaces.
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.2.0` with `--path checker`.
 
 To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 

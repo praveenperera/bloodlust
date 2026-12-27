@@ -1,6 +1,6 @@
 # Releasing
 
-`bloodlust-macros`, `bloodlust` and `bloodlust-checker` are released together with one version. A tag such as `v0.2.0` starts [`release.yml`](../.github/workflows/release.yml). It runs all acceptance recipes on the tagged commit and then publishes to crates.io without a stored token.
+`bloodlust-macros`, `bloodlust` and `bloodlust-checker` are released together with one version. A tag such as `v0.2.0` starts [`release.yml`](../.github/workflows/release.yml). It checks the tag, runs acceptance and tests the driver archive on the tagged commit.
 
 ## Every release
 
@@ -33,7 +33,19 @@
    git push origin v0.2.0
    ```
 
-If a release stops halfway, run the failed jobs again. Versions that crates.io already has are skipped. A published version can never be replaced, so fix a wrong one with a new version.
+7. Verify the [attestation and checksum](driver-releases.md#verify-a-release) from the published GitHub release.
+
+## Rehearse without a tag
+
+In Actions, run **Check driver archive** on the branch. It uses the same [read-only job](../.github/workflows/drivers.yml) as the release. It builds the archive once, then tests that archive with a fresh home and minimal Rust. Download the `bloodlust-driver` artifact to inspect the result. The manual run does not attest or publish anything.
+
+To rehearse locally, run `just driver-toolchains`, `just driver-sysroot`, `just driver-archive` and `just driver-consumer existing` in order. The last command runs the driver tests, the consumer matrix and automatic checks. It does not rebuild the archive.
+
+## Publication and retries
+
+The tag needs exactly one nonempty changelog section for the version. The archive job can run alongside acceptance. GitHub attests to the SHA-256 of the tested archive in a separate job. Both acceptance and attestation must succeed before publication to crates.io. Only then does the workflow create a draft GitHub release, attach the archive and checksum, verify both uploads and publish the draft with the changelog section as its text.
+
+Retry failed jobs in the same run. A rerun of the archive job reuses the saved artifact and tests it again. An expired artifact cannot be used. The crates.io job skips versions that already exist. A retry of the release job compares each existing asset byte for byte, uploads missing files and stops on any difference. It never overwrites a file. Keep the workflow artifact until the release is complete. Do not move the tag. Fix an incorrect published version with a new version.
 
 ## First release
 

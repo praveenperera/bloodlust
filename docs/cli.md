@@ -10,16 +10,38 @@ A check stops after Rust type checking and contract analysis. The checker also e
 
 The library and macros require Rust 1.100 or later. The checker uses the private compiler interfaces of **Rust 1.101.0 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
 
-Keep the checker and the library on the same version. For a [binary distribution](driver-releases.md), verify the archive against the trusted release checksum, unpack it into an empty directory and add its `bin` directory to `PATH`. Keep the command and the drivers together. The release, host and full commit from the project compiler select the driver. The command checks the driver against a checksum built into the command.
+Keep the checker and the library on the same version. Select Rust 1.101.0 for the project. A different compiler release requires its own reviewed driver.
 
-To build the pair from this repository, install the compiler's development files and LLVM linker support first.
+### Install the release archive
+
+Use the version from `Cargo.lock` in place of the example version. With a current GitHub CLI, run these commands in a new directory. Stop if either verification fails. The [archive](driver-releases.md) needs no `rustc-dev`, `RUSTC_BOOTSTRAP` or local checker build.
+
+```sh
+set -e
+version=0.2.0
+repo=praveenperera/bloodlust
+archive="bloodlust-$version-x86_64-unknown-linux-gnu.tar.gz"
+gh release download "v$version" --repo "$repo" -p "$archive" -p "$archive.sha256"
+gh attestation verify "$archive" --repo "$repo" --source-ref "refs/tags/v$version" \
+    --signer-workflow "$repo/.github/workflows/release.yml"
+sha256sum -c "$archive.sha256"
+tar -xzf "$archive"
+export PATH="$PWD/bin:$PATH"
+cargo bloodlust --version
+```
+
+Keep the command and drivers together. The release, host and full commit from the project compiler select the driver. The command checks the driver against a checksum built into the command.
+
+### Build from crates.io
+
+Install the compiler's development files and LLVM linker support first. Use the same version as the library.
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.0 --all-features --locked
 ```
 
-The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
+For a checkout, replace `bloodlust-checker --version 0.2.0` with `--path checker`. The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
 
 ## Automatic checks
 

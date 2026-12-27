@@ -18,6 +18,7 @@ Lists and boxes without the heap.
 - The checker accepts reviewed x86 arithmetic and assembly that promises `pure` with `nomem` or `readonly`. Assembly outputs can still change the target of a function pointer
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - The checker uses the private compiler interfaces of Rust 1.101.0 on x86-64 Linux. The library and macros require Rust 1.100 or later
+- The GitHub release includes a prebuilt checker for a minimal Rust installation. Verify its build attestation before extracting it
 - `cargo bloodlust enable` adds checks to `cargo check` for a reviewed target. Use `cargo bloodlust disable` to remove them
 - `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build. The summary counts targets without contracts separately. A check can pass with reviewed empty targets only if it judges at least one contract
 - Workspace checks include every binary Cargo builds by default, including binaries that require a dependency feature. The result names binaries skipped because their required features are disabled

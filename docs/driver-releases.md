@@ -2,6 +2,20 @@
 
 A prebuilt driver matched to your stable release uses the private compiler interfaces in that release. It needs the same commit, host and reviewed standard library. Its archive contains no compiler.
 
+## Verify a release
+
+Download the archive and checksum from the [GitHub release](https://github.com/praveenperera/bloodlust/releases) for the library version. Before extracting anything, verify that GitHub attests to the archive digest for the release workflow and tag. For example, for 0.2.0 use a current GitHub CLI and run
+
+```sh
+repo=praveenperera/bloodlust
+archive=bloodlust-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+gh attestation verify "$archive" --repo "$repo" --source-ref refs/tags/v0.2.0 \
+    --signer-workflow "$repo/.github/workflows/release.yml"
+sha256sum -c "$archive.sha256"
+```
+
+Both commands must succeed. Follow the [installation instructions](cli.md#install-the-release-archive) to use the binaries with a minimal stable toolchain.
+
 ## Build and check an archive
 
 From a checkout with the [development components](pin-upgrade.md) installed for all releases (`just driver-toolchains`), run `just driver-sysroot` once, then `just driver-consumer`. This builds the command and drivers, then runs the fixture matrix in a fresh home for each minimal Rust installation. It requires network access for rustup and the fixture dependencies. Use `just driver-archive` to build only.
@@ -52,7 +66,7 @@ Use one archive per host. A minimal Rust installation supplies `rustc`, `cargo`,
 | `cargo binstall` | Would need release metadata and an installation layout that keeps the command and every commit-named driver together, plus authenticated archives. The package's ordinary binary names do not describe that layout |
 | Hidden pinned compiler | An installer could also fetch a second compiler with consent. That costs a separate toolchain and checks a different build. The current archive omits it |
 
-A release channel should authenticate the archive checksum, for example with a signed release manifest and an independently distributed verification key. The local build produces checksums only. The library hash in the manifest identifies the build input. The driver checks the compiler identity and rustc's strict version hashes for the loaded standard crates. The installation of Rust itself must be trusted.
+The local build produces checksums only. The library hash in the manifest identifies the build input. The driver checks the compiler identity and rustc's strict version hashes for the loaded standard crates. The installation of Rust itself must be trusted.
 
 ## Release work
 
