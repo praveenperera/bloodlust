@@ -91,7 +91,7 @@ For a default selection, the checker asks Cargo which binaries it built. This in
 
 A workspace selection, several distinct packages or several distinct target options use one expectation file with a `targets` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
 
-For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If someone later adds a contract, the check reports an inventory mismatch.
+For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If you remove the last contract, you may keep `"schema": 1` with the empty list. If someone later adds a contract, the check reports an inventory mismatch.
 
 If `bloodlust` itself is a workspace member, the checker also verifies its allocation guards for the other members. A local change to the library can prevent that verification.
 

@@ -1091,3 +1091,49 @@ fn a_selected_runtime_still_has_to_earn_its_meter_rules() {
     fs::write(&meter, source).unwrap();
     assert_eq!(check(0)["verdict"], "pass");
 }
+
+#[test]
+fn batch_errors_name_the_entry_and_keep_the_policy_error() {
+    let project = Consumer::new("batch-policy");
+    let root = project.root.path("consumer");
+    let workspace = ["--workspace"];
+    let (mut review, _) = batch_command(&root, "inventory", &workspace, 0);
+    let index = review["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|t| t["package"] == "bloodlust")
+        .unwrap();
+    let check = |review: &Value| {
+        fs::write(
+            root.join("review.json"),
+            serde_json::to_vec(review).unwrap(),
+        )
+        .unwrap();
+        batch_command(&root, "check", &workspace, 2).0
+    };
+    review["targets"][index]["schema"] = 1.into();
+    let empty = check(&review);
+    assert_eq!(
+        empty["targets"][index]["outcome"]["result"], "no-contracts",
+        "{empty}"
+    );
+
+    review["targets"][index]["schema"] = 2.into();
+    let wrong = check(&review);
+    assert!(
+        wrong["message"].as_str().unwrap().contains("schema 2"),
+        "{wrong}"
+    );
+
+    review["targets"][index]["schema"] = 1.into();
+    review["targets"][index]["roots"] = serde_json::json!([{
+        "path":"crate::read", "effects":["clok"], "allocation":{"kind":"unlimited"}
+    }]);
+    let typo = check(&review);
+    let message = typo["message"].as_str().unwrap();
+    assert!(
+        message.contains("package `bloodlust`, lib `bloodlust`") && message.contains("clok"),
+        "{message}"
+    );
+}

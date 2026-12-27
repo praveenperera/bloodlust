@@ -1,6 +1,7 @@
 //! One reviewed entry and one named outcome for each target of a shared build
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Value, value::RawValue};
 
 use super::{
     CheckArguments, CheckStatus, CommandError, SelectionError, Session, describe_features,
@@ -9,7 +10,9 @@ use super::{
     summary, write_result,
 };
 use crate::{
-    policy::{ExpectationFile, FeatureSet, PackageName, Target},
+    policy::{
+        EXPECTATION_SCHEMA, ExpectationError, ExpectationFile, FeatureSet, PackageName, Target,
+    },
     report::{CheckReport, DriverReport, ReportSchema, Verdict},
 };
 
@@ -30,15 +33,14 @@ impl Inventory {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 enum Entry {
     Reviewed(ExpectationFile),
     Unjudged(UnjudgedTarget),
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct UnjudgedTarget {
     package: PackageName,
     target: Target,
@@ -47,11 +49,67 @@ struct UnjudgedTarget {
 }
 
 /// An empty list records an observed absence. Null says the checker could not look
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 enum UnjudgedRoots {
     Empty([(); 0]),
     Unknown(()),
+}
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Shape {
+            package: PackageName,
+            target: Target,
+            features: FeatureSet,
+            #[serde(default = "current_schema")]
+            schema: u32,
+            roots: Value,
+        }
+
+        const fn current_schema() -> u32 {
+            EXPECTATION_SCHEMA
+        }
+
+        // keep the original object so the single-target parser still sees duplicate fields
+        let raw = <&RawValue>::deserialize(deserializer)?.get();
+        let Shape {
+            package,
+            target,
+            features,
+            schema,
+            roots,
+        } = serde_json::from_str(raw).map_err(D::Error::custom)?;
+        let name = label(&package, &target);
+        if schema != EXPECTATION_SCHEMA {
+            return Err(D::Error::custom(format!(
+                "{name}: {}",
+                ExpectationError::Schema(schema)
+            )));
+        }
+        let roots = match roots {
+            Value::Null => UnjudgedRoots::Unknown(()),
+            Value::Array(roots) if roots.is_empty() => UnjudgedRoots::Empty([]),
+            Value::Array(_) => {
+                return serde_json::from_str(raw)
+                    .map(Self::Reviewed)
+                    .map_err(|error| D::Error::custom(format!("{name}: {error}")));
+            }
+            _ => {
+                return Err(D::Error::custom(format!(
+                    "{name}: expected a list of roots or null"
+                )));
+            }
+        };
+        Ok(Self::Unjudged(UnjudgedTarget {
+            package,
+            target,
+            features,
+            roots,
+        }))
+    }
 }
 
 impl Entry {
