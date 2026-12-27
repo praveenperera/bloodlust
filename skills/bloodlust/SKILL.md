@@ -16,6 +16,6 @@ Open only the guide you need.
 - [Contracts](references/contracts.md) to choose, set up or repair a contract or budget.
 - [Checking](references/checking.md) to run `cargo bloodlust` or read its result.
 
-Say what each result covers. Types hold for all safe code. A budget covers the calls that ran. A checker pass covers one target, profile and feature set. Unknown is never a pass.
+Say what each result covers. Types hold for all safe code. A runtime budget covers the calls that ran. A checker pass covers one target, profile and feature set. Unknown is never a pass.
 
 Fix the code before you change its contract.

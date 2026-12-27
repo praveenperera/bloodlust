@@ -4,6 +4,10 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## 0.3.0
 
+- The checker [bounds heap requests and logical copies](docs/counts.md) on normal returns and on all paths, including unwinding. It lists buffer moves separately. Positive heap limits remain run-time checks
+- `budget(copies = n)` and `no_copy` require a static bound. The `steps` clause checks that every cycle spends from a caller’s budget or a loan
+- The report uses schema 3 and rules version 7. Install the matching checker
+
 - The `steps` feature, on by default, adds `Steps` to limit work, lend part of a budget and return `StepsExhausted` when a charge does not fit
 
 ## 0.2.1

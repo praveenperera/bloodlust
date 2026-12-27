@@ -78,7 +78,7 @@ The path of a contract includes its modules, as in `crate::video::fade`.
 
 The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
-The result goes to standard error, after Cargo's progress, and to the JSON file.
+The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.0 the checker also prints the six count lines shown below. Earlier versions omit them.
 
 ```sh
 cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --expect expect.json --json target/bloodlust.json
@@ -87,12 +87,20 @@ cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --
 ```text
 bloodlust: package `demo`, bin `demo`, release profile, features []
 pass crate::fade
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, 1 contract holds
 ```
 
-**Established:** in this build, no path from `fade` reaches a service or a heap request, given the listed assumptions and the checker's rules for the standard library. **Not established:** another target, profile, feature set, or compiler, correct results, freedom from panics, or a positive budget. The output marks a positive budget as checked only when the code runs.
+In this build, no path from `fade` reaches a service or a heap request under the listed assumptions. This says nothing about other builds, correct output or freedom from panics.
+
+Since 0.3.0 the first three counts cover normal returns. The next three include unwinding and unfinished calls. A logical copy duplicates a buffer and leaves the source usable. A relocation moves its contents. Neither count measures machine instructions. If the checker cannot prove a positive request limit, the runtime still checks it. Only the runtime checks byte limits.
 
 Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches.
 
@@ -124,6 +132,12 @@ FAIL crate::fade
   BL101: can use the undeclared service `clock`, in 1 place
     calls std::time::Instant::now at src/main.rs:21:27
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 1 of 1 contract violated, 0 could not be decided
@@ -132,6 +146,8 @@ result: fail, 1 of 1 contract violated, 0 could not be decided
 The finding names the call to change in your code. The JSON file also gives the path to that call. Then see [Repair a failure](contracts.md#repair-a-failure-without-weakening-the-contract).
 
 `BL101` is an undeclared service, and `BL102` a possible allocation under a limit of zero. Both mean that a path exists in the code. They don't mean that a run takes it.
+
+Since 0.3.0, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 ## Unknown and unsupported
 
@@ -155,6 +171,18 @@ UNKNOWN crate::fade
   BL201: services and allocation unknown because of `dynamic-dispatch`, in 1 place
     dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:16:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
+  allocation requests on return: unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
+  logical copies on return: unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
+  relocations on return: unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
+  allocation requests including unwind and unfinished calls: unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
+  logical copies on all paths (independent of machine traffic): unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
+  relocations on all paths: unknown (dynamic-dispatch)
+    demo::fade at src/main.rs:16:17
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 0 of 1 contract violated, 1 could not be decided

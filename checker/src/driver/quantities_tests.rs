@@ -1,0 +1,371 @@
+//! Contracts on real compiler bodies
+
+use bloodlust_checker::{
+    quantities::{Count, Quantities},
+    report::RootReport,
+};
+
+use super::{Checked, Workspace, analyze, analyze_with, marked};
+
+fn reports(Checked(analysis): Checked) -> Vec<RootReport> {
+    analysis.input.reports(&analysis.graph).unwrap()
+}
+
+fn result<'a>(reports: &'a [RootReport], name: &str) -> &'a Quantities {
+    reports
+        .iter()
+        .find(|r| r.path().as_str().rsplit("::").next() == Some(name))
+        .unwrap()
+        .bounds()
+}
+
+fn allocations<'a>(reports: &'a [RootReport], name: &str) -> (&'a Count, Option<&'a Count>) {
+    let Quantities::Checked {
+        prefixes, returns, ..
+    } = result(reports, name)
+    else {
+        panic!()
+    };
+    (
+        &prefixes.allocations,
+        returns.as_ref().map(|v| &v.allocations),
+    )
+}
+
+#[test]
+fn heap_requests_follow_real_branches_and_cleanups() {
+    let roots = reports(analyze(&marked(
+        r#"
+        #[root] fn capacity(n: usize) -> Vec<u8> { Vec::with_capacity(n) }
+        #[root] fn slice(a: &[u8]) -> Vec<u8> { a.to_vec() }
+        #[root] fn boxed(n: u8) -> Box<u8> { Box::new(n) }
+        #[root] fn push(mut a: Vec<u8>) { a.push(1); }
+        #[root] fn two(mut a: Vec<u8>, b: bool) {
+            if b { a.push(1); a.push(2); } else { a.push(3); }
+        }
+        #[root] fn string(s: &str) -> String {
+            let mut a = String::with_capacity(128);
+            a.push_str(s); a.push_str(s); a
+        }
+        #[root] fn repeat(n: usize) {
+            let mut a = vec![];
+            for i in 0..n { a.push(i); }
+        }
+        #[root] fn recursion(n: u8) {
+            if n > 0 { drop(Box::new(n)); recursion(n-1); }
+        }
+        struct Tail;
+        impl Drop for Tail { fn drop(&mut self) { drop(Box::new(1)); } }
+        #[root] fn cleanup(a: &[u8], t: Tail) -> u8 {
+            let _v = a.to_vec();
+            a[0]
+        }
+    "#,
+    )));
+    for (name, maximum) in [
+        ("capacity", 1),
+        ("slice", 1),
+        ("boxed", 1),
+        ("push", 1),
+        ("two", 2),
+        ("string", 3),
+        ("cleanup", 2),
+    ] {
+        let count = Count::Finite { maximum };
+        assert_eq!(allocations(&roots, name), (&count, Some(&count)), "{name}");
+    }
+    for (name, recurses) in [("repeat", false), ("recursion", true)] {
+        let (all, _) = allocations(&roots, name);
+        assert!(
+            matches!(all, Count::Repeated {recursive,cycle} if *recursive == recurses && cycle.iter().any(|p| p.site.is_some())),
+            "{name} {all:?}"
+        );
+    }
+}
+
+#[test]
+fn only_guarded_returns_get_a_limit() {
+    let workspace = Workspace::new();
+    workspace.runtime(&["budget"]);
+    let roots = reports(analyze_with(
+        &workspace,
+        &marked(
+            r#"
+        struct Tail;
+        impl Drop for Tail { fn drop(&mut self) { drop(Box::new(1)); } }
+        #[root] fn limited(n: usize, t: Tail) {
+            let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::requests(2), "limited");
+            for i in 0..n { drop(Box::new(i)); }
+        }
+        #[root] fn caller(n: usize) { limited(n, Tail); }
+        fn zero(n:usize) {
+            let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::NONE,"zero");
+            for i in 0..n {drop(Box::new(i));}
+        }
+        #[root] fn zero_caller(n:usize) { zero(n); }
+        fn bypass() {
+            use std::alloc::{GlobalAlloc,Layout,System};
+            let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::requests(0),"bypass");
+            let layout=Layout::new::<u64>();
+            unsafe {
+                let p=System.alloc(layout);
+                if !p.is_null() {System.dealloc(p,layout);}
+            }
+        }
+        #[root] fn system() {bypass();}
+        fn moved() {
+            let g=bloodlust::__private::enter_budget(bloodlust::Limits::requests(0),"moved");
+            drop(g);
+            drop(Box::new(1));
+        }
+        #[root] fn outside() {moved();}
+    "#,
+        ),
+        &["bloodlust"],
+    ));
+    assert_eq!(
+        allocations(&roots, "system").1,
+        Some(&Count::Finite { maximum: 1 })
+    );
+    assert_eq!(
+        allocations(&roots, "outside").1,
+        Some(&Count::Finite { maximum: 1 })
+    );
+    assert_eq!(
+        allocations(&roots, "zero_caller").1,
+        Some(&Count::Finite { maximum: 0 })
+    );
+    let (all, normal) = allocations(&roots, "caller");
+    assert_eq!(normal, Some(&Count::Finite { maximum: 3 }));
+    assert!(matches!(all, Count::Repeated { .. }));
+    assert!(matches!(
+        allocations(&roots, "limited").1,
+        Some(Count::Repeated { .. })
+    ));
+}
+
+#[test]
+fn transfers_survive_mir_optimization() {
+    use super::{ExpansionLimits, Source, try_analyze_in};
+    let text = marked(
+        r#"
+        #![feature(explicit_tail_calls)]
+        #[inline(never)] fn child(x:u8) -> Box<u8> {Box::new(x)}
+        #[root] fn tail(x:u8) -> Box<u8> { become child(x) }
+        #[root] fn assembly() { unsafe {std::arch::asm!("nop")} }
+        struct Dropper;
+        impl Drop for Dropper {fn drop(&mut self) {drop(child(3));}}
+        #[root] fn cleanup(x:&[u8], a: Dropper) -> u8 {
+            let y=x[0]; std::mem::forget(a); y
+        }
+    "#,
+    );
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text: &text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        let one = Count::Finite { maximum: 1 };
+        let zero = Count::Finite { maximum: 0 };
+        assert_eq!(allocations(&roots, "tail"), (&one, Some(&one)));
+        assert_eq!(allocations(&roots, "cleanup"), (&one, Some(&zero)));
+        assert!(
+            matches!(allocations(&roots,"assembly").0,Count::Unknown {at,..} if at.site.is_some())
+        );
+    }
+}
+
+#[path = "charges_tests.rs"]
+mod charges;
+#[path = "copies_tests.rs"]
+mod copies;
+
+#[test]
+fn a_shared_instance_preserves_each_method_table() {
+    let roots = reports(analyze(&marked(
+        r#"
+        trait Draw { fn draw(&self, b: &[u8]); }
+        struct Quiet;
+        struct Copying;
+        impl Draw for Quiet { fn draw(&self, _: &[u8]) {} }
+        impl Draw for Copying { fn draw(&self, b: &[u8]) { drop(b.to_vec()); } }
+        fn helper(d: &dyn Draw, b: &[u8]) { d.draw(b); }
+        #[root] fn quiet(b: &[u8]) { helper(&Quiet,b); }
+        #[root] fn copying(b: &[u8]) { helper(&Copying,b); }
+        #[root] fn both(b: &[u8]) { helper(&Copying,b); helper(&Quiet,b); }
+    "#,
+    )));
+    for (name, maximum) in [("quiet", 0), ("copying", 1), ("both", 1)] {
+        let Quantities::Checked { prefixes, .. } = result(&roots, name) else {
+            panic!()
+        };
+        assert_eq!(prefixes.allocations, Count::Finite { maximum }, "{name}");
+        assert_eq!(prefixes.copies, Count::Finite { maximum }, "{name}");
+    }
+}
+
+#[test]
+fn callbacks_keep_their_costs_and_missing_reviews() {
+    let roots = reports(analyze(&marked(
+        r#"
+        struct Tail;
+        impl Drop for Tail { fn drop(&mut self) { drop(Box::new(1)); } }
+        #[root] fn once(o:&std::sync::Once) {
+            let t=Tail;
+            o.call_once(move || {drop(t);drop(Box::new(2));});
+        }
+        #[root] fn caught() { drop(std::panic::catch_unwind(||Box::new(1))); }
+        #[root] fn lazy() {
+            static L:std::sync::LazyLock<Box<u8>>=std::sync::LazyLock::new(||Box::new(2));
+            std::hint::black_box(&*L);
+        }
+    "#,
+    )));
+    for name in ["once", "caught", "lazy"] {
+        let Quantities::Checked { prefixes, .. } = result(&roots, name) else {
+            panic!()
+        };
+        assert!(
+            matches!(prefixes.copies, Count::Unknown { .. }),
+            "{name}: {prefixes:?}"
+        );
+        assert!(
+            matches!(
+                prefixes.allocations,
+                Count::Unknown { .. } | Count::Finite { maximum: 1.. }
+            ),
+            "{name}: {prefixes:?}"
+        );
+    }
+    assert!(matches!(
+        allocations(&roots, "once").0,
+        Count::Finite { maximum: 2.. }
+    ));
+}
+
+#[test]
+fn cpu_detection_is_specific_to_the_reviewed_library() {
+    let roots = reports(analyze(
+        r#"
+        mod std_detect { pub mod detect {pub mod cache {
+            pub fn detect_and_initialize(a:&[u8])->Vec<u8> {a.to_vec()}
+        }}}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        fn native() -> bool {std::arch::is_x86_feature_detected!("avx2")}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        fn local(a:&[u8])->Vec<u8> {std_detect::detect::cache::detect_and_initialize(a)}
+    "#,
+    ));
+    for root in &roots {
+        let native = root.path().as_str().ends_with("native");
+        let Quantities::Checked { prefixes, .. } = root.bounds() else {
+            panic!()
+        };
+        let expected = Count::Finite {
+            maximum: u64::from(!native),
+        };
+        assert_eq!(prefixes.allocations, expected);
+        assert_eq!(prefixes.copies, expected);
+        assert_eq!(
+            root.verdict() == bloodlust_checker::report::Verdict::Pass,
+            native,
+            "{root:?}"
+        );
+    }
+    assert_eq!(roots.len(), 2);
+}
+
+#[test]
+fn growing_tables_keep_transfers_loops_and_cleanup_drops() {
+    use super::{ExpansionLimits, Source, try_analyze_in};
+    use bloodlust_checker::{report::Verdict, work::Coverage};
+    let text = r#"
+        use std::collections::HashMap;
+        type Map = HashMap<u32,u32>;
+        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",copies=0)]
+        fn empty() -> Map { Map::new() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",steps)]
+        fn seed() -> Map { Map::new() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        fn grow(m:&mut Map) { m.insert(1, 2); }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]
+        fn fallible(m:&mut Map, n:usize) -> bool { m.try_reserve(n).is_ok() }
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]
+        fn scan(m:&mut Map) { m.insert(1, 2); }
+        struct T(Vec<u8>);
+        impl Drop for T {fn drop(&mut self) {drop(self.0.clone())}}
+        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=2)]
+        fn cleanup(m:&mut HashMap<u32,T>, n:usize) {m.reserve(n)}
+    "#;
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), 6);
+        for root in &roots {
+            let name = root.path().as_str().rsplit("::").next().unwrap();
+            let Quantities::Checked {
+                prefixes, steps, ..
+            } = root.bounds()
+            else {
+                panic!()
+            };
+            match name {
+                "empty" => assert_eq!(prefixes.copies, Count::Finite { maximum: 0 }),
+                "seed" => assert!(matches!(
+                    &steps.as_ref().unwrap().coverage,
+                    Coverage::Unknown { at, .. } if at.function.contains("hashmap_random_keys")
+                )),
+                "grow" | "fallible" => {
+                    assert_eq!(prefixes.allocations, Count::Finite { maximum: 1 });
+                    assert_eq!(prefixes.copies, Count::Finite { maximum: 1 });
+                    assert_eq!(prefixes.relocations, Count::Finite { maximum: 1 });
+                }
+                "scan" => assert!(matches!(
+                    &steps.as_ref().unwrap().coverage,
+                    Coverage::Unticked { cycles } if cycles.iter().flatten().any(|p| p.site.is_some())
+                )),
+                "cleanup" => {
+                    assert!(matches!(prefixes.allocations, Count::Repeated { .. }));
+                    assert!(matches!(prefixes.copies, Count::Repeated { .. }));
+                }
+                _ => panic!(),
+            }
+            assert_eq!(
+                root.verdict() == Verdict::Pass,
+                matches!(name, "empty" | "fallible"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn first_thread_local_access_includes_the_initializer_and_the_callback() {
+    let roots = reports(analyze(&marked(
+        r#"
+        thread_local!(static SLOT: usize = {
+            std::hint::black_box([1u8, 2].to_vec()).len()
+        });
+        #[root] fn read(bytes:&[u8]) -> usize {
+            SLOT.with(|n| *n + std::hint::black_box(bytes.to_vec()).len())
+        }
+    "#,
+    )));
+    let Quantities::Checked { prefixes, .. } = result(&roots, "read") else {
+        panic!()
+    };
+    assert_eq!(prefixes.copies, Count::Finite { maximum: 2 });
+    assert_eq!(prefixes.allocations, Count::Finite { maximum: 2 });
+}

@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "package": "counts",
+  "target": {
+    "kind": "bin",
+    "name": "counts"
+  },
+  "features": [],
+  "roots": [
+    {
+      "path": "crate::advance",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 0,
+      "steps": true
+    },
+    {
+      "path": "crate::append",
+      "effects": [],
+      "allocation": {
+        "kind": "limited",
+        "allocations": 1
+      }
+    },
+    {
+      "path": "crate::boxed",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::bulk",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 3
+    },
+    {
+      "path": "crate::caller",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::capacity",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 0
+    },
+    {
+      "path": "crate::collect",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::hidden",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 3
+    },
+    {
+      "path": "crate::limited",
+      "effects": [],
+      "allocation": {
+        "kind": "limited",
+        "allocations": 2
+      }
+    },
+    {
+      "path": "crate::recursion",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      }
+    },
+    {
+      "path": "crate::shifts",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 0
+    },
+    {
+      "path": "crate::slice",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "copies": 1
+    },
+    {
+      "path": "crate::text",
+      "effects": [],
+      "allocation": {
+        "kind": "limited",
+        "allocations": 4
+      },
+      "copies": 2
+    }
+  ]
+}

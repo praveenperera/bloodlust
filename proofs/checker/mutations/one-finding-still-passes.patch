@@ -3,10 +3,8 @@ fails in: verdict
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -564,5 +564,5 @@
-     #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
+@@ -636,3 +636,3 @@
      pub const fn verdict(&self) -> Verdict {
--        if self.findings.is_empty() {
-+        if self.findings.len() <= 1 {
+-        if self.findings.is_empty() && self.bounds.findings(self.declared).is_empty() {
++        if self.findings.len() <= 1 && self.bounds.findings(self.declared).is_empty() {
              Verdict::Pass
-         } else {

@@ -198,6 +198,18 @@ impl<'tcx> RuleBook<'tcx> {
             )
     }
 
+    pub(super) fn implemented_trait(&self, id: DefId) -> Option<ty::TraitRef<'tcx>> {
+        let implementation = self.tcx.trait_impl_of_assoc(id)?;
+        Some(self.tcx.impl_trait_ref(implementation).skip_binder())
+    }
+
+    pub(super) fn trusted_key(&self, id: DefId) -> Option<String> {
+        match self.origin(id.krate) {
+            Origin::Standard | Origin::Runtime => Some(self.definition_key(id)),
+            Origin::Other => None,
+        }
+    }
+
     fn find_item(&self, def_id: DefId, instance: Instance<'tcx>) -> Option<RuleMatch> {
         match self.origin(def_id.krate) {
             Origin::Standard => {}

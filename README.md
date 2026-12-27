@@ -11,9 +11,11 @@ Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
+- `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
+- `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
+Runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
@@ -64,7 +66,7 @@ To pick individual features, turn the defaults off. This builds only scoped reso
 bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with plain `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
+No feature turns another one on. A contract with plain `no_alloc` or an allocation or byte limit needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -218,10 +220,31 @@ After Cargo finishes checking, it prints this and exits 0.
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
 pass crate::draw
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::host_time
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::copy_frame
-  note: the allocation budget is only checked when the code runs
-assumes: panic-machinery, allocator-internals, meter-instrumentation
+  allocation requests on return: at most 1
+  logical copies on return: at most 1
+  relocations on return: at most 0
+  proven: at most 1 heap request, 4 allowed
+  allocation requests including unwind and unfinished calls: at most 1
+  logical copies on all paths (independent of machine traffic): at most 1
+  relocations on all paths: at most 0
+  copies slice via alloc::slice::[]::to_vec
+    frame_demo::copy_frame at frame-demo/src/main.rs:30:5
+  note: only the runtime checks the byte limit
+assumes: panic-machinery, process-termination, allocator-internals, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```
@@ -276,7 +299,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, or `linear` needs neither step.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, copy limits, `steps` or `linear` needs neither step.
 
 ## What a result means
 

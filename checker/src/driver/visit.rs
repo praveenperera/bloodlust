@@ -30,11 +30,17 @@ use rustc_middle::{
 use rustc_span::{Span, Spanned};
 
 use super::{
-    rules::{Coverage, UNKNOWN_DIMENSION},
+    rules::{Coverage, RuleMatch, UNKNOWN_DIMENSION},
     walk::{
         Binding, Callee, CapReached, Inputs, Operation, Walker, facts, label, printed, printed_path,
     },
 };
+
+enum Transfer {
+    Once,
+    LocalKey,
+    RehashBuckets,
+}
 
 /// Visit of one monomorphic body
 pub struct BodyVisit<'a, 'tcx> {
@@ -45,7 +51,11 @@ pub struct BodyVisit<'a, 'tcx> {
     observations: Vec<Observation>,
     edges: Vec<Edge>,
     /// Scopes that were already reconstructed, and whether a complete rule accounts for each
-    scopes: HashMap<SourceScope, bool>,
+    scopes: HashMap<SourceScope, Option<RuleMatch>>,
+    /// Scopes whose code is still visited must also have a copy review
+    partial: Vec<RuleMatch>,
+    /// Rules reached without a body or a dedicated graph node
+    substitutions: Vec<RuleMatch>,
     /// Whether a function turned into a pointer counts as called, as in a formatting argument
     pub links_reified: bool,
 }
@@ -60,6 +70,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             observations: Vec::new(),
             edges: Vec::new(),
             scopes: HashMap::new(),
+            substitutions: vec![],
+            partial: vec![],
             links_reified: false,
         }
     }
@@ -79,9 +91,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     /// Visits every block that is reachable without judging any condition
     pub fn run(&mut self, body: &'tcx Body<'tcx>) -> Result<(), CapReached> {
+        let mut recording = super::extract::Recording::new(
+            self.walker.node(self.instance, self.inputs),
+            body.basic_blocks.len(),
+        );
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
         while let Some(block) = pending.pop_front() {
+            let start = self.observations.len();
+            let before = self.edges.len();
             let data = &body.basic_blocks[block];
             let path = if data.is_cleanup {
                 EdgePath::Cleanup
@@ -89,13 +107,45 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 EdgePath::Normal
             };
             for statement in &data.statements {
-                if !self.is_reviewed(body, statement.source_info.scope) {
+                if let Some(rule) = self.is_reviewed(body, statement.source_info.scope) {
+                    recording.inline(block, &rule);
+                } else {
                     self.statement(body, &statement.kind, statement.source_info, path)?;
                 }
             }
             let terminator = data.terminator();
-            if !self.is_reviewed(body, terminator.source_info.scope) {
-                self.terminator(body, terminator, path)?;
+            let calls = self.edges.len();
+            let transfer = if let Some(rule) = self.is_reviewed(body, terminator.source_info.scope)
+            {
+                recording.inline(block, &rule);
+                Transfer::Once
+            } else {
+                self.terminator(body, terminator, path)?
+            };
+            for rule in self.partial.drain(..) {
+                recording.partial(block, &rule);
+            }
+            for rule in self.substitutions.drain(..) {
+                recording.inline(block, &rule);
+            }
+            let calls_at_site = &self.edges[calls..];
+            let (initializer, targets) = match (&transfer, calls_at_site) {
+                (Transfer::LocalKey, [init, key]) => (Some(init), std::slice::from_ref(key)),
+                _ => (None, calls_at_site),
+            };
+            recording.record(
+                block,
+                terminator,
+                self.walker.location(terminator.source_info.span),
+                &self.observations[start..],
+                calls != before || self.links_reified,
+                targets,
+            );
+            if let Some(init) = initializer {
+                recording.local_key(block, init.callee);
+            }
+            if let Transfer::RehashBuckets = transfer {
+                recording.rehash_cleanup(block);
             }
             for successor in terminator.successors() {
                 if seen.insert(successor) {
@@ -113,6 +163,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             );
         }
 
+        recording.finish(self.walker, body, self.instance);
         Ok(())
     }
 
@@ -120,36 +171,36 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ///
     /// Returns whether one of them accounts for everything in the scope. Its code is then skipped,
     /// just like the body behind an ordinary call of the same operation
-    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> bool {
+    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> Option<RuleMatch> {
         if let Some(is_reviewed) = self.scopes.get(&scope) {
-            return *is_reviewed;
+            return is_reviewed.clone();
         }
         let data = &body.source_scopes[scope];
         let parent = data.inlined_parent_scope.or(data.parent_scope);
-        let is_reviewed = parent.is_some_and(|parent| self.is_reviewed(body, parent))
-            || data
-                .inlined
-                .is_some_and(|(callee, span)| self.inlined_call(callee, span));
-        self.scopes.insert(scope, is_reviewed);
+        let is_reviewed = parent
+            .and_then(|parent| self.is_reviewed(body, parent))
+            .or_else(|| {
+                data.inlined
+                    .and_then(|(callee, span)| self.inlined_call(callee, span))
+            });
+        self.scopes.insert(scope, is_reviewed.clone());
 
         is_reviewed
     }
 
     /// Records the rule of an inlined call, and returns whether it is complete
-    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
+    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> Option<RuleMatch> {
         let site = self.walker.locate(span, Operation::Inlined(callee));
         let Some(callee) = self.monomorphize(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
-            return false;
+            return None;
         };
-        let Some(rule) = self.walker.rules.find(callee) else {
-            return false;
-        };
+        let rule = self.walker.rules.find(callee)?;
         self.walker.assumptions.extend(rule.assumptions);
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
-            Coverage::Complete => return true,
+            Coverage::Complete => return Some(rule),
             Coverage::Invoke(_) => {
                 if self
                     .connect(
@@ -161,17 +212,18 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     )
                     .is_err()
                 {
-                    self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
+                    self.unknown(UnknownReason::ExpansionCap, rule.operation.clone(), site);
                 }
-                return true;
+                return Some(rule);
             }
             Coverage::LazyFunction => {
                 self.unknown(UnknownReason::FunctionPointer, rule.operation, site)
             }
-            Coverage::Partial | Coverage::PartialAddress => {}
+            Coverage::Partial | Coverage::PartialAddress => self.partial.push(rule),
             Coverage::PartialThreadLocal => {
                 if self.inside_key() {
-                    return false;
+                    self.partial.push(rule);
+                    return None;
                 }
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
             }
@@ -181,7 +233,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::Missing(reason) => self.unknown(reason, rule.operation, site),
         }
 
-        false
+        None
     }
 
     fn statement(
@@ -274,26 +326,35 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         body: &'tcx Body<'tcx>,
         terminator: &Terminator<'tcx>,
         path: EdgePath,
-    ) -> Result<(), CapReached> {
+    ) -> Result<Transfer, CapReached> {
         let span = terminator.source_info.span;
         match &terminator.kind {
             TerminatorKind::Call { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::Call, path, span)
+                return self.call(body, func, args, EdgeKind::Call, path, span);
             }
             TerminatorKind::TailCall { func, args, .. } => {
-                self.call(body, func, args, EdgeKind::TailCall, path, span)
+                return self.call(body, func, args, EdgeKind::TailCall, path, span);
             }
             TerminatorKind::Drop { place, drop, .. } => {
                 let ty = place.ty(&body.local_decls, self.walker.tcx).ty;
                 let site = self.walker.locate(span, Operation::Drop(ty));
                 if drop.is_some() {
                     self.unknown(UnknownReason::Coroutine, "async drop".to_owned(), site);
-                    return Ok(());
+                    return Ok(Transfer::Once);
                 }
                 let callee = match self.monomorphize(ty) {
-                    Some(ty) => self
-                        .walker
-                        .resolve_glue(self.rehash_element(ty).unwrap_or(ty)),
+                    Some(ty) => {
+                        if let Some(element) = self.rehash_element(ty) {
+                            self.link(
+                                self.walker.resolve_glue(element),
+                                EdgeKind::Drop,
+                                path,
+                                site,
+                            )?;
+                            return Ok(Transfer::RehashBuckets);
+                        }
+                        self.walker.resolve_glue(ty)
+                    }
                     None => Callee::Unresolved(
                         UnknownReason::MissingDropGlue,
                         format!("drop of {}", printed(ty)),
@@ -335,7 +396,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             | TerminatorKind::Unreachable
             | TerminatorKind::FalseEdge { .. }
             | TerminatorKind::FalseUnwind { .. } => Ok(()),
-        }
+        }?;
+        Ok(Transfer::Once)
     }
 
     fn call(
@@ -346,7 +408,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         kind: EdgeKind,
         path: EdgePath,
         span: Span,
-    ) -> Result<(), CapReached> {
+    ) -> Result<Transfer, CapReached> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
         let site = self.walker.locate(span, Operation::Call(ty));
         let mut callee = self.callee(body, func);
@@ -356,7 +418,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             && (self.walker.rules.find(instance).is_none()
                 || self.walker.rules.is_table_error(instance.def_id()))
         {
-            return self.connect(instance, inputs, kind, path, site);
+            self.connect(instance, inputs, kind, path, site)?;
+            return Ok(Transfer::Once);
         }
         if let Callee::Virtual { slot, .. } = callee
             && let Some(receiver) = args.first()
@@ -376,7 +439,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                         .and_then(|arg| self.initializer(body, &arg.node, "data"))
                     {
                         self.walker.assumptions.extend(rule.assumptions);
-                        return self.link(Callee::Known(init), kind, path, site);
+                        self.substitutions.push(rule);
+                        self.link(Callee::Known(init), kind, path, site)?;
+                        return Ok(Transfer::Once);
                     }
                 }
                 Coverage::PartialThreadLocal => {
@@ -389,6 +454,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                                 self.walker.rules.supplied_local(instance, init)
                             {
                                 self.observations.extend(facts(&registration, site.clone()));
+                                self.substitutions.push(registration);
                             } else {
                                 self.link(Callee::Known(init), kind, path, site.clone())?;
                             }
@@ -396,7 +462,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                             self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                         }
                     }
-                    return self.connect(instance, Inputs::default(), kind, path, site);
+                    self.connect(instance, Inputs::default(), kind, path, site)?;
+                    return Ok(Transfer::LocalKey);
                 }
                 Coverage::ExceptArguments
                     if !args
@@ -419,9 +486,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Callee::Unresolved(UnknownReason::FunctionPointer, ..)
         ) && self.inside_key()
         {
-            return Ok(());
+            return Ok(Transfer::Once);
         }
-        self.link(callee, kind, path, site)
+        self.link(callee, kind, path, site)?;
+        Ok(Transfer::Once)
     }
 
     /// Returns whether a `fmt::Arguments` was built in this body
@@ -617,20 +685,27 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     where
         T: TypeFoldable<TyCtxt<'tcx>>,
     {
-        let tcx = self.walker.tcx;
-
-        self.instance
-            .try_instantiate_mir_and_normalize_erasing_regions(
-                tcx,
-                TypingEnv::fully_monomorphized(),
-                EarlyBinder::bind(tcx, value),
-            )
-            .ok()
+        instantiate(self.walker.tcx, self.instance, value)
     }
 }
 
+/// Use the walk's substitutions for inlined scopes and local types in the same body
+pub(super) fn instantiate<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
+    tcx: TyCtxt<'tcx>,
+    owner: Instance<'tcx>,
+    value: T,
+) -> Option<T> {
+    owner
+        .try_instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            TypingEnv::fully_monomorphized(),
+            EarlyBinder::bind(tcx, value),
+        )
+        .ok()
+}
+
 /// The only assignment of a local
-enum Definition<'a, 'tcx> {
+pub(super) enum Definition<'a, 'tcx> {
     Copy(Local),
     Parameter(Local),
     Unsize(&'a Operand<'tcx>, Ty<'tcx>),
@@ -641,7 +716,7 @@ enum Definition<'a, 'tcx> {
 /// Follows copies and reborrows back to the value that supplied the local
 ///
 /// A parameter has an implicit initial value, so even one further write rules it out
-fn trace<'a, 'tcx>(
+pub(super) fn trace<'a, 'tcx>(
     body: &'a Body<'tcx>,
     operand: &'a Operand<'tcx>,
 ) -> Option<Definition<'a, 'tcx>> {

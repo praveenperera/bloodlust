@@ -6,4 +6,5 @@ termination|proof|every graph
 order|proof|every graph
 incomplete graphs|proof|every graph
 stored reports|proof|every report
+combined verdict|proof|every contract and supplied bound
 no contradiction|sanity check|the end of 5 functions

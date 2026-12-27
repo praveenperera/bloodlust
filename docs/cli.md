@@ -2,7 +2,7 @@
 
 `cargo bloodlust` checks the selected Cargo targets with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
-A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
+A pass covers what the compiler can follow statically. The checker reports request bounds even for positive budgets. The runtime checks the actual request and byte totals on return.
 
 A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
 
@@ -215,13 +215,13 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 2,
+  "schema": 3,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 
@@ -283,7 +283,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-2) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-3) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 

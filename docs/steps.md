@@ -33,6 +33,11 @@ parser retries a short preview with the rest of the request budget. The search
 resumes where it stopped. The tree walk retries from the root, with one budget
 for both branches.
 
+With the `contract` feature, add `#[contract(effects(), steps)]` to `find_zero`.
+Run `cargo bloodlust check` to [check every loop](counts.md#check-every-loop).
+The checker follows calls and loans and reports any path that can repeat without
+a successful charge.
+
 ## Charges and loans
 
 - `Steps::new(limit)` starts with a `u64` limit, including zero. The sum of

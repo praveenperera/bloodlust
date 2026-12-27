@@ -261,6 +261,19 @@ fn apply(transform: fn(u8) -> u8, value: u8) -> u8 {
     .into()
 }
 
+#[test]
+fn readme_shows_the_release_check() {
+    let demo = check_fixture(DEMO_WITH_CLOCK.selection, Profile::Release);
+    assert_eq!(demo.status, Some(0), "{}", demo.stderr);
+    let readme = fs::read_to_string(fixtures().parent().unwrap().join("README.md")).unwrap();
+    let (_, example) = readme
+        .split_once("After Cargo finishes checking, it prints this and exits 0.\n\n```text\n")
+        .unwrap();
+    let (expected, _) = example.split_once("\n```").unwrap();
+    let start = demo.stderr.find("bloodlust: package").unwrap();
+    assert_eq!(demo.stderr[start..].trim_end(), expected);
+}
+
 /// Makes the two edits that the plan describes for the public example, and restores it
 fn edited_example(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("example");

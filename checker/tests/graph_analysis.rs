@@ -24,7 +24,7 @@ use bloodlust_checker::{
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
-const GOLDEN: &str = include_str!("golden/driver-report-v2.json");
+const GOLDEN: &str = include_str!("golden/driver-report-v3.json");
 
 const POINTER_CALL: Unknown = Unknown {
     reason: UnknownReason::FunctionPointer,
@@ -530,6 +530,8 @@ fn unknown(reason: UnknownReason, dimension: UnknownDimension) -> Unknown {
 
 fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
     Contract {
+        copies: None,
+        steps: false,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -1314,6 +1316,8 @@ impl Random {
         ]);
 
         Contract {
+            copies: None,
+            steps: false,
             effects,
             allocation,
         }

@@ -21,7 +21,8 @@ You need none of this to use the library or the command. The proofs add no depen
 | Scratch | `try_extend` keeps every value that fits and returns the first one that does not with the rest. The length of the list is right each time the iterator runs, so also when it panics there | Kani, for [few values](#limits-of-the-scratch-proofs) |
 | Scratch | `try_extend_from_slice` adds all values or none. No value counts before the last one is cloned | Kani, for [few values](#limits-of-the-scratch-proofs) |
 | Checker | **Soundness.** A contract passes only when nothing it can reach uses an undeclared service, does something unknown that the contract depends on, or allocates under a limit of zero. Destructors, cleanup after a panic, and functions that call each other in a circle are included | Verus |
-| Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. A contract that the graph satisfies always passes | Verus |
+| Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. The graph judgment passes exactly when the graph satisfies the service and heap clauses | Verus |
+| Checker | **Combined verdict.** A root passes if and only if its graph judgment passes and the supplied evidence proves every requested copy and step clause. The reader checks the stored findings against the same evidence, even for a failed root | Verus |
 | Checker | **Real places.** Each path marks a call or operation in the checked crate. From that point to the fact the path never enters that crate again. This includes paths that reach a local closure through a library. Each step reports the owner of the callee in the graph | Verus |
 | Checker | **Complete places.** Before the display limit, every reachable local observation of the fact and every local call with a path to the fact through dependencies alone has a place. Combining instances with the same identity cannot lose a different identity | Verus |
 | Checker | **Termination.** The analysis ends for every graph | Verus |
@@ -78,6 +79,8 @@ A forward search visits all functions reachable from the contract. In each local
 
 ### What is not proven about the checker
 
+The combined verdict proof starts with the reported counts and step coverage. It does not prove that the compiler driver found every operation, that a reviewed library routine has its stated behavior or that a marked edge always spends a step. The [measurement controls](counts.md#measured-controls) check finite bounds on sample inputs.
+
 - **The graph itself.** If the driver misses a call or a fact, the analysis cannot know. The driver is covered by tests on real programs
 - **The rules about the standard library.** They are reviewed by people. A wrong rule gives a wrong fact. [Rules and limits](rules-and-limits.md) lists them
 - **Uniqueness of the count and shortest distances.** The proof covers inclusion of every place. A separate implementation walks forward from each call on 5,000 generated graphs and compares the distinct places, counts and path lengths. A test checks that a normal drop wins a tie with its cleanup copy in both orders. Other ties can depend on the order of calls. Tests also check the counts of rule hits
@@ -123,6 +126,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [37 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 13 of them, the recorded operations must also differ from the model
-- **Checker.** [48 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [51 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

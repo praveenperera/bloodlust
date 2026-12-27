@@ -1749,7 +1749,7 @@ pub proof fn lemma_evidence_is_reachable(
 pub open spec fn is_judged(nodes: Seq<Node>, root: Root, report: RootReport) -> bool {
     let entry = root.entry.at();
     // a pass means that nothing forbidden is in reach, and the other way round
-    &&& report.passes() <==> satisfies(nodes, entry, root.contract)
+    &&& report.graph_passes() <==> satisfies(nodes, entry, root.contract)
     // every fact in reach is listed, and nothing else
     &&& is_exact(nodes, entry, report.facts())
     // every finding is a forbidden fact with a real path to it
@@ -1802,7 +1802,7 @@ pub proof fn lemma_judged(nodes: Seq<Node>, root: Root, report: RootReport)
 {
     let entry = root.entry.at();
     let findings = report.all_findings();
-    if report.passes() {
+    if report.graph_passes() {
         assert forall|fact: Fact| #[trigger] can(nodes, entry, fact) implies !is_forbidden(
             root.contract,
             fact,
@@ -1954,7 +1954,7 @@ pub proof fn order_does_not_matter(
         is_judged(nodes, root, report),
         is_judged(others, other_root, other_report),
     ensures
-        report.passes() == other_report.passes(),
+        report.graph_passes() == other_report.graph_passes(),
         is_same(report.facts(), other_report.facts()),
         forall|violation: Violation| #[trigger]
             is_found(report.all_findings(), violation) <==> is_found(other_report.all_findings(), violation),

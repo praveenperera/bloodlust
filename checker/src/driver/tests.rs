@@ -2250,6 +2250,9 @@ fn constant_function_pointers_are_resolved() {
     assert_eq!(checked.paths().len(), 9);
 }
 
+#[path = "quantities_tests.rs"]
+mod quantities;
+
 #[path = "tests/public_api.rs"]
 mod public_api;
 

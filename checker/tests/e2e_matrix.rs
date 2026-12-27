@@ -141,3 +141,6 @@ fn run_all(jobs: Vec<Job>) -> (Vec<Control>, Vec<String>) {
 
     results.into_inner().unwrap()
 }
+
+#[path = "e2e_matrix/quantities.rs"]
+mod quantities;

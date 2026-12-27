@@ -148,6 +148,7 @@ pub enum UnknownReason {
 #[cfg_attr(verus_only, verus_verify)]
 impl UnknownReason {
     /// Returns whether the fact is unresolved (`BL201`) or the form is unsupported (`BL202`)
+    #[cfg_attr(verus_only, verus_spec(code => ensures code == self.expected_code()))]
     pub const fn code(self) -> DiagnosticCode {
         match self {
             Self::FunctionPointer
@@ -1800,6 +1801,8 @@ mod tests {
         Root {
             path: "crate::draw".parse().unwrap(),
             contract: Contract {
+                copies: None,
+                steps: false,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },
