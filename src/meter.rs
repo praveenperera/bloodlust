@@ -409,25 +409,35 @@ pub struct BudgetGuard {
 
 impl Drop for BudgetGuard {
     fn drop(&mut self) {
-        let result = self.scope.close();
+        let limits = self.limits;
+        let failure = match self.scope.close() {
+            Ok(usage) if limits.excess(usage).is_none() => return,
+            Ok(usage) => Violation::Exceeded(ExcessDetail { limits, usage }),
+            Err(reason) => Violation::Incomplete(reason),
+        };
+        failure.report(self.fn_name);
+    }
+}
 
+enum Violation {
+    Exceeded(ExcessDetail),
+    Incomplete(IncompleteReason),
+}
+
+impl Violation {
+    #[cold]
+    fn report(self, fn_name: &str) {
         // a second panic would abort the process and hide the first one
         if thread::panicking() {
             return;
         }
 
-        let Self {
-            limits, fn_name, ..
-        } = *self;
-        match result {
-            Err(reason) => {
+        match self {
+            Self::Incomplete(reason) => {
                 panic!("bloodlust: contract accounting incomplete in `{fn_name}`: {reason}")
             }
-            Ok(usage) => {
-                if limits.excess(usage).is_some() {
-                    let detail = ExcessDetail { limits, usage };
-                    panic!("bloodlust: contract budget exceeded in `{fn_name}`: {detail}")
-                }
+            Self::Exceeded(detail) => {
+                panic!("bloodlust: contract budget exceeded in `{fn_name}`: {detail}")
             }
         }
     }
@@ -474,6 +484,12 @@ pub fn enter_budget(limits: Limits, fn_name: &'static str) -> BudgetGuard {
             limits,
             fn_name,
         },
-        Err(error) => panic!("bloodlust: contract setup failed in `{fn_name}`: {error}"),
+        Err(error) => setup_failed(fn_name, error),
     }
+}
+
+#[cold]
+#[track_caller]
+fn setup_failed(fn_name: &str, error: SetupError) -> ! {
+    panic!("bloodlust: contract setup failed in `{fn_name}`: {error}")
 }

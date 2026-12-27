@@ -2,7 +2,7 @@
 
 The later studies compare changes against the same library. The original studies compare Bloodlust with plain Rust. All runs used the same machine on December 26 or 27, 2026.
 
-- **A guard costs about 12 ns per call, and two nested guards about 23 ns.** On a function that takes 2 µs, that is too small to separate from noise. On a function that only copies a few hundred bytes, it is 2.5 times the original time.
+- **An empty guard used 23% less CPU time, and two nested guards used 36% less**, in the [paired guard tests](#guards-and-checks). A guarded copy used 18% less.
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
 - **Idle counting took 17% less CPU time with four threads** in the [new copy test](#allocation-accounting-after-030). The remaining difference from plain copies was within noise.
 - **`effects()` alone costs nothing at run time.** It adds no guard.
@@ -83,7 +83,73 @@ and four-thread result support the change. Compared with plain copies,
 the remaining idle cost was too small to resolve on either one thread
 (−0.19 ns [−1.45, +0.88]) or four (−0.20 ns [−0.69, +0.19]).
 
+### Guards and checks
+
+The guard still closes the scope on every return and unwind. Only a failure
+needs to check whether reporting it would cause a second panic. With the
+new snapshot and this change together, the same runs as above gave the
+following results. A budget on an empty call allowed four requests and
+4,096 bytes. A budget on a copy allowed one request and 1,024 bytes.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Empty guard against itself | 1 | 14.30 | 14.38 | −0.06 [−0.33, +0.19] | 184 → 184 |
+| Empty `no_alloc` | 1 | 14.25 | 11.30 | −3.20 [−5.20, −2.51] | 184 → 155 |
+| Empty `budget` | 1 | 14.18 | 11.68 | −3.23 [−4.59, −2.10] | 183 → 154 |
+| Two empty guards | 1 | 28.19 | 17.40 | −10.89 [−11.76, −8.88] | 370 → 303 |
+| Empty `check` | 1 | 17.03 | 11.71 | −5.39 [−6.02, −4.53] | 164 → 138 |
+| Guarded copy | 1 | 38.12 | 32.28 | −7.21 [−7.89, −5.89] | 444 → 387 |
+| Nested copy | 1 | 39.97 | 32.20 | −8.35 [−9.11, −7.78] | 466 → 396 |
+| Guarded copy | 4 | 39.39 | 32.80 | −7.47 [−9.27, −5.07] | |
+| Nested copy | 4 | 40.36 | 32.43 | −8.22 [−10.86, −6.02] | |
+
+Deferring the panic check alone saved 1.57 ns [0.62, 2.32] on the empty
+guard. Its effect alone on guarded copies was unclear (−0.26 ns [−1.60,
++0.22]). Inlining guard entry and exit instead made the empty function
+510 bytes, up from 68. It added 8.75 ns [7.39, 9.95] to two guards.
+The shared guard leaves the empty function at 70 bytes.
+
+### Frame placement
+
+The compiler still inlined the inner guarded function in the nested frame.
+Both the plain and guarded pixel loops were scalar. The guarded loop kept
+one extra register copy per pixel. The function with the loop took 102 bytes
+plain and 167 with `no_alloc` (169 before). Moving the loop behind a call
+gave a 109-byte guarded function plus a shared 102-byte loop function.
+
+To test the effect of placement, the linker shuffled sections with seeds 1
+through 40. Both loops appeared at all four 16-byte offsets in a cache line.
+Each pair used the same seed and core, and each process checked all 4,096
+frames before timing 48 chunks of 512 frames. The load average was 26 to 31.
+This table uses **means** over placements and paired 95% t intervals, so
+both slow and fast placements contribute to the estimate.
+
+| One frame | Before, ns | After, ns | Change, ns [95% CI] |
+|---|---:|---:|---:|
+| Original inline loop against itself | 2,939 | 2,934 | −6 [−100, +89] |
+| Inline loop, original to new guard | 2,950 | 2,947 | −3 [−255, +249] |
+| Separate loop, original to new guard | 2,792 | 2,767 | −26 [−242, +191] |
+| New guard, inline to separate loop | 2,856 | 2,821 | −35 [−256, +185] |
+
+No form reliably avoided the [slow placements](#frame-with-the-loop-in-the-guarded-function).
+Measure the actual program before moving its loop.
+
+### First use
+
+Twelve alternating pairs showed no clear change. Each preparation sample
+is the median elapsed time on 101 fresh threads. Startup uses the process
+CPU time of 100 launches through `taskset`, divided by 100.
+
+| Work | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Preparation against itself, ns | 757 | 757 | −5 [−20, +6] |
+| First `prepare_thread`, ns | 757 | 772 | +11 [−10, +20] |
+| Startup against itself, µs | 980 | 1,000 | +15 [−210, +65] |
+| Start, prepare and exit, µs | 1,020 | 985 | −20 [−95, +720] |
+
 ## Runtime
+
+These are the original comparisons with plain Rust, before the [accounting changes](#allocation-accounting-after-030).
 
 ### Frame
 

@@ -5,6 +5,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 ## Unreleased
 
 - `Counting` skips idle requests with one phase test. Open measurements use fewer instructions for allocations, zeroed allocations and growth. See [performance](docs/performance.md)
+- Budget guards check for an existing panic on failure only. The guard still closes during unwinding
 
 ## 0.3.0
 
