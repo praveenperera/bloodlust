@@ -38,7 +38,7 @@ Kani cannot name an unlimited number of blocks or scopes. It looks at the block 
 
 Two rules are sums over all blocks or all nested scopes: there are never more live blocks than used bytes, and nested scopes never use more than their ranges. Kani assumes both at the start of an operation, and only the model proves that they always hold.
 
-The model is a separate text, so it has to be tied to the code. A test records 35,290 random operations of the real allocator, with every address, result and counter. The model repeats them and must agree on all of them. This comparison is a test, not a proof.
+The model is a separate text, so it has to be tied to the code. A test records about 35,000 random operations of the real allocator, with every address, result and counter. The model repeats them and must agree on all of them. This comparison is a test, not a proof.
 
 ### Limits of the scratch proofs
 
@@ -99,7 +99,7 @@ The proofs are not part of `just accept`, because most contributors do not have 
 | Lean | Scratch | [elan](https://elan.lean-lang.org), which picks the version from [`lean-toolchain`](../proofs/scratch/lean/lean-toolchain) |
 | Verus 0.2026.12.20.7c69201 | Checker | [The release](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.20.7c69201), with `verus` and `cargo-verus` on your `PATH` |
 
-Both runs print what they have shown for each property, with the tool, its version and the assumptions. `PROVE_JOBS` sets how many solvers run at the same time, 8 by default. The scratch proofs take about 15 minutes on a desktop computer. `just prove-scratch code`, `just prove-scratch model` and `just prove-scratch mutations` run one part of them.
+Both runs print what they have shown for each property, with the tool, its version and the assumptions. `PROVE_JOBS` sets how many solvers run at the same time, 8 by default. With one solver, everything takes about an hour on a desktop computer. `just prove-scratch code`, `just prove-scratch model` and `just prove-scratch mutations` run one part of them.
 
 The scratch proofs build the library with only the feature `scratch`. The allocator does not depend on any other feature. Without `scratch`, the library has neither the allocator nor its proofs.
 
