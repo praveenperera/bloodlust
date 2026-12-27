@@ -551,6 +551,11 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
         assert!(
             outcome
                 .stderr
+                .contains("pass in preallocated storage, or declare a budget")
+        );
+        assert!(
+            outcome
+                .stderr
                 .contains("use `Vec::new()` for an empty vector")
         );
     }

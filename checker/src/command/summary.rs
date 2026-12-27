@@ -133,7 +133,10 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
             ),
         ),
         Violation::PotentialAllocation {} => {
-            let advice = if finding.witnesses().iter().any(|witness| {
+            let mut advice =
+                "pass in preallocated storage, or declare a budget and update the expectation file"
+                    .to_owned();
+            if finding.witnesses().iter().any(|witness| {
                 witness.rule.as_ref().is_some_and(|rule| {
                     matches!(
                         rule.as_str(),
@@ -141,13 +144,11 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
                     )
                 })
             }) {
-                "use `Vec::new()` for an empty vector. The checker does not track the capacity or slice length"
-            } else {
-                "pass in preallocated storage, or declare a budget and update the expectation file"
-            };
+                advice.push_str(". You can use `Vec::new()` for an empty vector. The checker does not track the capacity or slice length");
+            }
             (
                 "can allocate, but declares a limit of zero".to_owned(),
-                advice.to_owned(),
+                advice,
             )
         }
         Violation::Unknown { unknown } => {
