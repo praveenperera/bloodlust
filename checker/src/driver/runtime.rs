@@ -25,7 +25,7 @@ use super::from_sysroot;
 const REVIEWED: &[(&str, &str)] = &[
     (
         "lib.rs",
-        "sha256=8f2c7e9308c67766acff04a5d8c07789eb3395ee6f2fb7884fd04789745054ec",
+        "sha256=d56fa62db79861d92a4b58856c0019b4809efa43bd0cf77c5789673be05a984e",
     ),
     (
         "linear.rs",

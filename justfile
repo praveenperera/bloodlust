@@ -288,7 +288,7 @@ _docs-check:
     done
 
     services='clock|fs|net|stdio|env|process|alloc|task|tls|support|error|format|meter'
-    if ! diff <(grep -oE "\"($services)::[a-z0-9-]+\"" checker/src/driver/rules.rs | tr -d '"' | sort -u) \
+    if ! diff <(grep -hoE "\"($services)::[a-z0-9-]+\"" checker/src/driver/rules.rs checker/src/driver/rules/*.rs | tr -d '"' | sort -u) \
         <(grep -oE "\`($services)::[a-z0-9-]+\`" docs/rules-and-limits.md | tr -d '`' | sort -u); then
         echo "error: docs/rules-and-limits.md does not list exactly the rules of the checker" >&2
         failed=1
@@ -413,7 +413,7 @@ _miri-check:
 
 # prove the analysis of the checker with Verus, which is no part of `accept` because few people have it
 prove-checker: _stable-check
-    proofs/checker/prove.sh
+    proofs/checker/prove.sh "${PROVE_JOBS:-4}"
 
 # measure overhead on a quiet, fixed host, which is never part of CI
 [script]

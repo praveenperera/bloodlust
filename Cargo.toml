@@ -15,7 +15,7 @@ include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 default = ["contract", "budget", "linear", "scratch"]
 # the attribute, the only part with dependencies
 contract = ["dep:bloodlust-macros"]
-# measured calls, and the guard behind every limit of a contract
+# measured calls and run-time guards for plain no_alloc and budget(...)
 budget = []
 # scoped resources
 linear = []

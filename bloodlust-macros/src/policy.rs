@@ -105,11 +105,13 @@ impl Budget {
 pub enum Allocation {
     /// `no_alloc`
     None,
+    /// `no_alloc(static)`
+    StaticOnly,
     /// `budget(...)`, which stays distinct from `no_alloc` even when every limit is zero
     Limited(Budget),
 }
 
-/// Allocation clause, which needs a guard at run time
+/// Allocation clause and the location of its declaration
 #[derive(Debug, Clone, Copy)]
 pub struct AllocationClause {
     /// Declared limit
@@ -146,7 +148,10 @@ impl Parse for Policy {
                     }
                     services = Some(parse_services(&arguments)?);
                 }
-                "no_alloc" => set_allocation(&mut allocation, &clause, Allocation::None)?,
+                "no_alloc" => {
+                    let limit = parse_no_alloc(input, &clause)?;
+                    set_allocation(&mut allocation, &clause, limit)?;
+                }
                 "budget" => {
                     let arguments = arguments(input, &clause, "`budget(allocations = 4)`")?;
                     let budget = parse_budget(&arguments, clause.span())?;
@@ -157,7 +162,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)` and `budget(...)`"
                         ),
                     ));
                 }
@@ -180,6 +185,31 @@ impl Parse for Policy {
     }
 }
 
+fn parse_no_alloc(input: ParseStream<'_>, clause: &Ident) -> Result<Allocation> {
+    if !input.peek(Paren) {
+        return Ok(Allocation::None);
+    }
+
+    let mode;
+    parenthesized!(mode in input);
+    if mode.is_empty() {
+        return Err(Error::new(
+            clause.span(),
+            "empty `no_alloc()`, use `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone",
+        ));
+    }
+    if !mode.peek(Token![static]) {
+        return Err(mode.error(
+            "unknown allocation mode, use `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone",
+        ));
+    }
+    mode.parse::<Token![static]>()?;
+    if !mode.is_empty() {
+        return Err(mode.error("expected only `static`, write `no_alloc(static)`"));
+    }
+    Ok(Allocation::StaticOnly)
+}
+
 fn set_allocation(
     current: &mut Option<AllocationClause>,
     clause: &Ident,
@@ -193,6 +223,17 @@ fn set_allocation(
     let message = match (previous, allocation) {
         (None, _) => return Ok(()),
         (Some(Allocation::None), Allocation::None) => "duplicate `no_alloc`, remove the repetition",
+        (Some(Allocation::StaticOnly), Allocation::StaticOnly) => {
+            "duplicate `no_alloc(static)`, remove the repetition"
+        }
+        (Some(Allocation::None), Allocation::StaticOnly)
+        | (Some(Allocation::StaticOnly), Allocation::None) => {
+            "conflicting allocation clauses, keep `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone"
+        }
+        (Some(Allocation::Limited(_)), Allocation::StaticOnly)
+        | (Some(Allocation::StaticOnly), Allocation::Limited(_)) => {
+            "conflicting allocation clauses, keep either `no_alloc(static)` or `budget(...)`"
+        }
         (Some(Allocation::Limited(_)), Allocation::Limited(_)) => {
             "duplicate `budget(...)`, put both limits in one clause"
         }
@@ -412,7 +453,19 @@ mod tests {
             ),
             ("effects() no_alloc", "expected `,`"),
             ("effects(), no_alloc, no_alloc", "duplicate `no_alloc`"),
-            ("effects(), no_alloc()", "expected `,`"),
+            ("effects(), no_alloc()", "empty `no_alloc()`"),
+            (
+                "effects(), no_alloc(static), no_alloc(static)",
+                "duplicate `no_alloc(static)`",
+            ),
+            (
+                "effects(), no_alloc(static), no_alloc",
+                "conflicting allocation clauses",
+            ),
+            (
+                "effects(), budget(bytes = 1), no_alloc(static)",
+                "keep either `no_alloc(static)` or `budget(...)`",
+            ),
             ("effects(), budget", "`budget` needs parentheses"),
             ("effects(), budget(bytes)", "expected `=`"),
             (

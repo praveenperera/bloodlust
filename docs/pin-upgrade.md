@@ -16,7 +16,9 @@ The library and macros require Rust 1.100 or later. Run `just check-install` onc
 |---|---|
 | [`checker/toolchain-pin.json`](../checker/toolchain-pin.json) | Channel, commit, host and components. The command and the recipes read it |
 | `checker/src/driver.rs`, `checker/src/driver/` | The only code that uses compiler interfaces |
-| `checker/src/driver/rules.rs` | Definition paths in the standard library, and the reviewed intrinsics |
+| `checker/src/driver/rules.rs` | How the checker matches definitions, types and layouts |
+| `checker/src/driver/rules/` | Standard library paths, service rules and reviewed intrinsics |
+| `checker/src/command/automatic/dependencies.rs` | The layout and format of Cargo's unit fingerprints |
 | `checker/tests/command_protocol.rs`, tests in `checker/src/command/toolchain.rs` and `checker/src/driver/tests.rs`, `checker/tests/golden/` | Fixed copies of the channel or commit |
 | [`cli.md`](cli.md), [`rules-and-limits.md`](rules-and-limits.md), [`README.md`](../README.md), [`checker/README.md`](../checker/README.md), [`fixtures/README.md`](../fixtures/README.md) | Install commands and the rule tables |
 
@@ -37,7 +39,7 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
    ```sh
    export BLOODLUST_PIN_HOME="$PWD/_scratch/rustup-pin-next"
-   just driver-toolchains
+   just check-install driver-toolchains
    ```
 
    This fails when the commit differs from the pin.
@@ -50,11 +52,11 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
    The driver matches every statement, value, call and shim kind by name. A kind that is new in the compiler is a build error. Decide whether it can run code. If it can and the checker cannot follow it, report it as unknown. Never add a catch-all arm.
 
-5. **Bind the rules again.** This test lists every rule that names nothing in the new library.
+5. **Bind the rules again.** Check that the rules still name real definitions and that the public API has no new gaps.
 
    ```sh
    RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 test --manifest-path checker/Cargo.toml \
-     --all-features --locked every_rule_names_a_definition
+     --all-features --locked --bin bloodlust-driver -- every_rule_names_a_definition public_service_api
    ```
 
    Review the compiler strict version hashes of `core`, `alloc` and `std` in `checker/src/driver/standard.rs`. The driver compares them to the loaded libraries before building the graph. For a new compiler, read `tcx.crate_hash(krate)` in a test compilation of an empty library. The hash identifies the reviewed crate in rustc metadata. It does not authenticate the distribution.
@@ -68,8 +70,10 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
    Use the new channel in the driver test. Find where the definition moved, and read its body before you change the path. A matching name does not mean that the behavior is the same.
 
    - Read each function whose rule is not followed into its body, because nothing else checks that rule
+   - Check changes to the public functions, trait methods and generic samples in `checker/src/driver/tests/public_api.rs` before updating the count. Give a reason for each accepted gap
    - Check that every function of `core` and `alloc` that returns `!` still ends in a panic, an abort or undefined behavior. One rule covers all of them
    - Check that the compiler options in `checker/src/driver.rs` still exist and mean the same
+   - Check the Cargo output layout, the dependency hash encoding and the features of each unit. Run the automatic checks with an extra feature on a direct dependency and on a transitive one. Each mismatch must stop the check
 
 6. **Raise the rules version** in `checker/src/report.rs` when a rule was added, removed or changed. Update the tables in [Rules and limits](rules-and-limits.md#rules). `just stable` compares the names.
 
@@ -102,3 +106,11 @@ Do not remove a contract, declare another service or drop an unknown to get a pa
 ## Afterwards
 
 Install the command and the driver again from the same revision. The old driver refuses the new compiler.
+
+## Rust 1.101.0 on x86-64 Linux
+
+The initializer rules follow the closure passed to `Once`, including the calls from `OnceLock` and `LazyLock`. A completed `Once` can drop an unused closure. Native thread-local storage can replace a value during recursive initialization, and the destructor registry has an allocating fallback. The Linux unwinder boxes the exception, so `catch_unwind` can allocate even if the caller returns the error.
+
+Unix socket paths call `AsRef<Path>` and can run the argument's destructor. The timeout loop in `TcpStream::connect_timeout` initializes its poll descriptor directly, then reads `Instant::now` and checks elapsed time. Home directory lookup falls back to `getpwuid_r` when `HOME` is absent or empty. The XDG lookup uses the same fallback.
+
+The reviewed x86 list contains 1,008 LLVM symbols. Rust requires `pure` assembly to specify `nomem` or `readonly`. The compiler still records writes to assembly outputs. The public API check walks 1,352 concrete instances. Its only accepted opaque dependency is the scope wake-up on thread completion, which stays unknown.

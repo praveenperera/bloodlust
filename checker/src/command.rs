@@ -23,6 +23,9 @@ mod summary;
 mod toolchain;
 pub mod unit;
 
+/// Maximum number of places shown for one finding in text and compiler diagnostics
+pub const DISPLAY_PLACES: usize = 8;
+
 use std::{
     collections::BTreeMap,
     error::Error,

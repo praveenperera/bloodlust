@@ -116,11 +116,10 @@ The checker tells you which contracts can end the program this way. Replace `try
 ```text
 pass crate::parse
   note: aborts when an allocator has no storage left, in 1 place
-    crate::parse
-      calls alloc::vec::Vec::<u32, &bloodlust::scratch::Scratch<'_>>::push at src/lib.rs:18:27
+    calls alloc::vec::Vec::push at src/lib.rs:18:27
 ```
 
-The contract still passes, because an abort is not heap use. The first line with a position in your own code is the call to replace. The note shows one path only. Several such calls can share it, so check again after each change until the note is gone. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
+The contract still passes, because an abort is not heap use. The note names the calls to replace. If `with_capacity_in`, `push`, `extend_from_slice` and `Box::new_in` can all reach the same handler, the note lists all four. It shows up to eight places and says how many more there are. The [report](cli.md#reading-a-call-path) gives up to 16 places with a path through each one. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
 
 ### What still breaks the contract
 

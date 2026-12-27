@@ -440,7 +440,10 @@ impl<'a> Reached<'a> {
             .iter()
             .filter(|edge| self.graph.nodes()[edge.callee.index()].label == to)
             .map(|edge| {
-                let line = edge.site.as_ref().map_or(0, |site| site.line.get());
+                let line = edge
+                    .site
+                    .as_ref()
+                    .map_or(0, |site| site.location.line.get());
                 (edge.kind, edge.path, line)
             })
             .collect()
@@ -708,7 +711,11 @@ fn shade() -> u32 {
         root.calls("sample::shade", "std::time::Instant::now"),
         [(EdgeKind::Call, EdgePath::Normal, 6)]
     );
-    let site = edges(root.node("sample::shade"))[0].site.clone().unwrap();
+    let site = edges(root.node("sample::shade"))[0]
+        .site
+        .clone()
+        .unwrap()
+        .location;
     assert!(site.file.ends_with("sample.rs"), "{}", site.file);
     assert_eq!(site.column.get(), 5);
     assert!(root.rules().contains("clock::instant-now"));
@@ -1102,17 +1109,11 @@ fn unresolved_and_unsupported_forms_are_reported() {
         assert_eq!(root.unknowns(), [reason], "{path}\n{}", root.dump());
         assert_eq!(root.services(), [], "{path}");
     }
-    let caught = checked.root("crate::caught").unknowns();
-    assert!(caught.contains(&UnknownReason::FunctionPointer));
-    for path in ["crate::lazy_local", "crate::constant_local"] {
-        assert!(
-            checked
-                .root(path)
-                .unknowns()
-                .contains(&UnknownReason::TlsInit),
-            "{path}"
-        );
-    }
+    checked.root("crate::caught").assert(&[], true, &[]);
+    checked.root("crate::lazy_local").assert(&[], true, &[]);
+    checked
+        .root("crate::constant_local")
+        .assert(&[], false, &[]);
     // what is known about an opaque call survives next to what is not
     assert!(checked.root("crate::spawn").may_allocate());
 }
@@ -2201,4 +2202,341 @@ fn constant_function_pointers_are_resolved() {
         assert_eq!(unknowns, [UnknownReason::FunctionPointer], "{path}");
     }
     assert_eq!(checked.paths().len(), 9);
+}
+
+#[path = "tests/public_api.rs"]
+mod public_api;
+
+#[test]
+fn initializers_and_unwind_callbacks_include_first_use_and_drops() {
+    let checked = analyze(&marked(
+        r#"
+    use std::{sync::{Once,OnceLock,LazyLock},time::Instant,cell::Cell};
+    thread_local! {
+        static X: Instant=Instant::now();
+        static Y: Cell<usize>=const{Cell::new(1)};
+        static Z:String=String::new();
+        static PLAIN: usize=1;
+        static OTHER: usize={Instant::now(); 1};
+        static SET: Cell<usize>=Cell::new({Instant::now(); 1});
+        static OWNING: Cell<String>=Cell::new({Instant::now();String::new()});
+        static OWNED:String=const{String::new()};
+    }
+    static LX: LazyLock<Instant>=LazyLock::new(Instant::now);
+    static NUM: LazyLock<usize>=LazyLock::new(||1);
+    static TIMED: LazyLock<usize>=LazyLock::new(||{Instant::now();1});
+    struct Tick;
+    impl Drop for Tick { fn drop(&mut self){Instant::now();} }
+    #[root] fn once(){static O:Once=Once::new(); O.call_once(||{Instant::now();});}
+    #[root] fn forced(){static O:Once=Once::new(); O.call_once_force(|_|{Instant::now();});}
+    #[root] fn unused(){static O:Once=Once::new(); let t=Tick; O.call_once(move||std::mem::forget(t));}
+    #[root] fn lock()->Instant{static O:OnceLock<Instant>=OnceLock::new(); *O.get_or_init(Instant::now)}
+    #[root] fn quiet()->u8{static O:OnceLock<u8>=OnceLock::new(); *O.get_or_init(||1)}
+    #[root] fn alloc()->usize{static O:OnceLock<Box<u8>>=OnceLock::new(); **O.get_or_init(||Box::new(1)) as usize}
+    #[root] fn lazy()->Instant{*LX}
+    #[root] fn local_lazy()->usize{*LazyLock::new(||{Instant::now();1})}
+    #[root] fn static_plain()->usize{*NUM}
+    #[root] fn static_timed()->usize{*LazyLock::force(&TIMED)}
+    #[root] fn parameter(x:&LazyLock<usize>)->usize{**x}
+    #[root] fn tls()->Instant{X.with(|x|*x)}
+    #[root] fn plain()->usize{Y.get()}
+    #[root] fn dtor()->usize{Z.with(String::len)}
+    #[root] fn const_dtor()->usize{OWNED.with(String::len)}
+    #[root] fn same_plain()->usize{PLAIN.with(|x|*x)}
+    #[root] fn same_timed()->usize{OTHER.with(|x|*x)}
+    #[root] fn set(){SET.set(4)}
+    #[root] fn set_owned(){OWNING.set(String::new())}
+    #[root] fn tls_callback()->Instant{Y.with(|_|Instant::now())}
+    #[root] fn tls_pointer(f:fn(&usize))->(){PLAIN.with(f)}
+    #[root] fn passed(k:&'static std::thread::LocalKey<usize>)->usize{k.with(|x|*x)}
+    #[root] fn caught()->std::thread::Result<Instant>{std::panic::catch_unwind(Instant::now)}
+    #[root] fn guarded()->std::thread::Result<u32>{std::panic::catch_unwind(||42)}
+    #[root] fn guarded_alloc()->std::thread::Result<Box<u32>>{std::panic::catch_unwind(||Box::new(42))}
+    #[root] fn discarded()->bool{std::panic::catch_unwind(||42).is_ok()}
+    "#,
+    ));
+
+    for name in [
+        "once",
+        "forced",
+        "unused",
+        "lock",
+        "lazy",
+        "local_lazy",
+        "static_timed",
+        "tls",
+        "same_timed",
+        "tls_callback",
+    ] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+    for name in ["quiet", "static_plain", "same_plain", "plain", "set"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    checked
+        .root("crate::caught")
+        .assert(&[Service::Clock], true, &[]);
+    assert!(
+        checked
+            .root("crate::guarded_alloc")
+            .rules()
+            .contains("alloc::box-new")
+    );
+    for name in [
+        "alloc",
+        "guarded",
+        "guarded_alloc",
+        "dtor",
+        "const_dtor",
+        "set_owned",
+    ] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], true, &[]);
+    }
+    for name in ["parameter", "tls_pointer"] {
+        checked.root(&format!("crate::{name}")).assert(
+            &[],
+            false,
+            &[UnknownReason::FunctionPointer],
+        );
+    }
+    checked
+        .root("crate::passed")
+        .assert(&[], false, &[UnknownReason::TlsInit]);
+    checked
+        .root("crate::discarded")
+        .assert(&[], true, &[UnknownReason::DynamicDispatch]);
+}
+
+#[test]
+fn arithmetic_has_no_service_but_cpu_state_is_unknown() {
+    let checked = analyze(&marked(
+        r#"
+    use core::arch::{asm,x86_64::*};
+    #[root] fn carry(a:u64,b:u64,r:&mut u64)->u8 { _addcarry_u64(0,a,b,r) }
+    #[root] fn borrow(a:u64,b:u64,r:&mut u64)->u8 { _subborrow_u64(0,a,b,r) }
+    #[root] fn lanes(a:__m128,b:__m128)->__m128 { unsafe { _mm_max_ps(a,b) } }
+    #[root] fn packed(a:__m256i,b:__m256i)->__m256i { unsafe { _mm256_madd_epi16(a,b) } }
+    #[root] fn cycles()->u64 { unsafe { _rdtsc() } }
+    #[root] fn counted(aux:&mut u32)->u64 { unsafe { __rdtscp(aux) } }
+    #[root] fn random(r:&mut u64)->i32 { unsafe { _rdrand64_step(r) } }
+    #[root] fn seed(r:&mut u64)->i32 { unsafe { _rdseed64_step(r) } }
+    #[root] fn pure(mut x:u64)->u64 { unsafe {asm!("inc {}", inout(reg) x, options(pure, nomem))}; x }
+    #[root] fn reads(x:&u64)->u64 { let y; unsafe {asm!("mov {}, [{}]", out(reg) y, in(reg) x, options(pure, readonly))}; y }
+    #[root] fn impure() { unsafe {asm!("nop",options(nomem))} }
+    "#,
+    ));
+    for name in ["carry", "borrow", "lanes", "packed", "pure", "reads"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["cycles", "counted", "random", "seed"] {
+        checked.root(&format!("crate::{name}")).assert(
+            &[],
+            false,
+            &[UnknownReason::UnmodeledIntrinsic],
+        );
+    }
+    checked
+        .root("crate::impure")
+        .assert(&[], false, &[UnknownReason::InlineAssembly]);
+    assert!(checked.0.assumptions.contains(&Assumption::PureAssembly));
+}
+
+#[test]
+fn zero_size_eliminates_storage_but_keeps_element_code() {
+    let checked = analyze(&marked(
+        r#"
+    use std::time::Instant;
+    #[repr(align(64))] struct Empty;
+    impl Clone for Empty {fn clone(&self)->Self{Instant::now();Empty}}
+    struct Dropped;
+    impl Drop for Dropped { fn drop(&mut self){Instant::now();} }
+    #[root] fn empty()->Box<Empty>{Box::new(Empty)}
+    #[root] fn unit()->Box<()>{Box::new(())}
+    #[root] fn bytes()->Box<u8>{Box::new(0)}
+    #[root] fn push(v:&mut Vec<Empty>){v.push(Empty); v.reserve(1);}
+    #[root] fn many()->Vec<()>{let mut v=Vec::with_capacity(5);v.resize(5,());v}
+    #[root] fn slice(s:&[()])->Vec<()>{s.to_vec()}
+    #[root] fn copied(s:&[Empty])->Vec<Empty>{s.to_vec()}
+    #[root] fn dropped(){drop(Box::new(Dropped))}
+    #[root] fn capacity()->Vec<u8>{Vec::with_capacity(0)}
+    #[root] fn empty_slice()->Vec<u8>{[].to_vec()}
+    "#,
+    ));
+    for name in ["empty", "unit", "push", "many", "slice"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["bytes", "capacity", "empty_slice"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], true, &[]);
+    }
+    for name in ["copied", "dropped"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Clock], false, &[]);
+    }
+}
+
+#[test]
+fn service_rules_keep_path_code_and_separate_numbers_from_names() {
+    let checked = analyze(&marked(
+        r#"
+    use std::{fs,io,net::{TcpStream, SocketAddr,ToSocketAddrs},os::unix::net::UnixStream,path::Path,time::{Instant,Duration}};
+    struct Custom;
+    impl AsRef<Path> for Custom {
+        fn as_ref(&self)->&Path {Instant::now(); Path::new("socket")}
+    }
+    #[root] fn path()->io::Result<bool>{fs::exists(Custom)}
+    #[root] fn socket()->io::Result<UnixStream>{UnixStream::connect(Custom)}
+    use std::{borrow::Cow,os::unix::net::{UnixDatagram, UnixListener}};
+    #[root] fn cow(p:Cow<'_,Path>)->io::Result<UnixStream>{UnixStream::connect(p)}
+    #[root] fn boxed(p:Box<Path>)->io::Result<UnixStream>{UnixStream::connect(p)}
+    #[root] fn datagram(s:&UnixDatagram,p:Cow<'_,Path>)->io::Result<usize>{s.send_to(b"x",p)}
+    struct Owned;
+    impl AsRef<Path> for Owned { fn as_ref(&self)->&Path {Path::new("socket")} }
+    impl Drop for Owned {fn drop(&mut self){Instant::now();}}
+    #[root] fn dropped_path()->io::Result<UnixListener>{UnixListener::bind(Owned)}
+    #[root] fn timed(a:&SocketAddr)->io::Result<TcpStream>{TcpStream::connect_timeout(a,Duration::from_secs(1))}
+    #[root] fn numeric(a:SocketAddr)->io::Result<TcpStream>{TcpStream::connect(a)}
+    #[root] fn ip(a:SocketAddr)->io::Result<impl Iterator<Item=SocketAddr>>{a.to_socket_addrs()}
+    #[root] fn host(s:&str)->io::Result<impl Iterator<Item=SocketAddr>>{(s,123).to_socket_addrs()}
+    #[root] fn id()->u32{std::process::id()}
+    #[root] fn sync(f:&fs::File)->io::Result<()>{f.sync_all()}
+    #[root] fn accept(l:&std::net::TcpListener)->Option<io::Result<TcpStream>>{l.incoming().next()}
+    #[root] fn relay(f:&mut fs::File,s:&mut TcpStream)->io::Result<u64>{io::copy(f,s)}
+    impl io::Read for Custom {
+        fn read(&mut self,_:&mut [u8])->io::Result<usize>{Instant::now(); Ok(0)}
+    }
+    #[root] fn custom_copy(s:&mut TcpStream)->io::Result<u64>{io::copy(&mut Custom,s)}
+    "#,
+    ));
+    checked
+        .root("crate::path")
+        .assert(&[Service::Fs, Service::Clock], true, &[]);
+    for name in ["socket", "timed", "dropped_path"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Net, Service::Clock], false, &[]);
+    }
+    for name in ["cow", "boxed", "datagram"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[Service::Net], false, &[]);
+    }
+    checked
+        .root("crate::numeric")
+        .assert(&[Service::Net], false, &[]);
+    checked.root("crate::ip").assert(&[], false, &[]);
+    checked
+        .root("crate::host")
+        .assert(&[Service::Net], true, &[]);
+    checked
+        .root("crate::id")
+        .assert(&[Service::Process], false, &[]);
+    checked
+        .root("crate::sync")
+        .assert(&[Service::Fs], false, &[]);
+    checked
+        .root("crate::accept")
+        .assert(&[Service::Net], false, &[]);
+    checked
+        .root("crate::relay")
+        .assert(&[Service::Fs, Service::Net], false, &[]);
+    let custom = checked.root("crate::custom_copy");
+    assert!(
+        custom.services().contains(&Service::Clock),
+        "{}",
+        custom.dump()
+    );
+}
+
+#[test]
+fn assembly_outputs_invalidate_a_constant_function_pointer() {
+    let checked = analyze(&marked(
+        r#"
+        use std::arch::asm;
+        fn quiet() -> u64 { 1 }
+        fn noisy() -> u64 { std::time::Instant::now(); *Box::new(2) }
+        const QUIET: fn() -> u64 = quiet;
+        #[root] fn overwrite(other: fn() -> u64) -> u64 {
+            let mut chosen = QUIET;
+            unsafe { asm!("mov {}, {}", inout(reg) chosen, in(reg) other, options(pure, nomem)) }
+            chosen()
+        }
+        #[root] fn output(other: fn() -> u64) -> u64 {
+            let mut chosen = QUIET;
+            unsafe { asm!("mov {}, {}", out(reg) chosen, in(reg) other, options(pure, readonly)) }
+            chosen()
+        }
+        #[root] fn select(which: u64) -> u64 {
+            let mut chosen = QUIET;
+            let other: fn() -> u64 = noisy;
+            unsafe {
+                asm!("test {0}, {0}", "cmovnz {1}, {2}",
+                     in(reg) which, inout(reg) chosen, in(reg) other, options(pure, nomem))
+            }
+            chosen()
+        }
+        "#,
+    ));
+    let actual = ["overwrite", "output", "select"]
+        .map(|name| checked.root(&format!("crate::{name}")).unknowns());
+    assert_eq!(actual, [[UnknownReason::FunctionPointer]; 3]);
+}
+
+#[test]
+fn home_lookup_can_read_the_user_database() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(fs_home_dirs)]
+        use std::{fs::HomeDirs, os::unix::fs::HomeDirsExt};
+        #[root] fn home() -> Option<std::path::PathBuf> { std::env::home_dir() }
+        #[root] fn xdg() -> std::io::Result<HomeDirs> { HomeDirs::xdg() }
+        "#,
+    ));
+    let services = ["crate::home", "crate::xdg"].map(|path| checked.root(path).services());
+    assert_eq!(services, [[Service::Fs, Service::Env]; 2]);
+}
+
+#[test]
+fn foreign_lazy_static_leaves_the_other_contract_intact() {
+    let checked = analyze(&marked(
+        r#"
+        unsafe extern "Rust" { static ELSEWHERE: std::sync::LazyLock<u32>; }
+        #[root] fn foreign() -> u32 { unsafe { *ELSEWHERE } }
+        #[root] fn local() -> u32 { 1 }
+        "#,
+    ));
+    checked
+        .root("crate::foreign")
+        .assert(&[], false, &[UnknownReason::FunctionPointer]);
+    checked.root("crate::local").assert(&[], false, &[]);
+}
+
+#[test]
+fn borrowed_lazy_values_keep_their_own_initializers() {
+    let checked = analyze(&marked(
+        r#"
+        use std::sync::LazyLock;
+        static TEXT: LazyLock<&'static str> = LazyLock::new(|| "x");
+        static TIMED: LazyLock<&'static str> = LazyLock::new(|| { std::time::Instant::now(); "y" });
+        #[root] fn text() -> usize { TEXT.len() }
+        #[root] fn timed() -> usize { TIMED.len() }
+        "#,
+    ));
+    let actual = ["crate::text", "crate::timed"].map(|path| {
+        let root = checked.root(path);
+        (root.services(), root.unknowns())
+    });
+    assert_eq!(actual, [(vec![], vec![]), (vec![Service::Clock], vec![])]);
 }

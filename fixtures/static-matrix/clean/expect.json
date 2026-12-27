@@ -4,6 +4,10 @@
   "target": {"kind": "lib", "name": "matrix_clean"},
   "features": [],
   "roots": [
+    {"path": "crate::rotate_sum", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::no_storage", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::caught_sum", "effects": [], "allocation": {"kind": "unlimited"}},
+    {"path": "crate::first_use", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::overridden_method", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::invoked_closure", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::operator_and_conversion", "effects": [], "allocation": {"kind": "none"}},

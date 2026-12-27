@@ -1,12 +1,12 @@
 property: exactness
-fails in: evidence
+fails in: places
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -1231,5 +1231,5 @@
-             ))]
-             for source in &sources {
--                if source.fact == fact {
-+                if true {
-                     count = count.saturating_add(1);
-                     if witnesses.len() < MAX_WITNESSES {
+@@ -1570,5 +1570,5 @@
+                 while slot < sources.len() {
+                     let source = sources[slot];
+-                    if source.fact == routes.fact {
++                    if true {
+                         #[cfg(verus_only)]
+                         proof_decl! { let ghost before = places.choices@; }

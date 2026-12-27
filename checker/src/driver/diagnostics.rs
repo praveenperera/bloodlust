@@ -3,6 +3,7 @@
 use std::{env, fs, io, process::ExitCode};
 
 use bloodlust_checker::{
+    command::DISPLAY_PLACES,
     graph::SourceLocation,
     report::{DriverReport, Violation},
 };
@@ -71,21 +72,37 @@ impl Callbacks for Diagnostics {
                         format!("cannot be verified ({:?})", unknown.reason)
                     }
                 };
-                let mut message = format!("Bloodlust {code}: {} {problem}", root.path());
-                let mut span = None;
-                if let Some(witness) = finding.witnesses().first() {
-                    message.push_str(&format!(" via {}", witness.operation));
-                    span = witness
-                        .steps
-                        .iter()
-                        .filter_map(|step| step.site.as_ref())
-                        .chain(witness.site.as_ref())
+                let total = finding.sources().get();
+                let places = finding.witnesses().iter().take(DISPLAY_PLACES);
+                let omitted = total - places.len() as u64;
+                for (index, witness) in places.enumerate() {
+                    let (call, site) = witness.at_place();
+                    let mut message =
+                        format!("Bloodlust {code}: {} {problem} via {call}", root.path());
+                    if call != witness.operation {
+                        message.push_str(&format!(" ({})", witness.operation));
+                    }
+                    if total > 1 {
+                        message.push_str(&format!(", place {} of {total}", index + 1));
+                    }
+                    if index == 0 && omitted > 0 {
+                        message.push_str(&format!(" ({omitted} omitted)"));
+                    }
+                    // generated code may only have a location for the call leading to it
+                    let span = site
+                        .into_iter()
+                        .chain(
+                            witness.steps[..witness.place]
+                                .iter()
+                                .rev()
+                                .filter_map(|step| step.site.as_ref()),
+                        )
                         .find_map(|site| position(tcx, site));
-                }
-                if let Some(span) = span {
-                    tcx.dcx().span_err(span, message);
-                } else {
-                    tcx.dcx().err(message);
+                    if let Some(span) = span {
+                        tcx.dcx().span_err(span, message);
+                    } else {
+                        tcx.dcx().err(message);
+                    }
                 }
             }
         }

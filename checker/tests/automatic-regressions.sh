@@ -91,6 +91,34 @@ all|trim)
     ;;
 esac
 case ${3:-all} in
+all|static)
+    cp Cargo.toml base
+    sed -i '/^bloodlust = /s/ }$/, default-features=false, features=["contract"] }/' Cargo.toml
+    sed -i 's/"unlimited"/"none-static-only"/' expect.json
+    printf '#[bloodlust::contract(effects(), no_alloc(static))]\npub fn run() { helper::work(); }\n' >src/lib.rs
+    cargo check -p probe
+    cargo bloodlust enable
+    cargo check -p probe
+    cat >src/lib.rs <<'RS'
+#[bloodlust::contract(effects(), no_alloc(static))]
+pub fn run() {
+    first();
+    second();
+}
+fn first() { drop(std::hint::black_box(Box::new(1u8))); }
+fn second() { drop(std::hint::black_box(Box::new(2u8))); }
+RS
+    if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
+    jq -es '[.[] | select(.message.level=="error" and (.message.message|contains("BL102"))) | .message]
+        | length==2 and all(.[]; .message | contains("of 2"))
+          and ([.[].spans[] | select(.is_primary and .file_name=="src/lib.rs") | .line_start] | sort)==[6,7]' out ||
+        { cat err out; exit 1; }
+    cargo bloodlust disable
+    mv base Cargo.toml
+    sed -i 's/"none-static-only"/"unlimited"/' expect.json
+    ;;
+esac
+case ${3:-all} in
 all|features)
     source_file 'helper::work();'
     cargo bloodlust enable

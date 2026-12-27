@@ -61,6 +61,26 @@ pub struct SourceLocation {
     pub column: NonZeroU32,
 }
 
+#[cfg_attr(verus_only, verus_spec(result => ensures result is Some == site is Some, proof::at_location(site, result)))]
+fn location(site: Option<&Site>) -> Option<SourceLocation> {
+    Some(site?.location.clone())
+}
+
+/// Identity assigned by the driver to a call or operation before generic substitution
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(verus_only, verus_verify)]
+pub struct PlaceId(pub usize);
+
+/// A call or operation with a source position
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
+pub struct Site {
+    /// The original span and what is called there, shared across concrete instances
+    pub id: PlaceId,
+    /// Position a reader can find in the source
+    pub location: SourceLocation,
+}
+
 /// Dimension that a missing fact can affect
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -195,7 +215,7 @@ pub struct Observation {
     /// Operation as shown to a user, such as `std::time::Instant::now`
     pub operation: String,
     /// Where it happens, or `None` in generated code without a source position
-    pub site: Option<SourceLocation>,
+    pub site: Option<Site>,
 }
 
 /// How control passes to a callee
@@ -245,7 +265,7 @@ pub struct Edge {
     /// Ordinary or cleanup path
     pub path: EdgePath,
     /// Call site, or `None` in generated code without a source position
-    pub site: Option<SourceLocation>,
+    pub site: Option<Site>,
 }
 
 /// Facts of a reviewed operation, complete for both dimensions
@@ -296,10 +316,31 @@ impl NodeId {
     }
 }
 
+/// Where the body being inspected was defined
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
+pub enum Owner {
+    /// Code of the crate under check, including callbacks
+    Local,
+    /// The compiler's own core, alloc or std
+    StandardLibrary,
+    /// Any other external code
+    Dependency,
+}
+
 /// Instance with a complete description
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct Node {
+    /// Owner of the body, independent of the name and the concrete type arguments
+    pub owner: Owner,
     /// Name for people only, which can repeat across instances
     pub label: String,
     /// How its behavior is known
@@ -327,6 +368,9 @@ impl Node {
 
     /// Lists every fact that the node itself establishes, in a stable order
     #[cfg_attr(verus_only, verus_spec(sources => ensures
+        proof::has_observations(*self, sources@),
+        self.body is Opaque ==> sources@.len() > proof::observations(*self).len(),
+        forall|i: int| 0 <= i < sources@.len() ==> proof::describes(*self, i, #[trigger] sources@[i]),
         forall|i: int| 0 <= i < sources@.len() ==> proof::is_source(*self, #[trigger] sources@[i]),
         forall|fact: Fact| #[trigger] proof::establishes(*self, fact)
             ==> proof::is_listed(sources@, fact)))]
@@ -334,8 +378,9 @@ impl Node {
         let mut sources = Vec::new();
         #[cfg_attr(verus_only, verus_spec(iter => invariant
             sources@.len() == iter.index(),
+            forall|i: int| 0 <= i < sources@.len() ==> proof::describes(*self, i, #[trigger] sources@[i]),
             forall|i: int| 0 <= i < sources@.len() ==>
-                (#[trigger] sources@[i]).fact == proof::observations(*self)[i].fact,
+                (#[trigger] sources@[i]).fact == proof::observations(*self)[i].fact && sources@[i].site == proof::site_ref(proof::observations(*self)[i].site),
         ))]
         for observation in self.observations() {
             sources.push(Source {
@@ -361,6 +406,7 @@ impl Node {
                 }
                 #[cfg_attr(verus_only, verus_spec(iter => invariant
                     self.body == NodeBody::Reviewed(*leaf),
+                    forall|i: int| 0 <= i < sources@.len() ==> proof::describes(*self, i, #[trigger] sources@[i]),
                     iter.seq() == Service::ALL@,
                     forall|i: int| 0 <= i < sources@.len() ==>
                         proof::is_source(*self, #[trigger] sources@[i]),
@@ -431,8 +477,49 @@ impl Node {
         sources
     }
 
+    /// Finds an edge of a precomputed dependency route
+    #[cfg_attr(verus_only, verus_spec(found =>
+        requires exists|i: int| 0 <= i < proof::edges(*self).len() && (#[trigger] proof::edges(*self)[i]).callee.at() == next,
+        ensures proof::edges(*self).contains(*found), found.callee.at() == next,))]
+    fn edge_to(&self, next: usize) -> &Edge {
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            proof::iterates(iter.seq(), proof::edges(*self)),
+            forall|i: int| 0 <= i < iter.index() ==> (#[trigger] proof::edges(*self)[i]).callee.at() != next,
+        ))]
+        for edge in self.edges() {
+            if edge.callee.0 == next {
+                return edge;
+            }
+        }
+        unreachable!("the reverse search follows actual calls")
+    }
+
+    /// Returns the first operation in this body that has the given fact
+    #[cfg_attr(verus_only, verus_spec(found => ensures match found {
+        Some(source) => source.fact == fact && proof::is_source(*self, source),
+        None => !proof::establishes(*self, fact),
+    }))]
+    #[expect(
+        clippy::manual_find,
+        reason = "the proof needs the facts of the skipped prefix"
+    )]
+    fn source(&self, fact: Fact) -> Option<Source<'_>> {
+        let sources = self.sources();
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            iter.seq() == sources@,
+            forall|i: int| 0 <= i < sources@.len() ==> proof::is_source(*self, #[trigger] sources@[i]),
+            forall|i: int| 0 <= i < iter.index() ==> (#[trigger] sources@[i]).fact != fact,
+        ))]
+        for source in sources {
+            if source.fact == fact {
+                return Some(source);
+            }
+        }
+        None
+    }
+
     /// Describes the node as the operation, whose call site is already the last step of a witness
-    #[cfg_attr(verus_only, verus_spec(source => ensures source.fact == fact))]
+    #[cfg_attr(verus_only, verus_spec(source => ensures source.fact == fact, source.site is None, source.operation@ == self.label@))]
     fn as_source<'a>(&'a self, fact: Fact, rule: Option<&'a RuleId>) -> Source<'a> {
         Source {
             fact,
@@ -460,12 +547,13 @@ impl Node {
 }
 
 /// Fact that a node establishes itself, borrowed with its evidence
+#[derive(Clone, Copy)]
 #[cfg_attr(verus_only, verus_verify)]
 struct Source<'a> {
     fact: Fact,
     rule: Option<&'a RuleId>,
     operation: &'a String,
-    site: Option<&'a SourceLocation>,
+    site: Option<&'a Site>,
 }
 
 /// Contract function where a check starts
@@ -518,6 +606,9 @@ pub enum GraphError {
     /// A handle belongs to another builder
     #[error("node {0} does not belong to this graph")]
     ForeignNode(usize),
+    /// Only code of the checked crate can be a contract
+    #[error("contract entry {0} is outside the crate")]
+    ExternalEntry(usize),
     /// Two contract functions share a path
     #[error("root `{0}` was discovered more than once")]
     DuplicateRoot(RootPath),
@@ -529,7 +620,7 @@ pub enum GraphError {
 #[derive(Debug, Default)]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct GraphBuilder {
-    nodes: Vec<(String, Option<NodeBody>)>,
+    nodes: Vec<(String, Option<NodeBody>, Owner)>,
     roots: Vec<Root>,
 }
 
@@ -550,11 +641,12 @@ impl GraphBuilder {
         id.at() == old(self).interned().len(),
         final(self).interned().len() == old(self).interned().len() + 1,
         final(self).interned().last().1 is None,
+        final(self).interned().last().2 == owner,
         final(self).interned().drop_last() =~= old(self).interned(),
         final(self).pending_roots() == old(self).pending_roots()))]
-    pub fn intern(&mut self, label: impl Into<String>) -> NodeId {
+    pub fn intern(&mut self, label: impl Into<String>, owner: Owner) -> NodeId {
         let id = NodeId(self.nodes.len());
-        self.nodes.push((label.into(), None));
+        self.nodes.push((label.into(), None, owner));
 
         id
     }
@@ -571,7 +663,7 @@ impl GraphBuilder {
                 &&& node.at() < old(self).interned().len()
                 &&& old(self).interned()[node.at()].1 is None
                 &&& final(self).interned() =~= old(self).interned().update(
-                    node.at(), (old(self).interned()[node.at()].0, Some(body)))
+                    node.at(), (old(self).interned()[node.at()].0, Some(body), old(self).interned()[node.at()].2))
             },
             Err(_) => {
                 &&& final(self).interned() =~= old(self).interned()
@@ -583,7 +675,7 @@ impl GraphBuilder {
         if node.0 >= self.nodes.len() {
             return Err(GraphError::ForeignNode(node.0));
         }
-        let (label, slot) = &mut self.nodes[node.0];
+        let (label, slot, _) = &mut self.nodes[node.0];
         if slot.is_some() {
             return Err(GraphError::DescribedTwice(label.clone()));
         }
@@ -625,11 +717,11 @@ impl GraphBuilder {
             iter.seq() == interned,
             nodes@.len() == iter.index(),
             forall|i: int| 0 <= i < nodes@.len() ==>
-                #[trigger] interned[i] == (nodes@[i].label, Some(nodes@[i].body)),
+                #[trigger] interned[i] == (nodes@[i].label, Some(nodes@[i].body), nodes@[i].owner),
         ))]
-        for (label, body) in self.nodes {
+        for (label, body, owner) in self.nodes {
             match body {
-                Some(body) => nodes.push(Node { label, body }),
+                Some(body) => nodes.push(Node { label, body, owner }),
                 None => return Err(GraphError::Undescribed(label)),
             }
         }
@@ -654,11 +746,14 @@ impl GraphBuilder {
         #[cfg_attr(verus_only, verus_spec(iter => invariant
             proof::iterates(iter.seq(), roots),
             forall|i: int| 0 <= i < iter.index()
-                ==> (#[trigger] roots[i]).entry.at() < nodes@.len(),
+                ==> (#[trigger] roots[i]).entry.at() < nodes@.len() && nodes@[roots[i].entry.at()].owner == Owner::Local,
         ))]
         for root in &self.roots {
             if root.entry.0 >= nodes.len() {
                 return Err(GraphError::ForeignNode(root.entry.0));
+            }
+            if nodes[root.entry.0].owner != Owner::Local {
+                return Err(GraphError::ExternalEntry(root.entry.0));
             }
         }
 
@@ -679,7 +774,7 @@ impl GraphBuilder {
 /// Propagates facts to every root and judges each one against its contract
 ///
 /// Reports follow the order of [`Graph::roots`], and the same graph always gives the same reports.
-/// The number of sources of a finding counts operations, not calls or paths that lead to them
+/// Each finding counts the distinct places to change in the checked crate
 #[cfg_attr(verus_only, verus_spec(reports =>
     requires proof::is_complete(graph.all_nodes(), graph.all_roots()),
     ensures
@@ -687,11 +782,15 @@ impl GraphBuilder {
         forall|i: int| 0 <= i < reports@.len() ==> proof::is_judged(
             graph.all_nodes(), graph.all_roots()[i], #[trigger] reports@[i]),))]
 pub fn analyze(graph: &Graph) -> Vec<RootReport> {
-    let summaries = propagate(&graph.nodes);
+    let callers = callers(&graph.nodes);
+    let summaries = propagate(&graph.nodes, &callers);
+    let mut cache = Vec::new();
 
     let mut reports = Vec::new();
     #[cfg_attr(verus_only, verus_spec(iter => invariant
         proof::is_complete(graph.all_nodes(), graph.all_roots()),
+        proof::is_caller_list(graph.nodes@, callers@),
+        proof::cache_ok(graph.nodes@, cache@),
         summaries@.len() == graph.nodes@.len(),
         forall|n: int| 0 <= n < summaries@.len()
             ==> proof::is_exact(graph.nodes@, n, #[trigger] summaries@[n]),
@@ -700,7 +799,13 @@ pub fn analyze(graph: &Graph) -> Vec<RootReport> {
             graph.all_nodes(), graph.all_roots()[i], #[trigger] reports@[i]),
     ))]
     for root in &graph.roots {
-        reports.push(judge(&graph.nodes, root, &summaries[root.entry.0]));
+        reports.push(judge(
+            &graph.nodes,
+            root,
+            &summaries[root.entry.0],
+            &callers,
+            &mut cache,
+        ));
     }
 
     reports
@@ -711,13 +816,11 @@ pub fn analyze(graph: &Graph) -> Vec<RootReport> {
 /// A node is an instance with concrete types, so its summary does not depend on the caller and
 /// every root can share it. Facts are only ever added, which ends the loop on a cycle too
 #[cfg_attr(verus_only, verus_spec(summaries =>
-    requires proof::is_closed(nodes@),
+    requires proof::is_closed(nodes@), proof::is_caller_list(nodes@, callers@),
     ensures
         summaries@.len() == nodes@.len(),
         forall|n: int| 0 <= n < nodes@.len() ==> proof::is_exact(nodes@, n, #[trigger] summaries@[n]),))]
-fn propagate(nodes: &[Node]) -> Vec<Inferred> {
-    let callers = callers(nodes);
-
+fn propagate(nodes: &[Node], callers: &[Vec<usize>]) -> Vec<Inferred> {
     let mut summaries = Vec::new();
     let mut queue = VecDeque::new();
     #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -998,8 +1101,16 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
         proof::is_closed(nodes@),
         root.entry.at() < nodes@.len(),
         proof::is_exact(nodes@, root.entry.at(), *inferred),
-    ensures proof::is_judged(nodes@, *root, report),))]
-fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
+        nodes@[root.entry.at()].owner == Owner::Local,
+        proof::is_caller_list(nodes@, callers@), proof::cache_ok(nodes@, old(cache)@),
+    ensures proof::is_judged(nodes@, *root, report), proof::cache_ok(nodes@, final(cache)@),))]
+fn judge(
+    nodes: &[Node],
+    root: &Root,
+    inferred: &Inferred,
+    callers: &[Vec<usize>],
+    cache: &mut Vec<Routes>,
+) -> RootReport {
     let reach = Reach::from_entry(nodes, root.entry);
     #[cfg(verus_only)]
     proof_decl! { let ghost given = *inferred; }
@@ -1014,6 +1125,8 @@ fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
     let mut findings = Vec::new();
     #[cfg_attr(verus_only, verus_spec(iter => invariant
         proof::is_finished(reach),
+        nodes@[root.entry.at()].owner == Owner::Local,
+        proof::is_caller_list(nodes@, callers@), proof::cache_ok(nodes@, cache@),
         reach.nodes@ == nodes@,
         reach.visits@[0].node == root.entry.at(),
         proof::is_exact(nodes@, root.entry.at(), inferred),
@@ -1037,11 +1150,12 @@ fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
             proof::lemma_comes_next(iter.seq(), iter.index() as int);
             let ghost before = findings@;
         }
-        findings.push(reach.finding(*violation));
+        findings.push(reach.finding(*violation, callers, cache));
         #[cfg(verus_only)]
         proof! { lemma_found_longer(before, findings@); }
     }
-    let exhaustion = reach.evidence(Fact::MayExhaust);
+    let index = Routes::index(nodes, callers, cache, Fact::MayExhaust);
+    let exhaustion = reach.evidence(&cache[index]);
     #[cfg(verus_only)]
     proof! {
         assert forall|v: Violation| #[trigger] is_violation(root.contract, inferred, v) implies
@@ -1065,6 +1179,188 @@ fn judge(nodes: &[Node], root: &Root, inferred: &Inferred) -> RootReport {
     report
 }
 
+/// The first step on a shortest path entirely outside the checked crate
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_only, verus_verify)]
+struct Hop {
+    distance: usize,
+    next: Option<usize>,
+}
+
+/// One reverse search per distinct diagnostic fact, shared across contracts
+#[cfg_attr(verus_only, verus_verify)]
+struct Routes {
+    fact: Fact,
+    hops: Vec<Option<Hop>>,
+    // avoid a random read of the graph for each visit of each contract
+    owners: Vec<Owner>,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Routes {
+    #[cfg_attr(verus_only, verus_spec(index =>
+        requires proof::is_closed(nodes@), proof::is_caller_list(nodes@, callers@),
+            proof::cache_ok(nodes@, old(cache)@),
+        ensures proof::cache_ok(nodes@, final(cache)@),
+            index < final(cache)@.len(), final(cache)@[index as int].fact == fact,))]
+    fn index(nodes: &[Node], callers: &[Vec<usize>], cache: &mut Vec<Self>, fact: Fact) -> usize {
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            cache@ == old(cache)@, proof::cache_ok(nodes@, cache@),
+        ))]
+        for (index, routes) in cache.iter().enumerate() {
+            if routes.fact == fact {
+                return index;
+            }
+        }
+        let index = cache.len();
+        cache.push(Self::build(nodes, callers, fact));
+        index
+    }
+
+    #[cfg_attr(verus_only, verus_spec(routes =>
+        requires proof::is_closed(nodes@), proof::is_caller_list(nodes@, callers@),
+        ensures routes.fact == fact, proof::routed(nodes@, routes),))]
+    fn build(nodes: &[Node], callers: &[Vec<usize>], fact: Fact) -> Self {
+        #[cfg(verus_only)]
+        proof! { assert(nodes.len() <= usize::MAX); }
+        let mut owners = Vec::new();
+        let mut hops = vec![None; nodes.len()];
+        let mut order = Vec::new();
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            proof::routing(nodes@, fact, hops@, order@, 0),
+            owners@.len() == iter.index(),
+            forall|i: int| 0 <= i < owners@.len() ==> (#[trigger] owners@[i]) == nodes@[i].owner,
+            forall|n: int| 0 <= n < iter.index() && nodes@[n].owner != Owner::Local
+                && proof::establishes(nodes@[n], fact) ==> (#[trigger] hops@[n]) is Some,
+            forall|n: int| iter.index() <= n < nodes@.len() ==> (#[trigger] hops@[n]) is None,
+        ))]
+        for (n, node) in nodes.iter().enumerate() {
+            owners.push(node.owner);
+            if node.owner != Owner::Local && node.source(fact).is_some() {
+                #[cfg(verus_only)]
+                proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }
+                hops[n] = Some(Hop {
+                    distance: 0,
+                    next: None,
+                });
+                order.push(n);
+                #[cfg(verus_only)]
+                proof! { proof::lemma_route_added(nodes@, fact, old_hops, hops@, old_order, order@, 0, n); }
+            }
+        }
+
+        let mut position = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                proof::is_caller_list(nodes@, callers@),
+                proof::routing(nodes@, fact, hops@, order@, position as int),
+                proof::seeded(nodes@, fact, hops@),
+            ensures position == order@.len(),
+            decreases nodes@.len() - position,
+        ))]
+        while let Some(&callee) = order.get(position) {
+            #[cfg(verus_only)]
+            proof! { proof::lemma_order_bound(nodes@, fact, hops@, order@, position as int); assert(order@[position as int] == callee); assert(hops@[callee as int]->Some_0.distance <= position); }
+            let distance = hops[callee].expect("queued nodes have a route").distance + 1;
+            #[cfg_attr(verus_only, verus_spec(iter => invariant
+                proof::is_caller_list(nodes@, callers@),
+                proof::routing(nodes@, fact, hops@, order@, position as int),
+                proof::seeded(nodes@, fact, hops@),
+                position < order@.len(), order@[position as int] == callee,
+                callee < nodes@.len(),
+                distance == hops@[callee as int]->Some_0.distance + 1,
+                proof::iterates(iter.seq(), callers@[callee as int]@),
+                forall|k: int| 0 <= k < iter.index() ==> {
+                    let n = (#[trigger] callers@[callee as int]@[k]) as int;
+                    nodes@[n].owner != Owner::Local ==> hops@[n] is Some
+                },
+            ))]
+            for &caller in &callers[callee] {
+                #[cfg(verus_only)]
+                proof! { assert(callers@[callee as int]@[iter.index() as int] == caller); }
+                if nodes[caller].owner != Owner::Local && hops[caller].is_none() {
+                    #[cfg(verus_only)]
+                    proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }
+                    hops[caller] = Some(Hop {
+                        distance,
+                        next: Some(callee),
+                    });
+                    order.push(caller);
+                    #[cfg(verus_only)]
+                    proof! { proof::lemma_route_added(nodes@, fact, old_hops, hops@, old_order, order@, position as int, caller); }
+                }
+            }
+            #[cfg(verus_only)]
+            proof! { proof::lemma_routed_callers(nodes@, fact, hops@, order@, position as int, callers@); }
+            position += 1;
+        }
+        #[cfg(verus_only)]
+        proof! { proof::lemma_routes_complete(nodes@, fact, hops@, order@); }
+        Self { fact, hops, owners }
+    }
+}
+
+/// A fact in local code or the last call out of it
+#[cfg_attr(verus_only, verus_verify)]
+enum Action<'a> {
+    Operation(Source<'a>),
+    Call(&'a Edge),
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+struct Choice<'a> {
+    #[cfg(verus_only)]
+    slot: usize,
+    position: usize,
+    action: Action<'a>,
+    length: usize,
+}
+
+/// Only positioned operations have a driver identity
+#[cfg_attr(verus_only, verus_verify)]
+struct Places<'a> {
+    by_id: BTreeMap<usize, usize>,
+    choices: Vec<Choice<'a>>,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<'a> Places<'a> {
+    #[cfg_attr(verus_only, verus_spec(
+        requires proof::indexed(*old(self)),
+        ensures proof::indexed(*final(self)),
+            proof::keys(final(self).choices@) == proof::keys(old(self).choices@).insert(proof::key(choice)),
+            forall|i: int| 0 <= i < final(self).choices@.len() ==>
+                (#[trigger] final(self).choices@[i]) == choice || old(self).choices@.contains(final(self).choices@[i]),
+    ))]
+    fn add(&mut self, choice: Choice<'a>) {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = self.choices@; }
+        let site = match &choice.action {
+            Action::Operation(source) => source.site,
+            Action::Call(edge) => edge.site.as_ref(),
+        };
+        if let Some(site) = site {
+            if let Some(&index) = self.by_id.get(&site.id.0) {
+                let previous = &self.choices[index];
+                if choice.length < previous.length
+                    || (choice.length == previous.length
+                        && matches!(previous.action, Action::Call(edge) if edge.path == EdgePath::Cleanup)
+                        && matches!(choice.action, Action::Call(edge) if edge.path == EdgePath::Normal))
+                {
+                    self.choices[index] = choice;
+                }
+                #[cfg(verus_only)]
+                proof! { proof::lemma_recorded(before, self.choices@, choice, index as int); }
+                return;
+            }
+            self.by_id.insert(site.id.0, self.choices.len());
+        }
+        self.choices.push(choice);
+        #[cfg(verus_only)]
+        proof! { proof::lemma_recorded(before, self.choices@, choice, before.len() as int); }
+    }
+}
+
 /// Everything one root reaches, in breadth-first order
 #[cfg_attr(verus_only, verus_verify)]
 struct Reach<'a> {
@@ -1076,6 +1372,7 @@ struct Reach<'a> {
 #[cfg_attr(verus_only, verus_verify)]
 struct Visit<'a> {
     node: usize,
+    depth: usize,
     /// Position of the caller in [`Reach::visits`] and the edge taken, or `None` at the entry
     arrival: Option<(usize, &'a Edge)>,
 }
@@ -1096,6 +1393,7 @@ impl<'a> Reach<'a> {
         is_seen[entry.0] = true;
         let mut visits = vec![Visit {
             node: entry.0,
+            depth: 0,
             arrival: None,
         }];
 
@@ -1113,10 +1411,10 @@ impl<'a> Reach<'a> {
             ensures position == visits@.len(),
             decreases nodes@.len() - position,
         ))]
-        while let Some(visit) = visits.get(position) {
+        while visits.get(position).is_some() {
             #[cfg(verus_only)]
             proof_decl! {
-                let ghost node = visit.node as int;
+                let ghost node = visits@[position as int].node as int;
                 proof::lemma_visits_are_few(nodes@, visits@);
             }
             #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -1134,7 +1432,7 @@ impl<'a> Reach<'a> {
                 forall|k: int| 0 <= k < iter.index() ==> proof::is_visited(
                     visits@, (#[trigger] proof::edges(nodes@[node])[k]).callee.at()),
             ))]
-            for edge in nodes[visit.node].edges() {
+            for edge in nodes[visits[position].node].edges() {
                 #[cfg(verus_only)]
                 proof_decl! {
                     let ghost before = visits@;
@@ -1144,11 +1442,13 @@ impl<'a> Reach<'a> {
                     is_seen[edge.callee.0] = true;
                     visits.push(Visit {
                         node: edge.callee.0,
+                        depth: visits[position].depth.saturating_add(1),
                         arrival: Some((position, edge)),
                     });
                     #[cfg(verus_only)]
                     proof! {
-                        let visit = Visit { node: edge.callee.0, arrival: Some((position, edge)) };
+                        let visit = visits@.last();
+                        assert(visit.node == edge.callee.0 && visit.arrival == Some((position, edge)));
                         proof::lemma_visit_added(nodes@, before, visit, visits@);
                     }
                 }
@@ -1179,88 +1479,185 @@ impl<'a> Reach<'a> {
         requires
             proof::is_finished(*self),
             proof::can(self.nodes@, self.visits@[0].node as int, proof::fact_of(violation)),
+            self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
+            proof::is_caller_list(self.nodes@, callers@), proof::cache_ok(self.nodes@, old(cache)@),
         ensures
+            proof::cache_ok(self.nodes@, final(cache)@),
             finding.about() == violation,
             proof::is_evidence(
                 self.nodes@, self.visits@[0].node as int, proof::fact_of(violation), finding.proof()),))]
-    fn finding(&self, violation: Violation) -> Finding {
+    fn finding(
+        &self,
+        violation: Violation,
+        callers: &[Vec<usize>],
+        cache: &mut Vec<Routes>,
+    ) -> Finding {
         let fact = match violation {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         };
+        let index = Routes::index(self.nodes, callers, cache, fact);
         let evidence = self
-            .evidence(fact)
+            .evidence(&cache[index])
             .expect("a propagated fact has a reachable source");
 
         Finding::new(violation, evidence)
     }
 
-    /// Counts every source of a fact and describes the nearest ones
+    /// Counts each place once even when reached through different concrete instances
     #[cfg_attr(verus_only, verus_spec(found =>
-        requires proof::is_finished(*self),
+        requires proof::is_finished(*self), self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
+            proof::routed(self.nodes@, *routes),
         ensures match found {
             Some(evidence) => proof::is_evidence(
-                self.nodes@, self.visits@[0].node as int, fact, evidence),
-            None => !proof::can(self.nodes@, self.visits@[0].node as int, fact),
+                self.nodes@, self.visits@[0].node as int, routes.fact, evidence),
+            None => !proof::can(self.nodes@, self.visits@[0].node as int, routes.fact),
         },))]
-    fn evidence(&self, fact: Fact) -> Option<Evidence> {
-        let mut count = 0_u64;
+    fn evidence(&self, routes: &Routes) -> Option<Evidence> {
+        let choices = self.places(routes);
+        let count = NonZeroU64::new(choices.len() as u64)?;
         let mut witnesses = Vec::new();
+        #[cfg_attr(verus_only, verus_spec(invariant
+            proof::is_finished(*self),
+            proof::routed(self.nodes@, *routes),
+            proof::all_real(*self, *routes, choices@),
+            witnesses@.len() <= choices@.len(), witnesses@.len() <= MAX_WITNESSES,
+            forall|i: int| 0 <= i < witnesses@.len() ==> {
+                let w = #[trigger] witnesses@[i];
+                &&& w.place <= w.steps@.len()
+                &&& proof::shows(self.nodes@, choices@[i], w)
+                &&& proof::is_real(self.nodes@, self.visits@[0].node as int, routes.fact, w)
+            },
+            decreases choices@.len() - witnesses@.len(),
+        ))]
+        while witnesses.len() < choices.len() && witnesses.len() < MAX_WITNESSES {
+            witnesses.push(self.witness(&choices[witnesses.len()], routes));
+        }
+        let evidence =
+            Evidence::new(count, witnesses).expect("one path per place up to the report limit");
+        #[cfg(verus_only)]
+        proof! {
+            let entry = self.visits@[0].node as int;
+            proof::lemma_collected(self.nodes@, entry, routes.fact, evidence, *self, *routes, choices@);
+        }
+        Some(evidence)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(choices =>
+        requires proof::is_finished(*self), self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
+            proof::routed(self.nodes@, *routes),
+        ensures proof::all_real(*self, *routes, choices@),
+            proof::accounts_for(*self, *routes, choices@, self.visits@.len() as int),
+            choices@.len() == 0 ==> !proof::can(self.nodes@, self.visits@[0].node as int, routes.fact),
+    ))]
+    fn places(&self, routes: &Routes) -> Vec<Choice<'a>> {
         #[cfg(verus_only)]
         proof! { proof::lemma_done(*self); }
+        let mut places = Places {
+            by_id: BTreeMap::new(),
+            choices: Vec::new(),
+        };
         #[cfg_attr(verus_only, verus_spec(outer => invariant
             proof::is_done(*self),
-            proof::is_partial_evidence(self.nodes@, self.visits@[0].node as int, fact, count, witnesses@),
-            count == 0 ==> proof::is_without(*self, outer.index() as int, fact),
+            routes.hops@.len() == self.nodes@.len(),
+            routes.owners@.len() == self.nodes@.len(),
+            forall|i: int| 0 <= i < self.nodes@.len()
+                ==> (#[trigger] routes.owners@[i]) == self.nodes@[i].owner,
+            proof::indexed(places), proof::all_real(*self, *routes, places.choices@),
+            proof::accounts_for(*self, *routes, places.choices@, outer.index() as int),
         ))]
         for (position, visit) in self.visits.iter().enumerate() {
             #[cfg(verus_only)]
-            proof! { proof::lemma_visit_inside(*self, position as int); }
-            let sources = self.nodes[visit.node].sources();
-            #[cfg_attr(verus_only, verus_spec(inner => invariant
-                proof::is_done(*self),
-                position < self.visits@.len(),
-                *visit == self.visits@[position as int],
-                forall|i: int| 0 <= i < sources@.len() ==>
-                    proof::is_source(self.nodes@[visit.node as int], #[trigger] sources@[i]),
-                proof::is_partial_evidence(self.nodes@, self.visits@[0].node as int, fact, count, witnesses@),
-                count == 0 ==> proof::is_without(*self, position as int, fact),
-                count == 0 ==> forall|i: int| 0 <= i < inner.index()
-                    ==> (#[trigger] sources@[i]).fact != fact,
-            ))]
-            for source in &sources {
-                if source.fact == fact {
-                    count = count.saturating_add(1);
-                    if witnesses.len() < MAX_WITNESSES {
-                        witnesses.push(self.witness(position, source));
+            proof! {
+                proof::lemma_visit_inside(*self, position as int);
+                assert(routes.owners@[visit.node as int] == self.nodes@[visit.node as int].owner);
+            }
+            if routes.owners[visit.node] == Owner::Local {
+                let node = &self.nodes[visit.node];
+                #[cfg(verus_only)]
+                proof! { proof::lemma_done(*self); }
+                let sources = node.sources();
+                let mut slot = 0;
+                #[cfg_attr(verus_only, verus_spec(invariant
+                    slot <= sources@.len(),
+                    position < self.visits@.len(), self.visits@[position as int] == *visit,
+                    visit.node < self.nodes@.len(),
+                    *node == self.nodes@[visit.node as int], node.owner == Owner::Local,
+                    proof::indexed(places), proof::all_real(*self, *routes, places.choices@),
+                    proof::accounts_for(*self, *routes, places.choices@, position as int),
+                    forall|i: int| 0 <= i < sources@.len() ==> proof::describes(*node, i, #[trigger] sources@[i]),
+                    forall|i: int| 0 <= i < sources@.len() ==> proof::is_source(*node, #[trigger] sources@[i]),
+                    forall|i: int| 0 <= i < slot && (#[trigger] sources@[i]).fact == routes.fact
+                        ==> proof::keys(places.choices@).contains(proof::operation_key(position as int, i, sources@[i].site)),
+                    decreases sources@.len() - slot,
+                ))]
+                while slot < sources.len() {
+                    let source = sources[slot];
+                    if source.fact == routes.fact {
+                        #[cfg(verus_only)]
+                        proof_decl! { let ghost before = places.choices@; }
+                        let choice = Choice {
+                            #[cfg(verus_only)]
+                            slot,
+                            position,
+                            action: Action::Operation(source),
+                            length: visit.depth,
+                        };
+                        places.add(choice);
+                        #[cfg(verus_only)]
+                        proof! {
+                            proof::lemma_preserves(*self, *routes, before, places.choices@, choice, position as int);
+                        }
+                    }
+                    slot += 1;
+                }
+                #[cfg(verus_only)]
+                proof! { proof::lemma_sources_covered(*self, *routes, places.choices@, position as int, sources@); }
+                #[cfg_attr(verus_only, verus_spec(inner => invariant
+                    position < self.visits@.len(), self.visits@[position as int] == *visit,
+                    visit.node < self.nodes@.len(),
+                    *node == self.nodes@[visit.node as int], node.owner == Owner::Local,
+                    proof::indexed(places), proof::all_real(*self, *routes, places.choices@),
+                    proof::accounts_for(*self, *routes, places.choices@, position as int),
+                    proof::operations_covered(*node, position as int, routes.fact, proof::keys(places.choices@)),
+                    proof::is_closed(self.nodes@), routes.hops@.len() == self.nodes@.len(),
+                    proof::calls_covered(*node, position as int, *routes, proof::keys(places.choices@), inner.index() as int),
+                ))]
+                for slot in 0..node.edges().len() {
+                    let edge = &node.edges()[slot];
+                    if let Some(hop) = routes.hops[edge.callee.0] {
+                        #[cfg(verus_only)]
+                        proof_decl! { let ghost before = places.choices@; }
+                        let choice = Choice {
+                            #[cfg(verus_only)]
+                            slot,
+                            position,
+                            action: Action::Call(edge),
+                            length: visit.depth.saturating_add(1).saturating_add(hop.distance),
+                        };
+                        places.add(choice);
+                        #[cfg(verus_only)]
+                        proof! {
+                            proof::lemma_preserves(*self, *routes, before, places.choices@, choice, position as int);
+                            proof::lemma_keep_operations(*node, position as int, routes.fact, proof::keys(before), proof::keys(places.choices@));
+                        }
                     }
                 }
             }
         }
-
         #[cfg(verus_only)]
-        proof! {
-            if count == 0 && proof::can(self.nodes@, self.visits@[0].node as int, fact) {
-                proof::lemma_search_finds_source(*self, fact);
-            }
-        }
-        let count = NonZeroU64::new(count)?;
-        let evidence =
-            Evidence::new(count, witnesses).expect("the nearest sources are among all of them");
-
-        Some(evidence)
+        proof! { proof::lemma_no_places(*self, *routes, places.choices@); }
+        places.choices
     }
 
     #[cfg_attr(verus_only, verus_spec(witness =>
-        requires
-            proof::is_done(*self),
-            position < self.visits@.len(),
-            proof::is_source(self.nodes@[self.visits@[position as int].node as int], *source),
-        ensures
-            proof::is_real(self.nodes@, self.visits@[0].node as int, source.fact, witness),
-            witness.operation@ == source.operation@,))]
-    fn witness(&self, position: usize, source: &Source<'_>) -> Witness {
+        requires proof::is_finished(*self), proof::routed(self.nodes@, *routes),
+            proof::real_choice(*self, *routes, *choice),
+        ensures proof::is_real(self.nodes@, self.visits@[0].node as int, routes.fact, witness),
+            proof::shows(self.nodes@, *choice, witness), witness.place <= witness.steps@.len(),))]
+    fn witness(&self, choice: &Choice<'_>, routes: &Routes) -> Witness {
+        let position = choice.position;
         let mut steps = Vec::new();
         let mut visit = &self.visits[position];
         #[cfg(verus_only)]
@@ -1289,9 +1686,10 @@ impl<'a> Reach<'a> {
             }
             steps.push(WitnessStep {
                 callee: self.nodes[visit.node].label.clone(),
+                owner: self.nodes[visit.node].owner,
                 kind: edge.kind,
                 path: edge.path,
-                site: edge.site.clone(),
+                site: location(edge.site.as_ref()),
             });
             visit = &self.visits[caller];
             #[cfg(verus_only)]
@@ -1311,21 +1709,69 @@ impl<'a> Reach<'a> {
             assert(at == 0);
             proof::lemma_reversed(self.nodes@, path, backwards, steps@);
             assert(proof::follows(self.nodes@, path, self.visits@[0].node as int, path.last(), steps@));
-            assert(proof::establishes(self.nodes@[path.last()], source.fact));
         }
 
+        let place = steps.len();
+        let source = match &choice.action {
+            Action::Operation(source) => *source,
+            Action::Call(first) => {
+                let mut edge = *first;
+                #[cfg_attr(verus_only, verus_spec(
+                    invariant
+                        proof::routed(self.nodes@, *routes),
+                        proof::follows(self.nodes@, path, self.visits@[0].node as int, path.last(), steps@),
+                        0 <= path.last() < self.nodes@.len(),
+                        proof::edges(self.nodes@[path.last()]).contains(*edge),
+                        edge.callee.at() < self.nodes@.len(),
+                        routes.hops@[edge.callee.at()] is Some,
+                        place < path.len(),
+                        place == steps@.len() ==> edge == *first,
+                        place < steps@.len() ==> proof::marks_call(self.nodes@, steps@[place as int], **first),
+                        self.nodes@[path[place as int]].owner == Owner::Local,
+                        forall|i: int| place < i < path.len() ==> self.nodes@[#[trigger] path[i]].owner != Owner::Local,
+                    decreases routes.hops@[edge.callee.at()]->Some_0.distance,
+                ))]
+                #[cfg_attr(verus_only, verifier::loop_isolation(false))]
+                loop {
+                    #[cfg(verus_only)]
+                    proof_decl! { let ghost before = steps@; }
+                    let current = edge.callee.0;
+                    steps.push(WitnessStep {
+                        callee: self.nodes[current].label.clone(),
+                        owner: self.nodes[current].owner,
+                        kind: edge.kind,
+                        path: edge.path,
+                        site: location(edge.site.as_ref()),
+                    });
+                    #[cfg(verus_only)]
+                    proof! {
+                        proof::lemma_forward(self.nodes@, path, before, self.visits@[0].node as int,
+                            *edge, steps@);
+                        path = path.push(current as int);
+                    }
+                    let hop = routes.hops[current].expect("every step has an external route");
+                    let Some(next) = hop.next else {
+                        break self.nodes[current]
+                            .source(routes.fact)
+                            .expect("the last node has the fact");
+                    };
+                    edge = self.nodes[current].edge_to(next);
+                }
+            }
+        };
         let witness = Witness {
+            place,
             steps,
             operation: source.operation.clone(),
             rule: source.rule.cloned(),
-            site: source.site.cloned(),
+            site: location(source.site),
         };
         #[cfg(verus_only)]
         proof! {
             assert(proof::follows(
                 self.nodes@, path, self.visits@[0].node as int, path.last(), witness.steps@));
+            assert(proof::through_place(self.nodes@, path, witness.place as int));
         }
-
         witness
     }
 }
@@ -1334,7 +1780,9 @@ impl<'a> Reach<'a> {
 mod tests {
     use crate::policy::{AllocationPolicy, Contract, ServiceSet};
 
-    use super::{Edge, EdgeKind, EdgePath, GraphBuilder, GraphError, NodeBody, NodeId, Root};
+    use super::{
+        Edge, EdgeKind, EdgePath, GraphBuilder, GraphError, NodeBody, NodeId, Owner, Root,
+    };
 
     fn calls(callee: NodeId) -> NodeBody {
         NodeBody::Analyzed {
@@ -1362,8 +1810,8 @@ mod tests {
     #[test]
     fn a_cycle_with_repeated_labels_builds() {
         let mut builder = GraphBuilder::new();
-        let first = builder.intern("sample");
-        let second = builder.intern("sample");
+        let first = builder.intern("sample", Owner::Local);
+        let second = builder.intern("sample", Owner::Local);
         builder.describe(first, calls(second)).unwrap();
         builder.describe(second, calls(first)).unwrap();
         builder.add_root(root(first));
@@ -1376,14 +1824,14 @@ mod tests {
     #[test]
     fn incomplete_graphs_are_rejected() {
         let mut undescribed = GraphBuilder::new();
-        undescribed.intern("shade");
+        undescribed.intern("shade", Owner::Local);
         assert_eq!(
             undescribed.finish(),
             Err(GraphError::Undescribed("shade".to_owned()))
         );
 
         let mut foreign = GraphBuilder::new();
-        let node = foreign.intern("draw");
+        let node = foreign.intern("draw", Owner::Local);
         foreign.describe(node, calls(NodeId(7))).unwrap();
         assert_eq!(
             foreign.describe(node, calls(node)),
@@ -1392,7 +1840,7 @@ mod tests {
         assert_eq!(foreign.finish(), Err(GraphError::ForeignNode(7)));
 
         let mut repeated = GraphBuilder::new();
-        let node = repeated.intern("draw");
+        let node = repeated.intern("draw", Owner::Local);
         repeated.describe(node, calls(node)).unwrap();
         repeated.add_root(root(node));
         repeated.add_root(root(node));

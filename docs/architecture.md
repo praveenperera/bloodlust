@@ -50,13 +50,13 @@ The wrapper compares the source path with the selected Cargo target. It follows 
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
-A limit must never be accepted without its guard, whatever features the crates of a build turn on. Therefore only the library decides. `bloodlust-macros` has no features and always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+For plain `no_alloc` and `budget(...)`, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
 
 [`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
 ### Guard and expansion
 
-A contract with a budget expands to this shape. A contract without one gets the first statement and no guard.
+A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
@@ -152,6 +152,7 @@ effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
+        | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 u64     = unsuffixed decimal integer literal
 ```
@@ -159,6 +160,7 @@ u64     = unsuffixed decimal integer literal
 ```rust,ignore
 #[bloodlust_check::v1(schema = 1, effects(clock), alloc = "unlimited")]
 #[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]
+#[bloodlust_check::v1(schema = 1, effects(), alloc = "none-static-only")]
 #[bloodlust_check::v1(schema = 1, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096)]
 ```
 
@@ -168,7 +170,7 @@ The macro writes fields in this order and services in the order of the `service`
 |---|---|
 | A second marker on one item, a repeated, missing or unknown field, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
-| `unlimited` or `none` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
+| Any kind except `limited` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
@@ -202,8 +204,8 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 | Type | Rule |
 |---|---|
 | `ServiceSet` | Iterates and serializes as `fs`, `net`, `stdio`, `clock`, `env`, `process`. Input can use any order without repeats |
-| `AllocationPolicy` | `Unlimited`, `None` or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
-| `AllocationCheckMode` | Derived from the policy. `static-zero-and-runtime` for `None` or any zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
+| `AllocationPolicy` | `Unlimited`, `None`, `StaticOnly`, or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
+| `AllocationCheckMode` | Derived from the policy. `static-zero-only` for `StaticOnly`, `static-zero-and-runtime` for `None` or a budget with a zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
 
 ### Driver
 
@@ -236,7 +238,11 @@ After the compiler has checked the selected crate without errors, the driver doe
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
 
-A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
+For operations that erase a callback, the driver resolves the `FnOnce` implementation from its concrete bound. For Unix sockets it resolves the path argument's `AsRef<Path>` implementation and checks the destructor of the argument. It checks a stored thread-local accessor or lazy initializer at each call site. Two statics of the same type can hold different functions. A missing target stays unknown.
+
+For a zero-size element, the driver checks the concrete layout before a vector passes it to untyped storage code. It still follows user code that handles elements.
+
+Before a heap rule applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph
 
@@ -248,15 +254,18 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | `Reviewed` | A rule is complete for services **and** allocation |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
-- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. A function pointer that is a compile-time constant is resolved. A call that is effectful and opaque has both facts.
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
-- A site is empty when the compiler has no position for it.
+- The owner of a function is the crate that defines its body. Local closures and methods stay local through a callback. Compiler glue and foreign functions count as external.
+- The driver assigns a place number to the original span and the operation there. For calls and drops it uses the function or dropped type before substituting concrete type arguments. This separates different destructors at one closing brace but counts two drops of the same type there once. The site displays the position of the outermost macro call. Different spans in one expansion can have the same displayed position. Without a position, each operation or edge in its body counts separately.
 
 `GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
 
-The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from the root gives a shortest path to each of the nearest sources. The number of sources is exact, although at most three paths are stored.
+The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
+
+The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
 
 `Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
 
@@ -285,7 +294,7 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 
-`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` or `{"kind": "limited"}` with `allocations`, `bytes` or both.
+`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` for plain `no_alloc`, `{"kind": "none-static-only"}` for `no_alloc(static)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both. The checker compares the full declaration so removing a run-time guard requires review.
 
 ### Command and driver handshake
 
@@ -352,11 +361,17 @@ The driver creates `report_path` only after analysis, and fails when it already 
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
 | `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
-| `roots[].findings[]` | `code`, `violation`, exact number of `sources`, and one to three shortest `witnesses` |
-| `roots[].exhaustion` | `null`, or the `sources` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
+| `roots[].findings[]` | `code`, `violation`, `sources`, `omitted` and `witnesses` |
+| `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
+
+For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
+
+Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's own `core`, `alloc` and `std`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
+
+The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 
 A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, check modes, verdicts and root counts are derived, then compared with the stored values.
 

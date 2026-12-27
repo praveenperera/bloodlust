@@ -1,0 +1,12 @@
+property: real places
+fails in: witness
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1739,5 +1739,5 @@
+                     steps.push(WitnessStep {
+                         callee: self.nodes[current].label.clone(),
+-                        owner: self.nodes[current].owner,
++                        owner: Owner::Local,
+                         kind: edge.kind,
+                         path: edge.path,
