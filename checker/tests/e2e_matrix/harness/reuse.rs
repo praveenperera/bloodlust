@@ -51,8 +51,9 @@ fn check(root: &Path, cache: &str, level: &str, status: i32, reason: &str) -> Va
             .count();
         assert_eq!(builds, 1, "{stderr}");
     }
-    let mut result: Value =
-        serde_json::from_slice(&fs::read(root.join("result.json")).unwrap()).unwrap();
+    let text = fs::read_to_string(root.join("result.json")).unwrap();
+    super::capture(&text);
+    let mut result: Value = serde_json::from_str(&text).unwrap();
     if let Some(report) = result.get_mut("report") {
         report.as_object_mut().unwrap().remove("run_id").unwrap();
     }

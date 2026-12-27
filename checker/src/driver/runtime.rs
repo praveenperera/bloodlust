@@ -131,8 +131,11 @@ fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
     const MACROS: &str = "bloodlust_macros";
     // an extra --extern can replace a standard crate or go unused and never be loaded
     let externs = &tcx.sess.opts.externs;
-    if externs.iter().next().is_none() {
-        return tcx.crates(()).iter().all(|&krate| from_sysroot(tcx, krate));
+    if !tcx.sess.config.iter().any(|(name, value)| {
+        *name == sym::feature && value.is_some_and(|s| s.as_str() == "contract")
+    }) {
+        return externs.iter().next().is_none()
+            && tcx.crates(()).iter().all(|k| from_sysroot(tcx, *k));
     }
     if externs.iter().len() != 1
         || !externs

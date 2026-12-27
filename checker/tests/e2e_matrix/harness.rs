@@ -604,7 +604,9 @@ fn a_bad_constant_reached_from_a_contract_is_a_build_error() {
         stderr.contains("E0080") && stderr.contains("N > 0"),
         "{stderr}"
     );
-    let result: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    let text = fs::read_to_string(result).unwrap();
+    capture(&text);
+    let result: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(result["result"], "tool-failure");
 }
 
