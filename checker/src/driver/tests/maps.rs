@@ -1,6 +1,9 @@
 //! Map and set operations with the standard hasher and a deterministic builder
 
-use super::{Service, UnknownReason, analyze, marked};
+use super::{
+    Checked, ExpansionLimits, Service, Source, UnknownReason, Workspace, analyze, analyze_with,
+    build_graph, marked,
+};
 
 const OPERATIONS: &str = r#"
     use std::collections::{HashMap, HashSet};
@@ -13,6 +16,7 @@ const OPERATIONS: &str = r#"
     #[root] fn map_get_mut(m: &mut Map) -> Option<&mut u32> { m.get_mut(&7) }
     #[root] fn map_contains(m: &Map) -> bool { m.contains_key(&7) }
     #[root] fn map_insert(m: &mut Map) -> Option<u32> { m.insert(7, 0) }
+    #[root] fn map_try(m: &mut Map, n: usize) -> bool { m.try_reserve(n).is_ok() }
     #[root] fn map_entry(m: &mut Map) -> std::collections::hash_map::Entry<'_, u32, u32> { m.entry(7) }
     #[root] fn map_remove(m: &mut Map) -> Option<u32> { m.remove(&7) }
     #[root] fn map_iter(m: &Map) -> usize { m.iter().count() }
@@ -23,6 +27,7 @@ const OPERATIONS: &str = r#"
     #[root] fn set_get(s: &Set) -> Option<&u32> { s.get(&7) }
     #[root] fn set_contains(s: &Set) -> bool { s.contains(&7) }
     #[root] fn set_insert(s: &mut Set) -> bool { s.insert(7) }
+    #[root] fn set_try(s: &mut Set, n: usize) -> bool { s.try_reserve(n).is_ok() }
     #[root] fn set_remove(s: &mut Set) -> bool { s.remove(&7) }
     #[root] fn set_iter(s: &Set) -> usize { s.iter().count() }
     #[root] fn set_retain(s: &mut Set) { s.retain(|k| *k != 0); }
@@ -30,13 +35,12 @@ const OPERATIONS: &str = r#"
 
 #[test]
 fn maps_and_sets() {
-    use UnknownReason::{FunctionPointer, OpaqueDependency};
     for (builder, new, capacity, startup) in [
         (
             "RandomState",
             "new()",
             "with_capacity(n)",
-            &[OpaqueDependency][..],
+            &[Service::Fs][..],
         ),
         (
             "BuildHasherDefault<DefaultHasher>",
@@ -52,18 +56,20 @@ fn maps_and_sets() {
         let checked = analyze(&marked(&source));
         for collection in ["map", "set"] {
             let op = |name: &str| checked.root(&format!("crate::{collection}_{name}"));
-            op("new").assert(&[], false, startup);
-            op("capacity").assert(&[], true, &[OpaqueDependency]);
-            op("insert").assert(&[], true, &[FunctionPointer, OpaqueDependency]);
+            op("new").assert(startup, false, &[]);
+            op("capacity").assert(startup, true, &[]);
+            op("insert").assert(&[], true, &[]);
+            assert!(op("insert").may_exhaust());
+            assert!(op("capacity").may_exhaust());
+            op("try").assert(&[], true, &[]);
+            assert!(!op("try").may_exhaust());
             for name in ["get", "contains", "remove", "iter", "retain"] {
                 op(name).assert(&[], false, &[]);
             }
         }
         checked.root("crate::map_get_mut").assert(&[], false, &[]);
         checked.root("crate::map_index").assert(&[], false, &[]);
-        checked
-            .root("crate::map_entry")
-            .assert(&[], true, &[FunctionPointer, OpaqueDependency]);
+        checked.root("crate::map_entry").assert(&[], true, &[]);
     }
 }
 
@@ -230,5 +236,104 @@ fn maps_direct_calls_keep_borrowed_targets_separate() {
             false,
             &[UnknownReason::DynamicDispatch],
         );
+    }
+}
+
+#[test]
+fn table_cleanup_tracks_the_element_of_each_borrowed_map() {
+    let checked = analyze(&marked(
+        r#"
+        use std::collections::HashMap;
+        struct Plain;
+        struct Timed;
+        impl Drop for Plain { fn drop(&mut self) {} }
+        impl Drop for Timed { fn drop(&mut self) { std::time::Instant::now(); } }
+        fn grow<V>(m: &mut HashMap<u32,V>) { m.reserve(5); }
+        #[root] fn clean(m: &mut HashMap<u32,Plain>) { grow(m); }
+        #[root] fn timed(m: &mut HashMap<u32,Timed>) { grow(m); }
+        #[root] fn both(m: &mut HashMap<u32,Plain>, n: &mut HashMap<u32,Timed>) {
+            grow(m);
+            grow(n);
+        }
+        #[root] fn fallible(m: &mut HashMap<u32,Timed>) -> bool {
+            m.try_reserve(5).is_ok()
+        }
+    "#,
+    ));
+    checked.root("crate::clean").assert(&[], true, &[]);
+    for name in ["timed", "both", "fallible"] {
+        let root = checked.root(&format!("crate::{name}"));
+        root.assert(&[Service::Clock], true, &[]);
+        assert_eq!(root.may_exhaust(), name != "fallible");
+    }
+}
+
+#[test]
+fn table_rules_exclude_an_external_hashbrown() {
+    let workspace = Workspace::new();
+    workspace.dependency(
+        "hashbrown",
+        "hashbrown",
+        r#"
+        pub mod raw {
+            pub enum Fallibility { Fallible, Infallible }
+            impl Fallibility {
+                pub fn capacity_overflow(self) { std::time::Instant::now(); }
+                pub fn alloc_err(self) { std::hint::black_box(Box::new(3)); }
+            }
+        }
+    "#,
+    );
+    let checked = analyze_with(
+        &workspace,
+        &marked(
+            r#"
+        use hashbrown::raw::Fallibility;
+        #[root] fn capacity() { Fallibility::Infallible.capacity_overflow(); }
+        #[root] fn alloc() { Fallibility::Fallible.alloc_err(); }
+    "#,
+        ),
+        &["hashbrown"],
+    );
+    checked
+        .root("crate::capacity")
+        .assert(&[Service::Clock], false, &[]);
+    checked.root("crate::alloc").assert(&[], true, &[]);
+}
+
+#[test]
+fn table_set_entry_on_compilers_with_the_feature() {
+    // stable Rust still gates this API, so use the driver's library test harness
+    let text = marked(
+        r#"
+        #![feature(hash_set_entry)]
+        use std::collections::HashSet;
+        use std::hash::{BuildHasherDefault,DefaultHasher};
+        #[root] fn fixed() {
+            let mut set = HashSet::<u32,BuildHasherDefault<DefaultHasher>>::default();
+            set.entry(1).or_insert();
+        }
+        #[root] fn random() {
+            let mut set = HashSet::new();
+            set.entry(1u32).or_insert();
+        }
+    "#,
+    );
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: &text,
+        dependencies: &[],
+        is_inlined: false,
+    };
+    for level in [0, 3] {
+        let flags = ["--edition=2024".into(), format!("-Copt-level={level}")];
+        let checked = Workspace::new().compile_with_flags(&source, &flags, |tcx| {
+            Checked(build_graph(tcx, ExpansionLimits::DEFAULT).unwrap())
+        });
+        checked.root("crate::fixed").assert(&[], true, &[]);
+        checked
+            .root("crate::random")
+            .assert(&[Service::Fs], true, &[]);
     }
 }

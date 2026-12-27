@@ -217,7 +217,7 @@ fn gaps(tcx: TyCtxt<'_>, removed: Option<&str>) -> Vec<String> {
     let api = public_api(tcx);
     assert_eq!(api.len(), 1352);
     for &instance in &api {
-        walker.connect(instance, None).ok().unwrap();
+        walker.connect(instance, Default::default()).ok().unwrap();
     }
     let graph = walker.walk(vec![]).unwrap().graph;
     let mut missing = BTreeSet::new();

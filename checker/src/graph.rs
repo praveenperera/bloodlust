@@ -329,7 +329,7 @@ impl NodeId {
 pub enum Owner {
     /// Code of the crate under check, including callbacks
     Local,
-    /// The compiler's own core, alloc or std
+    /// A reviewed library from the compiler's sysroot
     StandardLibrary,
     /// Any other external code
     Dependency,

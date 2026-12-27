@@ -253,6 +253,9 @@ fn write_places(
         if let (Some(violation), Some(step)) = (violation, step) {
             write_operation(out, witness, step, violation)?;
         }
+        if let Some(help) = super::hash_seed_help(witness) {
+            writeln!(out, "      note: {help}")?;
+        }
     }
     if omitted != 0 {
         let noun = if omitted == 1 { "place" } else { "places" };

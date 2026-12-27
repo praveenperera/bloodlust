@@ -5,6 +5,8 @@
 
 #[path = "visit/initializers.rs"]
 mod initializers;
+#[path = "visit/tables.rs"]
+mod tables;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -29,7 +31,9 @@ use rustc_span::{Span, Spanned};
 
 use super::{
     rules::{Coverage, UNKNOWN_DIMENSION},
-    walk::{Binding, Callee, CapReached, Operation, Walker, facts, label, printed, printed_path},
+    walk::{
+        Binding, Callee, CapReached, Inputs, Operation, Walker, facts, label, printed, printed_path,
+    },
 };
 
 /// Visit of one monomorphic body
@@ -37,7 +41,7 @@ pub struct BodyVisit<'a, 'tcx> {
     walker: &'a mut Walker<'tcx>,
     instance: Instance<'tcx>,
     /// Available only at direct calls with a proven argument
-    pub binding: Option<Binding<'tcx>>,
+    pub inputs: Inputs<'tcx>,
     observations: Vec<Observation>,
     edges: Vec<Edge>,
     /// Scopes that were already reconstructed, and whether a complete rule accounts for each
@@ -52,7 +56,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         Self {
             walker,
             instance,
-            binding: None,
+            inputs: Inputs::default(),
             observations: Vec::new(),
             edges: Vec::new(),
             scopes: HashMap::new(),
@@ -148,7 +152,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::Complete => return true,
             Coverage::Invoke(_) => {
                 if self
-                    .connect(callee, None, EdgeKind::Call, EdgePath::Normal, site.clone())
+                    .connect(
+                        callee,
+                        Inputs::default(),
+                        EdgeKind::Call,
+                        EdgePath::Normal,
+                        site.clone(),
+                    )
                     .is_err()
                 {
                     self.unknown(UnknownReason::ExpansionCap, rule.operation, site);
@@ -281,7 +291,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     return Ok(());
                 }
                 let callee = match self.monomorphize(ty) {
-                    Some(ty) => self.walker.resolve_glue(ty),
+                    Some(ty) => self
+                        .walker
+                        .resolve_glue(self.rehash_element(ty).unwrap_or(ty)),
                     None => Callee::Unresolved(
                         UnknownReason::MissingDropGlue,
                         format!("drop of {}", printed(ty)),
@@ -340,10 +352,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let mut callee = self.callee(body, func);
         if let Callee::Known(instance) = callee
             && matches!(ty.kind(), ty::FnDef(..))
-            && let Some(binding) = self.binding_for(body, instance, args)
-            && self.walker.rules.find(instance).is_none()
+            && let Some(inputs) = self.inputs_for(body, instance, args)
+            && (self.walker.rules.find(instance).is_none()
+                || self.walker.rules.is_table_error(instance.def_id()))
         {
-            return self.connect(instance, Some(binding), kind, path, site);
+            return self.connect(instance, inputs, kind, path, site);
         }
         if let Callee::Virtual { slot, .. } = callee
             && let Some(receiver) = args.first()
@@ -383,7 +396,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                             self.unknown(UnknownReason::TlsInit, rule.operation, site.clone());
                         }
                     }
-                    return self.connect(instance, None, kind, path, site);
+                    return self.connect(instance, Inputs::default(), kind, path, site);
                 }
                 Coverage::ExceptArguments
                     if !args
@@ -439,12 +452,12 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     }
 
     /// Ordinary function arguments map to MIR locals in order. Shims can change the ABI
-    fn binding_for(
+    fn inputs_for(
         &self,
         body: &Body<'tcx>,
         instance: Instance<'tcx>,
         args: &[Spanned<Operand<'tcx>>],
-    ) -> Option<Binding<'tcx>> {
+    ) -> Option<Inputs<'tcx>> {
         let ty::InstanceKind::Item(id) = instance.def else {
             return None;
         };
@@ -452,7 +465,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         if !matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) {
             return None;
         }
-        args.iter().enumerate().find_map(|(index, arg)| {
+        let object = args.iter().enumerate().find_map(|(index, arg)| {
             // a generic helper has a trait object here only after its type arguments are applied
             let (object, table) = self.vtable(body, &arg.node)?;
             Some(Binding {
@@ -460,7 +473,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 object,
                 table,
             })
-        })
+        });
+        let failure = self.table_failure(body, id, args);
+        (object.is_some() || failure.is_some()).then_some(Inputs { object, failure })
     }
 
     /// The unsizing cast creates the table. Read the same slot that code generation uses,
@@ -482,7 +497,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         };
         let (source, target) = match trace(body, receiver)? {
             Definition::Parameter(local) => {
-                let binding = self.binding?;
+                let binding = self.inputs.object?;
                 return (local == binding.parameter && object == binding.object)
                     .then_some((object, binding.table));
             }
@@ -564,18 +579,18 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             }
         }
 
-        self.connect(instance, None, kind, path, site)
+        self.connect(instance, Inputs::default(), kind, path, site)
     }
 
     fn connect(
         &mut self,
         instance: Instance<'tcx>,
-        binding: Option<Binding<'tcx>>,
+        inputs: Inputs<'tcx>,
         kind: EdgeKind,
         path: EdgePath,
         site: Option<Site>,
     ) -> Result<(), CapReached> {
-        let callee = self.walker.connect(instance, binding)?;
+        let callee = self.walker.connect(instance, inputs)?;
         self.edges.push(Edge {
             callee,
             kind,

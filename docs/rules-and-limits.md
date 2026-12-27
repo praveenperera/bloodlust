@@ -36,9 +36,9 @@ The choice applies to one function. A guarded caller counts requests made inside
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 5, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 6, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-Rules for the standard library apply only to definitions in `core`, `alloc` or `std` loaded from the pinned compiler’s sysroot.
+Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
 If the selected package depends directly on `bloodlust`, the version must match the checker, even if the package uses a different name for the library. Other dependencies can use a different version.
 
@@ -53,7 +53,11 @@ The checker can follow a call through `&dyn Trait` or `&mut dyn Trait` when it c
 
 For example, `HashMap::get` and `HashSet::contains` can pass `effects(), no_alloc` with integer keys. The checker follows the key's hashing and equality checks. It reports a clock read or allocation in either one.
 
-Build the table outside the contract and pass it in for lookups. Creating a table with the default hasher needs a random seed from code the checker cannot inspect. Growing a table stays unknown even under `effects()` alone. The compiler omits the bodies of two error handlers, and cleanup during rehashing can call a destructor through a stored function pointer. Keep operations that can grow the table, including `insert` and `entry`, outside the contract.
+Creating a `HashMap` or `HashSet` with the default `RandomState` can read `/dev/urandom` on Linux. Declare `effects(fs)` or pass the table in. For trusted keys only, a fixed builder such as `BuildHasherDefault<DefaultHasher>` avoids this file access. Keep randomized hashing when an outside party can choose the keys.
+
+With plain keys and values, a function that grows a supplied table can pass `effects()`. Operations such as `insert`, `HashMap::entry`, `reserve`, `extend`, `collect` and `with_capacity` can request heap storage and fail `no_alloc`. The checker also follows the destructors of elements that cleanup can drop during rehashing. An unresolved cleanup callback stays unknown.
+
+`try_reserve` can allocate too, but it returns an error if the request fails. The checker reports a possible abort for a request that can reach the allocation error handler. It keeps that note when it cannot prove that the request returns an error. A capacity overflow can return an error or panic under the [panic assumption](#trust-assumptions).
 
 ### Clock
 
@@ -70,6 +74,7 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 
 | Rule | Operations | Service | Allocation | Followed |
 |---|---|---|---|---|
+| `fs::hash-seed` | Seed `RandomState` on Linux. The fallback opens a short, fixed path and reads 16 bytes into a stack buffer | `fs` | no | no |
 | `fs::read` | `fs::read` | `fs` | yes | yes |
 | `fs::read-to-string` | `fs::read_to_string` | `fs` | yes | yes |
 | `fs::write` | `fs::write` | `fs` | yes | yes |
@@ -215,7 +220,7 @@ Stable Rust 1.101 does not offer `drain`, `splice`, `Box::try_new_in` and `Vec::
 
 | Rule | Operations | Service | Allocation | Followed |
 |---|---|---|---|---|
-| `support::storage-exhaustion` | The handler of failed requests. It ends the program, or panics when a capacity is too large | none | no | no |
+| `support::storage-exhaustion` | The handler of failed requests. It can end the program or panic. A proved fallible hash table request returns an error | none | no | no |
 
 An operation such as `push` cannot return an error, so it ends the program when its allocator has nothing left. This is not heap use and breaks no contract. A result lists it separately for each contract, in the field `exhaustion`. The text output shows it as a note for contracts that allow no allocation.
 

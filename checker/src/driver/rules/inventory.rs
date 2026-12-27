@@ -87,6 +87,16 @@ const fn spawns(path: &'static str, id: &'static str) -> Rule {
 }
 
 pub(super) const RULES: &[Rule] = &[
+    // on Linux the fallback reads a fixed 16-byte buffer from a short, stack-backed path
+    complete(
+        "std::sys::random::linux::hashmap_random_keys",
+        "fs::hash-seed",
+        FS,
+        false,
+    ),
+    inert("hashbrown::raw::Fallibility::capacity_overflow", PANIC_RULE),
+    // the walker narrows this upper bound when the caller proved a fallible request
+    exhausted(super::TABLE_ERROR),
     // clock
     complete(
         "std::time::Instant::now",

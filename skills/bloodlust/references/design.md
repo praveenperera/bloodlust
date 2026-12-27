@@ -255,7 +255,7 @@ fn main() {
 - Move setup such as compiling a pattern or building an index out of the loop
 - Write into a slice from the caller when a function must not allocate. An ordinary `Vec::push` can always grow, so the checker refuses it under `no_alloc` even after `reserve`. For several lists, see [Lists without the heap](#lists-without-the-heap)
 - Look up a borrowed key, and create an owned one only on a miss
-- Hash trusted keys with `ahash::AHashMap`. Keep the standard hasher for keys that someone outside can choose
+- Keep the standard hasher for keys that someone outside can choose. Its seed can need `fs`, so pass in a map or set for `effects()`. For trusted keys a fixed `BuildHasherDefault<DefaultHasher>` avoids seed file access. Growth can still allocate
 - Consider `compact_str::CompactString` for many short strings and `smallvec::SmallVec` for lists that are nearly always short. Both allocate when they outgrow their inline space, and larger inline space costs more on every move
 - Use `mimalloc` as the global allocator of a new executable where it's supported. A library never sets one
 

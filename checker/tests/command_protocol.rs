@@ -413,7 +413,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 5,
+        "rules_version": 6,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
@@ -599,6 +599,31 @@ fn findings_are_a_complete_run_with_status_1() {
                 "`{line}` not in:\n{}",
                 outcome.stderr
             );
+        }
+    }
+}
+
+#[test]
+fn only_hash_seeds_explain_random_state() {
+    let mut setup = Setup::new("seed");
+    fail_draw(
+        &mut setup.report,
+        "BL101",
+        json!({"kind": "forbidden-service", "service": "fs"}),
+        json!({"effects": ["fs"], "may_allocate": false, "unknowns": []}),
+    );
+    for (rule, seed) in [("fs::hash-seed", true), ("fs::read", false)] {
+        setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
+        let outcome = setup.check();
+        outcome.complete(1);
+        assert!(outcome.stderr.contains("undeclared service `fs`"));
+        for part in [
+            "RandomState",
+            "/dev/urandom",
+            "fixed hasher",
+            "trusted keys",
+        ] {
+            assert_eq!(outcome.stderr.contains(part), seed, "{}", outcome.stderr);
         }
     }
 }

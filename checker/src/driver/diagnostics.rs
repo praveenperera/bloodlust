@@ -3,7 +3,7 @@
 use std::{env, fs, io, process::ExitCode};
 
 use bloodlust_checker::{
-    command::DISPLAY_PLACES,
+    command::{DISPLAY_PLACES, hash_seed_help},
     graph::SourceLocation,
     report::{DriverReport, Violation},
 };
@@ -87,6 +87,9 @@ impl Callbacks for Diagnostics {
                     }
                     if index == 0 && omitted > 0 {
                         message.push_str(&format!(" ({omitted} omitted)"));
+                    }
+                    if let Some(help) = hash_seed_help(witness) {
+                        message.push_str(&format!(". {help}"));
                     }
                     // generated code may only have a location for the call leading to it
                     let span = site
