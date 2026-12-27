@@ -11,11 +11,11 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - The macro borrows attributes and builds fewer `syn` features, reducing the cost of clean release builds
 - The macro skips token formatting until it finds a possible duplicate contract
 - `try_push` and `try_extend` do less work for each value. Filling one long list with `try_push` takes 25% less time, and many lists that grow in turn 15% less, or 9% less with `push`
-- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-after-030) has all numbers
+- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-after-031) has all numbers
 
-## 0.3.0
+## 0.3.1
 
-Generic functions, and limits on copies and steps.
+Generic functions, and limits on copies and steps. This is the first published 0.3 version. The tag `v0.3.0` exists, but its release stopped before publication because of an error in a release test.
 
 - Contracts on generic functions and methods use the bounds on the function and its `impl`. The checker lists caller operations and checks callbacks passed to them. With `T` as a type parameter, some library functions such as `collect`, `to_vec` and `extend_from_slice` [still give an unknown](docs/rules-and-limits.md#library-code-chosen-by-element-type)
 - The checker [bounds heap requests and logical copies](docs/counts.md) on normal returns and on all paths, including unwinding. It lists buffer moves separately. Positive heap limits remain run-time checks

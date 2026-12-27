@@ -2,16 +2,16 @@
 
 The original studies compare Bloodlust with plain Rust. The follow-up tests compare two versions of Bloodlust. All runs used the same machine on December 26 or 27, 2026.
 
-- **A call to an empty function takes about 11 ns with a guard and 17 ns with two,** and less than 1 ns without one. On a function that takes 2 µs, that is too small to separate from noise. A copy of a few hundred bytes took 32 ns with a guard and 17 ns without. In 0.3.0, an empty guard took 14 ns, two took 28 ns and the guarded copy took 38 ns ([paired guard tests](#guards-and-checks)).
+- **A call to an empty function takes about 11 ns with a guard and 17 ns with two,** and less than 1 ns without one. On a function that takes 2 µs, that is too small to separate from noise. A copy of a few hundred bytes took 32 ns with a guard and 17 ns without. In 0.3.1, an empty guard took 14 ns, two took 28 ns and the guarded copy took 38 ns ([paired guard tests](#guards-and-checks)).
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
-- **The `Counting` wrapper costs too little to measure when nothing is counted.** With one or four threads, the difference from plain copies was within noise, and the intervals allow at most 0.9 ns per allocation. In 0.3.0 it cost about 3 ns with four threads ([copy test](#allocation-accounting-after-030)).
+- **The `Counting` wrapper costs too little to measure when nothing is counted.** With one or four threads, the difference from plain copies was within noise, and the intervals allow at most 0.9 ns per allocation. In 0.3.1 it cost about 3 ns with four threads ([copy test](#allocation-accounting-after-031)).
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as lists on the heap.** For real cache keys, new lists take about 3% longer than new lists on the heap. Lists that are kept and used again take about 1% longer than the same lists on the heap. A program that only fills one list with `try_push` takes 1.7 times as long as with `push` on the heap. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Keeping a list saves more than choosing its storage.** Lists that are cleared and used again beat new lists in every comparison, on the heap and in `Scratch`.
-- **The first version after 0.3.0 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.0](#what-changed-after-030) lists both.
-- **A clean build took about 5 CPU seconds longer in dev and 7 in release** in the original study, mostly for the dependencies of the macro. [Fewer parser features](#macro-dependencies-after-030) have since cut about 0.9 seconds from a clean release build. After an edit, the difference is 0.01 to 0.04 CPU seconds.
+- **The first version after 0.3.1 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.1](#what-changed-after-031) lists both.
+- **A clean build took about 5 CPU seconds longer in dev and 7 in release** in the original study, mostly for the dependencies of the macro. [Fewer parser features](#macro-dependencies-after-031) have since cut about 0.9 seconds from a clean release build. After an edit, the difference is 0.01 to 0.04 CPU seconds.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
@@ -42,7 +42,7 @@ The contract comparisons use two programs from the same source and release profi
 
 **Reading the original tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
 
-## Allocation accounting after 0.3.0
+## Allocation accounting after 0.3.1
 
 The allocator can now test one byte to skip accounting on an idle thread.
 A scope and the thread use the same snapshot format. It stores the nesting
@@ -155,7 +155,7 @@ CPU time of 100 launches through `taskset`, divided by 100.
 
 ## Runtime
 
-These are the original comparisons with plain Rust, before the [accounting changes](#allocation-accounting-after-030).
+These are the original comparisons with plain Rust, before the [accounting changes](#allocation-accounting-after-031).
 
 ### Frame
 
@@ -554,9 +554,9 @@ Against new lists on the heap with `try_reserve` before each value, the cache ke
 
 The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`. A list that keeps its capacity costs almost the same with `try_push` as with `push`.
 
-### What changed after 0.3.0
+### What changed after 0.3.1
 
-The first version after 0.3.0 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
+The first version after 0.3.1 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
 
 | Lists | Before, ns | After, ns | Change |
 |---|---|---|---|
@@ -648,7 +648,7 @@ In the original study a clean build of Bloodlust alone took about 7 CPU seconds,
 
 The original cost of resolving the name puts the most a replacement could save at about 3 CPU seconds.
 
-### Macro dependencies after 0.3.0
+### Macro dependencies after 0.3.1
 
 Borrowing the parsed attributes lets the macro use `syn` without its clone
 implementations. It also skips the extra traits and derive support.
@@ -760,7 +760,7 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 | Allocator | `mimalloc` 0.1 in every program, inside `Counting` where the program has a wrapper |
 | Flags | Release profile. `-Cllvm-args=-align-all-functions=6` except where a table says otherwise |
 | Source | `381e8c90205d30da45eaa8e86a85615413d4284a`, nothing uncommitted |
-| Source of the storage part | `729f49e4f58a53d6accbfe87e08440b3f95a71bd`, nothing uncommitted. [What changed after 0.3.0](#what-changed-after-030) compares the library of `bf1f18ea206c2c7011ef0b7148629ca5f49a794c` and `3a8658c6ba6e636038a40149830e0fb701b67452` in the programs of the first one |
+| Source of the storage part | `729f49e4f58a53d6accbfe87e08440b3f95a71bd`, nothing uncommitted. [What changed after 0.3.1](#what-changed-after-031) compares the library of `bf1f18ea206c2c7011ef0b7148629ca5f49a794c` and `3a8658c6ba6e636038a40149830e0fb701b67452` in the programs of the first one |
 | Source of the steps part | `89ba7cee906665ec35b225ea3f90b5ceaddd45dc`, nothing uncommitted, load average 36.03 at the start |
 | Arena | `bump-scope` 3.0.4 |
 | Instruction counts | `valgrind` 3.26.0 |

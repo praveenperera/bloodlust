@@ -1,6 +1,9 @@
 name: Check driver archive
 
 on:
+  # a commit that can become a release has a tested archive before it gets its tag
+  push:
+    branches: [master]
   workflow_dispatch:
   workflow_call:
     outputs:
