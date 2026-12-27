@@ -23,11 +23,11 @@ bloodlust = "0.1"
 mimalloc = "0.1"
 ```
 
-The library only needs current stable Rust. `mimalloc` is just for the example below, and [any global allocator](#allocators-and-threads) works.
+The library and macros require Rust 1.100 or later. The checker requires Rust 1.101.0. `mimalloc` is just for the example below, and [any global allocator](#allocators-and-threads) works.
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
-`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0 or 1.100.1](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
+`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
@@ -252,7 +252,7 @@ Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or t
 
 ## Work on Bloodlust
 
-The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just pin-install` to install the stable compiler and its development files into a repo-local directory without touching `~/.rustup`.
+The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just check-install pin-install` to install the minimum library compiler and the checker compiler with its development files into a repo-local directory without touching `~/.rustup`.
 
 ```sh
 just stable       # library, examples, and documentation

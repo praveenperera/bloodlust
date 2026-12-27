@@ -11,14 +11,10 @@ use bloodlust_checker::{
     report::Assumption,
 };
 use rustc_attr_ir::lang_items::LangItem;
-#[cfg(version("1.101"))]
-use rustc_middle::ty::GenericArgs;
-#[cfg(not(version("1.101")))]
-use rustc_middle::ty::GenericArgsRef as GenericArgs;
 use rustc_middle::{
     mir::{Body, interpret::ErrorHandled},
     ty::{
-        self, EarlyBinder, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
+        self, EarlyBinder, GenericArgs, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv,
         print::{with_no_visible_paths, with_resolve_crate_name},
     },
 };

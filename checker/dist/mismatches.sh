@@ -46,6 +46,9 @@ fake "$release" "$host" 0000000000000000000000000000000000000000
 refuse "expected commit-hash"
 fake "$release" aarch64-unknown-linux-gnu "$commit"
 refuse "expected host"
+fake 1.100.1 "$host" "$commit"
+refuse "unsupported Rust 1.100.1"
+grep -F "expected release $release" result.json
 fake 1.102.0-beta.1 "$host" "$commit"
 refuse 'unsupported Rust 1.102.0-beta.1'
 unset BLOODLUST_PIN_RUSTC

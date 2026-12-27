@@ -14,9 +14,7 @@ use bloodlust_checker::{
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_hir::def::DefKind;
 use rustc_hir_id::definitions::DefPathData;
-#[cfg(version("1.101"))]
-use rustc_middle::ty::CallerBoundsIterator;
-use rustc_middle::ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
+use rustc_middle::ty::{self, CallerBoundsIterator, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
 
 use super::{from_sysroot, runtime};
@@ -603,10 +601,7 @@ const PANIC_RULE: &str = "support::panic-machinery";
 const EXHAUSTION_RULE: &str = "support::storage-exhaustion";
 const EXIT_RULE: &str = "support::process-termination";
 const INTRINSIC_RULE: &str = "support::memory-intrinsic";
-#[cfg(version("1.101"))]
 const ABORT_INTRINSIC: &str = "abort_immediate";
-#[cfg(not(version("1.101")))]
-const ABORT_INTRINSIC: &str = "abort";
 const FORMAT_RULE: &str = "format::argument";
 
 const fn format_argument(path: &'static str) -> Rule {
@@ -787,11 +782,6 @@ const INTRINSICS: &[&str] = &[
     "fdiv_fast",
     "field_offset",
     "float_to_int_unchecked",
-    #[cfg(not(version("1.101")))]
-    "floorf32",
-    #[cfg(not(version("1.101")))]
-    "floorf64",
-    #[cfg(version("1.101"))]
     "floor",
     "fma",
     "fmul_algebraic",
@@ -930,11 +920,6 @@ const INTRINSICS: &[&str] = &[
     "size_of",
     "size_of_val",
     "slice_get_unchecked",
-    #[cfg(not(version("1.101")))]
-    "sqrtf32",
-    #[cfg(not(version("1.101")))]
-    "sqrtf64",
-    #[cfg(version("1.101"))]
     "sqrt",
     "sub_with_overflow",
     "three_way_compare",
@@ -1096,7 +1081,6 @@ impl<'tcx> RuleBook<'tcx> {
     /// Lists the type parameters of a definition and its parents that are bound by `Allocator`
     fn allocator_parameters(&self, def_id: DefId) -> impl Iterator<Item = usize> {
         let bounds = self.tcx.param_env(def_id).caller_bounds();
-        #[cfg(version("1.101"))]
         let bounds = bounds.all_clauses(self.tcx).iter();
         bounds.filter_map(|bound| {
             let bound = bound.as_trait_clause()?.skip_binder();

@@ -2,7 +2,7 @@
 
 The checker uses private interfaces of one exact stable compiler per driver. Its rules describe the standard library of that compiler. Review both together. The [binary release guide](driver-releases.md) describes packaging and support for multiple releases.
 
-The library and the macro are not affected. They build on stable Rust.
+The library and macros require Rust 1.100 or later. Run `just check-install` once and `just check` to compile both with all features on Rust 1.100.1. The checker requires Rust 1.101.0.
 
 ## When to upgrade
 

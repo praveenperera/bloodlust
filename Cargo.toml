@@ -3,6 +3,7 @@ name = "bloodlust"
 description = "Checked service declarations, allocation budgets and scoped resource consumption for Rust"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"

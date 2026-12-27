@@ -2,7 +2,7 @@
 //!
 //! It keeps the allocator supplied by the compiler and never installs its own
 
-#![feature(cfg_version, rustc_private)]
+#![feature(rustc_private)]
 
 extern crate rustc_abi;
 extern crate rustc_ast;

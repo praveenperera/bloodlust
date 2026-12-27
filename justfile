@@ -1,6 +1,7 @@
 # checks shared by local work and CI
 
 stable := "stable"
+library_min := "1.100.1"
 pin_channel := `jq -er .channel checker/toolchain-pin.json`
 pin_commit := `jq -er .commit checker/toolchain-pin.json`
 miri_channel := "nightly-2026-08-21"
@@ -69,6 +70,14 @@ _clippy-checker: _stable-check _pin-check
 
 _clippy-measure: _stable-check
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} clippy --manifest-path measure/Cargo.toml --all-targets --locked -- -D warnings; fi
+
+# compile the library and its macro at their minimum supported Rust version
+check:
+    {{ pin_env }} cargo +{{ library_min }} check --workspace --all-features --locked
+
+# install the minimum compiler separately from the checker
+check-install:
+    RUSTUP_HOME={{ quote(pin_home) }} rustup toolchain install {{ library_min }} --profile minimal --no-self-update
 
 # build and test the public crates, examples, documentation and consumers on stable only
 [parallel]
@@ -489,7 +498,7 @@ _ci-check:
     fi
 
 # run every acceptance gate
-accept: fmt-check clippy stable features checker downstream miri package
+accept: fmt-check clippy check stable features checker downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
 
 # install every compiler needed to build the driver archive

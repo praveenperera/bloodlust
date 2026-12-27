@@ -8,7 +8,7 @@ A check stops after Rust type checking and contract analysis. The checker also e
 
 ## Requirements
 
-The checker uses the private compiler interfaces of **Rust 1.101.0 or 1.100.1 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
+The library and macros require Rust 1.100 or later. The checker uses the private compiler interfaces of **Rust 1.101.0 on x86-64 Linux**. A prebuilt driver matched to your stable release needs only `rustc`, `cargo`, and `rust-std`. It loads the compiler and LLVM libraries that rustc already uses. Without `rust-src`, positions inside the standard library use `/rustc/<commit>/library/…` instead of paths to local source files.
 
 Keep the checker and the library on the same version. For a [binary distribution](driver-releases.md), verify the archive against the trusted release checksum, unpack it into an empty directory and add its `bin` directory to `PATH`. Keep the command and the drivers together. The release, host and full commit from the project compiler select the driver. The command checks the driver against a checksum built into the command.
 
