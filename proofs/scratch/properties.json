@@ -203,7 +203,8 @@
       "assumes": "nothing about the caller",
       "lean": [],
       "mutations": [
-        "push-without-room"
+        "push-without-room",
+        "push-over-last"
       ]
     },
     {
