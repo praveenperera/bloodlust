@@ -25,13 +25,13 @@ A contract does not say that a function is deterministic, free of panics, free o
 | `effects(...)` | Syntax only | Every service that the function can reach must be declared |
 | No budget | No claim | Allocation is reported in the result file, but never judged |
 | `no_alloc`, or a limit of zero | Panics after the body when it made a request | The function must not be able to allocate at all |
-| Positive limits | Panics after the body when it went over a limit | Not judged, and the output says so |
+| Positive limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
 
 A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 3, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 6, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
 

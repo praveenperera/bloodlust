@@ -52,6 +52,7 @@ pub struct Walker<'tcx> {
     pub rules: RuleBook<'tcx>,
     /// Boundaries that the graph relied on so far
     pub assumptions: BTreeSet<Assumption>,
+    pub(super) input: super::extract::Input,
     limits: ExpansionLimits,
     builder: GraphBuilder,
     nodes: HashMap<Instance<'tcx>, NodeId>,
@@ -78,6 +79,7 @@ impl<'tcx> Walker<'tcx> {
         Self {
             tcx,
             rules: RuleBook::new(tcx),
+            input: super::extract::Input::default(),
             limits,
             builder: GraphBuilder::new(),
             nodes: HashMap::new(),
@@ -112,13 +114,19 @@ impl<'tcx> Walker<'tcx> {
                 self.expand(instance)
             };
             expanded += 1;
+            self.input.complete(node, &body, self.rules.find(instance));
             self.builder.describe(node, body)?;
         }
 
         Ok(Analysis {
+            input: self.input,
             graph: self.builder.finish()?,
             assumptions: self.assumptions,
         })
+    }
+
+    pub(super) fn node(&self, instance: Instance<'tcx>) -> NodeId {
+        self.nodes[&instance]
     }
 
     fn unsupported_root(
@@ -140,6 +148,8 @@ impl<'tcx> Walker<'tcx> {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let node = self.builder.intern(label(instance));
+                self.input
+                    .identify(node, self.rules.trusted_key(instance.def_id()));
                 self.queue.push_back((instance, node));
                 *entry.insert(node)
             }

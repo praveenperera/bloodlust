@@ -24,7 +24,7 @@ use rustc_middle::{
 use rustc_span::{Span, Spanned};
 
 use super::{
-    rules::{Coverage, UNKNOWN_DIMENSION},
+    rules::{Coverage, RuleMatch, UNKNOWN_DIMENSION},
     walk::{Callee, CapReached, Walker, facts, label, printed, printed_path},
 };
 
@@ -35,7 +35,7 @@ pub struct BodyVisit<'a, 'tcx> {
     observations: Vec<Observation>,
     edges: Vec<Edge>,
     /// Scopes that were already reconstructed, and whether a complete rule accounts for each
-    scopes: HashMap<SourceScope, bool>,
+    scopes: HashMap<SourceScope, Option<RuleMatch>>,
     /// Whether a function turned into a pointer counts as called, as in a formatting argument
     pub links_reified: bool,
 }
@@ -68,9 +68,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     /// Visits every block that is reachable without judging any condition
     pub fn run(&mut self, body: &'tcx Body<'tcx>) -> Result<(), CapReached> {
+        let mut recording = super::extract::Recording::new(
+            self.walker.node(self.instance),
+            body.basic_blocks.len(),
+        );
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
         while let Some(block) = pending.pop_front() {
+            let start = self.observations.len();
+            let before = self.edges.len();
             let data = &body.basic_blocks[block];
             let path = if data.is_cleanup {
                 EdgePath::Cleanup
@@ -78,14 +84,27 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 EdgePath::Normal
             };
             for statement in &data.statements {
-                if !self.is_reviewed(body, statement.source_info.scope) {
+                if let Some(rule) = self.is_reviewed(body, statement.source_info.scope) {
+                    recording.inline(block, &rule);
+                } else {
                     self.statement(body, &statement.kind, statement.source_info, path)?;
                 }
             }
             let terminator = data.terminator();
-            if !self.is_reviewed(body, terminator.source_info.scope) {
+            let calls = self.edges.len();
+            if let Some(rule) = self.is_reviewed(body, terminator.source_info.scope) {
+                recording.inline(block, &rule);
+            } else {
                 self.terminator(body, terminator, path)?;
             }
+            recording.record(
+                block,
+                terminator,
+                self.walker.locate(terminator.source_info.span),
+                &self.observations[start..],
+                calls != before || self.links_reified,
+                &self.edges[calls..],
+            );
             for successor in terminator.successors() {
                 if seen.insert(successor) {
                     pending.push_back(successor);
@@ -102,6 +121,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             );
         }
 
+        recording.finish(self.walker, body);
         Ok(())
     }
 
@@ -109,36 +129,36 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ///
     /// Returns whether one of them accounts for everything in the scope. Its code is then skipped,
     /// just like the body behind an ordinary call of the same operation
-    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> bool {
+    fn is_reviewed(&mut self, body: &'tcx Body<'tcx>, scope: SourceScope) -> Option<RuleMatch> {
         if let Some(is_reviewed) = self.scopes.get(&scope) {
-            return *is_reviewed;
+            return is_reviewed.clone();
         }
         let data = &body.source_scopes[scope];
         let parent = data.inlined_parent_scope.or(data.parent_scope);
-        let is_reviewed = parent.is_some_and(|parent| self.is_reviewed(body, parent))
-            || data
-                .inlined
-                .is_some_and(|(callee, span)| self.inlined_call(callee, span));
-        self.scopes.insert(scope, is_reviewed);
+        let is_reviewed = parent
+            .and_then(|parent| self.is_reviewed(body, parent))
+            .or_else(|| {
+                data.inlined
+                    .and_then(|(callee, span)| self.inlined_call(callee, span))
+            });
+        self.scopes.insert(scope, is_reviewed.clone());
 
         is_reviewed
     }
 
     /// Records the rule of an inlined call, and returns whether it is complete
-    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> bool {
+    fn inlined_call(&mut self, callee: Instance<'tcx>, span: Span) -> Option<RuleMatch> {
         let site = self.walker.locate(span);
         let Some(callee) = self.monomorphize(callee) else {
             let operation = label(callee);
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
-            return false;
+            return None;
         };
-        let Some(rule) = self.walker.rules.find(callee) else {
-            return false;
-        };
+        let rule = self.walker.rules.find(callee)?;
         self.walker.assumptions.extend(rule.assumptions);
         self.observations.extend(facts(&rule, site.clone()));
         match rule.coverage {
-            Coverage::Complete => return true,
+            Coverage::Complete => return Some(rule),
             Coverage::Partial | Coverage::PartialAddress => {}
             Coverage::PartialThreadLocal => {
                 self.unknown(UnknownReason::TlsInit, rule.operation, site);
@@ -149,7 +169,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Coverage::Missing(reason) => self.unknown(reason, rule.operation, site),
         }
 
-        false
+        None
     }
 
     fn statement(
@@ -439,7 +459,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 }
 
 /// The only assignment of a local
-enum Definition<'a, 'tcx> {
+pub(super) enum Definition<'a, 'tcx> {
     Copy(Local),
     Constant(&'a ConstOperand<'tcx>),
     Call(&'a Operand<'tcx>),
@@ -448,7 +468,7 @@ enum Definition<'a, 'tcx> {
 /// Follows a value through copies to the constant or call that it comes from
 ///
 /// Returns nothing when it is a parameter, or when any step has more than one origin
-fn trace<'a, 'tcx>(
+pub(super) fn trace<'a, 'tcx>(
     body: &'a Body<'tcx>,
     operand: &'a Operand<'tcx>,
 ) -> Option<Definition<'a, 'tcx>> {

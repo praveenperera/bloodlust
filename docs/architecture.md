@@ -308,7 +308,7 @@ The request file is a `DriverRequest`.
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -329,18 +329,19 @@ Cargo passes `--target <host>` explicitly, so units without `--target` are host 
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
 
-### Driver report, schema 2
+### Driver report, schema 3
 
-[`checker/tests/golden/driver-report-v2.json`](../checker/tests/golden/driver-report-v2.json) is the reference.
+[`checker/tests/golden/driver-report-v3.json`](../checker/tests/golden/driver-report-v3.json) is the reference.
 
 | Field | Content |
 |---|---|
 | `schema`, `rules_version` | Versions that must equal those of the command |
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
-| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
+| `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
 | `roots[].findings[]` | `code`, `violation`, exact number of `sources`, and one to three shortest `witnesses` |
 | `roots[].exhaustion` | `null`, or the `sources` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
+| `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |

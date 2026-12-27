@@ -62,6 +62,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "counts"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+ "mimalloc",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

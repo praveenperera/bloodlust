@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "run_id": "golden-1",
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
@@ -7,7 +7,7 @@
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",
-  "rules_version": 3,
+  "rules_version": 6,
   "roots": [
     {
       "path": "crate::draw",
@@ -54,6 +54,7 @@
           ]
         }
       ],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": null,
       "verdict": "fail"
     },
@@ -64,6 +65,7 @@
       "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
       "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": {
         "sources": 1,
         "witnesses": [

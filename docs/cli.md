@@ -2,7 +2,7 @@
 
 `cargo bloodlust` builds one Cargo target with a pinned compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
-A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
+A pass covers what the compiler can follow statically. The checker reports request bounds even for positive budgets. The runtime checks the actual request and byte totals on return.
 
 ## Requirements
 
@@ -122,13 +122,13 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 2,
+  "schema": 3,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 

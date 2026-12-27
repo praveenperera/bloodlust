@@ -7,4 +7,5 @@ pub mod bounds;
 pub mod command;
 pub mod graph;
 pub mod policy;
+pub mod quantities;
 pub mod report;

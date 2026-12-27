@@ -18,10 +18,10 @@ use crate::{
 };
 
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
-pub const REPORT_SCHEMA: u32 = 2;
+pub const REPORT_SCHEMA: u32 = 3;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
-pub const RULES_VERSION: u32 = 3;
+pub const RULES_VERSION: u32 = 6;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -315,6 +315,7 @@ pub enum Verdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RootReportWire", into = "RootReportWire")]
 pub struct RootReport {
+    bounds: crate::quantities::Quantities,
     path: RootPath,
     declared: Contract,
     inferred: Inferred,
@@ -324,6 +325,17 @@ pub struct RootReport {
 }
 
 impl RootReport {
+    /// Attaches the control flow results for this instance
+    pub fn with_bounds(mut self, bounds: crate::quantities::Quantities) -> Self {
+        self.bounds = bounds;
+        self
+    }
+
+    /// Returns the static counts for this root
+    pub fn bounds(&self) -> &crate::quantities::Quantities {
+        &self.bounds
+    }
+
     /// Builds a report whose findings explain exactly the violations of the contract
     ///
     /// # Errors
@@ -346,6 +358,7 @@ impl RootReport {
         }
 
         Ok(Self {
+            bounds: crate::quantities::Quantities::Unchecked {},
             path,
             declared,
             inferred,
@@ -401,6 +414,7 @@ impl RootReport {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RootReportWire {
+    bounds: crate::quantities::Quantities,
     path: RootPath,
     declared: Contract,
     check_mode: AllocationCheckMode,
@@ -418,6 +432,7 @@ impl From<RootReport> for RootReportWire {
         Self {
             check_mode: report.declared.allocation.check_mode(),
             verdict: report.verdict(),
+            bounds: report.bounds,
             path: report.path,
             declared: report.declared,
             inferred: report.inferred,
@@ -441,7 +456,8 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.rule_hits,
             wire.findings,
             wire.exhaustion,
-        )?;
+        )?
+        .with_bounds(wire.bounds);
         if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
             return Err(ReportError::DerivedFieldMismatch);
         }
@@ -907,7 +923,7 @@ mod tests {
 
     use super::{CheckReport, DiagnosticCode, DriverReport, DriverRequest, Verdict};
 
-    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v2.json");
+    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v3.json");
 
     fn rejected(edit: fn(&mut Value), message: &str) {
         let mut value: Value = from_str(GOLDEN).unwrap();
@@ -986,7 +1002,7 @@ mod tests {
         let report: Value = from_str(GOLDEN).unwrap();
         let mismatch = json!({
             "result": "inventory-mismatch",
-            "schema": 2,
+            "schema": 3,
             "mismatches": [{"code": "BL301", "path": "crate::draw"}],
             "report": report,
         });
@@ -1007,7 +1023,7 @@ mod tests {
     #[test]
     fn requests_need_an_absolute_report_path() {
         let request = json!({
-            "schema": 2,
+            "schema": 3,
             "run_id": "0193-a",
             "report_path": "/tmp/run/report.json",
             "package": "frame-demo",

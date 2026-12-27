@@ -345,6 +345,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Va
         "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
+      "bounds": {"kind": "unchecked"},
         "exhaustion": null,
         "verdict": "pass",
     })
@@ -355,7 +356,7 @@ fn passing_report() -> Value {
     let limited = json!({"kind": "limited", "allocations": 4, "bytes": 4096});
 
     json!({
-        "schema": 2,
+        "schema": 3,
         "run_id": "@RUN_ID@",
         "package": "frame-demo",
         "target": {"kind": "bin", "name": "frame-demo"},
@@ -363,7 +364,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 3,
+        "rules_version": 6,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),

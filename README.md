@@ -6,7 +6,7 @@ Bloodlust checks contracts on Rust functions.
 - `no_alloc` and `budget(...)` cap heap requests for a call
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
+Runtime budgets and scoped resources work on stable Rust. Static [request bounds](docs/counts.md), service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
 
 ## Install
 
@@ -185,7 +185,8 @@ bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
 pass crate::draw
 pass crate::host_time
 pass crate::copy_frame
-  note: the allocation budget is only checked when the code runs
+  proven: at most 1 allocation requests, 4 allowed
+  note: only the runtime checks the byte limit
 assumes: panic-machinery, allocator-internals, meter-instrumentation
 result: pass, all 3 contracts hold
 ```

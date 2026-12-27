@@ -1,0 +1,485 @@
+//! Project the walk onto control flow without resolving a second set of calls
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use bloodlust_checker::{
+    bounds::{self, Block, BlockId, Body, Bound, Edge, End, Event, Fact, Metric, Program, Returns},
+    graph::{
+        self, Graph, GraphBuilder, NodeBody, NodeId, Observation, SourceLocation, UnknownReason,
+    },
+    quantities::{Count, Counts, Position, Quantities},
+    report::RootReport,
+};
+use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
+
+use super::{guard::Guard, rules::RuleMatch, walk::Walker};
+
+/// Independent facts that an opaque call can hide
+fn unknown(reason: UnknownReason) -> Vec<Event> {
+    [
+        Fact::Count(Metric::Allocation),
+        Fact::Count(Metric::Copy),
+        Fact::Count(Metric::Relocation),
+        Fact::Steps,
+    ]
+    .map(|fact| Event::Unknown(fact, reason))
+    .into()
+}
+
+fn leaf(rule: &RuleMatch) -> Vec<Event> {
+    let mut events = Vec::new();
+    if rule.may_allocate {
+        // only the primitives take one request. A may-allocate service can take many
+        events.push(match rule.id.as_str() {
+            "alloc::global-alloc"
+            | "alloc::global-alloc-zeroed"
+            | "alloc::global-realloc"
+            | "alloc::global-grow"
+            | "alloc::global-shrink"
+            | "alloc::box-new"
+            | "alloc::system-alloc"
+            | "alloc::system-alloc-zeroed"
+            | "alloc::system-realloc"
+            | "alloc::system-grow" => Event::Count(Metric::Allocation),
+            _ => Event::Unknown(
+                Fact::Count(Metric::Allocation),
+                UnknownReason::OpaqueDependency,
+            ),
+        });
+    }
+    events
+}
+
+pub(super) fn block(end: End) -> Block {
+    Block {
+        site: None,
+        events: vec![],
+        end,
+    }
+}
+
+pub(super) fn branch(edges: impl IntoIterator<Item = Edge>) -> End {
+    let mut edges = edges.into_iter();
+    match edges.next() {
+        Some(first) => End::Branch(first, edges.collect()),
+        None => End::Stop,
+    }
+}
+
+fn stub(id: NodeId, events: Vec<Event>, callee: Option<NodeId>) -> Body {
+    let normal = BlockId {
+        function: id,
+        index: 1,
+    };
+    let unwind = BlockId {
+        function: id,
+        index: 2,
+    };
+    let end = match callee {
+        Some(callee) => End::Call {
+            callee,
+            normal: Some(normal),
+            unwind,
+        },
+        None => branch([Edge::Normal(normal), Edge::Unwind(unwind)]),
+    };
+    Body {
+        return_budget: None,
+        blocks: vec![
+            Block {
+                events,
+                ..block(end)
+            },
+            block(End::Return),
+            block(End::Unwind),
+        ],
+    }
+}
+
+/// MIR blocks keep their indices. The three additional blocks express implicit exits
+pub(super) struct Recording {
+    function: NodeId,
+    body: Body,
+    resume: BlockId,
+    stop: BlockId,
+    ret: BlockId,
+    unmetered: bool,
+}
+
+impl Recording {
+    pub(super) fn new(function: NodeId, size: usize) -> Self {
+        let at = |index| BlockId { function, index };
+        let mut blocks = vec![block(End::Stop); size];
+        blocks.extend([block(End::Unwind), block(End::Stop), block(End::Return)]);
+        Self {
+            function,
+            body: Body {
+                blocks,
+                return_budget: None,
+            },
+            resume: at(size),
+            stop: at(size + 1),
+            ret: at(size + 2),
+            unmetered: false,
+        }
+    }
+
+    /// Preserve the effects of skipped inline scopes on every path through them
+    pub(super) fn inline(&mut self, bb: BasicBlock, reviewed: &RuleMatch) {
+        self.unmetered |= reviewed.id.as_str().starts_with("alloc::system-");
+        self.body.blocks[bb.as_usize()]
+            .events
+            .extend(leaf(reviewed));
+    }
+
+    pub(super) fn record(
+        &mut self,
+        bb: BasicBlock,
+        term: &mir::Terminator<'_>,
+        site: Option<SourceLocation>,
+        observations: &[Observation],
+        indirect: bool,
+        calls: &[graph::Edge],
+    ) {
+        let at = |bb: BasicBlock| BlockId {
+            function: self.function,
+            index: bb.as_usize(),
+        };
+        let unwind = |action: UnwindAction| match action {
+            UnwindAction::Continue => self.resume,
+            UnwindAction::Cleanup(target) => at(target),
+            UnwindAction::Terminate(_) | UnwindAction::Unreachable => self.stop,
+        };
+        let current = &mut self.body.blocks[bb.as_usize()];
+        current.site = site;
+        for observation in observations {
+            if let graph::Fact::Unknown(missing) = observation.fact {
+                current.events.extend(unknown(missing.reason));
+            }
+        }
+        // a stored callback can be called repeatedly, at a different instruction
+        if indirect || calls.len() > 1 {
+            current
+                .events
+                .extend(unknown(UnknownReason::FunctionPointer));
+        }
+        let call = |normal: Option<BlockId>, unwind| match calls {
+            [edge] => End::Call {
+                callee: edge.callee,
+                normal,
+                unwind,
+            },
+            _ => branch(
+                normal
+                    .map(Edge::Normal)
+                    .into_iter()
+                    .chain([Edge::Unwind(unwind)]),
+            ),
+        };
+        current.end = match &term.kind {
+            TerminatorKind::Call {
+                target,
+                unwind: action,
+                ..
+            } => call(target.map(at), unwind(*action)),
+            TerminatorKind::TailCall { .. } => call(Some(self.ret), self.resume),
+            TerminatorKind::Drop {
+                target,
+                unwind: action,
+                drop: None,
+                ..
+            } => call(Some(at(*target)), unwind(*action)),
+            TerminatorKind::Drop {
+                target,
+                unwind: action,
+                drop: Some(drop),
+                ..
+            } => {
+                current.events.extend(unknown(UnknownReason::Coroutine));
+                branch([
+                    Edge::Normal(at(*target)),
+                    Edge::Normal(at(*drop)),
+                    Edge::Unwind(unwind(*action)),
+                ])
+            }
+            TerminatorKind::Assert {
+                target,
+                unwind: action,
+                ..
+            }
+            | TerminatorKind::FalseUnwind {
+                real_target: target,
+                unwind: action,
+            } => branch([Edge::Normal(at(*target)), Edge::Unwind(unwind(*action))]),
+            TerminatorKind::InlineAsm {
+                targets,
+                unwind: action,
+                ..
+            } => {
+                current
+                    .events
+                    .extend(unknown(UnknownReason::InlineAssembly));
+                branch(
+                    targets
+                        .iter()
+                        .map(|&bb| Edge::Normal(at(bb)))
+                        .chain([Edge::Unwind(unwind(*action))]),
+                )
+            }
+            TerminatorKind::Yield { .. } | TerminatorKind::CoroutineDrop => {
+                current.events.extend(unknown(UnknownReason::Coroutine));
+                branch(
+                    term.successors()
+                        .map(|bb| Edge::Normal(at(bb)))
+                        .chain([Edge::Unwind(self.resume)]),
+                )
+            }
+            TerminatorKind::Goto { .. }
+            | TerminatorKind::SwitchInt { .. }
+            | TerminatorKind::FalseEdge { .. } => {
+                branch(term.successors().map(|bb| Edge::Normal(at(bb))))
+            }
+            TerminatorKind::Return => End::Return,
+            TerminatorKind::UnwindResume => End::Unwind,
+            TerminatorKind::Unreachable | TerminatorKind::UnwindTerminate(_) => End::Stop,
+        };
+    }
+
+    pub(super) fn finish<'tcx>(self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
+        if self.unmetered {
+            walker.input.unmetered.insert(self.function);
+        }
+        let guard = Guard::recognize(walker, mir, &self.body);
+        if let Some(guard) = guard {
+            walker.input.guards.insert(self.function, guard);
+        }
+        walker.input.bodies.insert(self.function, self.body);
+    }
+}
+
+/// Compiler-independent input collected in the instance namespace of the walk
+#[derive(Debug, Default)]
+pub(super) struct Input {
+    keys: HashMap<NodeId, String>,
+    bodies: HashMap<NodeId, Body>,
+    guards: HashMap<NodeId, Guard>,
+    unmetered: HashSet<NodeId>,
+}
+
+impl Input {
+    pub(super) fn identify(&mut self, id: NodeId, key: Option<String>) {
+        if let Some(key) = key {
+            self.keys.insert(id, key);
+        }
+    }
+
+    pub(super) fn key(&self, id: NodeId) -> Option<&str> {
+        self.keys.get(&id).map(String::as_str)
+    }
+
+    pub(super) fn complete(&mut self, id: NodeId, node: &NodeBody, rule: Option<RuleMatch>) {
+        if matches!(node, NodeBody::Reviewed(rule) if rule.rule.as_str().starts_with("alloc::system-"))
+        {
+            self.unmetered.insert(id);
+        }
+        let (events, callee) = match node {
+            NodeBody::Opaque { missing, .. } => (unknown(missing.reason), None),
+            NodeBody::Reviewed(_) => (leaf(&rule.expect("reviewed node has a rule")), None),
+            NodeBody::Analyzed {
+                observations,
+                edges,
+            } => {
+                if self.bodies.contains_key(&id) {
+                    return;
+                }
+                // constructors, inert drop glue and the runtime arm of const_eval_select
+                let events = observations
+                    .iter()
+                    .flat_map(|observation| match observation.fact {
+                        graph::Fact::Unknown(missing) => unknown(missing.reason),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                (events, edges.first().map(|edge| edge.callee))
+            }
+        };
+        self.bodies.insert(id, stub(id, events, callee));
+    }
+
+    pub(super) fn reports(mut self, graph: &Graph) -> Result<Vec<RootReport>, bounds::InputError> {
+        let mut namespace = Namespace::new(graph);
+        // System bypasses the global meter. Never use the guard to reduce those requests
+        let mut callers = vec![vec![]; graph.nodes().len()];
+        for &id in &namespace.original {
+            for edge in edges(graph, id) {
+                callers[edge.callee.index()].push(id);
+            }
+        }
+        let mut pending: Vec<_> = self.unmetered.iter().copied().collect();
+        while let Some(id) = pending.pop() {
+            self.guards.remove(&id);
+            for &caller in &callers[id.index()] {
+                if self.unmetered.insert(caller) {
+                    pending.push(caller);
+                }
+            }
+        }
+        let mut entries = HashMap::new();
+        for &id in namespace.original.clone().iter() {
+            let Some(guard) = self.guards.remove(&id) else {
+                continue;
+            };
+            let raw = namespace.extra(id);
+            let guarded = namespace.extra(id);
+            let body = self.bodies.get_mut(&id).expect("recorded guard");
+            let (original, region) = guard.split(body, raw, guarded);
+            self.bodies.insert(raw, original);
+            self.bodies.insert(guarded, region);
+            entries.insert(id, raw);
+        }
+        let index = namespace.builder.finish().expect("all ids described");
+        let program = Program::new(&index, self.bodies)?;
+        let analysis = bounds::analyze(&program);
+        Ok(graph::analyze(graph)
+            .into_iter()
+            .zip(graph.roots())
+            .map(|(report, root)| {
+                let entry = entries.get(&root.entry).copied().unwrap_or(root.entry);
+                let paths = Paths::new(graph, root.entry);
+                let source = Sources {
+                    graph: &index,
+                    program: &program,
+                    paths: &paths,
+                };
+                let summary = analysis.summary(entry);
+                report.with_bounds(Quantities::Checked {
+                    prefixes: source.counts(&summary.prefixes),
+                    returns: match summary.returns {
+                        Returns::Never => None,
+                        Returns::Possible(counts) => Some(source.counts(&counts)),
+                    },
+                })
+            })
+            .collect())
+    }
+}
+
+// separate the synthetic regions from the public graph and its instance and edge counts
+struct Namespace {
+    builder: GraphBuilder,
+    original: Vec<NodeId>,
+    labels: Vec<String>,
+}
+
+impl Namespace {
+    fn new(graph: &Graph) -> Self {
+        let mut this = Self {
+            builder: GraphBuilder::new(),
+            original: vec![],
+            labels: vec![],
+        };
+        for node in graph.nodes() {
+            let id = this.add(node.label.clone());
+            this.original.push(id);
+        }
+        this
+    }
+
+    fn add(&mut self, label: String) -> NodeId {
+        let id = self.builder.intern(label.clone());
+        self.labels.push(label);
+        self.builder
+            .describe(
+                id,
+                NodeBody::Analyzed {
+                    observations: vec![],
+                    edges: vec![],
+                },
+            )
+            .expect("fresh id");
+        id
+    }
+
+    fn extra(&mut self, id: NodeId) -> NodeId {
+        self.add(self.labels[id.index()].clone())
+    }
+}
+
+fn edges(graph: &Graph, id: NodeId) -> &[graph::Edge] {
+    match &graph.nodes()[id.index()].body {
+        NodeBody::Analyzed { edges, .. } => edges,
+        _ => &[],
+    }
+}
+
+struct Paths<'a> {
+    incoming: HashMap<NodeId, (NodeId, &'a graph::Edge)>,
+}
+
+impl<'a> Paths<'a> {
+    fn new(graph: &'a Graph, root: NodeId) -> Self {
+        let mut incoming = HashMap::new();
+        let mut queue = VecDeque::from([root]);
+        while let Some(id) = queue.pop_front() {
+            for edge in edges(graph, id) {
+                if edge.callee != root
+                    && let std::collections::hash_map::Entry::Vacant(slot) =
+                        incoming.entry(edge.callee)
+                {
+                    slot.insert((id, edge));
+                    queue.push_back(edge.callee);
+                }
+            }
+        }
+        Self { incoming }
+    }
+}
+
+struct Sources<'a> {
+    graph: &'a Graph,
+    program: &'a Program,
+    paths: &'a Paths<'a>,
+}
+
+impl Sources<'_> {
+    fn position(&self, at: BlockId) -> Position {
+        Position {
+            function: self.graph.nodes()[at.function.index()].label.clone(),
+            site: self
+                .program
+                .block(at)
+                .and_then(|block| block.site.clone())
+                .or_else(|| self.paths.incoming.get(&at.function)?.1.site.clone()),
+        }
+    }
+
+    fn count(&self, value: &Bound) -> Count {
+        match value {
+            Bound::Finite(maximum) => Count::Finite { maximum: *maximum },
+            Bound::Repeated(cycle) => Count::Repeated {
+                recursive: cycle.recursive,
+                cycle: cycle.path.iter().map(|&at| self.position(at)).collect(),
+            },
+            Bound::Overflow => Count::Overflow {},
+            Bound::Unknown(reason) => {
+                let (at, reason) = match *reason {
+                    bounds::Unknown::Operation(at, reason) => (at, reason),
+                    bounds::Unknown::Missing(function) => (
+                        BlockId { function, index: 0 },
+                        UnknownReason::UnsupportedRoot,
+                    ),
+                };
+                Count::Unknown {
+                    reason,
+                    at: self.position(at),
+                }
+            }
+        }
+    }
+
+    fn counts(&self, counts: &bounds::Counts) -> Counts {
+        Counts {
+            allocations: self.count(&counts.allocations),
+        }
+    }
+}

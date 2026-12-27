@@ -9,6 +9,7 @@ use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
     graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
+    quantities::{Count, Position, Quantities},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
         Violation, Witness,
@@ -84,7 +85,40 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         write_finding(out, root, finding)?;
     }
 
-    if root.declared().allocation.check_mode() == AllocationCheckMode::RuntimeOnly {
+    if let Quantities::Checked {
+        prefixes, returns, ..
+    } = root.bounds()
+    {
+        if let Some(counts) = returns {
+            write_count(out, "allocation requests on return", &counts.allocations)?;
+            if let AllocationPolicy::Limited(limits) = root.declared().allocation
+                && let Some(limit) = limits.allocations()
+            {
+                match counts.allocations {
+                    Count::Finite { maximum } if maximum <= limit => writeln!(
+                        out,
+                        "  proven: at most {maximum} allocation requests, {limit} allowed"
+                    )?,
+                    _ => writeln!(
+                        out,
+                        "  note: the limit of {limit} requests still needs the runtime check"
+                    )?,
+                }
+            }
+        } else {
+            writeln!(out, "  no normal return")?;
+        }
+        write_count(
+            out,
+            "allocation requests including unwind and unfinished calls",
+            &prefixes.allocations,
+        )?;
+        if let AllocationPolicy::Limited(limits) = root.declared().allocation
+            && limits.bytes().is_some()
+        {
+            writeln!(out, "  note: only the runtime checks the byte limit")?;
+        }
+    } else if root.declared().allocation.check_mode() == AllocationCheckMode::RuntimeOnly {
         writeln!(
             out,
             "  note: the allocation budget is only checked when the code runs"
@@ -97,6 +131,35 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         write_exhaustion(out, root, exhaustion)?;
     }
 
+    Ok(())
+}
+
+fn write_count(out: &mut String, label: &str, count: &Count) -> fmt::Result {
+    write!(out, "  {label}: ")?;
+    match count {
+        Count::Finite { maximum } => writeln!(out, "at most {maximum}"),
+        Count::Repeated { recursive, cycle } => {
+            let kind = if *recursive { "recursion" } else { "loop" };
+            writeln!(out, "no bound, {kind}")?;
+            write_path(out, cycle)
+        }
+        Count::Unknown { reason, at } => {
+            writeln!(out, "unknown ({})", wire_name(reason))?;
+            write_path(out, std::slice::from_ref(at))
+        }
+        Count::Overflow {} => writeln!(out, "no bound fits in 64 bits"),
+    }
+}
+
+fn write_path(out: &mut String, path: &[Position]) -> fmt::Result {
+    for position in path {
+        writeln!(
+            out,
+            "    {}{}",
+            position.function,
+            describe_site(position.site.as_ref())
+        )?;
+    }
     Ok(())
 }
 
