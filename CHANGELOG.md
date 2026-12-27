@@ -2,9 +2,21 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
-## 0.1.1
+## 0.1.2
 
-The checker now uses `cargo check` and keeps dependencies in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache). If the cache is read-only or access is denied, the command warns once and uses a temporary build. It analyzes the selected target on every run. Run `cargo build` separately to check code generation and linking.
+Repeated checks are much faster. `cargo bloodlust` now keeps dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and compiles only what changed. It still analyzes the selected target on every run.
+
+- The first check of a target still compiles everything, and so does a check with another working directory, profile or feature set
+- When a path, Git or vendored dependency changes, that dependency, `bloodlust` and every crate that uses one of them are compiled again
+- When the project has its own procedural macros, their users, `bloodlust` and every crate that uses it are compiled on every run
+- When a build script does not come from a crates.io download, nothing is kept and the command names the package. This includes every project that vendors all its dependencies
+- The cache is in `~/.cache/bloodlust` and has no size limit. `BLOODLUST_CACHE_DIR` selects another directory. If the default directory cannot be used, the command prints a warning and works without it
+
+The command now runs `cargo check` instead of `cargo build`, so it no longer reports errors from code generation or linking of the selected target. Run `cargo build` separately to find them.
+
+`cargo bloodlust --version` prints the version of the checker and its pinned toolchain.
+
+## 0.1.1
 
 Fixed a checker bug that stopped valid crates from compiling. Projects that used `thiserror` could get an error about `extern crate std as core`. Calls to a crate’s own exported macros through `crate::` could cause an error or a future compatibility warning. The checker also accepts crates that register their own tools or enable the same nightly features.
 

@@ -8,7 +8,7 @@ What a contract costs at run time and at build time, measured on one machine on 
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
-- **`cargo bloodlust check` costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time.
+- **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
 
