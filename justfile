@@ -546,6 +546,8 @@ _skill-guide guide:
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
     export BLOODLUST_CACHE_DIR=$out/cache
+    # the guides show plain text, and CI asks Cargo for colors
+    export CARGO_TERM_COLOR=never
     touch "$out/output"
     fail() {
         echo "error: $1" >&2
