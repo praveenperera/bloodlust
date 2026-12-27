@@ -35,6 +35,8 @@ Since 0.3.0, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` 
 
 Since 0.3.0, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
+The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
+
 ## Where it can go
 
 A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use `effects` and `no_alloc(static)`.

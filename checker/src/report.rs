@@ -794,7 +794,7 @@ pub enum Assumption {
     PanicMachinery,
     /// Process termination is outside the graph
     ProcessTermination,
-    /// The chosen allocator does not use services
+    /// The global allocator uses no services, ends every request and copies only what it resizes
     AllocatorInternals,
     /// The bloodlust runtime itself was reviewed instead of analyzed
     MeterInstrumentation,
