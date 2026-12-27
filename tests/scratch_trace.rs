@@ -9,13 +9,16 @@
 use std::{
     alloc::{Allocator, Layout},
     env,
-    fmt::Write,
-    fs,
+    fs::File,
+    io::{LineWriter, Write},
     mem::MaybeUninit,
     ptr::NonNull,
 };
 
 use bloodlust::Scratch;
+
+/// Every line reaches the file at once, so a defect that ends the program leaves the steps before it
+type Trace = LineWriter<File>;
 
 const RUNS: u32 = 60;
 const STEPS: u32 = 120;
@@ -71,7 +74,7 @@ impl<const N: usize> Node<N> {
         self.kids[index].pick(random)
     }
 
-    fn state(&self, out: &mut String) {
+    fn state(&self, out: &mut Trace) {
         let (id, scratch) = (self.id, self.scratch());
         let (used, peak, left) = (scratch.used(), scratch.peak(), scratch.remaining());
         let capacity = scratch.capacity();
@@ -79,7 +82,7 @@ impl<const N: usize> Node<N> {
         self.kids.iter().for_each(|kid| kid.state(out));
     }
 
-    fn step(&mut self, next: &mut usize, random: &mut Random, out: &mut String) {
+    fn step(&mut self, next: &mut usize, random: &mut Random, out: &mut Trace) {
         let (id, scratch) = (self.id, self.scratch());
         match random.below(16) {
             0..5 => {
@@ -160,7 +163,7 @@ impl<const N: usize> Node<N> {
         old: Option<(NonNull<u8>, Layout)>,
         layout: Layout,
         result: Option<NonNull<[u8]>>,
-        out: &mut String,
+        out: &mut Trace,
     ) {
         let (id, size, align) = (self.id, layout.size(), layout.align());
         match old {
@@ -184,7 +187,7 @@ impl<const N: usize> Node<N> {
     }
 }
 
-fn record<const N: usize>(random: &mut Random, out: &mut String) {
+fn record<const N: usize>(random: &mut Random, out: &mut Trace) {
     for _ in 0..RUNS {
         let (skip, capacity) = (random.below(32), random.below(200));
         let storage = Box::leak(Box::new_uninit_slice(skip + capacity));
@@ -204,7 +207,7 @@ fn record<const N: usize>(random: &mut Random, out: &mut String) {
 #[ignore = "writes a trace for `just prove-scratch`"]
 fn record_trace() {
     let path = env::var_os("SCRATCH_TRACE").expect("SCRATCH_TRACE names the file to write");
-    let mut out = String::new();
+    let mut out = LineWriter::new(File::create(path).unwrap());
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     record::<0>(&mut random, &mut out);
     record::<1>(&mut random, &mut out);
@@ -213,6 +216,5 @@ fn record_trace() {
     record::<4>(&mut random, &mut out);
     record::<7>(&mut random, &mut out);
     record::<16>(&mut random, &mut out);
-    out.push_str("end\n");
-    fs::write(path, out).unwrap();
+    writeln!(out, "end").unwrap();
 }

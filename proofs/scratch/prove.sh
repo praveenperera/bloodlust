@@ -159,8 +159,8 @@ mutation() {
         return 1
     fi
     if jq -e --arg name "$name" '.mutations[$name].replay' "$table" > /dev/null; then
-        # only a difference counts, a recorder that fails has shown nothing
-        if ! record "$tree" "$tree/trace" 2> "$tree/record.log"; then
+        # a defect can end the recorder, but only a difference in the steps before that counts
+        if ! record "$tree" "$tree/trace" 2> "$tree/record.log" && [[ ! -s "$tree/trace" ]]; then
             tail -n 20 "$tree/record.log"
             echo "$name: no steps were recorded, so the replay shows nothing"
             return 1

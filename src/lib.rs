@@ -33,7 +33,7 @@
 //! can build the library once with all of them, and every crate still works
 
 // the pinned compilers of Miri and Kani predate stabilization of the scratch allocator API
-#![cfg_attr(any(miri, kani), feature(allocator_api))]
+#![cfg_attr(all(any(miri, kani), feature = "scratch"), feature(allocator_api))]
 // docs.rs builds with nightly and shows which feature each item needs
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // the links above have no target when their feature is off
