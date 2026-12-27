@@ -280,7 +280,7 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | `Reviewed` | A rule is complete for services **and** allocation |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
-- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. For a direct field of a constant struct or tuple, it reads the pointer at the field offset in the compiler's layout. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.

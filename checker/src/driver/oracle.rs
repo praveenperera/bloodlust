@@ -351,7 +351,6 @@ fn oracle_constants_and_thread_locals_expose_stored_callbacks() {
             definition.assert(services, allocates, &[]);
             match route {
                 "object" => concrete.assert(&[], false, &[UnknownReason::DynamicDispatch]),
-                "field" => concrete.assert(&[], false, &[UnknownReason::FunctionPointer]),
                 _ => concrete.assert(services, allocates, &[]),
             }
             count += 1;

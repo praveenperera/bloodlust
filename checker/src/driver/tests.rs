@@ -2255,6 +2255,41 @@ fn constant_function_pointers_are_resolved() {
 }
 
 #[test]
+fn constant_calls_follow_only_the_selected_unchanged_field() {
+    let checked = analyze(&marked(
+        r#"
+        fn plain() {}
+        fn timed() { std::time::Instant::now(); }
+        struct Callbacks { tag: u8, first: fn(), second: fn() }
+        const BOTH: Callbacks = Callbacks { tag: 1, first: plain, second: timed };
+        const PAIR: (fn(), fn()) = (timed, plain);
+        #[root] fn clean() { (BOTH.first)(); (PAIR.1)(); }
+        #[root] fn timed_field() { (BOTH.second)(); }
+        #[root] fn timed_tuple() { let f = PAIR.0; f(); }
+        #[root] fn replaced(change: bool) {
+            let mut v = BOTH;
+            if change { v.first = timed; }
+            (v.first)();
+        }
+        #[root] fn borrowed() {
+            let mut v = BOTH;
+            std::mem::swap(&mut v.first, &mut v.second);
+            (v.first)();
+        }
+        "#,
+    ));
+    checked.root("crate::clean").assert(&[], false, &[]);
+    for path in ["crate::timed_field", "crate::timed_tuple"] {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    for path in ["crate::replaced", "crate::borrowed"] {
+        checked
+            .root(path)
+            .assert(&[], false, &[UnknownReason::FunctionPointer]);
+    }
+}
+
+#[test]
 fn generic_supertraits_and_nested_projections_are_caller_choices() {
     let checked = analyze(&marked(
         r#"

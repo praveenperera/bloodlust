@@ -16,13 +16,15 @@ use bloodlust_checker::{
     graph::{Edge, EdgeKind, EdgePath, Fact, NodeBody, Observation, Site, Unknown, UnknownReason},
     report::{Assumption, CallerOperation},
 };
+use rustc_abi::FieldIdx;
 use rustc_ast::InlineAsmOptions;
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Location, Operand, Place,
-        ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator, TerminatorKind,
-        interpret::GlobalAlloc,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, ConstValue, Local, Location, Operand,
+        Place, ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator,
+        TerminatorKind,
+        interpret::{GlobalAlloc, alloc_range},
         visit::{MutatingUseContext, PlaceContext, Visitor},
     },
     ty::{
@@ -638,13 +640,45 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         body: &Body<'tcx>,
         pointer: &Operand<'tcx>,
     ) -> Option<Instance<'tcx>> {
-        let Some(Definition::Constant(constant)) = trace(body, pointer) else {
-            return None;
-        };
         let tcx = self.walker.tcx;
-        let value = self
-            .instantiate(constant.const_)?
-            .try_eval_scalar(tcx, self.walker.env(self.context))?;
+        let env = self.walker.env(self.context);
+        let value = match trace(body, pointer)? {
+            Definition::Constant(c) => self.instantiate(c.const_)?.try_eval_scalar(tcx, env)?,
+            Definition::Field(local, index) => {
+                // require a single store of the whole constant and no writes to its fields
+                let Definition::Constant(c) = definition(body, local)? else {
+                    return None;
+                };
+                let constant = self.instantiate(c.const_)?;
+                let ty = constant.ty();
+                if ty != self.instantiate(body.local_decls[local].ty)?
+                    || !(matches!(ty.kind(), ty::Tuple(_))
+                        || ty.ty_adt_def().is_some_and(|adt| adt.is_struct()))
+                {
+                    return None;
+                }
+                let layout = tcx.layout_of(env.as_query_input(ty)).ok()?;
+                let field = layout.fields.offset(index.as_usize());
+                let size = tcx.data_layout.pointer_size();
+                match constant.eval(tcx, env, c.span).ok()? {
+                    ConstValue::Scalar(value) if field.bytes() == 0 && size == layout.size => value,
+                    ConstValue::Indirect { alloc_id, offset } => tcx
+                        .global_alloc(alloc_id)
+                        .unwrap_memory()
+                        .inner()
+                        .read_scalar(&tcx, alloc_range(offset + field, size), true)
+                        .ok()?,
+                    // only a scalar pointer or an in-memory field can hold the target
+                    ConstValue::ZeroSized | ConstValue::Slice { .. } | ConstValue::Scalar(_) => {
+                        return None;
+                    }
+                }
+            }
+            Definition::Copy(_)
+            | Definition::Parameter(_)
+            | Definition::Call(_)
+            | Definition::Unsize(..) => return None,
+        };
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
@@ -777,10 +811,20 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 /// The only assignment of a local
 enum Definition<'a, 'tcx> {
     Copy(Local),
+    Field(Local, FieldIdx),
     Parameter(Local),
     Unsize(&'a Operand<'tcx>, Ty<'tcx>),
     Constant(&'a ConstOperand<'tcx>),
     Call(&'a Operand<'tcx>),
+}
+
+/// A field of an owned value has no intervening dereference or dynamic index
+fn copied<'a, 'tcx>(place: Place<'tcx>) -> Option<Definition<'a, 'tcx>> {
+    match place.projection.as_ref() {
+        [] => Some(Definition::Copy(place.local)),
+        [ProjectionElem::Field(index, _)] => Some(Definition::Field(place.local, *index)),
+        _ => None,
+    }
 }
 
 /// Follows copies and reborrows back to the value that supplied the local
@@ -790,20 +834,19 @@ fn trace<'a, 'tcx>(
     body: &'a Body<'tcx>,
     operand: &'a Operand<'tcx>,
 ) -> Option<Definition<'a, 'tcx>> {
-    let mut local = match operand {
-        Operand::Constant(constant) => return Some(Definition::Constant(constant)),
-        Operand::Copy(place) | Operand::Move(place) => place.as_local()?,
+    let mut origin = match operand {
+        Operand::Constant(constant) => Definition::Constant(constant),
+        Operand::Copy(place) | Operand::Move(place) => copied(*place)?,
         Operand::RuntimeChecks(_) => return None,
     };
     let mut seen = HashSet::new();
-    while seen.insert(local) && local.as_usize() != 0 {
-        match definition(body, local)? {
-            Definition::Copy(source) => local = source,
-            origin => return Some(origin),
+    while let Definition::Copy(local) = origin {
+        if local.as_usize() == 0 || !seen.insert(local) {
+            return None;
         }
+        origin = definition(body, local)?;
     }
-
-    None
+    Some(origin)
 }
 
 /// All potential writes, including outputs of assembly and writes through an alias
@@ -875,7 +918,7 @@ fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition
                 {
                     Some(Definition::Copy(place.local))
                 }
-                Rvalue::Use(source, _) => Some(Definition::Copy(source.place()?.as_local()?)),
+                Rvalue::Use(source, _) => copied(source.place()?),
                 // other producers cannot prove a unique unchanged argument
                 Rvalue::Ref(..)
                 | Rvalue::Cast(..)
