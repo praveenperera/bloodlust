@@ -49,7 +49,10 @@ pub fn runtime_crate(span: Span) -> Result<TokenStream> {
         Err(error) => {
             return Err(Error::new(
                 Span::call_site(),
-                format!("a budget needs `bloodlust` as a direct dependency: {error}"),
+                format!(
+                    "`no_alloc` and `budget(...)` need `bloodlust` as a direct dependency, \
+                     `no_alloc(static)` does not: {error}"
+                ),
             ));
         }
     };
