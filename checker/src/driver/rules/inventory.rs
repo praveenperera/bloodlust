@@ -384,6 +384,13 @@ pub(super) const RULES: &[Rule] = &[
         "alloc::raw_vec::RawVecInner::try_allocate_in",
         "alloc::raw-vec-allocate",
     ),
+    // the sysroot omits the body. String delegates to its byte vector
+    complete(
+        super::super::copies::STRING_CLONE,
+        "alloc::string-clone",
+        NONE,
+        true,
+    ),
     allocates("alloc::string::String::push_str", "alloc::string-grow"),
     allocates("alloc::string::String::push", "alloc::string-grow"),
     allocates("alloc::string::String::reserve", "alloc::string-grow"),
@@ -462,6 +469,11 @@ pub(super) const RULES: &[Rule] = &[
         NONE,
         false,
         Coverage::Missing(UnknownReason::DynamicDispatch),
+    ),
+    // the pinned x86 build reads processor registers and initializes three atomic words
+    inert(
+        "std_detect::detect::cache::detect_and_initialize",
+        "support::cpu-features",
     ),
     // text and number helpers over their arguments, shipped without MIR
     inert("core::str::count::do_count_chars", "support::text-scan"),

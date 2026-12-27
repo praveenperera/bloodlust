@@ -150,7 +150,7 @@ fn oracle_generic_contracts_cover_the_work_of_their_inputs() {
             source.push('}');
         }
         let checked = analyze(&marked(&source));
-        let reports = checked.0.reports();
+        let reports = checked.graph_reports();
         let verdicts = reports
             .iter()
             .map(|r| (r.path().as_str(), r.verdict()))

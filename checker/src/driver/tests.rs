@@ -330,6 +330,10 @@ struct Reached<'a> {
 }
 
 impl Checked {
+    fn graph_reports(&self) -> Vec<bloodlust_checker::report::RootReport> {
+        Analysis::graph_reports(&self.0.graph, &self.0.callers)
+    }
+
     fn root(&self, path: &str) -> Reached<'_> {
         let graph = &self.0.graph;
         let root = graph
@@ -2316,7 +2320,7 @@ fn generic_supertraits_and_nested_projections_are_caller_choices() {
     ] {
         checked.root(path).assert(&[], false, &[]);
     }
-    let reports = checked.0.reports();
+    let reports = checked.graph_reports();
     let nested = reports
         .iter()
         .find(|report| report.path().as_str() == "crate::nested<T>")
@@ -2366,7 +2370,7 @@ fn generic_drop_follows_wrappers_but_stops_at_the_parameter() {
     checked
         .root("crate::many<T, const N>")
         .assert(&[], false, &[]);
-    let reports = checked.0.reports();
+    let reports = checked.graph_reports();
     for root in reports {
         let expected = if root.path().as_str() == "crate::trivial<T>" {
             BTreeSet::new()
@@ -2509,7 +2513,7 @@ fn generic_known_associated_type_is_checked_inside_the_root() {
     checked
         .root("crate::read<P>")
         .assert(&[Service::Clock], false, &[]);
-    let reports = checked.0.reports();
+    let reports = checked.graph_reports();
     let compare = reports
         .iter()
         .find(|report| report.path().as_str() == "crate::compare<impl#0, impl#1>")
@@ -2848,6 +2852,9 @@ fn handed_trait_objects_and_returned_implementations() {
     }
     checked.root("crate::clean<R>").assert(&[], false, &[]);
 }
+
+#[path = "quantities_tests.rs"]
+mod quantities;
 
 #[path = "tests/public_api.rs"]
 mod public_api;
@@ -3282,7 +3289,7 @@ fn handed_storage_respects_shared_borrows_and_tracks_mutable_targets() {
         .root("crate::object<S>")
         .assert(&[], false, &[UnknownReason::DynamicDispatch]);
     checked.root("crate::caller<S, T>").assert(&[], false, &[]);
-    let reports = checked.0.reports();
+    let reports = checked.graph_reports();
     let report = reports
         .iter()
         .find(|r| r.path().as_str() == "crate::caller<S, T>")

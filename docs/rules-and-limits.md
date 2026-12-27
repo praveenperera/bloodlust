@@ -26,9 +26,11 @@ A contract does not say that a function is deterministic, free of panics, free o
 | No allocation clause | No claim | Allocation is reported in the result file, but never judged |
 | `no_alloc(static)` | Syntax only, no guard | No heap request within the [static check](#generic-functions-and-methods) |
 | `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | No heap request within the [static check](#generic-functions-and-methods) |
-| Positive limits | Panics after the body when it went over a limit | Not judged, and the output says so |
+| Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
+| `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
+| `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 
-A frame that only allocates for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
 ## Generic functions and methods
 
@@ -48,6 +50,8 @@ The checker follows bounds on associated types too. In `out.extend(bytes.iter().
 
 The checker follows function pointers and trait objects in constants, statics and thread-local storage, including nested fields and references. It checks associated constants available through a bound, including default values and their destructors. When the caller selects the constant, the checker still checks drops of known types. It checks the initial value of each static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
 
+[Counts and step coverage](counts.md#generic-calls) include caller operations. The checker cannot prove a copy limit or step coverage across a call or drop with an unknown implementation. A positive heap budget still checks actual requests at run time.
+
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 
 The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
@@ -60,7 +64,7 @@ The choice applies to one function. A guarded caller counts requests made inside
 
 The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 7, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
-Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
+Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std`, `std_detect` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
 If the selected package depends directly on `bloodlust`, the version must match the checker, even if the package uses a different name for the library. Other dependencies can use a different version.
 
@@ -80,6 +84,8 @@ Creating a `HashMap` or `HashSet` with the default `RandomState` can read `/dev/
 With plain keys and values, a function that grows a supplied table can pass `effects()`. Operations such as `insert`, `HashMap::entry`, `reserve`, `extend`, `collect` and `with_capacity` can request heap storage and fail `no_alloc`. The checker also follows the destructors of elements that cleanup can drop during rehashing. An unresolved cleanup callback stays unknown.
 
 With `K: Eq + Hash`, inserting into a supplied `HashMap<K, V>` leaves hashing, comparison and drops of `K` and `V` to the caller. A concrete caller checks all four operations. With a generic builder `S: BuildHasher`, its `hash_one` method can choose another hasher. If the checker cannot follow the calls on that hasher, the result is `handed-over`. See the [map examples](../fixtures/static-matrix/maps/src/generic.rs).
+
+Rebuilding a table in place can copy a group of control bytes. It can fail `no_copy` even when all keys and values move. The checker follows the loops in table growth. They can fail `steps`. The default seed can retry a read after an interruption, so its step coverage is unknown. See [counts](counts.md#copies-and-relocations).
 
 `try_reserve` can allocate too, but it returns an error if the request fails. The checker reports a possible abort for a request that can reach the allocation error handler. It keeps that note when it cannot prove that the request returns an error. A capacity overflow can return an error or panic under the [panic assumption](#trust-assumptions).
 
@@ -208,6 +214,7 @@ The same methods on a byte buffer use no service. Their bodies are followed like
 | `alloc::vec-reserve` | `Vec::reserve`, `Vec::reserve_exact` | none | yes | yes |
 | `alloc::vec-extend` | `Vec::extend_from_slice`, `Vec::resize` | none | yes | yes |
 | `alloc::raw-vec-allocate`, `alloc::raw-vec-grow` | Storage behind `Vec`, `String` and `VecDeque` | none | yes | yes |
+| `alloc::string-clone` | `String::clone` copies its byte vector into new storage with at most one request | none | yes | no |
 | `alloc::string-grow` | `String::push`, `String::push_str`, `String::reserve` | none | yes | yes |
 | `alloc::string-try-reserve` | `String::try_reserve` returns a storage error | none | yes | no |
 | `alloc::string-with-capacity` | `String::with_capacity` | none | yes | yes |
@@ -313,6 +320,7 @@ These use no service and no heap storage, so they can appear in every contract.
 | `support::number-text` | Writes the digits of an integer into a buffer on the stack |
 | `support::integer-arithmetic` | Computes with its arguments |
 | `support::error-kind` | Reads the kind of an `io::Error` |
+| `support::cpu-features` | The pinned x86-64 detector reads CPU registers and stores three atomic words. This build has no environment override, heap requests, buffer copies or loops |
 | `support::lock` | Changes a lock word, and can park or wake a thread |
 | `support::deallocate` | Returns storage and requests none |
 | `support::panic-machinery` | Starts a panic. See the assumption below |

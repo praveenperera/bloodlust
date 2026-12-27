@@ -58,8 +58,10 @@ pub struct Walker<'tcx> {
     pub tcx: TyCtxt<'tcx>,
     /// Rules bound to that crate
     pub rules: RuleBook<'tcx>,
+    pub(super) copy_inventory: super::copies::bodies::Inventory,
     /// Boundaries that the graph relied on so far
     pub assumptions: BTreeSet<Assumption>,
+    pub(super) input: super::extract::Input,
     limits: ExpansionLimits,
     builder: GraphBuilder,
     callers: HashMap<DefId, Caller<'tcx>>,
@@ -173,6 +175,8 @@ impl<'tcx> Walker<'tcx> {
         Self {
             tcx,
             rules: RuleBook::new(tcx),
+            copy_inventory: Default::default(),
+            input: super::extract::Input::default(),
             limits,
             builder: GraphBuilder::new(),
             callers: HashMap::new(),
@@ -194,6 +198,7 @@ impl<'tcx> Walker<'tcx> {
 
     /// Describes everything that the marked items can reach
     pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
+        self.input.needs_steps = items.iter().any(|item| item.contract.steps);
         for item in items {
             let entry = match item.form {
                 RootForm::Concrete => {
@@ -226,16 +231,20 @@ impl<'tcx> Walker<'tcx> {
 
         let mut expanded = 0;
         while let Some((call, node)) = self.queue.pop_front() {
-            let body = if expanded >= self.limits.instances || self.edges >= self.limits.edges {
-                opaque(Vec::new(), UnknownReason::ExpansionCap)
-            } else {
-                self.expand(call)
-            };
+            let (body, rule) =
+                if expanded >= self.limits.instances || self.edges >= self.limits.edges {
+                    (opaque(Vec::new(), UnknownReason::ExpansionCap), None)
+                } else {
+                    let rule = self.invocation_rule(call);
+                    (self.expand(call, rule.as_ref()), rule)
+                };
             expanded += 1;
+            self.input.complete(node, &body, rule);
             self.builder.describe(node, body)?;
         }
 
         Ok(Analysis {
+            input: self.input,
             graph: self.builder.finish()?,
             assumptions: self.assumptions,
             callers: self
@@ -246,6 +255,19 @@ impl<'tcx> Walker<'tcx> {
         })
     }
 
+    pub(super) fn node(
+        &self,
+        context: Context,
+        instance: Instance<'tcx>,
+        inputs: Inputs<'tcx>,
+    ) -> NodeId {
+        self.nodes[&Invocation {
+            context,
+            instance,
+            inputs,
+        }]
+    }
+
     fn unsupported_root(
         &mut self,
         item: &MarkedItem,
@@ -253,8 +275,9 @@ impl<'tcx> Walker<'tcx> {
     ) -> Result<NodeId, GraphError> {
         let label = format!("{} (contract on {form})", item.path);
         let node = self.builder.intern(label, Owner::Local);
-        self.builder
-            .describe(node, opaque(Vec::new(), UnknownReason::UnsupportedRoot))?;
+        let body = opaque(Vec::new(), UnknownReason::UnsupportedRoot);
+        self.input.complete(node, &body, None);
+        self.builder.describe(node, body)?;
 
         Ok(node)
     }
@@ -262,6 +285,7 @@ impl<'tcx> Walker<'tcx> {
     /// Returns the node of an instance and queues it when it is new
     fn intern(&mut self, call: Invocation<'tcx>) -> NodeId {
         let instance = call.instance;
+        let env = self.env(call.context);
         match self.nodes.entry(call) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
@@ -273,6 +297,17 @@ impl<'tcx> Walker<'tcx> {
                     _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
+                if let Some(key) = self.rules.trusted_key(instance.def_id()) {
+                    let decision = super::copies::collections::classify(
+                        self.tcx,
+                        env,
+                        &self.rules,
+                        instance,
+                        &self.copy_inventory,
+                        &key,
+                    );
+                    self.input.identify(node, key, decision);
+                }
                 self.queue.push_back((call, node));
                 *entry.insert(node)
             }
@@ -321,8 +356,7 @@ impl<'tcx> Walker<'tcx> {
             .insert(operation);
     }
 
-    fn expand(&mut self, call: Invocation<'tcx>) -> NodeBody {
-        let context = call.context;
+    fn invocation_rule(&self, call: Invocation<'tcx>) -> Option<RuleMatch> {
         let instance = call.instance;
         let mut rule = self.rules.find(instance);
         if let Some((parameter, Failure::Fallible)) = call.inputs.failure
@@ -333,7 +367,13 @@ impl<'tcx> Walker<'tcx> {
             rule.may_exhaust = false;
             rule.assumptions = &[];
         }
-        if let Some(rule) = &rule {
+        rule
+    }
+
+    fn expand(&mut self, call: Invocation<'tcx>, rule: Option<&RuleMatch>) -> NodeBody {
+        let context = call.context;
+        let instance = call.instance;
+        if let Some(rule) = rule {
             self.assumptions.extend(rule.assumptions);
             match rule.coverage {
                 Coverage::Complete | Coverage::ExceptArguments => {
@@ -359,10 +399,7 @@ impl<'tcx> Walker<'tcx> {
         }
 
         // a partial rule was already recorded at the call, but an opaque body must not lose it
-        let known = || {
-            rule.as_ref()
-                .map_or_else(Vec::new, |rule| facts(rule, None))
-        };
+        let known = || rule.map_or_else(Vec::new, |rule| facts(rule, None));
         let generated;
         let body = match instance.def {
             // the standard shim query uses the environment of drop_glue, not the root's bounds
@@ -724,26 +761,28 @@ impl<'tcx> Walker<'tcx> {
 
     /// Identifies an operation before folding its displayed position to the macro invocation
     pub fn locate(&mut self, original: Span, operation: Operation<'tcx>) -> Option<Site> {
+        let location = self.location(original)?;
+
+        // distinct destructors and the calls of a for loop can share the very same span
+        let next = PlaceId(self.places.len());
+        let id = *self.places.entry((original, operation)).or_insert(next);
+        Some(Site { id, location })
+    }
+
+    pub(super) fn location(&self, original: Span) -> Option<SourceLocation> {
         let span = original.source_callsite();
         if span.is_dummy() {
             return None;
         }
         let position = self.tcx.sess.source_map().lookup_char_pos(span.lo());
-
-        // distinct destructors and the calls of a for loop can share the very same span
-        let next = PlaceId(self.places.len());
-        let id = *self.places.entry((original, operation)).or_insert(next);
-        Some(Site {
-            id,
-            location: SourceLocation {
-                file: position
-                    .file
-                    .name
-                    .prefer_local_unconditionally()
-                    .to_string(),
-                line: u32::try_from(position.line).ok()?.try_into().ok()?,
-                column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
-            },
+        Some(SourceLocation {
+            file: position
+                .file
+                .name
+                .prefer_local_unconditionally()
+                .to_string(),
+            line: u32::try_from(position.line).ok()?.try_into().ok()?,
+            column: u32::try_from(position.col.0 + 1).ok()?.try_into().ok()?,
         })
     }
 }

@@ -28,7 +28,7 @@
 //! bloodlust = { version = "0.2", default-features = false, features = ["contract", "budget"] }
 //! ```
 //!
-//! No feature turns another one on. `no_alloc` and `budget(...)` in a contract need both `contract`
+//! No feature turns another one on. `no_alloc` and heap limits in a contract need both `contract`
 //! and `budget`. Without `budget` they are a compile error that names the missing feature.
 //! Use `no_alloc(static)` for the same heap check in `cargo bloodlust check` with no run-time
 //! guard. It only needs `contract`, with no allocator or thread setup

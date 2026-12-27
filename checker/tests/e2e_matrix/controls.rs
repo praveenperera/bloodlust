@@ -67,6 +67,23 @@ pub struct Root {
     /// What the result says about running out of storage, where a control states it
     shortage: Option<Shortage>,
     caller: Option<&'static [Operation]>,
+    runs: Option<Runs>,
+}
+
+/// Each invocation makes one logical copy and one heap request
+#[derive(Clone, Copy)]
+enum Runs {
+    Caller,
+    Never,
+    Once,
+    Twice,
+}
+
+const fn runs(root: Root, runs: Runs) -> Root {
+    Root {
+        runs: Some(runs),
+        ..root
+    }
 }
 
 enum Operation {
@@ -130,6 +147,7 @@ const fn holds(path: &'static str, area: Area) -> Root {
         path,
         area,
         findings: &[],
+        runs: None,
         caller: None,
         shortage: None,
     }
@@ -140,6 +158,7 @@ const fn breaks(path: &'static str, area: Area, findings: &'static [Finding]) ->
         path,
         area,
         findings,
+        runs: None,
         caller: None,
         shortage: None,
     }
@@ -698,6 +717,19 @@ pub const CASES: &[Case] = &[
         "clock-control/expect.json",
         &[
             generic(holds("crate::sample<C>", Area::Generic), TICK),
+            runs(
+                generic(
+                    holds("crate::limits::through<R>", Area::Generic),
+                    &[Operation::Call("<R as limits::Run>::run")],
+                ),
+                Runs::Caller,
+            ),
+            runs(
+                generic(holds("crate::limits::borrow<R>", Area::Generic), &[]),
+                Runs::Never,
+            ),
+            runs(holds("crate::limits::once", Area::Generic), Runs::Once),
+            runs(holds("crate::limits::twice", Area::Generic), Runs::Twice),
             generic(holds("crate::dispatch::sum<I>", Area::Generic), FOR_EACH),
             generic(
                 breaks(
@@ -1732,7 +1764,7 @@ impl Case {
             stderr,
         } = checked;
         let name = self.name();
-        let broken = self.roots.iter().filter(|root| !root.findings.is_empty());
+        let broken = self.roots.iter().filter(|root| root.fails());
         let broken = broken.count();
         assert_eq!(*status, Some(i32::from(broken > 0)), "{name}\n{stderr}");
         assert_eq!(result["result"], "complete", "{name}\n{stderr}");
@@ -1758,6 +1790,16 @@ impl Case {
                 .find(|report| report["path"] == root.path)
                 .unwrap();
             root.assert(report, fixtures);
+            if matches!(root.runs, Some(Runs::Caller)) {
+                assert!(
+                    stderr.contains("The caller can repeat a callback"),
+                    "{stderr}"
+                );
+                assert!(
+                    stderr.contains("the limit of 2 requests still needs the runtime check"),
+                    "{stderr}"
+                );
+            }
             if root.caller.is_some() && report["check_mode"] == "static-zero-and-runtime" {
                 assert!(
                     stderr.contains("The run-time budget counts all work"),
@@ -1769,6 +1811,10 @@ impl Case {
 }
 
 impl Root {
+    fn fails(&self) -> bool {
+        !self.findings.is_empty() || matches!(self.runs, Some(Runs::Caller | Runs::Twice))
+    }
+
     fn assert(&self, report: &Value, fixtures: &path::Path) {
         let path = self.path;
         let scope = match self.caller {
@@ -1796,7 +1842,10 @@ impl Root {
         assert_eq!(actual, expected, "{path}\n{report:#}");
         assert_eq!(found.len(), self.findings.len(), "{path}");
 
-        if self.findings.is_empty() {
+        if let Some(runs) = self.runs {
+            runs.assert(report, fixtures);
+        }
+        if !self.fails() {
             assert_eq!(report["verdict"], "pass", "{path}");
             let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
             assert!(unknowns.is_empty(), "{path}: {unknowns:?}");
@@ -1817,6 +1866,64 @@ impl Root {
             Some(Shortage::Aborts) => assert!(!exhaustion.is_null(), "{path}"),
             Some(Shortage::AbortsAt(abort)) => {
                 abort.assert_witness(path, exhaustion, fixtures);
+            }
+        }
+    }
+}
+
+impl Runs {
+    fn assert(self, report: &Value, fixtures: &path::Path) {
+        let bounds = &report["bounds"];
+        let coverage = &bounds["steps"]["coverage"];
+        let findings = &report["bound_findings"];
+        let maximum = match self {
+            Self::Caller => {
+                assert_eq!(findings["copies"], "BL201");
+                assert_eq!(findings["steps"], "BL201");
+                assert_eq!(coverage["kind"], "unknown");
+                let file = "clock-control/src/limits.rs";
+                let source = fs::read_to_string(fixtures.join(file)).unwrap();
+                let line = source
+                    .lines()
+                    .position(|line| line.contains("r.run(||"))
+                    .unwrap()
+                    + 1;
+                assert_eq!(coverage["at"]["site"]["file"], file);
+                assert_eq!(coverage["at"]["site"]["line"], line);
+                assert_eq!(coverage["reason"], "handed-over");
+                for path in ["returns", "prefixes"] {
+                    for metric in ["allocations", "copies", "relocations"] {
+                        let count = &bounds[path][metric];
+                        assert_eq!(count["kind"], "unknown");
+                        assert_eq!(count["reason"], "handed-over");
+                        assert_eq!(count["at"], coverage["at"]);
+                    }
+                }
+                assert_eq!(
+                    bounds["operations"][0]["name"],
+                    "core::slice::[]::copy_from_slice"
+                );
+                return;
+            }
+            Self::Never => 0,
+            Self::Once => 1,
+            Self::Twice => 2,
+        };
+        assert_eq!(coverage["kind"], "acyclic");
+        assert_eq!(
+            findings["copies"],
+            if maximum == 2 {
+                json!("BL104")
+            } else {
+                Value::Null
+            }
+        );
+        for path in ["returns", "prefixes"] {
+            for metric in ["allocations", "copies"] {
+                assert_eq!(
+                    bounds[path][metric],
+                    json!({"kind":"finite", "maximum":maximum})
+                );
             }
         }
     }

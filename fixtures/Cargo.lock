@@ -185,6 +185,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "counts"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+ "mimalloc",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -60,6 +60,7 @@
           ]
         }
       ],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": null,
       "verdict": "fail"
     },
@@ -71,6 +72,7 @@
       "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
       "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],
+      "bounds": {"kind": "unchecked"},
       "exhaustion": {
         "sources": 1,
         "omitted": 0,

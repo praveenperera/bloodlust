@@ -396,6 +396,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Va
         "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
+      "bounds": {"kind": "unchecked"},
         "exhaustion": null,
         "verdict": "pass",
     })

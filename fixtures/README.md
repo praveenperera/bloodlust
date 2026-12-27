@@ -7,7 +7,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `frame-demo` | The small public example |
 | `system-demo` | Counting in front of the system allocator |
 | `frame-renderer`, `scene`, `palette` | A frame drawn through two crates without allocation. The `inject-*` features hide a file read, a clock read or an allocation behind a branch that ordinary samples never take |
-| `clock-control` | Generic functions and methods with fixed and host clocks, caller bounds, callbacks, destructors and private dispatch |
+| `clock-control` | Generic functions and methods with fixed and host clocks, caller bounds, callback counts, destructors and private dispatch |
 | `exporter` | A file that appears only after finish, and disappears after abort |
 | `feature-selection` | `no_alloc(static)` with only `contract`, nested guarded and unguarded calls, fixed storage, heap requests, an unknown call, and a limit without the feature that guards it |
 | `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
@@ -35,3 +35,5 @@ RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.
 ```
 
 A new contract needs a row in its `expect.json`, a control in `controls.rs` and a higher count in `checker/tests/e2e_matrix.rs`. The matrix fails when one of them is missing.
+
+[`counts`](counts/src/main.rs) runs the allocation controls with the meter and records logical copies and buffer moves. The checker tests compare the observations with both [upper bounds](../docs/counts.md) in dev and release.

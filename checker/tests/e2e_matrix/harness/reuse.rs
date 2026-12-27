@@ -350,10 +350,13 @@ fn cache_rebuilds_only_users_of_a_missing_or_shadowed_source() {
     // anything but a missing file is not understood, so nothing is reused
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    run(2, "is a directory");
+    let failed = run(2, "is a directory");
     fs::remove_dir(&file).unwrap();
     fs::write(&file, PLAIN).unwrap();
-    assert!(run(0, "result: pass").built.contains(&"syn".to_owned()));
+    let recovered = run(0, "result: pass");
+    // `syn` can finish before the bad crate stops the build, and the next run may keep that new copy
+    let mut rebuilt = failed.built.iter().chain(&recovered.built);
+    assert!(rebuilt.any(|name| name == "syn"));
 }
 
 #[test]

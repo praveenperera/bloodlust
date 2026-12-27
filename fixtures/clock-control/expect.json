@@ -4,6 +4,10 @@
   "target": {"kind": "lib", "name": "clock_control"},
   "features": [],
   "roots": [
+    {"path": "crate::limits::through<R>", "effects": [], "allocation": {"kind": "limited", "allocations": 2}, "copies": 1, "steps": true},
+    {"path": "crate::limits::once", "effects": [], "allocation": {"kind": "unlimited"}, "copies": 1, "steps": true},
+    {"path": "crate::limits::twice", "effects": [], "allocation": {"kind": "unlimited"}, "copies": 1, "steps": true},
+    {"path": "crate::limits::borrow<R>", "effects": [], "allocation": {"kind": "unlimited"}, "copies": 0, "steps": true},
     {"path": "crate::dispatch::borrowed<impl#0>", "effects": [], "allocation": {"kind": "unlimited"}},
     {"path": "crate::dispatch::invoke<F>", "effects": [], "allocation": {"kind": "none"}},
     {"path": "crate::dispatch::allocating", "effects": [], "allocation": {"kind": "none"}},

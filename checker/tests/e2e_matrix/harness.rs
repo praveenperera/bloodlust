@@ -308,7 +308,7 @@ fn start(
 /// Starts a program with nothing from the environment of this test
 ///
 /// `cargo test` sets library paths and a toolchain that would hide a missing setup
-fn clean_command(program: &Path) -> Command {
+pub(super) fn clean_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -376,7 +376,7 @@ fn pin_home() -> PathBuf {
     home
 }
 
-fn pinned_cargo() -> PathBuf {
+pub(super) fn pinned_cargo() -> PathBuf {
     let pins = serde_json::from_str::<Value>(PIN).unwrap();
     let pin = match env::var("BLOODLUST_TEST_COMMIT") {
         Ok(commit) if pins["commit"] != commit => pins["additional"]

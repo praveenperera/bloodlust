@@ -92,6 +92,13 @@ cmp original .cargo/config.toml
 cargo check
 cargo bloodlust enable
 finding BL101
+cp expect.json original-expect
+jq '.roots[0] += {"copies":0,"steps":true}' original-expect >expect.json
+printf '#[bloodlust::contract(effects(), no_copy, steps)]\npub fn run(b: &[u8]) { drop(b.to_vec()); drop(bloodlust::Steps::new(1)); loop {} }\n' >src/lib.rs
+finding BL104
+finding BL105
+finding BL106
+mv original-expect expect.json
 printf '#[bloodlust::contract(effects())]\npub fn run(f: fn()) { f(); }\n' >src/lib.rs
 finding BL201
 sed -i 's/f();/let _ = f;/' src/lib.rs

@@ -64,6 +64,7 @@ pub const MAX_WITNESSES: usize = 16;
     verifier::external_derive(Serialize),
     verifier::external_derive(Deserialize)
 )]
+#[cfg_attr(verus_only, derive(StructuralEq))]
 pub enum DiagnosticCode {
     /// A root can reach a service it does not declare
     #[serde(rename = "BL101")]
@@ -71,6 +72,15 @@ pub enum DiagnosticCode {
     /// A root with a zero limit can reach an allocation
     #[serde(rename = "BL102")]
     PotentialAllocation,
+    /// A copy limit can be exceeded
+    #[serde(rename = "BL104")]
+    CopyLimit,
+    /// A cycle can run without a successful charge
+    #[serde(rename = "BL105")]
+    UnmeteredCycle,
+    /// A new step budget can be created
+    #[serde(rename = "BL106")]
+    FreshBudget,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -94,6 +104,9 @@ impl DiagnosticCode {
         match self {
             Self::ForbiddenService => "BL101",
             Self::PotentialAllocation => "BL102",
+            Self::CopyLimit => "BL104",
+            Self::UnmeteredCycle => "BL105",
+            Self::FreshBudget => "BL106",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",
@@ -486,7 +499,7 @@ pub enum CallerOperation {
     Drop(String),
 }
 
-/// Boundary of the static check, independent of the run-time budget
+/// Boundary of the service and static zero-allocation checks
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 #[cfg_attr(
@@ -515,6 +528,7 @@ pub enum CheckScope {
     verifier::external_derive(Deserialize)
 )]
 pub struct RootReport {
+    bounds: crate::quantities::Quantities,
     path: RootPath,
     scope: CheckScope,
     declared: Contract,
@@ -526,6 +540,26 @@ pub struct RootReport {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl RootReport {
+    /// Attaches the control flow results for this instance
+    #[cfg_attr(verus_only, verus_spec(result => ensures
+        result.contract() == self.contract(),
+        result.facts() == self.facts(),
+        result.all_findings() == self.all_findings(),
+        result.exhausts() == self.exhausts(),
+        result.quantities() == bounds,
+        result.boundary() == self.boundary(),
+    ))]
+    pub fn with_bounds(mut self, bounds: crate::quantities::Quantities) -> Self {
+        self.bounds = bounds;
+        self
+    }
+
+    /// Returns the static counts for this root
+    #[cfg_attr(verus_only, verus_spec(result => ensures *result == self.quantities()))]
+    pub fn bounds(&self) -> &crate::quantities::Quantities {
+        &self.bounds
+    }
+
     /// Builds a report whose findings explain exactly the violations of the contract
     ///
     /// # Errors
@@ -592,6 +626,7 @@ impl RootReport {
         }
 
         Ok(Self {
+            bounds: crate::quantities::Quantities::Unchecked {},
             path,
             scope: CheckScope::Concrete {},
             declared,
@@ -654,7 +689,7 @@ impl RootReport {
     /// Returns whether the root satisfies its contract
     #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
     pub const fn verdict(&self) -> Verdict {
-        if self.findings.is_empty() {
+        if self.findings.is_empty() && self.bounds.findings(self.declared).is_empty() {
             Verdict::Pass
         } else {
             Verdict::Fail
@@ -671,6 +706,12 @@ impl RootReport {
     verifier::external_derive(Deserialize)
 )]
 struct RootReportWire {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::quantities::BoundFindings::is_empty"
+    )]
+    bound_findings: crate::quantities::BoundFindings,
+    bounds: crate::quantities::Quantities,
     path: RootPath,
     scope: CheckScope,
     declared: Contract,
@@ -689,6 +730,8 @@ impl From<RootReport> for RootReportWire {
         Self {
             check_mode: report.declared.allocation.check_mode(),
             verdict: report.verdict(),
+            bound_findings: report.bounds.findings(report.declared),
+            bounds: report.bounds,
             path: report.path,
             scope: report.scope,
             declared: report.declared,
@@ -708,6 +751,7 @@ impl TryFrom<RootReportWire> for RootReport {
         ensures read matches Ok(report) ==> {
             &&& report.is_consistent()
             &&& report.boundary() == wire.boundary()
+            &&& wire.matches_bounds(report)
             &&& wire.claims_pass() <==> report.passes()
         }))]
     fn try_from(wire: RootReportWire) -> Result<Self, Self::Error> {
@@ -722,8 +766,12 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.rule_hits,
             wire.findings,
             wire.exhaustion,
-        )?;
-        if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
+        )?
+        .with_bounds(wire.bounds);
+        if wire.bound_findings != report.bounds.findings(report.declared)
+            || mode != report.declared.allocation.check_mode()
+            || verdict != report.verdict()
+        {
             return Err(ReportError::DerivedFieldMismatch);
         }
 
@@ -1325,6 +1373,19 @@ mod tests {
         );
         rejected(|v| v["schema"] = json!(1), "schema 1");
         rejected(|v| v["schema"] = json!(2), "schema 2");
+        rejected(
+            |v| v["roots"][1]["declared"]["copies"] = json!(0),
+            "derived field",
+        );
+        rejected(
+            |v| v["roots"][1]["declared"]["steps"] = json!(true),
+            "derived field",
+        );
+        // a failing graph cannot hide a missing copy finding on the same root
+        rejected(
+            |v| v["roots"][0]["declared"]["copies"] = json!(0),
+            "derived field",
+        );
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
         rejected(|v| v["rules_version"] = json!(4), "rules version 4");
         rejected(|v| v["rules_version"] = json!(5), "rules version 5");

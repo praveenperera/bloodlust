@@ -5,8 +5,16 @@
 
 #[path = "driver/caller.rs"]
 mod caller;
+#[path = "driver/charges.rs"]
+mod charges;
+#[path = "driver/copies.rs"]
+mod copies;
 #[path = "driver/diagnostics.rs"]
 mod diagnostics;
+#[path = "driver/extract.rs"]
+mod extract;
+#[path = "driver/guard.rs"]
+mod guard;
 #[path = "driver/marker.rs"]
 mod marker;
 #[path = "driver/rules.rs"]
@@ -19,6 +27,8 @@ mod standard;
 mod visit;
 #[path = "driver/walk.rs"]
 mod walk;
+#[path = "driver/work.rs"]
+mod work;
 #[path = "driver/wrapper.rs"]
 mod wrapper;
 
@@ -97,6 +107,8 @@ enum DriverError {
     Marker(#[from] MarkerFailure),
     #[error("the driver built an invalid graph")]
     Graph(#[from] GraphError),
+    #[error("invalid compiler control flow")]
+    Bounds(#[from] bloodlust_checker::bounds::InputError),
     #[error("the compiler reported an invalid feature")]
     Feature(#[from] InvalidValue),
     #[error("the compiler repeated a feature")]
@@ -268,7 +280,7 @@ impl SelectedUnit {
         };
         let report = DriverReport::new(
             build,
-            analysis.reports(),
+            analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
         )?;
@@ -280,16 +292,19 @@ impl SelectedUnit {
 /// Graph of every root in one crate, with the boundaries it relied on
 #[derive(Debug)]
 struct Analysis {
+    input: extract::Input,
     graph: Graph,
     assumptions: BTreeSet<Assumption>,
-    callers: BTreeMap<RootPath, BTreeSet<CallerOperation>>,
+    callers: Callers,
 }
 
+type Callers = BTreeMap<RootPath, BTreeSet<CallerOperation>>;
+
 impl Analysis {
-    fn reports(&self) -> Vec<RootReport> {
-        graph::analyze(&self.graph)
+    fn graph_reports(graph: &Graph, callers: &Callers) -> Vec<RootReport> {
+        graph::analyze(graph)
             .into_iter()
-            .map(|report| match self.callers.get(report.path()) {
+            .map(|report| match callers.get(report.path()) {
                 Some(operations) => report.with_caller(operations.clone()),
                 None => report,
             })

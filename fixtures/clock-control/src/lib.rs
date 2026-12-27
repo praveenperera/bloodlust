@@ -7,6 +7,7 @@ use std::time::Instant;
 
 pub use crate::host::HostClock;
 pub mod dispatch;
+pub mod limits;
 
 /// Source of a time value
 pub trait Clock {

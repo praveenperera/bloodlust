@@ -62,9 +62,18 @@ impl RootReport {
         self.exhaustion
     }
 
-    /// Whether the verdict is a pass
-    pub open spec fn passes(self) -> bool {
+    /// Graph judgment before including the evidence from control flow
+    pub open spec fn graph_passes(self) -> bool {
         self.all_findings().len() == 0
+    }
+
+    pub open(super) spec fn quantities(self) -> crate::quantities::Quantities {
+        self.bounds
+    }
+
+    /// The only verdict a consumer receives
+    pub open spec fn passes(self) -> bool {
+        self.graph_passes() && self.quantities().satisfies(self.contract())
     }
 
     /// Whether the findings are exactly the violations of the contract
@@ -92,6 +101,13 @@ pub open spec fn all_pass(roots: Seq<RootReport>, end: int) -> bool {
 impl RootReportWire {
     pub open(super) spec fn boundary(self) -> CheckScope {
         self.scope
+    }
+
+    /// The control-flow findings must follow from the wire's own counts and contract
+    pub open(super) spec fn matches_bounds(self, report: RootReport) -> bool {
+        &&& report.quantities() == self.bounds
+        &&& report.contract() == self.declared
+        &&& self.bound_findings == self.bounds.required_findings(self.declared)
     }
 
     /// Whether the stored verdict is a pass

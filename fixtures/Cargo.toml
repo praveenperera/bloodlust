@@ -5,6 +5,7 @@ members = [
     "cache-key",
     "clock-control",
     "conditional-growth",
+    "counts",
     "dependency-mix",
     "exporter",
     "feature-selection",

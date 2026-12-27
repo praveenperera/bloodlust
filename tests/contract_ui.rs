@@ -19,7 +19,7 @@ mod json;
 
 const REJECTED_CASES: usize = 37;
 const ACCEPTED_CASES: usize = 6;
-const MARKER_CASES: usize = 11;
+const MARKER_CASES: usize = 15;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable
 struct Workspace {

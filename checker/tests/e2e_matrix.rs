@@ -45,7 +45,7 @@ const EXPECTED: [(Area, usize); 16] = [
     (Area::Features, 23),
     (Area::Rust101, 33),
     (Area::Maps, 63),
-    (Area::Generic, 23),
+    (Area::Generic, 27),
 ];
 
 /// Cargo builds that run at the same time
@@ -142,3 +142,6 @@ fn run_all(jobs: Vec<Job>) -> (Vec<Control>, Vec<String>) {
 
     results.into_inner().unwrap()
 }
+
+#[path = "e2e_matrix/quantities.rs"]
+mod quantities;

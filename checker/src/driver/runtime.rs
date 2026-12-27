@@ -59,7 +59,7 @@ fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
 const REVIEWED: &[(&str, &str)] = &[
     (
         "lib.rs",
-        "sha256=9272b9afe68fac8d56a8719b1f9595e991b58cbe559d9103ecb86d2830088f9f",
+        "sha256=b41a2b4822d9b9be14494f4f95cfc45840df756c950d47cc07b8ee09f65e089e",
     ),
     (
         "linear.rs",

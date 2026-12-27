@@ -2,7 +2,7 @@
 
 `cargo bloodlust` checks the selected Cargo targets with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
-A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
+A pass covers what the compiler can follow statically. The checker reports request bounds even for positive budgets. The runtime checks the actual request and byte totals on return.
 
 A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
 
@@ -226,6 +226,8 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 `report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
 
 For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
+
+The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 

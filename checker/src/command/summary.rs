@@ -9,10 +9,12 @@ use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
     graph::{EdgeKind, EdgePath, Owner, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
+    quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
         InventoryMismatch, RootReport, Verdict, Violation, Witness, WitnessStep,
     },
+    work::Coverage,
 };
 
 /// Explains a report
@@ -36,13 +38,17 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     let mut violated = 0;
     let mut undecided = 0;
     for root in report.roots() {
+        let clauses = root.bounds().findings(root.declared());
         let label = match root.verdict() {
             Verdict::Pass => "pass",
             Verdict::Fail
-                if root
-                    .findings()
-                    .iter()
-                    .any(|f| !matches!(f.violation(), Violation::Unknown { .. })) =>
+                if clauses.creation.is_some()
+                    || clauses.copies == Some(crate::report::DiagnosticCode::CopyLimit)
+                    || clauses.steps == Some(crate::report::DiagnosticCode::UnmeteredCycle)
+                    || root
+                        .findings()
+                        .iter()
+                        .any(|f| !matches!(f.violation(), Violation::Unknown { .. })) =>
             {
                 violated += 1;
                 "FAIL"
@@ -99,8 +105,14 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         if !through_caller.is_empty() {
             writeln!(
                 out,
-                "  note: the caller selects the operations below. The check includes callbacks and values passed to them."
+                "  note: the caller selects the operations below. Service and static allocation checks include callbacks and values passed to them."
             )?;
+            if matches!(root.bounds(), Quantities::Checked { .. }) {
+                writeln!(
+                    out,
+                    "  note: counts include caller operations. The caller can repeat a callback, so its total cost can be unknown."
+                )?;
+            }
         }
         for operation in through_caller {
             match operation {
@@ -119,12 +131,123 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         write_finding(out, root, finding)?;
     }
 
+    if let Quantities::Checked {
+        prefixes,
+        returns,
+        operations,
+        steps,
+        ..
+    } = root.bounds()
+    {
+        if let Some(counts) = returns {
+            write_count(out, "allocation requests on return", &counts.allocations)?;
+            write_count(out, "logical copies on return", &counts.copies)?;
+            write_count(out, "relocations on return", &counts.relocations)?;
+            if let AllocationPolicy::Limited(limits) = root.declared().allocation
+                && let Some(limit) = limits.allocations()
+            {
+                match counts.allocations {
+                    Count::Finite { maximum } if maximum <= limit => writeln!(
+                        out,
+                        "  proven: at most {maximum} heap {}, {limit} allowed",
+                        if maximum == 1 { "request" } else { "requests" }
+                    )?,
+                    _ => writeln!(
+                        out,
+                        "  note: the limit of {limit} {} still needs the runtime check",
+                        if limit == 1 { "request" } else { "requests" }
+                    )?,
+                }
+            }
+        } else {
+            writeln!(out, "  no normal return")?;
+        }
+        write_count(
+            out,
+            "allocation requests including unwind and unfinished calls",
+            &prefixes.allocations,
+        )?;
+        write_count(
+            out,
+            "logical copies on all paths (independent of machine traffic)",
+            &prefixes.copies,
+        )?;
+        write_count(out, "relocations on all paths", &prefixes.relocations)?;
+        if let Some(limit) = root.declared().copies {
+            let unit = if limit == 1 {
+                "logical copy"
+            } else {
+                "logical copies"
+            };
+            if let Some(code) = root.bounds().findings(root.declared()).copies {
+                writeln!(
+                    out,
+                    "  {} cannot prove the limit of {limit} {unit}",
+                    code.as_str()
+                )?;
+            } else {
+                writeln!(out, "  proven: within {limit} {unit}")?;
+            }
+        }
+        if let Some(work) = steps {
+            match &work.coverage {
+                Coverage::Acyclic {} => writeln!(out, "  steps: no cycle")?,
+                Coverage::Metered {} => {
+                    writeln!(out, "  steps: every cycle spends from the caller's budget")?
+                }
+                Coverage::Unticked { .. } => {}
+                Coverage::Unknown { reason, at, .. } => {
+                    writeln!(
+                        out,
+                        "  {} unknown step coverage ({})",
+                        reason.code().as_str(),
+                        wire_name(reason)
+                    )?;
+                    write_path(out, std::slice::from_ref(at))?;
+                }
+            }
+            for cycle in work.coverage.cycles() {
+                writeln!(
+                    out,
+                    "  BL105 loop or recursion can skip every successful tick"
+                )?;
+                write_path(out, cycle)?;
+            }
+            for path in &work.created {
+                writeln!(out, "  BL106 creates a new step budget")?;
+                write_path(out, path)?;
+            }
+            for rule in &work.library {
+                writeln!(
+                    out,
+                    "  assumes {} is {}{}",
+                    rule.operation,
+                    rule.assumption,
+                    describe_site(rule.at.site.as_ref())
+                )?;
+            }
+        }
+        for op in operations {
+            match &op.movement {
+                Movement::Copy { buffer } => writeln!(out, "  copies {buffer} via {}", op.name)?,
+                Movement::Relocation => writeln!(out, "  can shift contents via {}", op.name)?,
+            }
+            write_path(out, &op.path)?;
+        }
+        if let AllocationPolicy::Limited(limits) = root.declared().allocation
+            && limits.bytes().is_some()
+        {
+            writeln!(out, "  note: only the runtime checks the byte limit")?;
+        }
+    }
     let mode = root.declared().allocation.check_mode();
     match mode {
         AllocationCheckMode::StaticZeroOnly => writeln!(
             out,
             "  note: only the checker enforces `no_alloc(static)`. There is no run-time guard."
         )?,
+        AllocationCheckMode::RuntimeOnly if matches!(root.bounds(), Quantities::Checked { .. }) => {
+        }
         AllocationCheckMode::RuntimeOnly => writeln!(
             out,
             "  note: the allocation budget is only checked when the code runs"
@@ -138,6 +261,35 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         write_exhaustion(out, root, exhaustion)?;
     }
 
+    Ok(())
+}
+
+fn write_count(out: &mut String, label: &str, count: &Count) -> fmt::Result {
+    write!(out, "  {label}: ")?;
+    match count {
+        Count::Finite { maximum } => writeln!(out, "at most {maximum}"),
+        Count::Repeated { recursive, cycle } => {
+            let kind = if *recursive { "recursion" } else { "loop" };
+            writeln!(out, "no bound, {kind}")?;
+            write_path(out, cycle)
+        }
+        Count::Unknown { reason, at } => {
+            writeln!(out, "unknown ({})", wire_name(reason))?;
+            write_path(out, std::slice::from_ref(at))
+        }
+        Count::Overflow {} => writeln!(out, "no bound fits in 64 bits"),
+    }
+}
+
+fn write_path(out: &mut String, path: &[Position]) -> fmt::Result {
+    for position in path {
+        writeln!(
+            out,
+            "    {}{}",
+            position.function,
+            describe_site(position.site.as_ref())
+        )?;
+    }
     Ok(())
 }
 
@@ -401,24 +553,35 @@ fn describe_contract(contract: Contract) -> String {
         .map(|service| service.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let allocation = match contract.allocation {
-        AllocationPolicy::Unlimited => String::new(),
-        AllocationPolicy::None => ", no_alloc".to_owned(),
+    let mut clauses = vec![format!("effects({services})")];
+    let mut budget = vec![];
+    match contract.allocation {
+        AllocationPolicy::Unlimited => {}
+        AllocationPolicy::None => clauses.push("no_alloc".to_owned()),
         AllocationPolicy::StaticOnly => {
-            ", no_alloc(static) (checker only, no run-time guard)".to_owned()
+            clauses.push("no_alloc(static) (checker only, no run-time guard)".to_owned())
         }
         AllocationPolicy::Limited(limits) => {
-            let limits = [
-                limits.allocations().map(|n| format!("allocations = {n}")),
-                limits.bytes().map(|n| format!("bytes = {n}")),
-            ];
-            let limits = limits.into_iter().flatten().collect::<Vec<_>>();
-
-            format!(", budget({})", limits.join(", "))
+            if let Some(n) = limits.allocations() {
+                budget.push(format!("allocations = {n}"));
+            }
+            if let Some(n) = limits.bytes() {
+                budget.push(format!("bytes = {n}"));
+            }
         }
-    };
-
-    format!("effects({services}){allocation}")
+    }
+    match contract.copies {
+        Some(0) => clauses.push("no_copy".to_owned()),
+        Some(n) => budget.push(format!("copies = {n}")),
+        None => {}
+    }
+    if !budget.is_empty() {
+        clauses.push(format!("budget({})", budget.join(", ")));
+    }
+    if contract.steps {
+        clauses.push("steps".to_owned());
+    }
+    clauses.join(", ")
 }
 
 /// Returns the name that a plain enum has in the JSON report
