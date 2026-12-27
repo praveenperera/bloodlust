@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{cargo,src,.cargo,helper/src,other/src,middle/src}
 ln -s "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo/registry"
 export CARGO_HOME=$work/cargo BLOODLUST_CACHE_DIR=$work/cache PATH="$tools:$sysroot/bin:/usr/bin:/bin"
-export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2
+# the checks below read the output, which CI colors
+export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTC CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
 unset BLOODLUST_PIN_HOME BLOODLUST_DRIVER BLOODLUST_PIN_RUSTC BLOODLUST_PIN_CARGO CARGO_BUILD_PROFILE
 cd "$work"

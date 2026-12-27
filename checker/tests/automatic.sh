@@ -15,6 +15,8 @@ else
 fi
 ln -s "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo/registry"
 export CARGO_HOME=$work/cargo BLOODLUST_CACHE_DIR=$work/cache PATH="$work/bin:$sysroot/bin:/usr/bin:/bin"
+# the checks below read the output, which CI colors
+export CARGO_TERM_COLOR=never
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTC CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
 unset BLOODLUST_PIN_HOME BLOODLUST_DRIVER BLOODLUST_PIN_RUSTC BLOODLUST_PIN_CARGO
 cd "$work"
