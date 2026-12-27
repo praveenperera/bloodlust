@@ -1,0 +1,30 @@
+[package]
+name = "checker-proofs"
+description = "Machine-checked proofs of the analysis in checker/src"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# the proven code is the library itself, not a copy
+[lib]
+name = "bloodlust_checker"
+path = "../../checker/src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+blake3 = "1"
+cargo_metadata = "0.23"
+color-eyre = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+thiserror = "2"
+toml_edit = "0.25"
+vstd = "=0.0.0-2026-12-20-0236"
+
+[package.metadata.verus]
+verify = true
+
+[workspace]
+resolver = "3"

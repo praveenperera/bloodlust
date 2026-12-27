@@ -11,12 +11,52 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 Lists and boxes without the heap.
 
 - `Scratch` lends a fixed buffer to the standard `Vec` and `Box`. Nothing in it can outlive it or survive a `reset`, which the compiler checks. [Scratch memory](https://github.com/praveenperera/bloodlust/blob/master/docs/scratch-memory.md) shows when to use it instead of a borrowed slice or an arena
-- `try_push`, `try_extend`, `try_collect` and `try_box` return an error when the buffer is full. The error holds everything that did not fit
+- `try_push`, `try_extend`, `try_collect` and `try_box` return an error when the buffer is full. The error holds everything that did not fit. `try_extend_from_slice` adds a whole slice or nothing
 - `scope` and `scope_with_limit` lend a part of the buffer to a part of the work. `used`, `remaining` and `peak` show how much is in use
 - `cargo bloodlust check` follows the actual allocator of a `Vec` or `Box`. Fixed storage passes `no_alloc`. An allocator that can continue on the heap, reads the clock or calls foreign code is reported with the path to that line. Version 0.1.0 reported every vector that can grow
 - The result says separately whether a contract can end the program when its storage runs out
+- Each finding and storage note counts the places to change, including different calls at the same position. The text lists up to eight places and the JSON report gives a shortest path for up to 16. Both say how many they leave out
+- `no_alloc(static)` gives the same heap check as `no_alloc` in `cargo bloodlust check`, with no run-time guard, counting allocator, or thread setup. It needs only the `contract` feature
+- `TcpStream::connect_timeout` needs `clock` as well as `net`. Home directory lookups need `fs` as well as `env`
+- The checker follows initializers of `Once`, `OnceLock`, `LazyLock` and `thread_local!` values. It follows the closure in `catch_unwind` and reports a possible allocation for the caught panic
+- The checker follows `HashMap` and `HashSet` lookups, including the key's hashing and equality checks. Growing a table still gives an unknown result
+- The checker accepts reviewed x86 arithmetic and assembly that promises `pure` with `nomem` or `readonly`. Assembly outputs can still change the target of a function pointer
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
-- The rules have version 3. Install the command again, because it refuses the reports of an older version
+- The checker uses the private compiler interfaces of Rust 1.101.0 on x86-64 Linux. The library and macros require Rust 1.100 or later
+- The GitHub release includes a prebuilt checker for a minimal Rust installation. Verify its build attestation before extracting it
+- `cargo bloodlust enable` adds checks to `cargo check` for a reviewed target. Use `cargo bloodlust disable` to remove them
+- `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build. The summary counts targets without contracts separately. A check can pass with reviewed empty targets only if it judges at least one contract
+- Workspace checks include every binary Cargo builds by default, including binaries that require a dependency feature. The result names binaries skipped because their required features are disabled
+- A workspace can include both the reviewed `bloodlust` library and a package that uses its allocation guards. The checker verifies the library in the same build
+- An invalid contract in a workspace expectation file now reports the package, target and policy error
+- An edit to a crate that the runtime does not use no longer forces all contract crates to rebuild
+- A local build script no longer forces a new build of all crates.io dependencies. The checker still runs the script on each check
+- When compilation fails, the JSON result lists the first five compiler errors with source locations and the number of errors left out
+- The rules have version 5. Install the command again, because it refuses the reports of an older version
+
+## 0.1.2
+
+Repeated checks are much faster. `cargo bloodlust` now keeps dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and compiles only what changed. It still analyzes the selected target on every run.
+
+- The first check of a target still compiles everything, and so does a check with another working directory, profile or feature set
+- When a path, Git or vendored dependency changes, that dependency, `bloodlust` and every crate that uses one of them are compiled again
+- When the project has its own procedural macros, their users, `bloodlust` and every crate that uses it are compiled on every run
+- When a build script does not come from a crates.io download, nothing is kept and the command names the package. This includes every project that vendors all its dependencies
+- The cache is in `~/.cache/bloodlust` and has no size limit. `BLOODLUST_CACHE_DIR` selects another directory. If the default directory cannot be used, the command prints a warning and works without it
+
+The command now runs `cargo check` instead of `cargo build`, so it no longer reports errors from code generation or linking of the selected target. Run `cargo build` separately to find them.
+
+Fixed a check of the wrong profile. When a project set `build.profile = "release"` or `CARGO_BUILD_PROFILE=release`, a check without `--release` analyzed the release build but reported the dev profile, so code that exists only in dev builds could pass unseen. The command now ignores both settings. Versions 0.1.0 and 0.1.1 are affected.
+
+`cargo bloodlust --version` prints the version of the checker and its pinned toolchain.
+
+The repository has a [skill for coding agents](https://github.com/praveenperera/bloodlust/blob/master/README.md#skill-for-coding-agents). It teaches them to design with Bloodlust, choose and repair contracts, and read the checker’s results.
+
+## 0.1.1
+
+Fixed a checker bug that stopped valid crates from compiling. Projects that used `thiserror` could get an error about `extern crate std as core`. Calls to a crate’s own exported macros through `crate::` could cause an error or a future compatibility warning. The checker also accepts crates that register their own tools or enable the same nightly features.
+
+Update the library and the checker together. If the selected package depends directly on a different version of `bloodlust`, `inventory` and `check` now stop before the build and show how to match the versions.
 
 ## 0.1.0
 

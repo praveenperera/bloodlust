@@ -1,11 +1,11 @@
 # Architecture
 
-Bloodlust is a stable library with an attribute macro, and a separate command that checks contracts with a pinned compiler. They live in separate Cargo workspaces.
+Bloodlust is a stable library with an attribute macro, and a separate command that checks contracts through the private interfaces of a reviewed stable release. They live in separate Cargo workspaces.
 
 | Workspace | Toolchain | Contents |
 |---|---|---|
 | `/` | Current stable | `bloodlust` runtime and the `bloodlust-macros` attribute |
-| `checker/` | Exact nightly in [`toolchain-pin.json`](../checker/toolchain-pin.json) | `cargo-bloodlust` command and `bloodlust-driver` compiler driver |
+| `checker/` | Exact stable release in [`toolchain-pin.json`](../checker/toolchain-pin.json) | `cargo-bloodlust` command and `bloodlust-driver` compiler driver |
 | `fixtures/` | Current stable, and the pin during a check | Independent consumers with their own lockfile |
 | `measure/` | Current stable | Overhead measurements behind [Performance](performance.md) |
 
@@ -16,12 +16,16 @@ The formats below are contracts between the parts. A change to one has to reach 
 ## From source to verdict
 
 1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
-2. `cargo bloodlust check` verifies the pinned compiler and builds the selected target with the driver as compiler wrapper.
-3. The driver passes MIR flags to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
-4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result.
+2. `cargo bloodlust check` verifies the project compiler and checks the selected targets with the driver as compiler wrapper.
+3. The driver applies MIR settings to every target crate. In each selected crate it finds the markers and builds a graph of everything that they can reach.
+4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification.md#the-checker) covers this step.
 5. The command matches the report with this run and with the reviewed expectation file, then sets the exit status.
 
 An ordinary stable build stops after the first step. The body that the checker analyzes has the same instrumentation as the one that runs.
+
+In [automatic mode](cli.md#automatic-checks), Cargo uses a project-specific workspace wrapper. Only a metadata check of the selected library or binary triggers a separate analysis. The analysis disables the workspace wrapper and uses the same driver and verified dependency cache as an explicit check. The driver then compiles the ordinary unit with its original options. A callback checks the enabled features and converts witness positions back to compiler spans. The report path is a tracked compiler input. The wrapper deletes that report after compilation so even a previous pass requires another check. Each enable creates a new wrapper path to separate the first check from any older Cargo artifacts.
+
+The wrapper compares the source path with the selected Cargo target. It follows the dependency fingerprints beside the compiler inputs and the analyzed artifact. For each reachable unit it compares the package, target, path, enabled features and dependency edges, including the host tools. Missing or ambiguous records fail the check. The nested Cargo starts without the calling unit’s package, target, primary status or build script output directory.
 
 ## Runtime API
 
@@ -48,13 +52,13 @@ An ordinary stable build stops after the first step. The body that the checker a
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
-A limit must never be accepted without its guard, whatever features the crates of a build turn on. Therefore only the library decides. `bloodlust-macros` has no features and always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+For plain `no_alloc` and `budget(...)`, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
 
 [`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
 ### Guard and expansion
 
-A contract with a budget expands to this shape. A contract without one gets the first statement and no guard.
+A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
@@ -136,9 +140,11 @@ The module contains no unsafe code and no panicking destructor. [`tests/linear_u
 
 ## Marker attribute, schema 1
 
-The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. Cargo does not rebuild when that variable changes, so analysis always uses a fresh target and build directory. An ordinary build never contains a marker.
+The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. The driver adds the request path to rustc’s tracked environment inputs of the selected unit. Each invocation has a different request, so Cargo checks that unit again. An ordinary build never contains a marker.
 
-The driver sets the variable, together with the flags that register the `bloodlust_check` tool. It does so for target units only, and removes the variable from every other unit. So a contract in a crate that a build script or a procedural macro uses compiles without a marker, also when the same crate is a dependency of the target. The command removes the variable before it starts Cargo, so a value of the caller has no influence.
+The driver sets this variable only for the selected unit. It also sets `BLOODLUST_MARKER_TOOL` to `bloodlust_check_` followed by the run ID with each dash replaced by an underscore. The compiler adds this name to its set of attribute tools for that unit. A fresh name keeps the registration from interfering with a module or attribute macro in the project. The driver adds no crate attributes and enables no language features.
+
+The examples below use `bloodlust_check` for the tool name. This is also the name the macro uses when no tool name is supplied.
 
 One marker is added to the function. The instrumented body stays the same in both builds.
 
@@ -148,6 +154,7 @@ effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
+        | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 u64     = unsuffixed decimal integer literal
 ```
@@ -155,6 +162,7 @@ u64     = unsuffixed decimal integer literal
 ```rust,ignore
 #[bloodlust_check::v1(schema = 1, effects(clock), alloc = "unlimited")]
 #[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]
+#[bloodlust_check::v1(schema = 1, effects(), alloc = "none-static-only")]
 #[bloodlust_check::v1(schema = 1, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096)]
 ```
 
@@ -164,11 +172,11 @@ The macro writes fields in this order and services in the order of the `service`
 |---|---|
 | A second marker on one item, a repeated, missing or unknown field, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
-| `unlimited` or `none` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
+| Any kind except `limited` with a number, `limited` without one | `Contract::try_from(MarkerRecord)` |
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-Only markers in the selected target become roots. Markers in dependencies do not, and a marked function is analyzed like any other.
+Each selected target has its own contract roots. Dependencies outside the selection compile without markers. The checker follows their contracted functions like any other call.
 
 ## Checker
 
@@ -191,29 +199,38 @@ mod mir;
 
 `command` is an ordinary library module, so `mod cargo;` in `command.rs` finds `command/cargo.rs`.
 
-There is no `rust-toolchain.toml`, because rustup would install that toolchain into the user's own home. The recipes use a private `RUSTUP_HOME`, by default `_scratch/rustup-pin`. Set `BLOODLUST_PIN_HOME` to use another. [Pin upgrade](pin-upgrade.md) describes how to move to another compiler.
+There is no `rust-toolchain.toml`, because rustup would install that toolchain into the user's own home. The maintainer recipes use a private `RUSTUP_HOME`, by default `_scratch/rustup-pin`. Set `BLOODLUST_CHECKER_HOME` or `BLOODLUST_PIN_HOME` to use another. The installed command uses the project compiler by default. [Pin upgrade](pin-upgrade.md) describes how to move to another compiler.
 
 ### Policy types
 
 | Type | Rule |
 |---|---|
 | `ServiceSet` | Iterates and serializes as `fs`, `net`, `stdio`, `clock`, `env`, `process`. Input can use any order without repeats |
-| `AllocationPolicy` | `Unlimited`, `None` or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
-| `AllocationCheckMode` | Derived from the policy. `static-zero-and-runtime` for `None` or any zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
+| `AllocationPolicy` | `Unlimited`, `None`, `StaticOnly`, or `Limited(AllocationLimits)`. `AllocationLimits::new` rejects a pair without a limit |
+| `AllocationCheckMode` | Derived from the policy. `static-zero-only` for `StaticOnly`, `static-zero-and-runtime` for `None` or a budget with a zero limit, `runtime-only` for positive limits, `none` for `Unlimited` |
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of three ways.
+Cargo starts the driver instead of `rustc`. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
 
 | Invocation | Treatment |
 |---|---|
 | Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
-| Every other target unit | Forwarded with additional flags and the request for markers |
-| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the same flags and request, then analyzed |
+| Target dependency | Compiled inside the driver with MIR settings and without markers |
+| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with MIR settings to identify the runtime. Only selected units request markers |
+| The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with MIR settings and a request for markers, then analyzed |
 
-The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions. The driver also registers the `bloodlust_check` tool and stamps each crate with the name of its Cargo package. The stamp identifies the runtime. A crate or module that is merely called `bloodlust` gets no exemption.
+The compiler callback asks rustc to encode MIR for all functions, sets the MIR optimization level to zero, and disables MIR inlining. These settings preserve calls across crate boundaries without enabling unstable syntax in the project.
 
-After the compiler has checked the crate without errors, the driver does this.
+For a runtime library, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read against [`runtime.rs`](../checker/src/driver/runtime.rs). Features can leave files out. The driver rejects injected crate attributes or `cfg(test)`.
+
+The same source can call different code if a dependency takes the name `std`. With the `contract` feature, the driver requires exactly one explicit dependency, `bloodlust_macros`. Without it, no explicit dependency is allowed. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
+
+The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
+
+The meter rules apply only when every file that rustc loaded for the crate matches its record. A Cargo alias changes none of these files. A missing record, a replacement file or a different version makes the checker follow the code without the exemption. A record stays valid with the same artifact across runs.
+
+After the compiler has checked the selected crate without errors, the driver does this.
 
 1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
 2. It walks each function with its concrete type arguments. Two uses of a generic helper are two nodes. A repeated one is not expanded again, which ends recursion.
@@ -223,7 +240,15 @@ After the compiler has checked the crate without errors, the driver does this.
 
 Library functions that were merged into their callers before the toolchain was shipped are recovered from the debug scopes of the body. When a complete rule covers such a function, its merged code is not visited a second time.
 
-A rule describes an operation on the heap. Before one applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
+For operations that erase a callback, the driver resolves the `FnOnce` implementation from its concrete bound. For Unix sockets it resolves the path argument's `AsRef<Path>` implementation and checks the destructor of the argument. It checks a stored thread-local accessor or lazy initializer at each call site. Two statics of the same type can hold different functions. A missing target stays unknown.
+
+For a zero-size element, the driver checks the concrete layout before a vector passes it to untyped storage code. It still follows user code that handles elements.
+
+For a virtual call the driver traces the receiver through copies and reborrows to a single unsizing coercion from a concrete reference. It reads the selected slot in the compiler's method table. A reassignment, a mutable or raw borrow of the reference slot, a field load, a call result or a trait upcast stops the trace. A drop through a trait object stays unknown.
+
+A direct call can carry one known method table into an ordinary function or method. The graph key includes the argument position, trait object type and concrete trait reference. A helper called with a different table or with no known table has a separate node. Repeated calls with the same key reuse the node and the same expansion limits apply.
+
+Before a heap rule applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph
 
@@ -235,15 +260,18 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | `Reviewed` | A rule is complete for services **and** allocation |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
-- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. A function pointer that is a compile-time constant is resolved. A call that is effectful and opaque has both facts.
+- A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
-- A site is empty when the compiler has no position for it.
+- The owner of a function is the crate that defines its body. Local closures and methods stay local through a callback. Compiler glue and foreign functions count as external.
+- The driver assigns a place number to the original span and the operation there. For calls and drops it uses the function or dropped type before substituting concrete type arguments. This separates different destructors at one closing brace but counts two drops of the same type there once. The site displays the position of the outermost macro call. Different spans in one expansion can have the same displayed position. Without a position, each operation or edge in its body counts separately.
 
 `GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
 
-The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from the root gives a shortest path to each of the nearest sources. The number of sources is exact, although at most three paths are stored.
+The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
+
+The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
 
 `Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
 
@@ -272,11 +300,11 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 
-`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` or `{"kind": "limited"}` with `allocations`, `bytes` or both.
+`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` for plain `no_alloc`, `{"kind": "none-static-only"}` for `no_alloc(static)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both. The checker compares the full declaration so removing a run-time guard requires review.
 
 ### Command and driver handshake
 
-The command runs the pinned Cargo once per check. It sets these variables, whatever the caller has in the environment.
+The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
 
 | Variable | Value |
 |---|---|
@@ -286,9 +314,9 @@ The command runs the pinned Cargo once per check. It sets these variables, whate
 | `RUSTUP_AUTO_INSTALL` | `0` |
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
-| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | New directories of this run |
-| `CARGO_INCREMENTAL` | `0` |
-| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it for each target unit |
+| `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
+| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile and disable incremental queries in the analysis driver |
+| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
 It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.
@@ -298,13 +326,13 @@ Existing wrappers and flags are handled by where they come from.
 | Source | Behavior |
 |---|---|
 | Wrapper in the environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Refused with status 2. The caller asked for it in this command, and two wrappers cannot both run |
-| Flags in the environment: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Refused with status 2, because they could undo the MIR flags |
+| Flags in the environment: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Kept in automatic checks, which compare the actual compiler inputs. Refused with status 2 in explicit checks and inventory |
 | Wrapper, `target-dir` or `build-dir` in a Cargo configuration file | Replaced for this run. Such a file is often a setting of the whole machine, for example a compiler cache |
 | `rustflags` in a Cargo configuration file | Kept, because they can select which code is compiled |
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
-The request file is a `DriverRequest`.
+The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. For an automatic check without `--target`, the file wraps the single request in an `implicit` field. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 
 ```json
 {
@@ -320,14 +348,19 @@ The request file is a `DriverRequest`.
 
 It leaves out features and the compiler commit on purpose. The driver reports what it observed, and the command compares that with the expectation file and the pin.
 
-Cargo passes `--target <host>` explicitly, so units without `--target` are host units and are forwarded unchanged. The driver analyzes the one unit that satisfies all of these.
+Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. In an explicit build, all units without a target triple go to the original compiler. This includes metadata checks of a selected library used by a procedural macro. The driver analyzes each unit that satisfies all these conditions for a request.
 
-- It has `--target` equal to `host`
+- It has `--target` equal to `host` or is a Cargo metadata check on the implicit host
 - `CARGO_PRIMARY_PACKAGE` is set and `CARGO_PKG_NAME` equals `package`
 - The crate name equals the target name with dashes replaced by underscores
-- The crate type matches the target kind
+- For a binary, `CARGO_BIN_NAME` matches the name before replacement
+- The crate type matches the target kind or Cargo requested that target's test harness
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
+
+For automatic checks the wrapper compares the ordered arguments in the driver’s `report.arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
+
+Cargo gives each build script a private output directory. For a differing `-L native=` argument, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in `cargo::rustc-link-search=native=` and `cargo:rustc-link-search=native=` lines. Other output must match byte for byte.
 
 ### Driver report, schema 2
 
@@ -339,27 +372,37 @@ The driver creates `report_path` only after analysis, and fails when it already 
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
 | `roots[]` | `path`, `declared`, `check_mode`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `verdict` |
-| `roots[].findings[]` | `code`, `violation`, exact number of `sources`, and one to three shortest `witnesses` |
-| `roots[].exhaustion` | `null`, or the `sources` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
+| `roots[].findings[]` | `code`, `violation`, `sources`, `omitted` and `witnesses` |
+| `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
 
+For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
+
+Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's own `core`, `alloc` and `std`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
+
+The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
+
 A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, check modes, verdicts and root counts are derived, then compared with the stored values.
 
-A report without roots parses and has the verdict `pass`. Only the comparison with the expectation file, which always has a root, turns it into a failure. Never use a driver report as the result of a check.
+A report without roots parses and has the verdict `pass`. The command returns an inventory mismatch for missing roots or a separate `no-contracts` outcome for an explicitly empty target in a group. Never use a driver report as the result of a check.
 
 ### Result file and exit status
 
-`--json` writes a `CheckReport`, and the exit status follows from it.
+For one target, `--json` writes a `CheckReport`. The exit status follows from it.
 
 | `result` | Other fields | Exit status |
 |---|---|---|
 | `complete` | `schema`, `report` | 0 or 1 by the verdict of `report` |
 | `inventory-mismatch` | `schema`, `mismatches` (at least one, each with a `code`), `report` | 2 |
-| `tool-failure` | `schema`, `message` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` with the first five compiler errors and a count of further errors | 2 |
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
+
+The command requests a driver report for every candidate binary. Cargo artifacts decide which default binaries with required features belong to the check. Only an absent artifact and absent report together establish a skip after a successful build. Host copies of a library linked into macros or build scripts are separate from target artifacts.
+
+For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. A reviewed empty target produces `no-contracts` and contributes no judgment. A library of an unsupported type can have that outcome only if no normal dependency path reaches `bloodlust` or `bloodlust-macros`. Otherwise its inventory has `"roots": null` and its outcome is a tool failure. Only complete results count toward the contract totals. Any error, inventory mismatch or absence of judgments gives status 2. Otherwise a failed contract gives status 1 and all passes give status 0.
 
 ## Where to find each part
 
@@ -368,6 +411,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
 | Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
 | [Steps](steps.md) | `src/steps.rs`, `src/steps/proofs.rs`, `tests/steps*`, `tests/ui/steps.rs`, `examples/steps.rs` |
+| Proofs, described in [Verification](verification.md) | `src/scratch/proofs.rs`, `src/scratch/proofs/`, `checker/src/{graph,policy,report}/proof.rs`, `proofs/` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |
@@ -382,7 +426,7 @@ No code, rule table or test of these projects is copied or vendored. The links p
 | Project | License | Relation |
 |---|---|---|
 | [Blood](https://github.com/anomalyco/blood/blob/67d5fc5544d606ba549f95094c9b3bbce744d7a6/LICENSE) and [Bloodshot](https://github.com/anomalyco/bloodshot/blob/d3585dc2473cb2bb86b89c405bec1aa82001fc01/LICENSE) | MIT | The language and the renderer whose services, budgets and linear types inspired this crate. The mechanisms here are different |
-| [Stillpath](https://github.com/akamoyoo/stillpath/tree/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410) | [Apache-2.0](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/LICENSE) | Closest design. It also [encodes dependency MIR](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/main.rs#L68-L128), [resolves instances and drops](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/mir_walk.rs#L900-L978) and [searches for witnesses](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/analysis.rs#L609-L770). It checks allocation, panics and blocking, not services. Bloodlust pins the same compiler |
+| [Stillpath](https://github.com/akamoyoo/stillpath/tree/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410) | [Apache-2.0](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/LICENSE) | Closest design. It also [encodes dependency MIR](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/main.rs#L68-L128), [resolves instances and drops](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/mir_walk.rs#L900-L978) and [searches for witnesses](https://github.com/akamoyoo/stillpath/blob/b62e6b8dbcf87346a08b7db11e6a4f5d68c25410/crates/stillpath-driver/src/analysis.rs#L609-L770). It checks allocation, panics and blocking, not services. Bloodlust builds a driver for each reviewed stable compiler |
 | [Candor](https://github.com/tombaldwin/candor-rust/tree/1df5d579dd6a324631b39c7147cdda6e198357c2) | [MIT OR Apache-2.0](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/Cargo.toml#L1-L30) | Also separates effects from uncertainty. It [infers them from source](https://github.com/tombaldwin/candor-rust/blob/1df5d579dd6a324631b39c7147cdda6e198357c2/crates/candor-scan/src/collector.rs#L184-L240) with a broader set of effects |
 | [Cackle 0.2.0](https://docs.rs/crate/cackle/0.2.0/source/src/checker.rs) | MIT OR Apache-2.0 | Permissions for whole packages, taken from symbols. It complements contracts for single functions |
 | [Sovereign SDK lints](https://github.com/Sovereign-Labs/sdk-lints/blob/a15729d955b11dda1e088789da1f6bf9e34143a3/src/lib.rs#L48-L105) | None found | Reports drops of marked types. A forgotten value has no drop to report, so Bloodlust requires a receipt instead |

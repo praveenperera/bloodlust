@@ -1,0 +1,12 @@
+property: exactness
+fails in: callers
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -875,5 +875,5 @@
+             #[cfg(verus_only)]
+             proof_decl! { let ghost before = callers@; }
+-            callers[edge.callee.0].push(caller);
++            callers[caller].push(edge.callee.0);
+             #[cfg(verus_only)]
+             proof! {

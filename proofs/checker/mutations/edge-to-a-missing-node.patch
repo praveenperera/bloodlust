@@ -1,0 +1,12 @@
+property: incomplete graphs
+fails in: finish
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -647,5 +647,5 @@
+             ))]
+             for edge in node.edges() {
+-                if edge.callee.0 >= nodes.len() {
++                if edge.callee.0 > nodes.len() {
+                     return Err(GraphError::ForeignNode(edge.callee.0));
+                 }

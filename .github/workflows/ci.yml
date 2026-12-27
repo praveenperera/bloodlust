@@ -33,10 +33,13 @@ jobs:
             pin: true
           - recipe: clippy
             pin: true
+          - recipe: check
           - recipe: stable
           - recipe: features
             pin: true
           - recipe: checker
+            pin: true
+          - recipe: skill
             pin: true
           - recipe: downstream
           - recipe: miri
@@ -45,11 +48,16 @@ jobs:
             pin: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: just
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt
+      - name: Install the minimum Rust compiler
+        if: matrix.recipe == 'check'
+        run: just check-install
       - name: Install the pinned checker toolchain
         if: matrix.pin
         run: just pin-install
@@ -58,28 +66,3 @@ jobs:
         run: rustup toolchain install "$(just --evaluate miri_channel)" --profile minimal --no-self-update --component miri,rust-src
       - name: just ${{ matrix.recipe }}
         run: just ${{ matrix.recipe }}
-
-  proofs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: just
-      - name: Install Kani and its bundled CBMC
-        run: |
-          cargo install --locked kani-verifier --version "=$(just --evaluate steps_kani_version)"
-          cargo kani setup
-      - name: Check both tool versions and prove Steps
-        run: just prove-steps
-      - name: Install stable Rust and Lean
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          version=$(just --evaluate bounds_lean_version)
-          mkdir "$RUNNER_TEMP/lean"
-          curl --fail --location --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst" |
-            tar --zstd --extract --strip-components=1 --directory "$RUNNER_TEMP/lean"
-          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
-      - name: Check bounds and require counterexamples
-        run: just prove-bounds

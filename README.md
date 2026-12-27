@@ -10,38 +10,42 @@
 Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
-- `no_alloc` and `budget(...)` cap heap requests for a call
+- `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
+Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
 ```toml
 [dependencies]
-bloodlust = "0.1"
+bloodlust = "0.2"
 mimalloc = "0.1"
 ```
 
-The library only needs current stable Rust. `mimalloc` is just for the example below, and [any global allocator](#allocators-and-threads) works.
+The library and macros require Rust 1.100 or later. The checker requires Rust 1.101.0. `mimalloc` is just for the example below, and [any global allocator](#allocators-and-threads) works.
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
-`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). Install its pinned nightly first. Your default toolchain stays untouched.
+`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). Use the same version as the library. The [GitHub release archive](docs/cli.md#requirements) needs only a minimal Rust 1.101.0 installation. Verify its attestation before extracting it. There is no compiler to download with the archive and no need for `rustc-dev` or `RUSTC_BOOTSTRAP`.
+
+To compile the checker from crates.io, install the compiler development files and LLVM tools first. Use your library version in place of the example version.
 
 ```sh
-rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.0 --all-features --locked
 ```
 
-`--all-features` builds the compiler driver, and the command won't run without it. Keep the checker and the library on the same version. To put the nightly compiler in its own rustup directory instead of your default one, see the [command reference](docs/cli.md#requirements).
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.2.0` with `--path checker`.
+
+To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 
 ### Features
 
 | Feature | Gives you | Also builds |
 |---|---|---|
-| `contract` | `#[contract(effects(...))]` | `bloodlust-macros` and its dependencies, such as `syn` |
-| `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
+| `contract` | `#[contract(effects(...))]` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
+| `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
 | `linear` | `linear::run` and its types | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
 | `steps` | [`Steps`](docs/steps.md), a work budget with a recoverable error | nothing |
@@ -60,7 +64,7 @@ To pick individual features, turn the defaults off. This builds only scoped reso
 bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
+No feature turns another one on. A contract with plain `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -105,6 +109,30 @@ fn main() {
 ```
 
 `draw` panics on return if it allocated, and `copy_frame` panics on return if it went over its budget. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs).
+
+### Choosing a heap check
+
+Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature. If another crate re-exports `contract`, you can use this form without a direct dependency on `bloodlust`.
+
+```toml
+[dependencies]
+bloodlust = { version = "0.2", default-features = false, features = ["contract"] }
+```
+
+```rust
+#[bloodlust::contract(effects(), no_alloc(static))]
+fn draw(sample: u8, pixels: &mut [u8; 4]) {
+    *pixels = [sample ^ 0x55, 7, 3, 255];
+}
+
+let mut pixels = [0; 4];
+draw(2, &mut pixels);
+assert_eq!(pixels, [87, 7, 3, 255]);
+```
+
+Both forms of `no_alloc` get the same static check. A possible heap request breaks the contract. An unresolved call leaves it undecided. Either result fails the check.
+
+Choose **`no_alloc`** if you also want a guard on each call, including in builds you don't run through the checker. With `no_alloc(static)`, a normal Cargo build checks syntax only. There's no guard, even when `budget` is enabled. Switching forms changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 
@@ -185,7 +213,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
   --json target/frame-demo-report.json
 ```
 
-After Cargo finishes building, it prints this and exits 0.
+After Cargo finishes checking, it prints this and exits 0.
 
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
@@ -194,24 +222,38 @@ pass crate::host_time
 pass crate::copy_frame
   note: the allocation budget is only checked when the code runs
 assumes: panic-machinery, allocator-internals, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```
 
 ### Reading a call path
 
-Say `shade` starts reading the clock. Stable Rust still compiles the program, because `effects()` isn't checked there. `cargo bloodlust check` exits 1.
+Say `shade` starts reading the clock with `Instant::now().elapsed()`. Stable Rust still compiles the program, because `effects()` isn't checked there. `cargo bloodlust check` exits 1. Both calls read the clock.
 
 ```text
 FAIL crate::draw
-  BL101: can use the undeclared service `clock`, in 1 place
-    crate::draw
-      calls frame_demo::shade at frame-demo/src/main.rs:13:17
-      calls std::time::Instant::now at frame-demo/src/main.rs:20:20
-      reaches std::time::Instant::now in generated code [clock::instant-now]
+  BL101: can use the undeclared service `clock`, in 2 places
+    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
-Read the trace from the contract down to the operation. The last line pointing to your own code is where to fix it. Move the work up to the caller and pass the result in.
+The last line of the full result counts contracts, even if one contract has several findings.
+
+```text
+result: fail, 1 of 3 contracts violated, 0 could not be decided
+```
+
+`UNKNOWN` means the checker could not decide whether the contract holds. `FAIL` means it found a violation, even if other calls are unknown. Both give exit status 1.
+
+Each place names a call or operation in your crate. If a helper crate reads the clock, the next line shows where the checker found the read. For example, if `palette` reads the clock while `scene` paints a frame, the [renderer](fixtures/frame-renderer/src/main.rs) gets these lines.
+
+```text
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)
+```
+
+The [JSON report](docs/cli.md#reading-a-call-path) gives a shortest path through each listed place. To keep the contract, move the work up to the caller and pass the result in.
 
 - A clock read becomes a time or sample argument
 - A file read becomes bytes loaded upfront, as in [`frame-renderer`](fixtures/frame-renderer/src/main.rs)
@@ -221,20 +263,20 @@ Only add the service to `effects(...)` if the function is actually supposed to u
 
 ### Running in CI
 
-Run `cargo bloodlust check` for every target and feature set that has contracts, each with its own expectation file. Fail CI on any non-zero exit status. Status 1 is a finding, and status 2 means nothing was judged.
+Use [one check for several targets](docs/cli.md#several-targets) with `--workspace` or repeated `-p`, `--lib` and `--bin`. Review one expectation file for each selection and feature set. Keep entries for targets without contracts. They appear in the summary and do not count as passes. Fail CI on any non-zero status. Status 1 means a finding. Status 2 means a tool failed, the inventory differs or no contract was judged.
 
 The two commands under [Install](#install) set up a CI runner too.
 
 ## Allocators and threads
 
-The final binary wraps its existing global allocator once. Libraries shouldn't install one.
+For run-time budgets, the final binary wraps its existing global allocator once. Libraries shouldn't install one.
 
 ```rust,ignore
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)` or `linear` needs neither.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, or `linear` needs neither step.
 
 ## What a result means
 
@@ -248,19 +290,39 @@ Every thread that enters a budget has to call `prepare_thread()` first, includin
 
 Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or thread isolation. It isn't a security boundary, and it doesn't reproduce the Blood language in Rust.
 
+## Skill for coding agents
+
+[`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
+
+```sh
+npx skills add 'praveenperera/bloodlust#v0.2.0' --skill bloodlust --agent claude-code codex --yes
+```
+
+This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
+
+With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
+
+```sh
+git clone --depth 1 --branch v0.2.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+mkdir -p .claude/skills
+cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
+```
+
+When you upgrade Bloodlust, install the skill again with the tag of the new version. If you copied it, delete the old directory first.
+
 ## Work on Bloodlust
 
-The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just pin-install` to install the nightly compiler into a repo-local directory without touching `~/.rustup`.
+The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](.github/workflows/ci.yml) runs the same ones. Run `just check-install pin-install` to install the minimum library compiler and the checker compiler with its development files into a repo-local directory without touching `~/.rustup`.
 
 ```sh
 just stable       # library, examples, and documentation
 just features     # library with single features
 just checker      # command, and static checks for all example consumers
+just skill        # version, links, and examples of the skill for agents
 just downstream   # example consumers at runtime
 just package      # packages as crates.io gets them, installed and used
 just accept       # all of the above, plus format, lint, and Miri
-just prove-steps  # separate accounting proofs with Kani and CBMC
-just prove-bounds # separate count and cycle checks with Kani and Lean
+just prove        # all proofs, which need Kani, Lean, and Verus
 ```
 
 ## More
@@ -270,6 +332,7 @@ just prove-bounds # separate count and cycle checks with Kani and Lean
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting, and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
+- [Verification](docs/verification.md): what is proven about the scratch allocator and the checker, and what is not
 - [Roadmap](docs/roadmap.md): what is planned
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler

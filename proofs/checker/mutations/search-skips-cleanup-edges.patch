@@ -1,0 +1,12 @@
+property: exactness
+fails in: from_entry
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1141,5 +1141,5 @@
+                     assert(proof::edges(nodes@[node])[iter.index() as int] == *edge);
+                 }
+-                if !is_seen[edge.callee.0] {
++                if !is_seen[edge.callee.0] && matches!(edge.path, EdgePath::Normal) {
+                     is_seen[edge.callee.0] = true;
+                     visits.push(Visit {

@@ -1,0 +1,487 @@
+{
+  "properties": [
+    {
+      "name": "A new block has the requested size and alignment, starts at the first fitting address behind the cursor, and ends below every child",
+      "kani": [
+        "blocks::allocate_"
+      ],
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
+      "assumes": "the caller lends a buffer that does not wrap around the address space",
+      "lean": [
+        "live_blocks_are_safe",
+        "blocks_avoid_children"
+      ],
+      "mutations": [
+        "ignore-buffer-address",
+        "ignore-children",
+        "wrap-size",
+        "ignore-high-address-bit"
+      ]
+    },
+    {
+      "name": "A request is refused only when it does not fit",
+      "kani": [
+        "blocks::refuse_"
+      ],
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 0 and 1 slots",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "refuse-exact-fit"
+      ]
+    },
+    {
+      "name": "Freeing rewinds only over the freed block and its padding, and never over a live block",
+      "kani": [
+        "blocks::free_",
+        "blocks::nothing_"
+      ],
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
+      "assumes": "the caller frees a live block with its own layout",
+      "lean": [
+        "live_blocks_are_safe",
+        "step_changes",
+        "empty_is_free"
+      ],
+      "mutations": [
+        "rewind-too-early",
+        "rewind-old-block",
+        "keep-padding"
+      ]
+    },
+    {
+      "name": "Growing and shrinking stay in place only where that is safe, and a moved block is disjoint from all others",
+      "kani": [
+        "blocks::nothing_",
+        "blocks::empty_",
+        "blocks::keep_",
+        "blocks::move_",
+        "multiples_of_powers"
+      ],
+      "bounds": "any two layouts, any address and length of the buffer, checked with 1 slot",
+      "assumes": "the caller resizes a live block with its own layout",
+      "lean": [
+        "Reachable.resize"
+      ],
+      "mutations": [
+        "grow-in-the-middle",
+        "free-before-move"
+      ]
+    },
+    {
+      "name": "A list at the cursor gets longer without going through the allocator interface, exactly like a block that grows in place, and never into a child or over another block",
+      "kani": [
+        "blocks::extend_"
+      ],
+      "bounds": "any block, count of bytes, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
+      "assumes": "the block is live and nonempty",
+      "lean": [
+        "Reachable.resize"
+      ],
+      "mutations": [
+        "extend-into-child",
+        "extend-in-the-middle",
+        "extend-uncounted"
+      ]
+    },
+    {
+      "name": "Growing and shrinking keep the common prefix, zeroed growth and zeroed blocks are zero, and no other byte changes, also when a block is freed",
+      "kani": [
+        "contents::bytes_",
+        "contents::tiny_"
+      ],
+      "bounds": "the ranges of every copy and fill for any address and length of the buffer, that nothing else is written in a buffer of up to 2^46 bytes, and the resulting bytes in buffers of up to 16 bytes that start up to 4 bytes behind an aligned address, checked with 1 slot",
+      "assumes": "the caller resizes a live block with its own layout, and the copy and fill of the standard library do what they promise",
+      "lean": [],
+      "mutations": [
+        "copy-too-little",
+        "zero-too-little"
+      ]
+    },
+    {
+      "name": "A child gets a free range apart from all blocks and all other children, also from forgotten ones",
+      "kani": [
+        "reservations::reserve_",
+        "slots::place_"
+      ],
+      "bounds": "up to 4 slots for choosing a range, up to 2 for the whole operation in a buffer of up to 2^46 bytes, any limit and any ranges, also when no byte is free",
+      "assumes": "nothing about the caller",
+      "lean": [
+        "live_blocks_are_safe",
+        "Reachable.inv"
+      ],
+      "mutations": [
+        "overlap-siblings",
+        "unordered-slots",
+        "overbook-full-scope"
+      ]
+    },
+    {
+      "name": "A child is refused only without a slot or a range, and without a limit it gets the largest range",
+      "kani": [
+        "slots::place_"
+      ],
+      "bounds": "up to 4 slots, any limit and any ranges, also when no byte is free",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "smallest-gap"
+      ]
+    },
+    {
+      "name": "Dropping a child gives back exactly its range and its use, in any order",
+      "kani": [
+        "reservations::release_",
+        "slots::remove_"
+      ],
+      "bounds": "up to 4 slots for releasing a range, up to 2 for the whole operation in a buffer of up to 2^46 bytes, any ranges",
+      "assumes": "the borrow checker ends all borrows of the child first",
+      "lean": [
+        "step_changes"
+      ],
+      "mutations": [
+        "release-wrong-slot",
+        "keep-child-use"
+      ]
+    },
+    {
+      "name": "Used, peak and remaining bytes are exact on every level, and a new or reset scope is empty",
+      "kani": [
+        "levels::"
+      ],
+      "bounds": "up to 3 ancestors, any counters, buffer up to 2^46 bytes",
+      "assumes": "the borrow checker ends all borrows before a reset",
+      "lean": [
+        "counters_are_exact",
+        "peak_is_highest"
+      ],
+      "mutations": [
+        "count-one-level",
+        "forget-peak",
+        "reset-keeps-children",
+        "remaining-ignores-children"
+      ]
+    },
+    {
+      "name": "A failure changes nothing",
+      "kani": [
+        "blocks::allocate_",
+        "blocks::nothing_",
+        "blocks::keep_",
+        "blocks::move_",
+        "contents::bytes_",
+        "reservations::reserve_"
+      ],
+      "bounds": "as for each operation above",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "change-before-failure"
+      ]
+    },
+    {
+      "name": "Fallible growth never overflows, never reserves less than asked, and changes nothing on failure. A move copies all values. Afterwards the list owns exactly the block that the allocator has for it",
+      "kani": [
+        "values::reserve_"
+      ],
+      "bounds": "elements of 0, 1 and 4 bytes, any length, capacity and count, buffer up to 2^46 bytes without slots",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "double-too-little",
+        "own-too-much",
+        "grow-from-length"
+      ]
+    },
+    {
+      "name": "A push or a box keeps every value and gives a rejected one back",
+      "kani": [
+        "values::push_",
+        "values::box_"
+      ],
+      "bounds": "pushed elements of 0, 1 and 4 bytes, boxed values of 0, 1 and 16 bytes, buffer up to 2^46 bytes without slots",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "push-without-room",
+        "push-over-last"
+      ]
+    },
+    {
+      "name": "An iterator only fills free slots, the list has the right length whenever the iterator runs, and the old values stay",
+      "kani": [
+        "lists::fill_"
+      ],
+      "bounds": "up to 2 values of 0, 1 and 4 bytes, any vector with any number of free slots, buffer up to 2^46 bytes without slots",
+      "assumes": "nothing about the caller",
+      "lean": [],
+      "mutations": [
+        "fill-past-end",
+        "count-before-value",
+        "overwrite-last"
+      ]
+    },
+    {
+      "name": "Extending from an iterator accepts every value that fits and returns the first one that does not with the rest, whatever the iterator allocates and whatever length it claims",
+      "kani": [
+        "lists::extend_"
+      ],
+      "bounds": "up to 2 values of 0, 1 and 4 bytes, any vector in a buffer of up to 2^46 bytes without slots",
+      "assumes": "a growth step does what the proofs of fallible growth show, for any state of the allocator",
+      "lean": [],
+      "mutations": [
+        "stop-when-full"
+      ]
+    },
+    {
+      "name": "A slice is added completely or not at all, and no value counts before the last one is cloned",
+      "kani": [
+        "lists::slice_"
+      ],
+      "bounds": "up to 2 values of 0, 1 and 4 bytes, any vector in a buffer of up to 2^46 bytes without slots",
+      "assumes": "a growth step does what the proofs of fallible growth show, for any state of the allocator",
+      "lean": [],
+      "mutations": [
+        "slice-without-room",
+        "count-each-clone"
+      ]
+    }
+  ],
+  "mutations": {
+    "ignore-buffer-address": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_1::Shape",
+      "from": "let address = self.base.addr().get() + blocks.end;",
+      "to": "let address = blocks.end;"
+    },
+    "ignore-high-address-bit": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_wide::Shape",
+      "from": "let padding = address.wrapping_neg() &",
+      "to": "let padding = (address & !(1 << 47)).wrapping_neg() &"
+    },
+    "ignore-children": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_1::Holds",
+      "replay": true,
+      "from": "if end > self.scopes.ceiling() {\n            return",
+      "to": "if end > self.capacity {\n            return"
+    },
+    "wrap-size": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_1::Cursor",
+      "from": "let end = start.checked_add(layout.size()).ok_or(AllocError)?;",
+      "to": "let end = start.wrapping_add(layout.size() & 0xffff_ffff);"
+    },
+    "refuse-exact-fit": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::refuse_1::Failure",
+      "replay": true,
+      "from": "if end > self.scopes.ceiling() {\n            return",
+      "to": "if end >= self.scopes.ceiling() {\n            return"
+    },
+    "rewind-too-early": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::free_1::Apart",
+      "replay": true,
+      "from": "if blocks.live == 0 {",
+      "to": "if blocks.live <= 1 {"
+    },
+    "rewind-old-block": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::free_1::Apart",
+      "replay": true,
+      "from": "if start + layout.size() == blocks.end {",
+      "to": "if start + layout.size() <= blocks.end && blocks.padding <= start {"
+    },
+    "keep-padding": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::free_1::Cursor",
+      "replay": true,
+      "from": "                blocks.padding = 0;\n",
+      "to": ""
+    },
+    "grow-in-the-middle": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::move_1::Apart",
+      "replay": true,
+      "from": "&& (newest || new.size() <= old.size())",
+      "to": ""
+    },
+    "free-before-move": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::move_1::Apart",
+      "from": "        let block = self.allocate_block(new)?;\n",
+      "to": "        self.release_block(ptr, old);\n        let block = self.allocate_block(new)?;\n        self.blocks.set(Blocks { live: self.blocks.get().live + 1, ..self.blocks.get() });\n"
+    },
+    "copy-too-little": {
+      "file": "src/scratch.rs",
+      "breaks": "contents::bytes_move::Copied",
+      "from": "old.size().min(new.size()));",
+      "to": "old.size().min(new.size()) - 1);"
+    },
+    "zero-too-little": {
+      "file": "src/scratch.rs",
+      "breaks": "contents::bytes_zero::Filled",
+      "from": ".write_bytes(0, new.size() - old.size());",
+      "to": ".write_bytes(0, new.size() - old.size() - 1);"
+    },
+    "overlap-siblings": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_2::Apart",
+      "from": "                start: span.end,\n",
+      "to": "                start: span.start,\n"
+    },
+    "unordered-slots": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_2::Slots",
+      "from": "old.start > span.start",
+      "to": "old.start < span.start"
+    },
+    "overbook-full-scope": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_4::Inside",
+      "from": "if size > gap.len() ||",
+      "to": "if size > gap.len().max(1) ||"
+    },
+    "smallest-gap": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_3::Largest",
+      "from": "if gap.len() > best.len() {",
+      "to": "if best.len() == 0 {"
+    },
+    "release-wrong-slot": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::remove_2::Slots",
+      "replay": true,
+      "from": "span.start >= start",
+      "to": "span.start > start"
+    },
+    "keep-child-use": {
+      "file": "src/scratch.rs",
+      "breaks": "reservations::release_1::Rest",
+      "replay": true,
+      "from": "            parent.release_usage(self.used());\n",
+      "to": ""
+    },
+    "count-one-level": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::count_allocate::Used",
+      "replay": true,
+      "from": "            scope.peak.set(scope.peak().max(used));\n            level = scope.parent;",
+      "to": "            scope.peak.set(scope.peak().max(used));\n            level = None;"
+    },
+    "forget-peak": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::count_allocate::Peak",
+      "replay": true,
+      "from": "scope.peak.set(scope.peak().max(used));",
+      "to": "scope.peak.set(used);"
+    },
+    "reset-keeps-children": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::count_reset::Used",
+      "replay": true,
+      "from": "        self.scopes = Scopes::new(self.capacity);\n",
+      "to": ""
+    },
+    "remaining-ignores-children": {
+      "file": "src/scratch.rs",
+      "breaks": "levels::read",
+      "replay": true,
+      "from": "self.scopes.ceiling() - self.blocks.get().end",
+      "to": "self.capacity - self.blocks.get().end"
+    },
+    "change-before-failure": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_1::Failure",
+      "replay": true,
+      "from": "        if end > self.scopes.ceiling() {\n            return",
+      "to": "        if end > self.scopes.ceiling() {\n            self.peak.set(self.capacity);\n            return"
+    },
+    "double-too-little": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::reserve_bytes::Room",
+      "from": " && needed < 2 * capacity",
+      "to": ""
+    },
+    "push-without-room": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::push_byte::Added",
+      "from": "if additional <= spare ||",
+      "to": "if additional <= spare + 1 ||"
+    },
+    "push-over-last": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::push_byte::Kept",
+      "from": "self.as_mut_ptr().add(len).write(value);",
+      "to": "self.as_mut_ptr().add(len.saturating_sub(1)).write(value);"
+    },
+    "extend-into-child": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::extend_1::Holds",
+      "from": "bytes > self.scopes.ceiling() - blocks.end",
+      "to": "bytes > self.capacity - blocks.end"
+    },
+    "extend-in-the-middle": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::extend_1::Apart",
+      "from": "if !last || bytes",
+      "to": "if blocks.live == 0 || bytes"
+    },
+    "extend-uncounted": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::extend_1::Counters",
+      "from": "        self.claim_usage(bytes);\n",
+      "to": ""
+    },
+    "own-too-much": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::reserve_bytes::Owned",
+      "from": "adopt(list, block, capacity + missing);",
+      "to": "adopt(list, block, capacity + missing + 1);"
+    },
+    "grow-from-length": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "values::reserve_bytes::Owned",
+      "from": "Layout::array::<T>(list.capacity())",
+      "to": "Layout::array::<T>(list.len())"
+    },
+    "fill-past-end": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::fill_byte::Counted",
+      "from": "for len in list.len()..list.capacity()",
+      "to": "for len in list.len()..=list.capacity()"
+    },
+    "count-before-value": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::fill_byte::Length",
+      "from": "        let Some(value) = values.next() else {\n            return;",
+      "to": "        let len = list.len();\n        unsafe { list.set_len(len + 1) };\n        let value = values.next();\n        unsafe { list.set_len(len) };\n        let Some(value) = value else {\n            return;"
+    },
+    "overwrite-last": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::fill_byte::Kept",
+      "from": "slots.add(len).write(value);",
+      "to": "slots.add(len.saturating_sub(1)).write(value);"
+    },
+    "stop-when-full": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::extend_byte::Counted",
+      "from": "if self.len() < self.capacity() {",
+      "to": "if self.len() <= self.capacity() {"
+    },
+    "slice-without-room": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::slice_byte::Counted",
+      "from": "        reserve(self, values.len())?;\n",
+      "to": "        if reserve(self, values.len()).is_err() {\n            return Ok(());\n        }\n"
+    },
+    "count-each-clone": {
+      "file": "src/scratch/fallible.rs",
+      "breaks": "lists::slice_byte::Length",
+      "from": "        self.spare_capacity_mut()[..values.len()].write_clone_of_slice(values);\n",
+      "to": "        for value in values {\n            let _ = self.try_push(value.clone());\n        }\n"
+    }
+  }
+}

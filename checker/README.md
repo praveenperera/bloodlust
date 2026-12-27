@@ -2,14 +2,20 @@
 
 The `cargo bloodlust` command. It checks that functions with a [Bloodlust](https://github.com/praveenperera/bloodlust) contract reach no undeclared service, such as the clock, files or the network, and no undeclared allocation.
 
-It runs on `x86_64-unknown-linux-gnu` and needs one exact nightly compiler. Your default toolchain stays as it is.
+Each finding points to the calls to change in your crate. The text shows up to eight places and the JSON report gives up to 16 with a shortest path through each one. Both give the exact total. An unknown result fails the check and is counted separately from a violation.
+
+It runs on `x86_64-unknown-linux-gnu` and uses private compiler interfaces. A prebuilt driver matched to Rust 1.101.0 runs with the minimal stable installation. To build from source, use the following commands.
 
 ```sh
-rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --all-features --locked
 ```
 
 `--all-features` builds the compiler driver, and the command does not work without it. Use the same version of the checker and the library.
+
+The command uses `cargo check`. It reuses dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and analyzes each selected target every time. Use `--workspace` or repeat `-p`, `--lib` and `--bin` to check several targets in one build. Run `cargo build` separately for code generation and linking.
+
+With a reviewed `expect.json`, run `cargo bloodlust enable` to show violations and unknowns as compiler errors during `cargo check`. Run `cargo bloodlust disable` to remove the project setting.
 
 - [Introduction](https://github.com/praveenperera/bloodlust#readme)
 - [Command reference](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md)

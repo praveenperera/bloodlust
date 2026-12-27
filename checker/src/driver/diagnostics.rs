@@ -1,0 +1,128 @@
+//! Report findings through the ordinary Cargo compilation and keep the next check live
+
+use std::{env, fs, io, process::ExitCode};
+
+use bloodlust_checker::{
+    command::DISPLAY_PLACES,
+    graph::SourceLocation,
+    report::{DriverReport, Violation},
+};
+use rustc_driver::{Callbacks, Compilation};
+use rustc_interface::interface::{Compiler, Config};
+use rustc_middle::ty::TyCtxt;
+use rustc_span::{BytePos, Span, Symbol};
+
+use super::{DriverError, compile, observed_features, wrapper::Invocation};
+
+pub(super) fn run() -> Result<ExitCode, DriverError> {
+    let mut args = env::args_os().skip(2);
+    let missing = || DriverError::Diagnostics(io::Error::other("missing report or compiler"));
+    let path = args
+        .next()
+        .and_then(|path| path.into_string().ok())
+        .ok_or_else(missing)?;
+    let invocation = Invocation {
+        rustc: args.next().ok_or_else(missing)?,
+        args: args.collect(),
+    };
+    let report = serde_json::from_slice(&fs::read(&path).map_err(DriverError::Diagnostics)?)
+        .map_err(|error| DriverError::Diagnostics(error.into()))?;
+    compile(&invocation, &mut Diagnostics { path, report })
+}
+
+struct Diagnostics {
+    path: String,
+    report: DriverReport,
+}
+
+impl Callbacks for Diagnostics {
+    fn config(&mut self, config: &mut Config) {
+        let path = self.path.clone();
+        // the report is removed when the wrapper exits. Cargo must re-enter even on a warm pass
+        config.track_state = Some(Box::new(move |session| {
+            session
+                .file_depinfo
+                .borrow_mut()
+                .insert(Symbol::intern(&path));
+        }));
+    }
+
+    fn after_analysis<'tcx>(&mut self, _: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        if let Err(error) = super::standard::verify(tcx) {
+            tcx.dcx().err(error.to_string());
+            return Compilation::Stop;
+        }
+        if observed_features(tcx).as_ref().ok() != Some(&self.report.build().features) {
+            tcx.dcx().err(
+                "Bloodlust: cargo check selected different features from the expectation file",
+            );
+            return Compilation::Stop;
+        }
+        for root in self.report.roots() {
+            for finding in root.findings() {
+                let code = finding.violation().code().as_str();
+                let problem = match finding.violation() {
+                    Violation::ForbiddenService { service } => {
+                        format!("can use undeclared service `{service}`")
+                    }
+                    Violation::PotentialAllocation {} => {
+                        "can allocate with a limit of zero".to_owned()
+                    }
+                    Violation::Unknown { unknown } => {
+                        format!("cannot be verified ({:?})", unknown.reason)
+                    }
+                };
+                let total = finding.sources().get();
+                let places = finding.witnesses().iter().take(DISPLAY_PLACES);
+                let omitted = total - places.len() as u64;
+                for (index, witness) in places.enumerate() {
+                    let (call, site) = witness.at_place();
+                    let mut message =
+                        format!("Bloodlust {code}: {} {problem} via {call}", root.path());
+                    if call != witness.operation {
+                        message.push_str(&format!(" ({})", witness.operation));
+                    }
+                    if total > 1 {
+                        message.push_str(&format!(", place {} of {total}", index + 1));
+                    }
+                    if index == 0 && omitted > 0 {
+                        message.push_str(&format!(" ({omitted} omitted)"));
+                    }
+                    // generated code may only have a location for the call leading to it
+                    let span = site
+                        .into_iter()
+                        .chain(
+                            witness.steps[..witness.place]
+                                .iter()
+                                .rev()
+                                .filter_map(|step| step.site.as_ref()),
+                        )
+                        .find_map(|site| position(tcx, site));
+                    if let Some(span) = span {
+                        tcx.dcx().span_err(span, message);
+                    } else {
+                        tcx.dcx().err(message);
+                    }
+                }
+            }
+        }
+        Compilation::Continue
+    }
+}
+
+/// Translate the witness's one-based character column back to rustc's UTF-8 byte offset
+fn position(tcx: TyCtxt<'_>, site: &SourceLocation) -> Option<Span> {
+    let map = tcx.sess.source_map();
+    let files = map.files();
+    let file = files.iter().find(|file| {
+        !file.is_imported() && file.name.prefer_local_unconditionally().to_string() == site.file
+    })?;
+    let line = site.line.get() as usize - 1;
+    let text = file.get_line(line)?;
+    let (offset, ch) = text.char_indices().nth(site.column.get() as usize - 1)?;
+    let start = file.line_bounds(line).start + BytePos(u32::try_from(offset).ok()?);
+    Some(Span::with_root_ctxt(
+        start,
+        start + BytePos(ch.len_utf8() as u32),
+    ))
+}

@@ -1,6 +1,6 @@
 //! Builds consumers that pick single features, alone and next to consumers that pick others
 //!
-//! A limit of a contract must never compile without its guard. The macro crate has no features, so
+//! A run-time limit must never compile without its guard. The macro crate has no features, so
 //! the features of the library and the way to the attribute are everything that can differ
 
 // its consumers choose their own features, whatever this package is tested with
@@ -17,7 +17,7 @@ use std::{
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-const MISSING_BUDGET: &str = "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`, add \"budget\" to its `features` in Cargo.toml";
+const MISSING_BUDGET: &str = "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml. For zero heap requests, `no_alloc(static)` uses only the checker and gives up the run-time guard.";
 
 /// Selection of features with a program that uses each of them
 struct Consumer {
@@ -42,7 +42,9 @@ const CONSUMERS: &[Consumer] = &[
             fn check() -> u8 { 3 }
             #[contract(effects())]
             fn sum() -> u8 { linear::run() + check() }
-            fn main() { assert_eq!(sum(), 5); }
+            #[contract(effects(), no_alloc(static))]
+            fn doubled(x: u8) -> u8 { x.wrapping_mul(2) }
+            fn main() { assert_eq!(doubled(sum()), 10); }
         "#,
     },
     Consumer {

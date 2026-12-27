@@ -21,7 +21,7 @@ impl Span {
 /// Slots live in the parent so even forgetting or moving a child leaves a complete
 /// map of the storage the parent cannot touch
 pub(super) struct Scopes<const N: usize> {
-    slots: [Cell<Option<Span>>; N],
+    pub(super) slots: [Cell<Option<Span>>; N],
     capacity: usize,
 }
 

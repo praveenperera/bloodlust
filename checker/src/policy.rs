@@ -8,6 +8,16 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+pub mod proof;
+
+#[cfg(verus_only)]
+verus! {
+    broadcast use proof::lemma_empty;
+}
 
 /// Version of the marker attribute emitted by `#[contract]`
 pub const MARKER_SCHEMA: u64 = 1;
@@ -38,6 +48,7 @@ macro_rules! parsed_string {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
+        #[cfg_attr(verus_only, verus_verify, verifier::external_derive(Serialize), verifier::external_derive(Deserialize))]
         pub struct $name(String);
 
         impl $name {
@@ -171,6 +182,13 @@ fn is_path_segment(value: &str) -> bool {
 /// The declaration order is the canonical order of every list of services
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Service {
     /// Files and directories
     Fs,
@@ -186,6 +204,7 @@ pub enum Service {
     Process,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Service {
     /// Every service in canonical order
     pub const ALL: [Self; 6] = [
@@ -209,7 +228,11 @@ impl Service {
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(bit => ensures bit == proof::bit(self)))]
     const fn bit(self) -> u8 {
+        #[cfg(verus_only)]
+        proof! { proof::lemma_shifts(); }
+
         1 << self as u8
     }
 }
@@ -234,10 +257,19 @@ impl FromStr for Service {
 /// Set of services that always iterates in canonical order
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Service>", into = "Vec<Service>")]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct ServiceSet(u8);
 
+#[cfg_attr(verus_only, verus_verify)]
 impl ServiceSet {
     /// Set without any service
+    #[cfg_attr(verus_only, verus_spec(ensures forall|s: Service| !proof::lists(Self::EMPTY, s)))]
     pub const EMPTY: Self = Self(0);
 
     /// Returns whether the set has no service
@@ -246,31 +278,66 @@ impl ServiceSet {
     }
 
     /// Returns whether the set has `service`
+    #[cfg_attr(verus_only, verus_spec(found => ensures found == proof::lists(self, service)))]
     pub const fn contains(self, service: Service) -> bool {
         self.0 & service.bit() != 0
     }
 
     /// Adds `service` and returns whether it was new
+    #[cfg_attr(verus_only, verus_spec(is_new => ensures
+        is_new == !proof::lists(*old(self), service),
+        forall|s: Service| proof::lists(*final(self), s) <==> proof::lists(*old(self), s) || s == service))]
     pub const fn insert(&mut self, service: Service) -> bool {
         let is_new = !self.contains(service);
         self.0 |= service.bit();
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|s: Service| proof::lists(*self, s)
+                <==> proof::lists(*old(self), s) || s == service by {
+                proof::lemma_insert(old(self).0, service, s);
+            }
+        }
 
         is_new
     }
 
     /// Returns the services in either set
     #[must_use]
+    #[cfg_attr(verus_only, verus_spec(both => ensures
+        forall|s: Service| proof::lists(both, s) <==> proof::lists(self, s) || proof::lists(other, s),
+        proof::rank(self) <= proof::rank(both) <= 255,
+        proof::rank(self) == proof::rank(both) ==> both == self))]
     pub const fn union(self, other: Self) -> Self {
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|s: Service| #[trigger] proof::lists(Self(self.0 | other.0), s)
+                <==> proof::lists(self, s) || proof::lists(other, s) by {
+                proof::lemma_combine(self.0, other.0, s);
+            }
+            proof::lemma_rank(self.0, other.0);
+        }
+
         Self(self.0 | other.0)
     }
 
     /// Returns the services in this set that are missing from `other`
     #[must_use]
+    #[cfg_attr(verus_only, verus_spec(rest => ensures
+        forall|s: Service| proof::lists(rest, s) <==> proof::lists(self, s) && !proof::lists(other, s)))]
     pub const fn difference(self, other: Self) -> Self {
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|s: Service| #[trigger] proof::lists(Self(self.0 & !other.0), s)
+                <==> proof::lists(self, s) && !proof::lists(other, s) by {
+                proof::lemma_combine(self.0, other.0, s);
+            }
+        }
+
         Self(self.0 & !other.0)
     }
 
     /// Iterates in canonical order
+    #[cfg_attr(verus_only, verus_verify(external))]
     pub fn iter(self) -> impl Iterator<Item = Service> {
         Service::ALL
             .into_iter()
@@ -323,10 +390,12 @@ impl TryFrom<Vec<Service>> for ServiceSet {
 
 /// Numeric limits of a `budget(...)` clause, with at least one of them present
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct AllocationLimits(Bound);
 
 /// Keeps a budget with no limit unrepresentable
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 enum Bound {
     Allocations(u64),
     Bytes(u64),
@@ -336,8 +405,10 @@ enum Bound {
 /// Budget that limits neither dimension
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a limited allocation policy needs `allocations`, `bytes` or both")]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct EmptyBudget;
 
+#[cfg_attr(verus_only, verus_verify)]
 impl AllocationLimits {
     /// Builds limits from the fields that are present
     ///
@@ -354,6 +425,7 @@ impl AllocationLimits {
     }
 
     /// Returns the request limit, or `None` when requests are unlimited
+    #[cfg_attr(verus_only, verus_spec(limit => ensures limit == proof::allocations(self)))]
     pub const fn allocations(self) -> Option<u64> {
         match self.0 {
             Bound::Allocations(allocations) | Bound::Both { allocations, .. } => Some(allocations),
@@ -362,6 +434,7 @@ impl AllocationLimits {
     }
 
     /// Returns the byte limit, or `None` when bytes are unlimited
+    #[cfg_attr(verus_only, verus_spec(limit => ensures limit == proof::bytes(self)))]
     pub const fn bytes(self) -> Option<u64> {
         match self.0 {
             Bound::Bytes(bytes) | Bound::Both { bytes, .. } => Some(bytes),
@@ -376,20 +449,35 @@ impl AllocationLimits {
 /// declarations, so rewriting one as the other shows up in the expectation check
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AllocationWire", into = "AllocationWire")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum AllocationPolicy {
     /// No allocation claim
     Unlimited,
     /// `no_alloc`
     None,
+    /// `no_alloc(static)`, with no run-time guard
+    StaticOnly,
     /// `budget(...)`
     Limited(AllocationLimits),
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl AllocationPolicy {
     /// Returns how this policy is checked
+    #[cfg_attr(verus_only, verus_spec(mode => ensures
+        (mode == AllocationCheckMode::StaticZeroAndRuntime ||
+            mode == AllocationCheckMode::StaticZeroOnly) <==> proof::is_zero(self),
+        mode == AllocationCheckMode::StaticZeroOnly <==> self is StaticOnly,
+        mode == AllocationCheckMode::None <==> self is Unlimited,))]
     pub const fn check_mode(self) -> AllocationCheckMode {
         match self {
             Self::Unlimited => AllocationCheckMode::None,
+            Self::StaticOnly => AllocationCheckMode::StaticZeroOnly,
             Self::None => AllocationCheckMode::StaticZeroAndRuntime,
             Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {
                 (Some(0), _) | (_, Some(0)) => AllocationCheckMode::StaticZeroAndRuntime,
@@ -405,6 +493,8 @@ impl AllocationPolicy {
 enum AllocationWire {
     Unlimited {},
     None {},
+    #[serde(rename = "none-static-only")]
+    StaticOnly {},
     Limited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allocations: Option<u64>,
@@ -418,6 +508,7 @@ impl From<AllocationPolicy> for AllocationWire {
         match policy {
             AllocationPolicy::Unlimited => Self::Unlimited {},
             AllocationPolicy::None => Self::None {},
+            AllocationPolicy::StaticOnly => Self::StaticOnly {},
             AllocationPolicy::Limited(limits) => Self::Limited {
                 allocations: limits.allocations(),
                 bytes: limits.bytes(),
@@ -433,6 +524,7 @@ impl TryFrom<AllocationWire> for AllocationPolicy {
         match wire {
             AllocationWire::Unlimited {} => Ok(Self::Unlimited),
             AllocationWire::None {} => Ok(Self::None),
+            AllocationWire::StaticOnly {} => Ok(Self::StaticOnly),
             AllocationWire::Limited { allocations, bytes } => {
                 AllocationLimits::new(allocations, bytes).map(Self::Limited)
             }
@@ -443,18 +535,46 @@ impl TryFrom<AllocationWire> for AllocationPolicy {
 /// How the allocation policy of a root is checked
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum AllocationCheckMode {
     /// Nothing is claimed or checked
     None,
     /// A zero limit rejects potential allocation statically and is also measured at runtime
     StaticZeroAndRuntime,
+    /// Only the checker rejects potential allocation
+    StaticZeroOnly,
     /// Positive limits are only measured at runtime
     RuntimeOnly,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl AllocationCheckMode {
+    /// Whether a possible heap request violates the declaration
+    #[cfg_attr(verus_only, verus_spec(zero => ensures
+        zero <==> self == Self::StaticZeroAndRuntime || self == Self::StaticZeroOnly))]
+    pub const fn checks_zero(self) -> bool {
+        match self {
+            Self::StaticZeroAndRuntime | Self::StaticZeroOnly => true,
+            Self::None | Self::RuntimeOnly => false,
+        }
+    }
 }
 
 /// Declared upper bound of one root
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Contract {
     /// Services the root may use
     pub effects: ServiceSet,
@@ -519,11 +639,12 @@ impl TryFrom<MarkerRecord> for Contract {
 
         let has_limits = record.allocations.is_some() || record.bytes.is_some();
         let allocation = match record.alloc.as_str() {
-            "unlimited" | "none" if has_limits => {
+            "unlimited" | "none" | "none-static-only" if has_limits => {
                 return Err(MarkerError::UnexpectedLimits(record.alloc));
             }
             "unlimited" => AllocationPolicy::Unlimited,
             "none" => AllocationPolicy::None,
+            "none-static-only" => AllocationPolicy::StaticOnly,
             "limited" => {
                 AllocationPolicy::Limited(AllocationLimits::new(record.allocations, record.bytes)?)
             }
@@ -540,6 +661,12 @@ impl TryFrom<MarkerRecord> for Contract {
 /// Kind of a selected Cargo target
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum TargetKind {
     /// Library target
     Lib,
@@ -550,6 +677,12 @@ pub enum TargetKind {
 /// The single Cargo target under analysis
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Target {
     /// Library or binary
     pub kind: TargetKind,
@@ -560,6 +693,12 @@ pub struct Target {
 /// Cargo profile of the analyzed build
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Profile {
     /// Default development profile
     Dev,
@@ -570,6 +709,12 @@ pub enum Profile {
 /// Enabled features of the selected package in sorted order
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(try_from = "Vec<FeatureName>", into = "Vec<FeatureName>")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct FeatureSet(BTreeSet<FeatureName>);
 
 impl FeatureSet {
@@ -809,6 +954,10 @@ mod tests {
             |v| v["roots"][0]["allocation"] = json!({"kind": "none", "bytes": 1}),
             "unknown field `bytes`",
         );
+        rejected(
+            |v| v["roots"][0]["allocation"] = json!({"kind": "none-static-only", "bytes": 0}),
+            "unknown field `bytes`",
+        );
     }
 
     #[test]
@@ -862,6 +1011,10 @@ mod tests {
         assert_eq!(
             Contract::try_from(record(&[], "none", Some(0), None)),
             Err(MarkerError::UnexpectedLimits("none".to_owned()))
+        );
+        assert_eq!(
+            Contract::try_from(record(&[], "none-static-only", None, Some(0))),
+            Err(MarkerError::UnexpectedLimits("none-static-only".to_owned()))
         );
         assert_eq!(
             Contract::try_from(record(&[], "limited", None, None)),

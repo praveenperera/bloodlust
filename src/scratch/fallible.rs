@@ -2,9 +2,10 @@
 
 use std::{
     alloc::{Allocator, Layout},
-    collections::TryReserveError,
     error::Error,
     fmt::{self, Debug, Display, Formatter},
+    mem::{forget, replace},
+    ptr::NonNull,
 };
 
 use super::{Scratch, ScratchFull};
@@ -77,43 +78,149 @@ pub trait ScratchVecExt<T> {
         &mut self,
         input: I,
     ) -> Result<(), Rejected<T, I::IntoIter>>;
+
+    /// Appends a clone of every value, or nothing if they do not all fit
+    ///
+    /// If `clone` panics, the vector has the values it had before, and the clones
+    /// made so far are dropped. The space reserved for them stays with the vector
+    fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ScratchFull>
+    where
+        T: Clone;
 }
 
-fn reserve<T, const SLOTS: usize>(
+/// Makes room for `additional` more values, or changes nothing
+#[inline]
+pub(super) fn reserve<T, const SLOTS: usize>(
     list: &mut Vec<T, &Scratch<'_, SLOTS>>,
     additional: usize,
-) -> Result<(), TryReserveError> {
-    let capacity = list.capacity();
-    let spare = capacity - list.len();
-    if additional <= spare {
+) -> Result<(), ScratchFull> {
+    let spare = list.capacity() - list.len();
+    if additional <= spare || extend(list, additional - spare) {
         return Ok(());
     }
+    regrow(list, additional)
+}
 
-    if capacity != 0 && size_of::<T>() != 0 {
-        let scratch = list.allocator();
-        let cursor = scratch.base.addr().get() + scratch.blocks.get().end;
-        // a nonempty allocation ends at or before the cursor. Its capacity
-        // is at most isize::MAX, so capacity + spare fits in usize
-        if list.as_ptr().wrapping_add(capacity).addr() != cursor
-            && additional < capacity + spare
-            && list.try_reserve_exact(capacity + spare).is_ok()
-        {
-            return Ok(());
+/// Adds exactly `missing` slots to a list whose block ends at the cursor
+///
+/// Returns false without any change if the list has no block, if another one
+/// follows, or if the slots do not fit
+#[inline]
+fn extend<T, const SLOTS: usize>(list: &mut Vec<T, &Scratch<'_, SLOTS>>, missing: usize) -> bool {
+    let (scratch, capacity) = (*list.allocator(), list.capacity());
+    if capacity == 0 || size_of::<T>() == 0 {
+        return false;
+    }
+    let start = list.as_ptr().addr();
+    let end = start + capacity * size_of::<T>();
+    let extended = missing
+        .checked_mul(size_of::<T>())
+        .is_some_and(|bytes| scratch.extend_last(end, bytes));
+    if extended {
+        // SAFETY: the block of the list starts inside the buffer and now has room for
+        // all these slots. A pointer from the buffer may reach the new ones too
+        unsafe {
+            let block = scratch.base.add(start - scratch.base.addr().get());
+            adopt(list, block, capacity + missing);
         }
     }
-    list.try_reserve_exact(additional)
+    extended
+}
+
+/// Allocates the first block, or moves the list to the cursor
+#[cold]
+#[inline(never)]
+fn regrow<T, const SLOTS: usize>(
+    list: &mut Vec<T, &Scratch<'_, SLOTS>>,
+    additional: usize,
+) -> Result<(), ScratchFull> {
+    let (scratch, capacity) = (*list.allocator(), list.capacity());
+    let needed = list.len().checked_add(additional).ok_or(ScratchFull)?;
+    let end = list.as_ptr().wrapping_add(capacity).addr();
+    let last = end == scratch.base.addr().get() + scratch.blocks.get().end;
+    // the capacity of a list with a block is at most isize::MAX
+    if size_of::<T>() != 0 && !last && needed < 2 * capacity {
+        let doubled = resize(list, 2 * capacity);
+        if doubled.is_ok() {
+            return doubled;
+        }
+    }
+    resize(list, needed)
+}
+
+fn resize<T, const SLOTS: usize>(
+    list: &mut Vec<T, &Scratch<'_, SLOTS>>,
+    capacity: usize,
+) -> Result<(), ScratchFull> {
+    let (Ok(old), Ok(new)) = (
+        Layout::array::<T>(list.capacity()),
+        Layout::array::<T>(capacity),
+    ) else {
+        return Err(ScratchFull);
+    };
+    let scratch = *list.allocator();
+    // SAFETY: the list owns a live block of its capacity, or none for zero bytes.
+    // The new block has room for `capacity` values and starts with the old ones
+    unsafe {
+        let block = NonNull::new_unchecked(list.as_mut_ptr()).cast();
+        let block = scratch.resize(block, old, new).map_err(|_| ScratchFull)?;
+        adopt(list, block.cast(), capacity);
+    }
+    Ok(())
+}
+
+/// Gives a list the block that its old one became
+///
+/// # Safety
+///
+/// The block is live in the allocator of the list, has exactly the layout of
+/// `capacity` values, and starts with the values of the list
+#[inline]
+unsafe fn adopt<T, A: Allocator + Copy>(list: &mut Vec<T, A>, block: NonNull<u8>, capacity: usize) {
+    // SAFETY: guaranteed by the caller
+    let adopted = unsafe {
+        let start = block.cast().as_ptr();
+        Vec::from_raw_parts_in(start, list.len(), capacity, *list.allocator())
+    };
+    // the values have a new owner, and forgetting the old one runs no code
+    forget(replace(list, adopted));
+}
+
+/// Moves values into the free slots until there are none left or the iterator ends
+///
+/// The iterator can panic or allocate from the same buffer. The list has the right
+/// length each time it runs, and nothing else can use its slots
+#[inline]
+pub(super) fn fill<T, A: Allocator>(list: &mut Vec<T, A>, values: &mut impl Iterator<Item = T>) {
+    // a loop of its own, and an address that is only read once, are what the compiler
+    // turns into a copy
+    let slots = list.as_mut_ptr();
+    for len in list.len()..list.capacity() {
+        let Some(value) = values.next() else {
+            return;
+        };
+        // SAFETY: the slot at `len` is the first free one, and the list cannot move as
+        // long as it is borrowed. The write initializes exactly this slot
+        unsafe {
+            slots.add(len).write(value);
+            list.set_len(len + 1);
+        }
+    }
 }
 
 impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
+    #[inline(always)]
     fn try_push(&mut self, value: T) -> Result<(), Rejected<T>> {
-        if reserve(self, 1).is_err() {
+        if self.len() == self.capacity() && reserve(self, 1).is_err() {
             return Err(Rejected::single(value));
         }
         let len = self.len();
-        self.spare_capacity_mut()[0].write(value);
-        // SAFETY: reserve proved len + 1 fits even for a zero-sized element,
-        // and the write initialized exactly the first spare slot
-        unsafe { self.set_len(len + 1) };
+        // SAFETY: there was a free slot, or `reserve` made one, and this is the first.
+        // The write initializes exactly this slot, also for a zero-sized value
+        unsafe {
+            self.as_mut_ptr().add(len).write(value);
+            self.set_len(len + 1);
+        }
         Ok(())
     }
 
@@ -122,9 +229,16 @@ impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
         input: I,
     ) -> Result<(), Rejected<T, I::IntoIter>> {
         let mut rest = input.into_iter();
-        // an iterator can allocate its items from the same scratch buffer
+        // if this fails, the values that do fit are still accepted
         let _ = reserve(self, rest.size_hint().0);
-        while let Some(value) = rest.next() {
+        loop {
+            fill(self, &mut rest);
+            if self.len() < self.capacity() {
+                return Ok(());
+            }
+            let Some(value) = rest.next() else {
+                return Ok(());
+            };
             if let Err(Rejected { value, .. }) = self.try_push(value) {
                 return Err(Rejected {
                     value,
@@ -133,6 +247,17 @@ impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
                 });
             }
         }
+    }
+
+    fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ScratchFull>
+    where
+        T: Clone,
+    {
+        reserve(self, values.len())?;
+        let len = self.len();
+        self.spare_capacity_mut()[..values.len()].write_clone_of_slice(values);
+        // SAFETY: `reserve` made room for these values, and all of them are written
+        unsafe { self.set_len(len + values.len()) };
         Ok(())
     }
 }
@@ -142,6 +267,7 @@ pub type CollectResult<T, I, A> = Result<Vec<T, A>, Rejected<T, I, Vec<T, A>>>;
 
 impl<const SLOTS: usize> Scratch<'_, SLOTS> {
     /// Boxes a value in this scope or returns the original value
+    #[inline(always)]
     pub fn try_box<T>(&self, value: T) -> Result<Box<T, &Self>, Rejected<T>> {
         let Ok(block) = self.allocate(Layout::new::<T>()) else {
             return Err(Rejected::single(value));

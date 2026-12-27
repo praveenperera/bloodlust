@@ -1,14 +1,18 @@
 //! Resolution of the selected package and target through Cargo metadata
 
-use std::{fs, io, process::Command};
+use std::{collections::BTreeSet, fs, io, process::Command};
 
-use cargo_metadata::{CrateType, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind};
+use cargo_metadata::{
+    CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
+    semver::Version,
+};
 use thiserror::Error;
 
 use super::{
-    arguments::{FeatureSelection, Selection, TargetSelector},
+    arguments::{FeatureSelection, Packages, Selection, TargetSelector},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
+    sources::Sources,
     toolchain::Toolchain,
 };
 use crate::policy::{
@@ -16,10 +20,18 @@ use crate::policy::{
     TargetName,
 };
 
+const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Selection that Cargo cannot resolve to one supported target
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SelectionError {
+    /// No member provides the requested kind of target
+    #[error("no selected package has a {0} target")]
+    MissingAcrossPackages(String),
+    /// No targets were selected
+    #[error("no library or binary was selected")]
+    NoTargets,
     /// Cargo could not describe the workspace
     #[error("cannot resolve the workspace. The lockfile must exist and be up to date")]
     Metadata(#[source] ProcessError),
@@ -32,6 +44,18 @@ pub enum SelectionError {
     /// The output of Cargo has no resolved graph for the package
     #[error("cargo metadata did not resolve the features of `{0}`")]
     Unresolved(PackageName),
+    /// The selected target uses a library from another release
+    #[error(
+        "`{package}` uses bloodlust {library}, but bloodlust-checker is {CHECKER_VERSION}. \
+         Allow {CHECKER_VERSION} in Cargo.toml and run `cargo update -p bloodlust@{library} --precise {CHECKER_VERSION}`, \
+         or install checker {library} as described at https://crates.io/crates/bloodlust-checker/{library}"
+    )]
+    LibraryVersion {
+        /// Selected package
+        package: PackageName,
+        /// Version of the direct dependency
+        library: Version,
+    },
     /// No workspace member has this name
     #[error("the workspace has no package `{0}`")]
     MissingPackage(PackageName),
@@ -56,7 +80,7 @@ pub enum SelectionError {
     },
     /// The library is not an ordinary Rust library
     #[error(
-        "the library of `{0}` is not a Rust library, only crate types `lib` and `rlib` can be checked"
+        "cannot check the library of `{0}`. Add the `rlib` crate type or select other packages with `-p`"
     )]
     UnsupportedLibrary(PackageName),
     /// Cargo returned a name outside the supported form
@@ -87,11 +111,100 @@ pub(super) struct SelectedUnit {
     pub(super) target: Target,
     /// Cargo's own description, compared with the built artifact
     pub(super) cargo_target: cargo_metadata::Target,
-    /// Upper bound of the features, because Cargo resolves the whole workspace at once here
+    /// Workspace features for early rejection of impossible single-target expectations only
     pub(super) resolved_features: FeatureSet,
+    pub(super) requirement: Requirement,
 }
 
-impl SelectedUnit {
+/// Only Cargo knows which dependency features enable a default binary
+#[derive(Debug)]
+pub(super) enum Requirement {
+    Required,
+    IfBuilt,
+}
+
+pub(super) struct UnsupportedLibrary {
+    pub(super) package: PackageName,
+    pub(super) target: Target,
+    pub(super) features: FeatureSet,
+    pub(super) contracts: ContractAccess,
+}
+
+/// Whether a library that the driver cannot inspect can declare a contract
+pub(super) enum ContractAccess {
+    Absent,
+    Possible,
+}
+
+impl UnsupportedLibrary {
+    fn resolve(
+        metadata: &Metadata,
+        id: &PackageId,
+        package: PackageName,
+        name: TargetName,
+    ) -> Result<Self, SelectionError> {
+        let unresolved = || SelectionError::Unresolved(package.clone());
+        let graph = metadata.resolve.as_ref().ok_or_else(unresolved)?;
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == *id)
+            .ok_or_else(unresolved)?;
+        Ok(Self {
+            contracts: ContractAccess::resolve(metadata, graph, node).ok_or_else(unresolved)?,
+            package,
+            target: Target {
+                kind: TargetKind::Lib,
+                name,
+            },
+            features: parse_features(node.features.iter().map(ToString::to_string))?,
+        })
+    }
+}
+
+impl ContractAccess {
+    fn resolve<'a>(
+        metadata: &Metadata,
+        graph: &'a cargo_metadata::Resolve,
+        node: &'a cargo_metadata::Node,
+    ) -> Option<Self> {
+        // start with edges, since the macro crate cannot use its own attribute
+        let mut pending = vec![node];
+        let mut visited = BTreeSet::new();
+        while let Some(current) = pending.pop() {
+            for dep in &current.deps {
+                if !dep
+                    .dep_kinds
+                    .iter()
+                    .any(|kind| kind.kind == DependencyKind::Normal)
+                    || !visited.insert(&dep.pkg)
+                {
+                    continue;
+                }
+                // resolve the package ID because a dependency can be renamed or re-exported
+                let dependency = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
+                if matches!(dependency.name.as_str(), "bloodlust" | "bloodlust-macros") {
+                    return Some(Self::Possible);
+                }
+                pending.push(graph.nodes.iter().find(|n| n.id == dep.pkg)?);
+            }
+        }
+        Some(Self::Absent)
+    }
+}
+
+pub(super) struct BuildPlan {
+    pub(super) units: Vec<SelectedUnit>,
+    pub(super) packages: Vec<PackageId>,
+    pub(super) unsupported: Vec<UnsupportedLibrary>,
+    /// A binary may need its package library even when only binaries were requested
+    pub(super) other_libraries: Vec<(PackageId, cargo_metadata::Target)>,
+    /// Cargo can replay scripts from immutable registry releases under its build contract
+    pub(super) sources: Sources,
+    pub(super) workspace: std::path::PathBuf,
+}
+
+impl BuildPlan {
     /// Asks Cargo for the locked workspace and finds the selected target in it
     pub(super) fn resolve(
         selection: &Selection,
@@ -102,6 +215,7 @@ impl SelectedUnit {
         let mut command = toolchain.cargo();
         command
             .args(["metadata", "--format-version", "1", "--locked"])
+            .args(["--filter-platform", toolchain.pin.host.as_str()])
             .arg("--manifest-path")
             .arg(&selection.manifest_path)
             // no code is compiled here, and a configured wrapper must not run
@@ -113,44 +227,116 @@ impl SelectedUnit {
         process::run("cargo metadata", &mut command, &output, deadline)
             .map_err(SelectionError::Metadata)?;
         let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
-
-        Self::find(selection, &metadata)
-    }
-
-    fn find(selection: &Selection, metadata: &Metadata) -> Result<Self, SelectionError> {
-        let name = &selection.package;
-        let packages = metadata
-            .workspace_packages()
-            .into_iter()
-            .filter(|package| package.name.as_str() == name.as_str())
-            .collect::<Vec<_>>();
-        let package = match packages.as_slice() {
-            [package] => *package,
-            [] => return Err(SelectionError::MissingPackage(name.clone())),
-            _ => return Err(SelectionError::AmbiguousPackage(name.clone())),
+        let members = metadata.workspace_packages();
+        let names = match &selection.packages {
+            Packages::Workspace => members
+                .iter()
+                .map(|p| PackageName::try_from(p.name.to_string()))
+                .collect::<Result<_, _>>()?,
+            Packages::Named(names) => names.clone(),
         };
-
-        let targets = package
-            .targets
-            .iter()
-            .filter(|target| selection.target.selects(target))
-            .collect::<Vec<_>>();
-        let cargo_target = match targets.as_slice() {
-            [target] => *target,
-            [] => {
+        let mut missing = selection.targets.clone();
+        let mut units = Vec::new();
+        let mut unsupported = Vec::new();
+        let mut other_libraries = Vec::new();
+        let mut packages = Vec::new();
+        for name in &names {
+            let mut matching = members
+                .iter()
+                .copied()
+                .filter(|p| p.name.as_str() == name.as_str());
+            let package = matching
+                .next()
+                .ok_or_else(|| SelectionError::MissingPackage(name.clone()))?;
+            if matching.next().is_some() {
+                return Err(SelectionError::AmbiguousPackage(name.clone()));
+            }
+            packages.push(package.id.clone());
+            let mut seen = BTreeSet::new();
+            for target in &package.targets {
+                let selector = if TargetSelector::Lib.selects(target) {
+                    TargetSelector::Lib
+                } else if target.kind.contains(&CargoKind::Bin) {
+                    TargetSelector::Bin(TargetName::try_from(target.name.clone())?)
+                } else {
+                    continue;
+                };
+                if !selection.targets.is_empty() && !selection.targets.contains(&selector) {
+                    if selector == TargetSelector::Lib {
+                        other_libraries.push((package.id.clone(), target.clone()));
+                    }
+                    continue;
+                }
+                if !seen.insert(selector.clone()) {
+                    return Err(SelectionError::AmbiguousTarget {
+                        package: name.clone(),
+                        target: selector.describe(),
+                    });
+                }
+                missing.remove(&selector);
+                let requirement = if selection.targets.is_empty()
+                    && matches!(selector, TargetSelector::Bin(_))
+                    && !target.required_features.is_empty()
+                {
+                    Requirement::IfBuilt
+                } else {
+                    Requirement::Required
+                };
+                let unit = match SelectedUnit::new(
+                    &metadata,
+                    package,
+                    name,
+                    target,
+                    selector.kind(),
+                    requirement,
+                ) {
+                    Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
+                        other_libraries.push((package.id.clone(), target.clone()));
+                        unsupported.push(UnsupportedLibrary::resolve(
+                            &metadata,
+                            &package.id,
+                            name,
+                            TargetName::try_from(target.name.clone())?,
+                        )?);
+                        continue;
+                    }
+                    other => other?,
+                };
+                units.push(unit);
+            }
+        }
+        if let Some(target) = missing.first() {
+            if let Some(name) = names.first().filter(|_| names.len() == 1) {
                 return Err(SelectionError::MissingTarget {
                     package: name.clone(),
-                    target: selection.target.describe(),
+                    target: target.describe(),
                 });
             }
-            _ => {
-                return Err(SelectionError::AmbiguousTarget {
-                    package: name.clone(),
-                    target: selection.target.describe(),
-                });
-            }
-        };
-        let kind = selection.target.kind();
+            return Err(SelectionError::MissingAcrossPackages(target.describe()));
+        }
+        if units.is_empty() && unsupported.is_empty() {
+            return Err(SelectionError::NoTargets);
+        }
+        Ok(Self {
+            packages,
+            unsupported,
+            other_libraries,
+            sources: Sources::new(&metadata, toolchain, run, deadline),
+            workspace: metadata.workspace_root.into_std_path_buf(),
+            units,
+        })
+    }
+}
+
+impl SelectedUnit {
+    fn new(
+        metadata: &Metadata,
+        package: &cargo_metadata::Package,
+        name: &PackageName,
+        cargo_target: &cargo_metadata::Target,
+        kind: TargetKind,
+        requirement: Requirement,
+    ) -> Result<Self, SelectionError> {
         let is_rust_library = cargo_target
             .crate_types
             .iter()
@@ -166,8 +352,30 @@ impl SelectedUnit {
             .find(|node| node.id == package.id)
             .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
 
+        // the edge name can be an alias, and other packages can use a different release
+        for library in metadata
+            .packages
+            .iter()
+            .filter(|p| p.name.as_str() == "bloodlust")
+        {
+            let direct = node.deps.iter().any(|dep| {
+                dep.pkg == library.id
+                    && dep
+                        .dep_kinds
+                        .iter()
+                        .any(|kind| kind.kind == DependencyKind::Normal)
+            });
+            if direct && library.version.to_string() != CHECKER_VERSION {
+                return Err(SelectionError::LibraryVersion {
+                    package: name.clone(),
+                    library: library.version.clone(),
+                });
+            }
+        }
+
         Ok(Self {
             package_id: package.id.clone(),
+            requirement,
             package: name.clone(),
             target: Target {
                 kind,
@@ -207,7 +415,7 @@ impl TargetSelector {
     }
 
     /// Returns whether Cargo would build `target` for this selection
-    fn selects(&self, target: &cargo_metadata::Target) -> bool {
+    pub(super) fn selects(&self, target: &cargo_metadata::Target) -> bool {
         match self {
             Self::Lib => target.kind.iter().any(|kind| {
                 matches!(

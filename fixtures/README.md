@@ -9,25 +9,27 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `frame-renderer`, `scene`, `palette` | A frame drawn through two crates without allocation. The `inject-*` features hide a file read, a clock read or an allocation behind a branch that ordinary samples never take |
 | `clock-control` | One generic helper with a fixed clock and with a private host clock |
 | `exporter` | A file that appears only after finish, and disappears after abort |
-| `feature-selection` | The library with only some of its features, and a limit without the feature that guards it |
+| `feature-selection` | `no_alloc(static)` with only `contract`, nested guarded and unguarded calls, fixed storage, heap requests, an unknown call, and a limit without the feature that guards it |
 | `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
 | `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `conditional-growth` | A contract that holds on one path only |
 | `fixed-storage` | Vectors and boxes on fixed storage without the heap. Its program has allocators that only look like fixed storage |
 | `cache-key` | Cache keys of a proxy. Lists of different types and a batch of results share one `Scratch` buffer. Its program has the mistakes that undo this |
+| `dependency-mix` | A size check and an undeclared clock read alongside third-party dependencies, including `thiserror` 2.0.21. The matrix requires clean builds with and without the checker |
 | `stable-only-violation` | A broken contract that stable Rust builds and runs |
 | `static-matrix/clean` | Contracts that hold |
 | `static-matrix/effects` | Contracts that each reach one forbidden operation |
 | `static-matrix/incomplete` | Contracts that cannot be judged completely |
+| `static-matrix/rust-101` | Hash map and set lookups, calls through trait objects, foreign calling conventions, optimization attributes and library operations in Rust 1.101 |
 
 Each `expect.json` is the reviewed inventory of one target. [`checker/tests/e2e_matrix/controls.rs`](../checker/tests/e2e_matrix/controls.rs) states which contracts must fail, with which code and through which calls.
 
-Run these from the repository root. The second one needs the pinned toolchain described in [`docs/cli.md`](../docs/cli.md#requirements), and an installed stable toolchain.
+Run these from the repository root. The second one needs the [development installation](../docs/pin-upgrade.md#steps) in `BLOODLUST_PIN_HOME` and an installed stable toolchain.
 
 ```sh
 cargo test --manifest-path fixtures/Cargo.toml --workspace --locked
 
-RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path checker/Cargo.toml \
+RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 test --manifest-path checker/Cargo.toml \
   --all-features --test e2e_matrix --locked -- --nocapture
 ```
 

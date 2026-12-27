@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "package": "dependency-mix",
+  "target": {"kind": "lib", "name": "dependency_mix"},
+  "features": [],
+  "roots": [
+    {"path": "crate::check_size", "effects": [], "allocation": {"kind": "none"}},
+    {"path": "crate::received_at", "effects": [], "allocation": {"kind": "unlimited"}}
+  ]
+}
