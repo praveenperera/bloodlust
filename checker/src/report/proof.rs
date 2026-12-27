@@ -14,6 +14,11 @@ use crate::{
 verus! {
 
 impl Evidence {
+    /// Number of places including those left out
+    pub open(super) spec fn total(self) -> int {
+        self.sources@ as int
+    }
+
     /// Example paths of the evidence
     pub open(super) spec fn paths(self) -> Seq<Witness> {
         self.witnesses@

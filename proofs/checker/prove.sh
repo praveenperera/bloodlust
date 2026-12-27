@@ -2,11 +2,13 @@
 # proves the analysis of the checker, then breaks the analysis in many ways and requires that each
 # proof notices. Prints what holds for each property, and fails when any part did not run
 #
-# usage: prove.sh [lanes]   mutants that run at the same time, with two threads each (default 4)
+# usage: proofs/checker/prove.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-lanes=${1:-4}
+threads=${PROVE_JOBS:-8}
+# mutants run at the same time, with two threads each
+lanes=$(((threads + 1) / 2))
 verus_version=0.2026.12.20.7c69201
 export RUSTUP_AUTO_INSTALL=0
 
@@ -43,13 +45,14 @@ diff proofs/checker/trusted.txt "$work/trusted" || {
 
 # prints the summary line of the prover, which is missing when the code did not even compile
 verify() { # package directory, target directory, threads, log
-    (cd "$1" && CARGO_TARGET_DIR=$2 cargo verus focus --locked -- --num-threads "$3") > "$4" 2>&1 || true
+    # the breadth-first search invariant can exceed the default solver budget
+    (cd "$1" && CARGO_TARGET_DIR=$2 cargo verus focus --locked -- --num-threads "$3" --rlimit 30) > "$4" 2>&1 || true
     sed -n 's/^verification results:: //p' "$4"
 }
 
 echo "proving the shipped sources"
 target=$PWD/proofs/checker/target
-summary=$(verify proofs/checker "$target" 8 "$work/proof.log")
+summary=$(verify proofs/checker "$target" "$threads" "$work/proof.log")
 if [[ ! "$summary" =~ ^[1-9][0-9]*\ verified,\ 0\ errors$ ]]; then
     cat "$work/proof.log" >&2
     echo "error: the proof failed: ${summary:-no result}" >&2

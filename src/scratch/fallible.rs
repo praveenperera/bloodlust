@@ -79,7 +79,7 @@ pub trait ScratchVecExt<T> {
     ) -> Result<(), Rejected<T, I::IntoIter>>;
 }
 
-fn reserve<T, const SLOTS: usize>(
+pub(super) fn reserve<T, const SLOTS: usize>(
     list: &mut Vec<T, &Scratch<'_, SLOTS>>,
     additional: usize,
 ) -> Result<(), TryReserveError> {

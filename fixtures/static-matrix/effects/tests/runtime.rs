@@ -1,8 +1,11 @@
 //! Shows what a run of the broken contracts can and cannot notice
 
 use bl::{Counting, Limits, Run, check, prepare_thread};
-use matrix_effects::{Allocating, Fixed, allocating_parameter, generic_fixed, net_tcp, net_udp};
+use matrix_effects::{
+    Allocating, Fixed, allocating_parameter, generic_fixed, guarded_sum, net_tcp, net_udp,
+};
 use mimalloc::MiMalloc;
+use std::panic::catch_unwind;
 
 #[global_allocator]
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
@@ -28,4 +31,17 @@ fn untaken_branches_run_without_a_network() {
 fn the_fixed_clock_never_moves() {
     prepare_thread().unwrap();
     assert_eq!(generic_fixed(&Fixed(42)), 42);
+}
+
+#[test]
+fn caught_overflow_exceeds_the_zero_budget() {
+    prepare_thread().unwrap();
+    assert_eq!(guarded_sum(1, 2).unwrap(), 3);
+    let panic = catch_unwind(|| guarded_sum(u32::MAX, 1)).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("contract budget exceeded in `matrix_effects::guarded_sum`"),
+        "{message}"
+    );
+    assert!(message.contains("of 0 allowed requests"), "{message}");
 }

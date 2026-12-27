@@ -59,7 +59,7 @@ fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
 const REVIEWED: &[(&str, &str)] = &[
     (
         "lib.rs",
-        "sha256=8f2c7e9308c67766acff04a5d8c07789eb3395ee6f2fb7884fd04789745054ec",
+        "sha256=9db75fe9d0402a43285a0fe9a6c3e9eef2d0de3a7526b6580a2670a55b5cf074",
     ),
     (
         "linear.rs",
@@ -75,15 +75,47 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch.rs",
-        "sha256=e677bc03eb7d1b2bd727b0f8e3669a0848f8b0a15cf203d26407b8ceb0225f95",
+        "sha256=4b9154659d1e4dd3d12b743b5f7161c90e1c86dbcadf1d144e2cd360fdf09564",
     ),
     (
         "scratch/fallible.rs",
-        "sha256=afba2f296e74e080237875080a541afc6ec943e491a7236d170bf52639982e9b",
+        "sha256=a010fa01efcfedd2da4cc7c4db20f8bb8ddfa39d208d5618aa921f0d2617248a",
+    ),
+    (
+        "scratch/proofs.rs",
+        "sha256=82b368e02dcb25522a3afbb38af4d2b0b835159f1016d5a64c59ef96f02e33ae",
+    ),
+    (
+        "scratch/proofs/blocks.rs",
+        "sha256=aafee283453e596b20cd8b9e813c03ff454183fcf8a8f542f1e8ed5881d96554",
+    ),
+    (
+        "scratch/proofs/contents.rs",
+        "sha256=a2ad7238051405fa3b67be93a2bb5913f563ad8214ccc31937c754a64884b9b4",
+    ),
+    (
+        "scratch/proofs/levels.rs",
+        "sha256=995acf9424f505c53f8ce24c2fd29230c58dc1ed2950cbc5c33e3ad855aba040",
+    ),
+    (
+        "scratch/proofs/recorded.rs",
+        "sha256=d2ffcf04921fbf679463431e8cd756fdc47dbc6679427348da3458eea6cfffb5",
+    ),
+    (
+        "scratch/proofs/reservations.rs",
+        "sha256=d8534f38cb760c3ed6b3bbabfab302aa657b4610b624117e0e22101a034fc6d7",
+    ),
+    (
+        "scratch/proofs/slots.rs",
+        "sha256=e75d010569c86e8c4b2850e0c053976067d148c4329bfee999b825825c96a32f",
+    ),
+    (
+        "scratch/proofs/values.rs",
+        "sha256=9b3f8609b01c4c7a3f3f08e19f510837997e0531723d9490c19e7a3897b52d66",
     ),
     (
         "scratch/scopes.rs",
-        "sha256=33d49457a27b47a562d7f4e9d2fb200b6cc919204e1d563cd33230e803e88912",
+        "sha256=9b64f578d963f728130a744016f39840177f20cfd83749c82eee1c06e9f5a5fc",
     ),
 ];
 

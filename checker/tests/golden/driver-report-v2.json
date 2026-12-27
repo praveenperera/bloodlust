@@ -24,11 +24,14 @@
           "code": "BL101",
           "violation": {"kind": "forbidden-service", "service": "clock"},
           "sources": 1,
+          "omitted": 0,
           "witnesses": [
             {
+              "place": 1,
               "steps": [
                 {
                   "callee": "frame_demo::shade",
+                  "owner": "local",
                   "kind": "call",
                   "path": "normal",
                   "site": {"file": "src/main.rs", "line": 13, "column": 17}
@@ -44,8 +47,10 @@
           "code": "BL201",
           "violation": {"kind": "unknown", "unknown": {"reason": "function-pointer", "dimension": "both"}},
           "sources": 1,
+          "omitted": 0,
           "witnesses": [
             {
+              "place": 0,
               "steps": [],
               "operation": "call through fn(u8) -> u8",
               "rule": null,
@@ -66,11 +71,14 @@
       "findings": [],
       "exhaustion": {
         "sources": 1,
+        "omitted": 0,
         "witnesses": [
           {
+            "place": 0,
             "steps": [
               {
                 "callee": "alloc::raw_vec::handle_error",
+                "owner": "standard-library",
                 "kind": "call",
                 "path": "normal",
                 "site": null

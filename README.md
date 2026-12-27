@@ -10,7 +10,7 @@
 Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
-- `no_alloc` and `budget(...)` cap heap requests for a call
+- `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
 Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
@@ -42,8 +42,8 @@ To upgrade, keep the library and the checker on the same version. Allow the new 
 
 | Feature | Gives you | Also builds |
 |---|---|---|
-| `contract` | `#[contract(effects(...))]` | `bloodlust-macros` and its dependencies, such as `syn` |
-| `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
+| `contract` | `#[contract(effects(...))]` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
+| `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
 | `linear` | `linear::run` and its types | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
 
@@ -61,7 +61,7 @@ To pick individual features, turn the defaults off. This builds only scoped reso
 bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
+No feature turns another one on. A contract with plain `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -106,6 +106,30 @@ fn main() {
 ```
 
 `draw` panics on return if it allocated, and `copy_frame` panics on return if it went over its budget. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs).
+
+### Choosing a heap check
+
+Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature. If another crate re-exports `contract`, you can use this form without a direct dependency on `bloodlust`.
+
+```toml
+[dependencies]
+bloodlust = { version = "0.2", default-features = false, features = ["contract"] }
+```
+
+```rust
+#[bloodlust::contract(effects(), no_alloc(static))]
+fn draw(sample: u8, pixels: &mut [u8; 4]) {
+    *pixels = [sample ^ 0x55, 7, 3, 255];
+}
+
+let mut pixels = [0; 4];
+draw(2, &mut pixels);
+assert_eq!(pixels, [87, 7, 3, 255]);
+```
+
+Both forms of `no_alloc` get the same static check. A possible heap request breaks the contract. An unresolved call leaves it undecided. Either result fails the check.
+
+Choose **`no_alloc`** if you also want a guard on each call, including in builds you don't run through the checker. With `no_alloc(static)`, a normal Cargo build checks syntax only. There's no guard, even when `budget` is enabled. Switching forms changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 
@@ -201,19 +225,32 @@ result: pass, all 3 contracts hold
 
 ### Reading a call path
 
-Say `shade` starts reading the clock. Stable Rust still compiles the program, because `effects()` isn't checked there. `cargo bloodlust check` exits 1.
+Say `shade` starts reading the clock with `Instant::now().elapsed()`. Stable Rust still compiles the program, because `effects()` isn't checked there. `cargo bloodlust check` exits 1. Both calls read the clock.
 
 ```text
 FAIL crate::draw
-  BL101: can use the undeclared service `clock`, in 1 place
-    crate::draw
-      calls frame_demo::shade at frame-demo/src/main.rs:13:17
-      calls std::time::Instant::now at frame-demo/src/main.rs:20:20
-      reaches std::time::Instant::now in generated code [clock::instant-now]
+  BL101: can use the undeclared service `clock`, in 2 places
+    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
-Read the trace from the contract down to the operation. The last line pointing to your own code is where to fix it. Move the work up to the caller and pass the result in.
+The last line of the full result counts contracts, even if one contract has several findings.
+
+```text
+result: fail, 1 of 3 contracts violated, 0 could not be decided
+```
+
+`UNKNOWN` means the checker could not decide whether the contract holds. `FAIL` means it found a violation, even if other calls are unknown. Both give exit status 1.
+
+Each place names a call or operation in your crate. If a helper crate reads the clock, the next line shows where the checker found the read. For example, if `palette` reads the clock while `scene` paints a frame, the [renderer](fixtures/frame-renderer/src/main.rs) gets these lines.
+
+```text
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)
+```
+
+The [JSON report](docs/cli.md#reading-a-call-path) gives a shortest path through each listed place. To keep the contract, move the work up to the caller and pass the result in.
 
 - A clock read becomes a time or sample argument
 - A file read becomes bytes loaded upfront, as in [`frame-renderer`](fixtures/frame-renderer/src/main.rs)
@@ -229,14 +266,14 @@ The two commands under [Install](#install) set up a CI runner too.
 
 ## Allocators and threads
 
-The final binary wraps its existing global allocator once. Libraries shouldn't install one.
+For run-time budgets, the final binary wraps its existing global allocator once. Libraries shouldn't install one.
 
 ```rust,ignore
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)` or `linear` needs neither.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, or `linear` needs neither step.
 
 ## What a result means
 
@@ -291,7 +328,7 @@ just accept       # everything, including format, lint, and Miri
 - [Rules and limits](docs/rules-and-limits.md): every known operation, assumptions, unsupported code, troubleshooting, and licenses
 - [Scratch memory](docs/scratch-memory.md): temporary space without heap allocation
 - [Architecture](docs/architecture.md): how the parts work together
-- [What is proven about the checker](docs/verification-checker.md): proofs of the analysis, what they assume, and what they leave out
+- [Verification](docs/verification.md): what is proven about the scratch allocator and the checker, and what is not
 - [Roadmap](docs/roadmap.md): what is planned
 - [Performance](docs/performance.md): measured overhead
 - [Pin upgrade](docs/pin-upgrade.md): moving the checker to another compiler

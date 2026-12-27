@@ -20,9 +20,12 @@
    ```sh
    just release-check v0.2.0
    just accept
+   just prove
    ```
 
-5. Commit, push `master` and wait until CI passes.
+   `just prove` needs [three provers](verification.md#run-the-proofs) that nothing else needs. A release needs its result, so do not skip it.
+
+5. Commit, push `master` and wait until the workflows CI and Proofs pass.
 6. Tag that commit.
 
    ```sh
@@ -38,7 +41,7 @@ crates.io accepts a trusted publisher only for a crate that exists. The first ve
 
 1. On GitHub, create the environment `crates-io` in the settings of the repository. Allow only tags that match `v*` to use it.
 2. On crates.io, create an API token that expires soon, with the scope `publish-new` and the crate pattern `bloodlust*`.
-3. Publish from a clean checkout of a `master` commit that passed CI. `cargo login` asks for the token. `bloodlust` needs its macro to be published first.
+3. Publish from a clean checkout of a `master` commit that passed CI and Proofs. `cargo login` asks for the token. `bloodlust` needs its macro to be published first.
 
    ```sh
    cargo login

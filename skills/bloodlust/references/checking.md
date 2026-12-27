@@ -87,7 +87,7 @@ bloodlust: package `demo`, bin `demo`, release profile, features []
 pass crate::fade
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
-result: pass, all 1 contracts hold
+result: pass, 1 contract holds
 ```
 
 **Established:** in this build, no path from `fade` reaches a service or a heap request, given the listed assumptions and the checker's rules for the standard library. **Not established:** another target, profile, feature set, or compiler, correct results, freedom from panics, or a positive budget. The output marks a positive budget as checked only when the code runs.
@@ -116,17 +116,14 @@ Stable Rust still builds and runs the program. The check exits with 1.
 bloodlust: package `demo`, bin `demo`, release profile, features []
 FAIL crate::fade
   BL101: can use the undeclared service `clock`, in 1 place
-    crate::fade
-      calls demo::brightness at src/main.rs:14:17
-      calls std::time::Instant::now at src/main.rs:21:27
-      reaches std::time::Instant::now in generated code [clock::instant-now]
+    calls std::time::Instant::now at src/main.rs:21:27
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
-result: fail, 1 of 1 contracts do not hold
+result: fail, 1 of 1 contract violated, 0 could not be decided
 ```
 
-Read from top to bottom: the contract, one line for each call, and the operation last. The last line that points into your own code is the place to change. Then see [Repair a failure](contracts.md#repair-a-failure-without-weakening-the-contract).
+The finding names the call to change in your code. The JSON file also gives the path to that call. Then see [Repair a failure](contracts.md#repair-a-failure-without-weakening-the-contract).
 
 `BL101` is an undeclared service, and `BL102` a possible allocation under a limit of zero. Both mean that a path exists in the code. They don't mean that a run takes it.
 
@@ -147,17 +144,16 @@ A call through `dyn` can't be followed.
 
 ```text
 bloodlust: package `demo`, bin `demo`, release profile, features []
-FAIL crate::fade
+UNKNOWN crate::fade
   BL201: services and allocation unknown because of `dynamic-dispatch`, in 1 place
-    crate::fade
-      reaches dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:15:17
+    dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:15:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
-result: fail, 1 of 1 contracts do not hold
+result: fail, 0 of 1 contract violated, 1 could not be decided
 ```
 
-`BL201` (unknown) and `BL202` (unsupported) prove neither a pass nor a violation. They still fail the contract, and the last line counts them with the violations, so read the codes before you call something a violation. Replace the operation, or move it into the caller. If neither works, take the contract off that function, put it on the part that can be followed, and report the gap.
+`BL201` (unknown) and `BL202` (unsupported) prove neither a pass nor a violation. They still fail the check. The last line counts undecided contracts separately from violations. Replace the operation, or move it into the caller. If neither works, take the contract off that function, put it on the part that can be followed, and report the gap.
 
 ## A changed contract
 

@@ -55,7 +55,7 @@ pub open(super) spec fn bytes(limits: AllocationLimits) -> Option<u64> {
 pub open spec fn is_zero(policy: AllocationPolicy) -> bool {
     match policy {
         AllocationPolicy::Unlimited => false,
-        AllocationPolicy::None => true,
+        AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
         AllocationPolicy::Limited(limits) => {
             allocations(limits) == Some(0u64) || bytes(limits) == Some(0u64)
         },

@@ -25,7 +25,7 @@ fn workspace(root: &Path) {
     .unwrap();
     fs::write(
         root.join("app/src/tool.rs"),
-        "#[bloodlust::contract(effects())] fn main() { let _ = std::time::Instant::now(); }",
+        "#[bloodlust::contract(effects())] fn main() { let _ = std::time::Instant::now().elapsed(); }",
     )
     .unwrap();
 }
@@ -85,6 +85,15 @@ fn dependency_features_select_the_same_contract_as_an_explicit_binary() {
                     .unwrap();
                 let finding = &tool["outcome"]["report"]["roots"][0]["findings"][0];
                 assert_eq!(finding["code"], "BL101", "{text}");
+                assert_eq!(finding["sources"], 2, "{finding}");
+                assert_eq!(finding["omitted"], 0, "{finding}");
+                assert_eq!(finding["witnesses"].as_array().unwrap().len(), 2);
+                for method in ["now", "elapsed"] {
+                    assert!(
+                        text.contains(&format!("calls std::time::Instant::{method} at")),
+                        "{text}"
+                    );
+                }
                 assert_eq!(reference.get_or_insert_with(|| finding.clone()), finding);
             }
             review["targets"]

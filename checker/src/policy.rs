@@ -460,6 +460,8 @@ pub enum AllocationPolicy {
     Unlimited,
     /// `no_alloc`
     None,
+    /// `no_alloc(static)`, with no run-time guard
+    StaticOnly,
     /// `budget(...)`
     Limited(AllocationLimits),
 }
@@ -468,10 +470,14 @@ pub enum AllocationPolicy {
 impl AllocationPolicy {
     /// Returns how this policy is checked
     #[cfg_attr(verus_only, verus_spec(mode => ensures
-        mode == AllocationCheckMode::StaticZeroAndRuntime <==> proof::is_zero(self)))]
+        (mode == AllocationCheckMode::StaticZeroAndRuntime ||
+            mode == AllocationCheckMode::StaticZeroOnly) <==> proof::is_zero(self),
+        mode == AllocationCheckMode::StaticZeroOnly <==> self is StaticOnly,
+        mode == AllocationCheckMode::None <==> self is Unlimited,))]
     pub const fn check_mode(self) -> AllocationCheckMode {
         match self {
             Self::Unlimited => AllocationCheckMode::None,
+            Self::StaticOnly => AllocationCheckMode::StaticZeroOnly,
             Self::None => AllocationCheckMode::StaticZeroAndRuntime,
             Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {
                 (Some(0), _) | (_, Some(0)) => AllocationCheckMode::StaticZeroAndRuntime,
@@ -487,6 +493,8 @@ impl AllocationPolicy {
 enum AllocationWire {
     Unlimited {},
     None {},
+    #[serde(rename = "none-static-only")]
+    StaticOnly {},
     Limited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allocations: Option<u64>,
@@ -500,6 +508,7 @@ impl From<AllocationPolicy> for AllocationWire {
         match policy {
             AllocationPolicy::Unlimited => Self::Unlimited {},
             AllocationPolicy::None => Self::None {},
+            AllocationPolicy::StaticOnly => Self::StaticOnly {},
             AllocationPolicy::Limited(limits) => Self::Limited {
                 allocations: limits.allocations(),
                 bytes: limits.bytes(),
@@ -515,6 +524,7 @@ impl TryFrom<AllocationWire> for AllocationPolicy {
         match wire {
             AllocationWire::Unlimited {} => Ok(Self::Unlimited),
             AllocationWire::None {} => Ok(Self::None),
+            AllocationWire::StaticOnly {} => Ok(Self::StaticOnly),
             AllocationWire::Limited { allocations, bytes } => {
                 AllocationLimits::new(allocations, bytes).map(Self::Limited)
             }
@@ -537,8 +547,23 @@ pub enum AllocationCheckMode {
     None,
     /// A zero limit rejects potential allocation statically and is also measured at runtime
     StaticZeroAndRuntime,
+    /// Only the checker rejects potential allocation
+    StaticZeroOnly,
     /// Positive limits are only measured at runtime
     RuntimeOnly,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl AllocationCheckMode {
+    /// Whether a possible heap request violates the declaration
+    #[cfg_attr(verus_only, verus_spec(zero => ensures
+        zero <==> self == Self::StaticZeroAndRuntime || self == Self::StaticZeroOnly))]
+    pub const fn checks_zero(self) -> bool {
+        match self {
+            Self::StaticZeroAndRuntime | Self::StaticZeroOnly => true,
+            Self::None | Self::RuntimeOnly => false,
+        }
+    }
 }
 
 /// Declared upper bound of one root
@@ -614,11 +639,12 @@ impl TryFrom<MarkerRecord> for Contract {
 
         let has_limits = record.allocations.is_some() || record.bytes.is_some();
         let allocation = match record.alloc.as_str() {
-            "unlimited" | "none" if has_limits => {
+            "unlimited" | "none" | "none-static-only" if has_limits => {
                 return Err(MarkerError::UnexpectedLimits(record.alloc));
             }
             "unlimited" => AllocationPolicy::Unlimited,
             "none" => AllocationPolicy::None,
+            "none-static-only" => AllocationPolicy::StaticOnly,
             "limited" => {
                 AllocationPolicy::Limited(AllocationLimits::new(record.allocations, record.bytes)?)
             }
@@ -928,6 +954,10 @@ mod tests {
             |v| v["roots"][0]["allocation"] = json!({"kind": "none", "bytes": 1}),
             "unknown field `bytes`",
         );
+        rejected(
+            |v| v["roots"][0]["allocation"] = json!({"kind": "none-static-only", "bytes": 0}),
+            "unknown field `bytes`",
+        );
     }
 
     #[test]
@@ -981,6 +1011,10 @@ mod tests {
         assert_eq!(
             Contract::try_from(record(&[], "none", Some(0), None)),
             Err(MarkerError::UnexpectedLimits("none".to_owned()))
+        );
+        assert_eq!(
+            Contract::try_from(record(&[], "none-static-only", None, Some(0))),
+            Err(MarkerError::UnexpectedLimits("none-static-only".to_owned()))
         );
         assert_eq!(
             Contract::try_from(record(&[], "limited", None, None)),
