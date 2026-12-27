@@ -34,8 +34,8 @@
 //! A feature only adds to the library. When several crates of a build use different features, Cargo
 //! can build the library once with all of them, and every crate still works
 
-// the pinned Miri compiler predates stabilization of the scratch allocator API
-#![cfg_attr(miri, feature(allocator_api))]
+// the pinned compilers of Miri and Kani predate stabilization of the scratch allocator API
+#![cfg_attr(all(any(miri, kani), feature = "scratch"), feature(allocator_api))]
 // docs.rs builds with nightly and shows which feature each item needs
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // the links above have no target when their feature is off

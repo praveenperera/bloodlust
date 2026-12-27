@@ -1,6 +1,8 @@
 //! Fixed storage for standard collections
 
 mod fallible;
+#[cfg(kani)]
+mod proofs;
 mod scopes;
 
 use std::{

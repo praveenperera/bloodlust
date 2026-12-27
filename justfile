@@ -397,7 +397,14 @@ _miri-check:
     fi
     cargo "+{{ miri_channel }}" miri --version
 
-# prove the analysis of the checker with Verus, which is no part of `accept` because few people have it
+# run every proof, which is no part of `accept` because few people have the tools
+prove: prove-checker prove-scratch
+
+# prove the scratch allocator with Kani and Lean, or only one part: code, model or mutations
+prove-scratch part="all": _stable-check
+    proofs/scratch/prove.sh {{ part }}
+
+# prove the analysis of the checker with Verus
 prove-checker: _stable-check
     proofs/checker/prove.sh
 

@@ -1,0 +1,9 @@
+name = "scratch"
+defaultTargets = ["Scratch", "replay"]
+
+[[lean_lib]]
+name = "Scratch"
+
+[[lean_exe]]
+name = "replay"
+root = "Replay"

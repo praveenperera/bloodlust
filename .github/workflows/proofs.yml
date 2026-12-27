@@ -1,0 +1,100 @@
+name: Proofs
+
+# the proofs need tools that `just accept` does not, so they have their own workflow
+on:
+  # every commit that can become a release has a result
+  push:
+    branches: [master]
+  # every source that a proof reads, and what builds it
+  pull_request:
+    paths:
+      - ".github/workflows/proofs.yml"
+      - "justfile"
+      - "proofs/**"
+      # scratch allocator, its mutants are copies with all targets of the package
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/scratch_trace.rs"
+      # analysis of the checker, and the test of its assumptions
+      - "checker/Cargo.toml"
+      - "checker/Cargo.lock"
+      - "checker/toolchain-pin.json"
+      - "checker/src/**"
+      - "checker/tests/graph_analysis.rs"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # a runner has four cores, slower than those of a desktop computer
+  PROVE_JOBS: 4
+  PROVE_TIMEOUT: 900
+
+jobs:
+  scratch:
+    name: prove-scratch ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [code, model, mutations]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install Kani
+        if: matrix.part != 'model'
+        run: |
+          version=$(sed -n 's/^kani_version=//p' proofs/scratch/prove.sh)
+          cargo +stable install --locked kani-verifier --version "$version"
+          cargo kani setup
+      - name: Install Lean
+        if: matrix.part != 'code'
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: just prove-scratch ${{ matrix.part }}
+        run: just prove-scratch ${{ matrix.part }}
+
+  checker:
+    name: prove-checker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install Verus
+        env:
+          # of the release that proofs/checker/prove.sh names
+          SHA256: eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
+        run: |
+          version=$(sed -n 's/^verus_version=//p' proofs/checker/prove.sh)
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o verus.zip "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip"
+          echo "$SHA256  verus.zip" | sha256sum --check
+          unzip -q verus.zip
+          # Verus runs inside the compiler that it was built with
+          toolchain=$(jq -er '.verus.toolchain | split(" ")[0]' verus-x86-linux/version.json)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
+      - name: just prove-checker
+        run: just prove-checker
