@@ -10,7 +10,7 @@ The later studies compare changes against the same library. The original studies
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as new lists on the heap.** This holds for the ordinary methods in a real program. `try_push` and `try_extend` take about 5% longer there, and 1.5 to 2.2 times as long when a program only fills one list. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Vectors that are cleared and used again are faster than `Scratch`** in every comparison.
-- **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
+- **A clean release build used 10% less CPU time** with [fewer parser features enabled](#macro-dependencies-after-030). There was no clear change after one edit.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
@@ -528,9 +528,41 @@ This is the largest single process and not the sum of processes that run at the 
 
 ### Where the build cost comes from
 
-A clean build of Bloodlust alone takes about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
+In the original study a clean build of Bloodlust alone took about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
 
-A smaller way to find the name would remove up to 3 CPU seconds from a clean build. An example is an explicit path in the attribute. This has not been tried.
+The original cost of resolving the name puts the most a replacement could save at about 3 CPU seconds.
+
+### Macro dependencies after 0.3.0
+
+Borrowing the parsed attributes lets the macro use `syn` without its clone
+implementations. It also skips the extra traits and derive support.
+The largest clear gain was on a clean release build. The dev and edit
+comparisons were inconclusive.
+
+The same renderer and four helper edits as above ran in six alternating
+pairs per profile, with the original runtime on both sides. Each clean
+build had new target and build directories and both compiler caches were
+off. Cargo used four jobs on the same four cores. One-minute load was
+18 to 33. Values are median process-tree CPU seconds. Intervals resample
+whole pairs.
+
+| Build | Before, s | After, s | Change, s [95% CI] |
+|---|---:|---:|---:|
+| Clean dev against itself | 6.453 | 6.327 | −0.010 [−0.915, +0.494] |
+| Clean dev | 6.014 | 5.956 | −0.131 [−0.976, +0.137] |
+| Clean release against itself | 8.628 | 8.297 | +0.010 [−0.594, +0.311] |
+| Clean release | 8.699 | 7.057 | −0.927 [−1.925, −0.305] |
+| Dev edit against itself | 0.129 | 0.145 | +0.004 [−0.002, +0.020] |
+| Dev edit | 0.158 | 0.155 | +0.001 [−0.038, +0.033] |
+| Release edit against itself | 0.194 | 0.208 | +0.006 [−0.012, +0.032] |
+| Release edit | 0.194 | 0.175 | −0.004 [−0.029, +0.015] |
+
+The cost of finding a renamed dependency remains. Contracts without a
+runtime guard already skip the lookup. Those with a guard must also
+resolve inherited, target-specific and development dependencies. The
+existing resolver used 2.95 million of 541 million instructions when
+compiling metadata for 400 guarded functions with dependencies built.
+Replacing it would mainly affect clean builds.
 
 ### Checker
 

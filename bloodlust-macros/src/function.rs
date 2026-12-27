@@ -41,14 +41,14 @@ impl Item {
 /// A synchronous, safe function with the Rust ABI and a body
 ///
 /// The body stays unparsed, because its syntax belongs to the compiler and not to this crate
-pub struct Function {
-    pub attributes: Vec<Attribute>,
+pub struct Function<'a> {
+    pub attributes: &'a [Attribute],
     pub visibility: Visibility,
     pub signature: Signature,
     pub body: Body,
 }
 
-impl Function {
+impl Function<'_> {
     /// Rebuilds the function around new statements, with a note that it has its contract
     pub fn with_statements(&self, statements: &TokenStream) -> TokenStream {
         let Self {
@@ -77,10 +77,10 @@ pub struct Body {
     pub block: TokenTree,
 }
 
-impl TryFrom<&Item> for Function {
+impl<'a> TryFrom<&'a Item> for Function<'a> {
     type Error = Error;
 
-    fn try_from(item: &Item) -> Result<Self> {
+    fn try_from(item: &'a Item) -> Result<Self> {
         let mut errors = Errors::default();
         if let Some(other) = item
             .attributes
@@ -117,7 +117,7 @@ impl TryFrom<&Item> for Function {
                 errors.finish()?;
 
                 Ok(Self {
-                    attributes: item.attributes.clone(),
+                    attributes: &item.attributes,
                     visibility,
                     signature,
                     body,
