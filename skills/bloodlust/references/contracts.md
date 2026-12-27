@@ -94,7 +94,7 @@ fn main() {
 
 ## Measure, then choose a limit
 
-Never guess a budget. Run the real function through `check` with the largest input that it accepts, in the profile you ship. First remove requests that aren't needed, then take the limit from the bound of the input.
+Never guess a budget. Run the real function through `check` with the largest input that it accepts, in the profile you ship. First remove requests that aren't needed, then take the limit from a bound that the input can't exceed, such as a type that refuses more.
 
 ```rust
 use std::{alloc::System, fmt::Write};
@@ -105,26 +105,37 @@ use bloodlust::{Counting, Limits, Run, Usage, check, contract, prepare_thread};
 static HEAP: Counting<System> = Counting::new(System);
 
 const MAX_ROWS: usize = 64;
-/// A name of 20 bytes, a space, a `u32`, and a line break
-const MAX_ROW_BYTES: usize = 32;
+const MAX_NAME: usize = 20;
+/// A name, a space, a `u32`, and a line break
+const MAX_ROW_BYTES: usize = MAX_NAME + 12;
+
+/// Rows that stay within the bounds above
+struct Table<'a>(&'a [(&'a str, u32)]);
+
+impl<'a> Table<'a> {
+    fn new(rows: &'a [(&'a str, u32)]) -> Option<Self> {
+        let fits = rows.len() <= MAX_ROWS && rows.iter().all(|(name, _)| name.len() <= MAX_NAME);
+        fits.then_some(Self(rows))
+    }
+}
 
 /// Grows again and again while it writes
-fn render_growing(rows: &[(&str, u32)]) -> String {
+fn render_growing(table: &Table<'_>) -> String {
     let mut out = String::new();
-    write_rows(&mut out, rows);
+    write_rows(&mut out, table);
     out
 }
 
-/// Reserves once, and takes its budget from the bounds above: 64 rows of 32 bytes
+/// Reserves once, and takes its budget from the bounds of a table: 64 rows of 32 bytes
 #[contract(effects(), budget(allocations = 1, bytes = 2048))]
-fn render(rows: &[(&str, u32)]) -> String {
-    let mut out = String::with_capacity(rows.len().min(MAX_ROWS) * MAX_ROW_BYTES);
-    write_rows(&mut out, rows);
+fn render(table: &Table<'_>) -> String {
+    let mut out = String::with_capacity(table.0.len() * MAX_ROW_BYTES);
+    write_rows(&mut out, table);
     out
 }
 
-fn write_rows(out: &mut String, rows: &[(&str, u32)]) {
-    for (name, count) in rows {
+fn write_rows(out: &mut String, table: &Table<'_>) {
+    for (name, count) in table.0 {
         writeln!(out, "{name} {count}").expect("writing to a string cannot fail");
     }
 }
@@ -141,10 +152,12 @@ fn measure<T>(body: impl FnOnce() -> T) -> Usage {
 fn main() {
     prepare_thread().expect("Counting is the global allocator");
 
-    let rows = [("twenty-characters-ab", u32::MAX); MAX_ROWS];
-    assert!(measure(|| render_growing(&rows)).requests() > 1);
+    let rows = [("twenty-characters-ab", u32::MAX); MAX_ROWS + 1];
+    assert!(Table::new(&rows).is_none());
+    let table = Table::new(&rows[1..]).expect("64 rows fit");
+    assert!(measure(|| render_growing(&table)).requests() > 1);
 
-    let usage = measure(|| render(&rows));
+    let usage = measure(|| render(&table));
     println!(
         "render: {} request, {} bytes",
         usage.requests(),

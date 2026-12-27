@@ -20,7 +20,10 @@ On another platform, run the checker in Linux CI. Until then, call every `effect
 This is the whole `src/main.rs` of a package called `demo`.
 
 ```rust
-use std::{alloc::System, time::Instant};
+use std::{
+    alloc::System,
+    time::{Duration, Instant},
+};
 
 use bloodlust::{Counting, contract, prepare_thread};
 
@@ -44,10 +47,10 @@ fn brightness(started: Instant, now: Instant) -> u8 {
 fn main() {
     prepare_thread().expect("Counting is the global allocator");
 
-    let now = Instant::now();
+    let started = Instant::now();
     let mut pixels = [9, 255];
-    fade(now, now, &mut pixels);
-    assert_eq!(pixels, [9, 255]);
+    fade(started, started + Duration::from_millis(500), &mut pixels);
+    assert_eq!(pixels, [9, 130]);
 }
 ```
 
@@ -98,7 +101,7 @@ Let the helper read the clock itself.
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -17,3 +17,3 @@
+@@ -20,3 +20,3 @@
  fn brightness(started: Instant, now: Instant) -> u8 {
 -    let elapsed = now.duration_since(started).as_millis();
 +    let elapsed = now.max(Instant::now()).duration_since(started).as_millis();
@@ -112,8 +115,8 @@ bloodlust: package `demo`, bin `demo`, release profile, features []
 FAIL crate::fade
   BL101: can use the undeclared service `clock`, in 1 place
     crate::fade
-      calls demo::brightness at src/main.rs:11:17
-      calls std::time::Instant::now at src/main.rs:18:27
+      calls demo::brightness at src/main.rs:14:17
+      calls std::time::Instant::now at src/main.rs:21:27
       reaches std::time::Instant::now in generated code [clock::instant-now]
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 assumes: panic-machinery, meter-instrumentation
@@ -132,7 +135,7 @@ A call through `dyn` can't be followed.
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -10,3 +10,4 @@
+@@ -13,3 +13,4 @@
  fn fade(started: Instant, now: Instant, pixels: &mut [u8]) {
 -    let level = brightness(started, now);
 +    let curve: &dyn Fn(Instant, Instant) -> u8 = &brightness;
@@ -145,7 +148,7 @@ bloodlust: package `demo`, bin `demo`, release profile, features []
 FAIL crate::fade
   BL201: services and allocation unknown because of `dynamic-dispatch`, in 1 place
     crate::fade
-      reaches dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:12:17
+      reaches dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:15:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
@@ -161,7 +164,7 @@ Someone declares the clock instead of fixing the helper. The check exits with 2 
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -8,3 +8,3 @@
+@@ -11,3 +11,3 @@
  /// Dims a frame to black within one second
 -#[contract(effects(), no_alloc)]
 +#[contract(effects(clock), no_alloc)]
