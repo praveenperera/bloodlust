@@ -32,6 +32,13 @@ const CANDIDATES: [(Variant, Kind); 6] = [
     (Variant::Plain, Kind::BumpScope),
 ];
 
+/// Vectors that every operation uses again, compared with those on the heap
+const RETAINED: [Kind; 3] = [
+    Kind::RetainedHeap,
+    Kind::RetainedFixed,
+    Kind::RetainedFixedTry,
+];
+
 /// Instructions of one operation
 #[derive(Debug, Serialize)]
 pub struct Instructions {
@@ -82,6 +89,12 @@ pub fn storage(host: &Host, effort: Effort, out: &Path) -> Result<CountedResults
             matchups.extend(CANDIDATES.map(|(variant, kind)| Matchup {
                 baseline: (Variant::Plain, Job::Storage(load, Kind::Fresh)),
                 candidate: (variant, Job::Storage(load, kind)),
+                workers,
+                layout: *layout,
+            }));
+            matchups.extend(RETAINED.map(|kind| Matchup {
+                baseline: (Variant::Plain, Job::Storage(load, Kind::RetainedHeap)),
+                candidate: (Variant::Plain, Job::Storage(load, kind)),
                 workers,
                 layout: *layout,
             }));

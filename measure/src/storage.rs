@@ -4,14 +4,17 @@
 //! buffer that is filled from front to back: one list at its end, and many lists that all grow
 
 mod keys;
+mod retained;
 mod stores;
 
-use std::{hint::black_box, marker::PhantomData};
+use std::{alloc::Allocator, hint::black_box, marker::PhantomData};
 
+use bloodlust::{Scratch, ScratchVecExt};
 use color_eyre::eyre::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub use keys::{KeysWorkload, Targets};
+pub use keys::{KeysWorkload, Targets, batches};
+pub use retained::{Fixed, Heap, Place, Retained, Room};
 pub use stores::{BumpScope, FixedOrdinary, FixedTry, Fresh, Reused};
 
 use crate::{
@@ -59,6 +62,12 @@ pub enum Kind {
     FixedTry,
     /// [`BumpScope`]
     BumpScope,
+    /// [`Retained`] on the [`Heap`], with ordinary methods
+    RetainedHeap,
+    /// [`Retained`] in [`Fixed`] storage, with ordinary methods
+    RetainedFixed,
+    /// [`Retained`] in [`Fixed`] storage, with the methods that return an error
+    RetainedFixedTry,
 }
 
 /// Returns every load in every kind of storage
@@ -69,6 +78,9 @@ pub fn tasks() -> Vec<Task> {
         tasks_in::<FixedOrdinary>(Kind::FixedOrdinary),
         tasks_in::<FixedTry>(Kind::FixedTry),
         tasks_in::<BumpScope>(Kind::BumpScope),
+        tasks_in::<Retained<Heap, Ordinary>>(Kind::RetainedHeap),
+        tasks_in::<Retained<Fixed, Ordinary>>(Kind::RetainedFixed),
+        tasks_in::<Retained<Fixed, Fallible>>(Kind::RetainedFixedTry),
     ]
     .into_iter()
     .flatten()
@@ -103,6 +115,60 @@ pub trait Store {
 
     /// Appends each value to the list of its group, all in one pass
     fn groups(state: &mut Self::State, values: &[u32], each: impl FnMut(&[u32]));
+
+    /// Checks what the operations so far did to the storage
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage that has to stay as it was has changed
+    fn verify_storage(_: &Self::State) -> Result<()> {
+        Ok(())
+    }
+}
+
+const FITS: &str = "the buffer is large enough for every operation";
+
+/// Way to add values to a list in the storage of `A`
+pub trait Method<A: Allocator> {
+    /// Appends one value
+    fn push<T>(list: &mut Vec<T, A>, value: T);
+
+    /// Appends all values of an iterator
+    fn extend<T>(list: &mut Vec<T, A>, values: impl Iterator<Item = T>);
+}
+
+/// `push` and `extend`, which end the program when there is no storage left
+pub struct Ordinary;
+
+impl<A: Allocator> Method<A> for Ordinary {
+    #[inline(always)]
+    fn push<T>(list: &mut Vec<T, A>, value: T) {
+        list.push(value);
+    }
+
+    #[inline(always)]
+    fn extend<T>(list: &mut Vec<T, A>, values: impl Iterator<Item = T>) {
+        list.extend(values);
+    }
+}
+
+/// `try_push` and `try_extend`, which return an error when there is no storage left
+pub struct Fallible;
+
+impl Method<&Scratch<'_>> for Fallible {
+    #[inline(always)]
+    fn push<T>(list: &mut Vec<T, &Scratch<'_>>, value: T) {
+        if list.try_push(value).is_err() {
+            panic!("{FITS}");
+        }
+    }
+
+    #[inline(always)]
+    fn extend<T>(list: &mut Vec<T, &Scratch<'_>>, values: impl Iterator<Item = T>) {
+        if list.try_extend(values).is_err() {
+            panic!("{FITS}");
+        }
+    }
 }
 
 /// Returns the group of a value
@@ -206,9 +272,9 @@ impl<S: Store, const KNOWN: bool> Workload for ListWorkload<S, KNOWN> {
         Ok(())
     }
 
-    fn verify_last(_: &Self::State) -> Result<()> {
+    fn verify_last(state: &Self::State) -> Result<()> {
         // a list is gone when its callback returns, and every pass repeats the verified operations
-        Ok(())
+        S::verify_storage(&state.store)
     }
 }
 
@@ -274,8 +340,8 @@ impl<S: Store> Workload for GroupsWorkload<S> {
         Ok(())
     }
 
-    fn verify_last(_: &Self::State) -> Result<()> {
+    fn verify_last(state: &Self::State) -> Result<()> {
         // the same as for one list
-        Ok(())
+        S::verify_storage(&state.store)
     }
 }

@@ -1,4 +1,4 @@
-//! The five ways to store the lists
+//! Storage that is made or grown while lists are in use, `retained` has the matched pair
 
 use std::{
     alloc::{Allocator, Global},
@@ -11,7 +11,7 @@ use bump_scope::Bump;
 use cache_key::{KeyError, WORK};
 
 use super::{
-    BUFFER, GROUPS, Store, group,
+    BUFFER, FITS, GROUPS, Ordinary, Store, group,
     keys::{Lists, Targets, build_key, is_tracking, request},
 };
 
@@ -26,7 +26,8 @@ fn batch<L: Allocator + Copy, K: Allocator + Copy>(
     let mut batch = Vec::with_capacity_in(targets.len(), keys);
     for target in targets {
         let mut key = Vec::new_in(keys);
-        let built = build_key(&mut Lists::new_in(lists), &mut key, request(target));
+        let built =
+            build_key::<Ordinary, _, _>(&mut Lists::new_in(lists), &mut key, request(target));
         batch.push(built.map(|()| key));
     }
     for key in &batch {
@@ -119,7 +120,7 @@ impl Store for Reused {
         for (target, (built, key)) in targets.iter().zip(&mut state.keys) {
             state.lists.clear();
             key.clear();
-            *built = build_key(&mut state.lists, key, request(target)).is_some();
+            *built = build_key::<Ordinary, _, _>(&mut state.lists, key, request(target)).is_some();
         }
         for (built, key) in &state.keys {
             each(built.then_some(key));
@@ -177,7 +178,8 @@ impl Store for FixedOrdinary {
             let mut key = Vec::new_in(&space);
             // every request gets a scope of its own, like in the fixture
             let built = space.scope_with_limit(ROUNDED_WORK).is_ok_and(|work| {
-                build_key(&mut Lists::new_in(&work), &mut key, request(target)).is_some()
+                build_key::<Ordinary, _, _>(&mut Lists::new_in(&work), &mut key, request(target))
+                    .is_some()
             });
             keys.push(built.then_some(key));
         }
@@ -204,8 +206,6 @@ impl Store for FixedOrdinary {
 
 /// Fixed storage of [`Scratch`], with the methods that return an error when it is full
 pub struct FixedTry;
-
-const FITS: &str = "the buffer is large enough for every operation";
 
 impl Store for FixedTry {
     type State = Buffer;
