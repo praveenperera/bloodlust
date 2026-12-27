@@ -18,6 +18,7 @@ mod output;
 mod process;
 mod run_directory;
 mod selection;
+mod sources;
 mod summary;
 mod toolchain;
 

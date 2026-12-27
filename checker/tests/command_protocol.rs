@@ -510,7 +510,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     )));
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
-         --message-format=json-render-diagnostics --config build.rustc-workspace-wrapper=\"\" \
+         --message-format=json --config build.rustc-workspace-wrapper=\"\" \
          --bin frame-demo --release\n"
     )));
 }
@@ -1896,4 +1896,40 @@ fn cargo_options_do_not_share_a_build_directory() {
         PathBuf::from(setup.build_env("CARGO_BUILD_BUILD_DIR").unwrap()),
         original
     );
+}
+
+#[test]
+fn cache_links_inside_the_generation_are_checked_by_name_and_content() {
+    let mut setup = cached_setup("links");
+    setup.on_build = format!(
+        r#"{}
+ln -sf dependency "$CARGO_BUILD_BUILD_DIR/alias""#,
+        setup.on_build
+    );
+    setup.install();
+    let first = assert_cache(&setup, "cold");
+    assert_eq!(first, assert_cache(&setup, "warm"));
+    let alias = first.join("alias");
+    fs::remove_file(&alias).unwrap();
+    symlink("./dependency", &alias).unwrap();
+    let second = assert_cache(&setup, "cold");
+    assert_ne!(first, second);
+    assert_eq!(second, assert_cache(&setup, "warm"));
+    fs::remove_file(second.join("alias")).unwrap();
+    symlink(setup.path("result.json"), second.join("alias")).unwrap();
+    assert_ne!(assert_cache(&setup, "cold"), second);
+}
+
+#[test]
+fn cache_permission_errors_use_an_ephemeral_build() {
+    let mut setup = cached_setup("permission");
+    assert_cache(&setup, "cold");
+    setup.env("BLOODLUST_CACHE_DIR", "/sys/bloodlust-test");
+    let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+    run.complete(0);
+    assert_eq!(run.stderr.matches("warning:").count(), 1, "{}", run.stderr);
+    assert!(run.stderr.contains("temporary build"), "{}", run.stderr);
+    let temporary = assert_cache(&setup, "cold");
+    assert!(temporary.starts_with(setup.path("runs")));
+    assert!(!temporary.exists());
 }

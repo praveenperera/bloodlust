@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cargo_metadata::{Artifact, Message};
+use cargo_metadata::{Artifact, Message, diagnostic::DiagnosticLevel};
 use thiserror::Error;
 
 use super::{
@@ -15,6 +15,7 @@ use super::{
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
     selection::{FeatureListError, SelectedUnit, parse_features},
+    sources::Reuse,
     toolchain::Toolchain,
 };
 use crate::{
@@ -110,7 +111,7 @@ pub(super) fn analyze(
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
         .args(["--target", toolchain.pin.host.as_str()])
-        .arg("--message-format=json-render-diagnostics")
+        .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
@@ -124,12 +125,40 @@ pub(super) fn analyze(
     if selection.profile == Profile::Release {
         command.arg("--release");
     }
-    let cache =
-        Build::acquire(&mut command, toolchain, run, deadline).map_err(AnalysisError::Cache)?;
-    process::run("cargo check", &mut command, &messages_path, deadline)
-        .map_err(AnalysisError::Build)?;
-
-    let (features, reusable) = built_features(unit, &messages_path)?;
+    let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
+        Ok(build) => Some(build),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            super::print_error(&format!(
+                "warning: cannot use dependency cache ({error}), using a temporary build\n"
+            ));
+            command
+                .env("CARGO_TARGET_DIR", run.path("target"))
+                .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
+            None
+        }
+        Err(error) => return Err(AnalysisError::Cache(error)),
+    };
+    let result = process::run("cargo check", &mut command, &messages_path, deadline);
+    let evidence = Evidence::read(unit, &messages_path);
+    if let Err(error) = result {
+        // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
+        // complete stream before keeping any dependencies of an unsuccessful build
+        if matches!(&error, ProcessError::Failed { status, .. } if status.code() == Some(101))
+            && let Ok(evidence) = evidence
+            && evidence.finished == Some(false)
+            && evidence.compiler_error
+        {
+            evidence.publish(cache, &unit.workspace);
+        }
+        return Err(AnalysisError::Build(error));
+    }
+    let evidence = evidence?;
+    let features = evidence.built_features()?;
 
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -150,62 +179,83 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
-    if let Some(deps) = reusable
-        && let Err(error) = cache.publish(&unit.workspace, &deps)
-    {
-        super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
-    }
+    evidence.publish(cache, &unit.workspace);
 
     Ok(report)
 }
 
-/// Returns the features of the selected target after checking that this build compiled it
-fn built_features(
-    unit: &SelectedUnit,
-    messages: &Path,
-) -> Result<(FeatureSet, Option<Vec<Artifact>>), AnalysisError> {
-    let file = File::open(messages).map_err(at(messages))?;
-    let mut is_finished = false;
-    let mut reusable = Some(Vec::new());
-    let mut artifacts = Vec::new();
-    for message in Message::parse_stream(BufReader::new(file)) {
-        match message.map_err(at(messages))? {
-            Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
-                artifacts.push(artifact);
-            }
-            Message::CompilerArtifact(artifact)
-                if artifact.target.name == "bloodlust"
-                    || !unit.registry.contains(&artifact.package_id) =>
-            {
-                if let Some(deps) = &mut reusable {
-                    deps.push(artifact);
+struct Evidence {
+    finished: Option<bool>,
+    compiler_error: bool,
+    artifacts: Vec<Artifact>,
+    reusable: Option<Vec<(Artifact, Reuse)>>,
+}
+
+impl Evidence {
+    fn read(unit: &SelectedUnit, messages: &Path) -> Result<Self, AnalysisError> {
+        let file = File::open(messages).map_err(at(messages))?;
+        let mut evidence = Self {
+            finished: None,
+            compiler_error: false,
+            artifacts: Vec::new(),
+            reusable: Some(Vec::new()),
+        };
+        for message in Message::parse_stream(BufReader::new(file)) {
+            match message.map_err(at(messages))? {
+                Message::CompilerMessage(event) => {
+                    let message = event.message;
+                    if let Some(text) = &message.rendered {
+                        super::print_error(text);
+                    }
+                    match message.level {
+                        DiagnosticLevel::Error => evidence.compiler_error = true,
+                        DiagnosticLevel::Ice => evidence.reusable = None,
+                        _ => {}
+                    }
                 }
-            }
-            // a local script can write outside OUT_DIR, where Cargo cannot verify its output
-            Message::BuildScriptExecuted(script) => {
-                if !unit.registry.contains(&script.package_id) {
-                    reusable = None;
+                Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
+                    evidence.artifacts.push(artifact);
                 }
+                Message::CompilerArtifact(artifact) => {
+                    if let Some(deps) = &mut evidence.reusable {
+                        let reuse = unit.sources.reuse(&artifact.package_id);
+                        deps.push((artifact, reuse));
+                    }
+                }
+                // a local script can write outside OUT_DIR, where Cargo cannot verify its output
+                Message::BuildScriptExecuted(script) => {
+                    if unit.sources.reuse(&script.package_id) != Reuse::Cargo {
+                        evidence.reusable = None;
+                    }
+                }
+                Message::TextLine(_) => evidence.reusable = None,
+                Message::BuildFinished(finished) => evidence.finished = Some(finished.success),
+                _ => {}
             }
-            Message::TextLine(_) => reusable = None,
-            Message::BuildFinished(finished) => is_finished = finished.success,
-            _ => {}
+        }
+        Ok(evidence)
+    }
+
+    fn built_features(&self) -> Result<FeatureSet, AnalysisError> {
+        if self.finished != Some(true) {
+            return Err(AnalysisError::UnconfirmedBuild);
+        }
+        let [artifact] = self.artifacts.as_slice() else {
+            return Err(AnalysisError::ArtifactCount(self.artifacts.len()));
+        };
+        if artifact.fresh {
+            return Err(AnalysisError::ReusedArtifact);
+        }
+        Ok(parse_features(artifact.features.clone())?)
+    }
+
+    fn publish(&self, cache: Option<Build>, workspace: &Path) {
+        if let (Some(cache), Some(deps)) = (cache, &self.reusable)
+            && let Err(error) = cache.publish(workspace, deps, &self.artifacts)
+        {
+            super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }
     }
-    if !is_finished {
-        return Err(AnalysisError::UnconfirmedBuild);
-    }
-
-    let count = artifacts.len();
-    let artifact = artifacts
-        .pop()
-        .filter(|_| count == 1)
-        .ok_or(AnalysisError::ArtifactCount(count))?;
-    if artifact.fresh {
-        return Err(AnalysisError::ReusedArtifact);
-    }
-
-    Ok((parse_features(artifact.features)?, reusable))
 }
 
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {

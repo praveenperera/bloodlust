@@ -171,10 +171,14 @@ impl Consumer {
         if !tools.exists() {
             fs::create_dir(&tools).unwrap();
             fs::create_dir(&unrelated).unwrap();
-            for binary in [binary(COMMAND), binary(DRIVER)] {
-                let binary = binary.as_path();
-                fs::copy(binary, tools.join(binary.file_name().unwrap())).unwrap();
-            }
+            // another test can fork while an executable is open for writing and make
+            // exec return ETXTBSY. Only the copy process may hold those descriptors
+            let installed = clean_command(Path::new("/bin/cp"))
+                .args([binary(COMMAND), binary(DRIVER)])
+                .arg(&tools)
+                .output()
+                .unwrap();
+            assert!(installed.status.success(), "{installed:?}");
         }
         let names = fs::read_dir(&tools).unwrap().count();
         assert_eq!(names, 2, "only the two binaries are installed");
@@ -735,3 +739,6 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
     .unwrap();
     assert!(run("456", true).contains(&"scene".to_owned()));
 }
+
+#[path = "harness/reuse.rs"]
+mod reuse;

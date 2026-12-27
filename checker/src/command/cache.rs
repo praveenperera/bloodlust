@@ -1,6 +1,7 @@
 //! One writer per selection. Only a fully checked generation can become the next build directory
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
     fs::{self, DirBuilder, File, TryLockError},
@@ -17,7 +18,8 @@ use cargo_metadata::Artifact;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    environment, output, process::Deadline, run_directory::RunDirectory, toolchain::Toolchain,
+    environment, output, process::Deadline, run_directory::RunDirectory, sources::Reuse,
+    toolchain::Toolchain,
 };
 use crate::policy::RunId;
 
@@ -57,55 +59,61 @@ fn build_setting(name: &OsStr) -> bool {
     }
 }
 
-/// Inputs that rustc actually read, including modules and files outside the package
+/// Cargo can leave more than one profile's artifacts in a single directory
+#[derive(Default, Serialize, Deserialize)]
+struct Inventory(BTreeMap<PathBuf, Inputs>);
+
 #[derive(Serialize, Deserialize)]
-struct Dependency {
-    inputs: Vec<PathBuf>,
-    digest: String,
-    outputs: Vec<PathBuf>,
+enum Inputs {
+    Registry,
+    Selected,
+    ExpandAgain,
+    Tracked { paths: Vec<PathBuf>, digest: String },
 }
 
-impl Dependency {
-    fn capture(root: &Path, workspace: &Path, artifact: &Artifact) -> io::Result<Self> {
+impl Inputs {
+    fn capture(
+        workspace: &Path,
+        artifact: &Artifact,
+        path: &Path,
+        reuse: Reuse,
+    ) -> io::Result<Self> {
+        match reuse {
+            Reuse::Cargo if artifact.target.name != "bloodlust" => return Ok(Self::Registry),
+            Reuse::Rebuild => return Ok(Self::ExpandAgain),
+            Reuse::Track | Reuse::Cargo => {}
+        }
         let invalid = || io::Error::other("cannot identify all inputs of a dependency");
-        let outputs = artifact
-            .filenames
-            .iter()
-            .map(|path| {
-                let output = path.as_std_path();
-                if !output.starts_with(root) || !output.is_file() {
-                    return Err(invalid());
-                }
-                Ok(output.to_owned())
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let output = outputs.first().ok_or_else(invalid)?;
-        let stem = output
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(invalid)?;
-        let name = stem.strip_prefix("lib").ok_or_else(invalid)?;
-        let info = fs::read_to_string(output.with_file_name(format!("{name}.d")))?;
+        let info = fs::read_to_string(dep_info(path).ok_or_else(invalid)?)?;
         // rustc emits an empty Make target for each input and escapes spaces only
-        let mut inputs = info
+        let mut paths = info
             .lines()
             .filter_map(|line| line.strip_suffix(':'))
             .map(|file| workspace.join(file.replace("\\ ", " ")))
             .collect::<Vec<_>>();
-        if !inputs
+        if !paths
             .iter()
             .any(|p| p == artifact.target.src_path.as_std_path())
         {
             return Err(invalid());
         }
-        // Cargo metadata describes the resolved graph but omits some manifest settings
-        inputs.push(artifact.manifest_path.clone().into_std_path_buf());
-        let digest = Self::hash(&inputs)?;
-        Ok(Self {
-            inputs,
-            digest,
-            outputs,
-        })
+        // proc-macro-crate can read either manifest, including inherited dependencies
+        let manifest = artifact.manifest_path.as_std_path();
+        paths.push(manifest.to_owned());
+        paths.push(workspace.join("Cargo.toml"));
+        let checksums = manifest.with_file_name(".cargo-checksum.json");
+        if checksums.try_exists()? {
+            #[derive(Deserialize)]
+            struct Checksums {
+                files: BTreeMap<String, String>,
+            }
+            let entries: Checksums = serde_json::from_slice(&fs::read(&checksums)?)?;
+            let dir = manifest.parent().ok_or_else(invalid)?;
+            paths.extend(entries.files.keys().map(|name| dir.join(name)));
+            paths.push(checksums);
+        }
+        let digest = Self::hash(&paths)?;
+        Ok(Self::Tracked { paths, digest })
     }
 
     fn hash(inputs: &[PathBuf]) -> io::Result<String> {
@@ -118,43 +126,86 @@ impl Dependency {
         Ok(hash.finalize().to_hex().to_string())
     }
 
-    fn refresh(root: &Path) -> io::Result<()> {
-        let deps: Vec<Self> = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
-        let mut changed = Vec::new();
+    fn stale(&self) -> io::Result<bool> {
+        match self {
+            Self::Registry | Self::Selected => Ok(false),
+            Self::ExpandAgain => Ok(true),
+            Self::Tracked { paths, digest } => Ok(Self::hash(paths)? != *digest),
+        }
+    }
+}
+
+fn dep_info(path: &Path) -> Option<PathBuf> {
+    let name = path.file_stem()?.to_str()?.strip_prefix("lib")?;
+    Some(path.with_file_name(format!("{name}.d")))
+}
+
+impl Inventory {
+    fn refresh(root: &Path) -> io::Result<Self> {
+        let mut inventory: Self = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
+        let mut changed = BTreeSet::new();
         let mut records = Vec::new();
-        for dep in deps {
-            let stale = Self::hash(&dep.inputs)? != dep.digest;
-            for path in dep.outputs {
-                if !path.starts_with(root)
-                    || path.components().any(|c| c == path::Component::ParentDir)
-                {
-                    return Err(io::Error::other("invalid dependency output"));
-                }
-                let record = path.with_added_extension("bloodlust");
-                if record.try_exists()? {
-                    records.push((record, path.clone()));
-                }
-                if stale {
-                    changed.push(path);
-                }
+        for (path, inputs) in &inventory.0 {
+            check_output(root, path)?;
+            let record = path.with_added_extension("bloodlust");
+            if record.try_exists()? {
+                records.push((record, path.clone()));
+            }
+            if inputs.stale()? {
+                changed.insert(path.clone());
             }
         }
         if !changed.is_empty() {
-            // a changed crate may itself supply code to the reviewed runtime. Its previous
-            // record must be gone before Cargo can start a new consumer of the metadata
+            // a changed crate may itself supply code to the reviewed runtime
             for (record, path) in records {
                 fs::remove_file(record)?;
-                changed.push(path);
+                changed.insert(path);
             }
             // missing outputs invalidate downstream units even with a restored timestamp
-            changed.sort_unstable();
-            changed.dedup();
             for path in changed {
+                inventory.0.remove(&path);
                 fs::remove_file(path)?;
             }
         }
+        Ok(inventory)
+    }
+
+    fn register(
+        &mut self,
+        root: &Path,
+        workspace: &Path,
+        artifact: &Artifact,
+        reuse: Option<Reuse>,
+    ) -> io::Result<()> {
+        for output in &artifact.filenames {
+            let path = output.as_std_path();
+            check_output(root, path)?;
+            let inputs = match reuse {
+                Some(policy) => Inputs::capture(workspace, artifact, path, policy)?,
+                None => Inputs::Selected,
+            };
+            self.0.insert(path.to_owned(), inputs);
+        }
         Ok(())
     }
+
+    /// A Rust library can leave a metadata sidecar that Cargo does not list separately
+    fn covers(&self, path: &Path) -> bool {
+        self.0.contains_key(path)
+            || (path.extension() == Some(OsStr::new("rmeta"))
+                && self.0.contains_key(&path.with_extension("rlib")))
+    }
+}
+
+fn check_output(root: &Path, path: &Path) -> io::Result<()> {
+    if !path.starts_with(root)
+        || path.components().any(|c| c == path::Component::ParentDir)
+        || !path.symlink_metadata()?.is_file()
+        || !path.canonicalize()?.starts_with(root.canonicalize()?)
+    {
+        return Err(io::Error::other("invalid dependency output"));
+    }
+    Ok(())
 }
 
 fn directory() -> io::Result<PathBuf> {
@@ -182,6 +233,7 @@ pub(super) struct Build {
     slot: PathBuf,
     generation: RunId,
     context: Hasher,
+    inventory: Inventory,
 }
 
 impl Build {
@@ -191,6 +243,7 @@ impl Build {
         toolchain: &Toolchain,
         run: &RunDirectory,
         deadline: Deadline,
+        sources: blake3::Hash,
     ) -> io::Result<Self> {
         let mut context = Hasher::new();
         field(&mut context, env::current_dir()?.as_os_str().as_bytes());
@@ -198,6 +251,7 @@ impl Build {
             field(&mut context, arg.as_bytes());
         }
         let slot = directory()?.join(context.finalize().to_hex().as_str());
+        context.update(sources.as_bytes());
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -257,13 +311,15 @@ impl Build {
             .ok()
             .and_then(|s| serde_json::from_slice::<Ready>(&s).ok());
         output::discard(&stamp)?;
-        let reuse = ready.filter(|record| {
+        let reuse = ready.and_then(|record| {
             let root = slot.join(record.generation.as_str());
-            digest(&context, &root).is_ok_and(|actual| actual == record.digest)
-                && Dependency::refresh(&root).is_ok()
+            if digest(&context, &root, None).ok()? != record.digest {
+                return None;
+            }
+            Some((record.generation, Inventory::refresh(&root).ok()?))
         });
-        let generation = match reuse {
-            Some(record) => record.generation,
+        let (generation, inventory) = match reuse {
+            Some(previous) => previous,
             None => {
                 // after interruption an orphaned Cargo may still write to the old absolute path
                 for entry in fs::read_dir(&slot)? {
@@ -278,7 +334,7 @@ impl Build {
                     }
                 }
                 fs::create_dir(slot.join(run.id().as_str()))?;
-                run.id().clone()
+                (run.id().clone(), Inventory::default())
             }
         };
         let root = slot.join(generation.as_str());
@@ -291,19 +347,32 @@ impl Build {
             slot,
             generation,
             context,
+            inventory,
         })
     }
 
-    /// Publish only after Cargo, the driver and the report agree on the checked target
-    pub(super) fn publish(self, workspace: &Path, artifacts: &[Artifact]) -> io::Result<()> {
+    /// Retain every surviving artifact even if this run chose another profile override
+    pub(super) fn publish(
+        mut self,
+        workspace: &Path,
+        artifacts: &[(Artifact, Reuse)],
+        targets: &[Artifact],
+    ) -> io::Result<()> {
         let root = self.slot.join(self.generation.as_str());
-        let inputs = artifacts
-            .iter()
-            .map(|artifact| Dependency::capture(&root, workspace, artifact))
-            .collect::<io::Result<Vec<_>>>()?;
-        fs::write(root.join("inputs.json"), serde_json::to_vec(&inputs)?)?;
+        self.inventory.0.retain(|path, _| path.exists());
+        for (artifact, policy) in artifacts {
+            self.inventory
+                .register(&root, workspace, artifact, Some(*policy))?;
+        }
+        for target in targets {
+            self.inventory.register(&root, workspace, target, None)?;
+        }
+        fs::write(
+            root.join("inputs.json"),
+            serde_json::to_vec(&self.inventory)?,
+        )?;
         let record = Ready {
-            digest: digest(&self.context, &root)?,
+            digest: digest(&self.context, &root, Some(&self.inventory))?,
             generation: self.generation,
         };
         output::replace(&self.slot.join("ready.json"), &serde_json::to_vec(&record)?)
@@ -315,8 +384,13 @@ fn field(hasher: &mut Hasher, bytes: &[u8]) {
 }
 
 /// Cover Cargo fingerprints, build script output, runtime records and artifacts together
-fn digest(context: &Hasher, root: &Path) -> io::Result<String> {
-    fn visit(hash: &mut Hasher, path: &Path) -> io::Result<()> {
+fn digest(context: &Hasher, root: &Path, inventory: Option<&Inventory>) -> io::Result<String> {
+    fn visit(
+        hash: &mut Hasher,
+        root: &Path,
+        path: &Path,
+        inventory: Option<&Inventory>,
+    ) -> io::Result<()> {
         let meta = path.symlink_metadata()?;
         if meta.is_dir() {
             let mut children = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
@@ -324,11 +398,31 @@ fn digest(context: &Hasher, root: &Path) -> io::Result<String> {
             hash.update(b"d").update(&children.len().to_le_bytes());
             for child in children {
                 field(hash, child.file_name().as_bytes());
-                visit(hash, &child.path())?;
+                visit(hash, root, &child.path(), inventory)?;
             }
         } else if meta.is_file() {
+            if let Some(index) = inventory
+                && matches!(
+                    path.extension().and_then(OsStr::to_str),
+                    Some("rmeta" | "rlib" | "so")
+                )
+                && dep_info(path).is_some_and(|info| info.exists())
+                && !index.covers(path)
+            {
+                return Err(io::Error::other(format!(
+                    "missing input record for {}",
+                    path.display()
+                )));
+            }
             hash.update(b"f").update(&meta.len().to_le_bytes());
             hash.update_reader(File::open(path)?)?;
+        } else if meta.is_symlink() {
+            // the ordinary tree walk hashes the referent, even for directory links
+            if path == root || !path.canonicalize()?.starts_with(root.canonicalize()?) {
+                return Err(io::Error::other("link leaves the build directory"));
+            }
+            hash.update(b"l");
+            field(hash, fs::read_link(path)?.as_os_str().as_bytes());
         } else {
             return Err(io::Error::other("non-regular file in the build directory"));
         }
@@ -336,6 +430,6 @@ fn digest(context: &Hasher, root: &Path) -> io::Result<String> {
     }
     let mut hash = context.clone();
     field(&mut hash, root.as_os_str().as_bytes());
-    visit(&mut hash, root)?;
+    visit(&mut hash, root, root, inventory)?;
     Ok(hash.finalize().to_hex().to_string())
 }
