@@ -29,6 +29,8 @@ enum Added {
 pub(super) struct Project {
     pub(super) package: PackageName,
     pub(super) target: Target,
+    // older projects still need to be removable with disable
+    pub(super) source: Option<PathBuf>,
     pub(super) expect: PathBuf,
     wrapper: PathBuf,
     added: Added,
@@ -137,6 +139,7 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
     let project = Project {
         package: reviewed.package().clone(),
         target: reviewed.target().clone(),
+        source: Some(session.unit.cargo_target.src_path.as_std_path().to_owned()),
         expect,
         wrapper,
         added: if !path.exists() {

@@ -119,6 +119,33 @@ RS
     ;;
 esac
 case ${3:-all} in
+all|probe)
+    source_file 'helper::work();'
+    cat >build.rs <<'RS'
+use std::{env, path::PathBuf, process::Command};
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let input = out.join("probe.rs");
+    std::fs::write(&input, "pub fn f() {}").unwrap();
+    let Some(wrapper) = env::var_os("RUSTC_WORKSPACE_WRAPPER").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let status = Command::new(wrapper)
+        .arg(env::var_os("RUSTC").unwrap())
+        .args(["--crate-name=probe", "--edition=2024", "--crate-type=lib",
+               "--emit=dep-info,metadata", "--out-dir"])
+        .arg(&out).arg(input).status().unwrap();
+    assert!(status.success());
+}
+RS
+    cargo bloodlust enable
+    cargo check -p probe
+    cargo bloodlust disable
+    rm build.rs
+    ;;
+esac
+case ${3:-all} in
 all|scripts)
     cp Cargo.toml base
     cp helper/Cargo.toml helper.orig

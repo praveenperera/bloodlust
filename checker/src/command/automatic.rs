@@ -122,6 +122,18 @@ fn check(
     if !options.named(package, &project.package, &project.target) {
         return Ok(None);
     }
+    let source = options
+        .source
+        .as_deref()
+        .ok_or_else(|| settings("missing compiler input"))?;
+    // probes inherit the package name but Cargo only sets CARGO_CRATE_NAME on
+    // actual units. Resolve those again below in case the target moved
+    if let Some(known) = &project.source
+        && std::path::absolute(source).map_err(settings)? != *known
+        && env::var_os("CARGO_CRATE_NAME").is_none()
+    {
+        return Ok(None);
+    }
     let reviewed = read_expectation(&root.join(project.expect))?;
     require_same(
         "package",
@@ -140,10 +152,6 @@ fn check(
         .ok_or_else(|| settings("missing --out-dir"))?;
     selection.profile = dependencies::profile(output).map_err(settings)?;
     let session = Session::open_for(&selection, Some(Path::new(original.get_program())))?;
-    let source = options
-        .source
-        .as_deref()
-        .ok_or_else(|| settings("missing compiler input"))?;
     if source.canonicalize().map_err(settings)?
         != session
             .unit
