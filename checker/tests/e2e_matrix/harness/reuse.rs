@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 use super::{COMMAND, Consumer, clean_command, pinned_cargo};
 use serde_json::Value;
 
-fn cargo(root: &Path, args: &[&str]) {
+pub(super) fn cargo(root: &Path, args: &[&str]) {
     let binary = pinned_cargo();
     let result = clean_command(&binary)
         .env("RUSTC", binary.with_file_name("rustc"))

@@ -11,7 +11,7 @@ cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 
 `--all-features` builds the compiler driver, and the command does not work without it. Use the same version of the checker and the library.
 
-The command uses `cargo check`. It reuses dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and analyzes the selected target every time. Run `cargo build` separately for code generation and linking.
+The command uses `cargo check`. It reuses dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and analyzes each selected target every time. Use `--workspace` or repeat `-p`, `--lib` and `--bin` to check several targets in one build. Run `cargo build` separately for code generation and linking.
 
 - [Introduction](https://github.com/praveenperera/bloodlust#readme)
 - [Command reference](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md)

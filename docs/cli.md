@@ -1,6 +1,6 @@
 # `cargo bloodlust` reference
 
-`cargo bloodlust` builds one Cargo target with a pinned compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
+`cargo bloodlust` builds the selected Cargo targets with a pinned compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
@@ -38,7 +38,7 @@ To build from a clone of the repository, replace `bloodlust-checker` with `--pat
 
 ## `check`
 
-Compares the contracts of one target with an expectation file and judges them.
+Compares the contracts of the selected targets with an expectation file and judges them.
 
 ```sh
 cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
@@ -51,8 +51,9 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | Option | Meaning |
 |---|---|
 | `--manifest-path <path>` | `Cargo.toml` of the package or workspace. Required |
-| `-p`, `--package <name>` | Workspace member to check. Required |
-| `--lib` or `--bin <name>` | Target to check. Exactly one is required |
+| `-p`, `--package <name>` | Workspace member to check. Repeat for more packages or use `--workspace` |
+| `--workspace` | Check all workspace members. Cannot be combined with `-p` |
+| `--lib`, `--bin <name>` | Include libraries or named binaries. These options can be combined and repeated |
 | `--release` | Use the release profile instead of the dev profile |
 | `--features <list>` | Features separated by commas or single spaces |
 | `--no-default-features` | Leave out the default features |
@@ -61,9 +62,30 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | `--json <path>` | Result file, replaced in one step. Missing directories are created. Required |
 | `--timeout <seconds>` | Limit for the whole run, 1800 by default |
 
-`--option=value` is accepted for the long options. Unknown, repeated, empty and conflicting arguments are errors.
+`--option=value` is accepted for the long options. Repeated package and target names count once. Other repeated options, unknown options, empty values and conflicting arguments are errors.
 
-Check one package, target, profile and feature set per run. Run the command again with another expectation file for another feature set.
+Selections share one profile and feature choice. Run the command again with another expectation file for another feature set.
+
+## Several targets
+
+Use `--workspace` for all members or repeat `-p` for specific packages. With either selection, omit the target options for Cargo’s default libraries and binaries. Cargo skips binaries that need disabled features. Use `--lib` to include libraries and repeat `--bin <name>` for named binaries across the selected packages. A single `-p` still requires at least one target option.
+
+For example, list the contracts of two binaries. Review the file before the first check.
+
+```sh
+cargo bloodlust inventory --manifest-path fixtures/Cargo.toml \
+  -p frame-demo -p frame-renderer --bin frame-demo --bin frame-renderer \
+  --out reviewed.json
+cargo bloodlust check --manifest-path fixtures/Cargo.toml \
+  -p frame-demo -p frame-renderer --bin frame-demo --bin frame-renderer \
+  --expect reviewed.json --json result.json
+```
+
+A workspace selection, several distinct packages or several distinct target options use a file with a `targets` array. Each element is a [single expectation](#expectation-file). When a target has no contracts, its entry contains `package`, `target`, `features` and an empty `roots` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
+
+The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The latter names a target with no contracts in either the source or the reviewed file. A contract added or removed since review causes an inventory mismatch.
+
+Status 2 takes precedence over 1, and 1 over 0. A target without contracts gives status 2. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
 
 ## `inventory`
 
@@ -84,7 +106,7 @@ The list shows what the source declares, not what was approved, and a contract t
 |---|---|
 | 0 | Every expected contract was judged and passed. Also a successful `inventory` or `--help` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | Nothing was judged, or the contracts differ from the expectation file |
+| 2 | At least one target could not be judged or has no contracts, or the inventory differs |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -113,7 +135,7 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 
 ## Result file
 
-`--json` is also written when the check fails to run, as long as the option itself could be read. The file has one of three forms.
+`--json` is also written when the check fails to run, as long as the option itself could be read. For a single target the file has one of three forms.
 
 | `result` | Other fields | Status |
 |---|---|---|

@@ -223,7 +223,7 @@ Only add the service to `effects(...)` if the function is actually supposed to u
 
 ### Running in CI
 
-Run `cargo bloodlust check` for every target and feature set that has contracts, each with its own expectation file. Fail CI on any non-zero exit status. Status 1 is a finding, and status 2 means nothing was judged.
+Use [one check for several targets](docs/cli.md#several-targets) with `--workspace` or repeated `-p`, `--lib` and `--bin`. Review one expectation file for each selection and feature set. Fail CI on any non-zero status. Status 1 means a finding. Status 2 means at least one target could not be judged, had no contracts or differed from the review.
 
 The two commands under [Install](#install) set up a CI runner too.
 

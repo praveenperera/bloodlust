@@ -726,3 +726,147 @@ fn build_errors_have_source_locations_and_count_omissions() {
 
 #[path = "harness/reuse.rs"]
 mod reuse;
+
+#[test]
+fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
+    let project = Consumer::new("batch");
+    let root = project.root.path("consumer/batch");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['one','two','shared']\n",
+    )
+    .unwrap();
+    for package in ["one", "two", "shared"] {
+        let dir = root.join(package);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let dependencies = if package == "shared" {
+            ""
+        } else {
+            "[dependencies]\nbloodlust={path='../..'}\nshared={path='../shared'}\n"
+        };
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{package}'\nversion='1.0.0'\nedition='2024'\n{dependencies}"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("shared/src/lib.rs"), "pub fn read() -> u8 { 7 }").unwrap();
+    fs::write(
+        root.join("one/src/lib.rs"),
+        "#[bloodlust::contract(effects())] pub fn read() -> u8 { shared::read() }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("one/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = one::read(); }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("two/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = std::time::Instant::now(); }",
+    )
+    .unwrap();
+
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let invoke = |action, selection: &[&str], expected| {
+        let mut cmd = clean_command(Path::new(COMMAND));
+        cmd.current_dir(&root)
+            .env("BLOODLUST_CACHE_DIR", project.root.path("cache"))
+            .arg(action)
+            .args(["--manifest-path", "Cargo.toml"])
+            .args(selection);
+        let path = if action == "inventory" {
+            let _ = fs::remove_file(root.join("review.json"));
+            cmd.args(["--out", "review.json"]);
+            "review.json"
+        } else {
+            cmd.args(["--expect", "review.json", "--json", "results.json"]);
+            "results.json"
+        };
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{stderr}");
+        let json: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+        (json, stderr)
+    };
+    let packages = [
+        "-p", "one", "-p", "two", "--lib", "--lib", "--bin", "one", "--bin", "two",
+    ];
+    let (entries, cold) = invoke("inventory", &packages, 0);
+    assert_eq!(entries["targets"].as_array().unwrap().len(), 3);
+    assert_eq!(cold.matches("Checking shared ").count(), 1, "{cold}");
+    let (result, warm) = invoke("check", &packages, 1);
+    assert!(!warm.contains("Checking shared "), "{warm}");
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert_eq!(
+        targets
+            .iter()
+            .filter(|t| t["outcome"]["report"]["verdict"] == "pass")
+            .count(),
+        2
+    );
+    assert_eq!(targets[2]["outcome"]["report"]["verdict"], "fail");
+    assert_eq!(targets[2]["package"], "two");
+    let (_, missing) = invoke("check", &["--workspace"], 2);
+    assert!(missing.contains("missing package `shared`"), "{missing}");
+
+    let (mut all, _) = invoke("inventory", &["--workspace"], 0);
+    let (result, text) = invoke("check", &["--workspace"], 2);
+    assert!(text.contains("has no contracts"), "{text}");
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 4);
+    let empty = targets
+        .iter()
+        .find(|target| target["package"] == "shared")
+        .unwrap();
+    assert_eq!(empty["outcome"]["result"], "no-contracts");
+    assert!(empty["outcome"].get("report").is_none());
+    assert!(
+        targets
+            .iter()
+            .any(|target| target["outcome"]["report"]["verdict"] == "fail")
+    );
+    let targets = all["targets"].as_array_mut().unwrap();
+    targets.push(targets[0].clone());
+    fs::write(root.join("review.json"), serde_json::to_vec(&all).unwrap()).unwrap();
+    let (_, extra) = invoke("check", &["--workspace"], 2);
+    assert!(extra.contains("duplicate target"), "{extra}");
+    invoke(
+        "inventory",
+        &["--workspace", "--bin", "one", "--bin", "two"],
+        0,
+    );
+    let (only, _) = invoke("check", &["--workspace", "--bin", "one", "--bin", "two"], 1);
+    assert_eq!(only["targets"].as_array().unwrap().len(), 2);
+    fs::write(
+        root.join("two/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = shared::read(); }",
+    )
+    .unwrap();
+    let bins = ["--workspace", "--bin", "one", "--bin", "two"];
+    let (passing, _) = invoke("check", &bins, 0);
+    assert!(
+        passing["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|target| target["outcome"]["report"]["verdict"] == "pass")
+    );
+    fs::write(
+        root.join("two/src/main.rs"),
+        "fn main() { let _: u8 = false; }",
+    )
+    .unwrap();
+    let (failed, _) = invoke("check", &bins, 2);
+    let errors = failed["targets"].as_array().unwrap();
+    assert_eq!(errors.len(), 2);
+    for entry in errors {
+        assert_eq!(entry["outcome"]["result"], "tool-failure");
+        assert_eq!(
+            entry["outcome"]["diagnostics"]["errors"][0]["code"],
+            "E0308"
+        );
+    }
+}

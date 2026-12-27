@@ -168,7 +168,7 @@ The macro writes fields in this order and services in the order of the `service`
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-Only contracts in the selected target become roots. Dependencies compile without markers. The checker follows their contracted functions like any other call.
+Each selected target has its own contract roots. Dependencies outside the selection compile without markers. The checker follows their contracted functions like any other call.
 
 ## Checker
 
@@ -313,7 +313,7 @@ Existing wrappers and flags are handled by where they come from.
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
-The request file is a `DriverRequest`.
+The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 
 ```json
 {
@@ -329,11 +329,12 @@ The request file is a `DriverRequest`.
 
 It leaves out features and the compiler commit on purpose. The driver reports what it observed, and the command compares that with the expectation file and the pin.
 
-Cargo passes `--target <host>` explicitly, so units without `--target` are host units and are forwarded unchanged. The driver analyzes the one unit that satisfies all of these.
+Cargo passes `--target <host>` explicitly, so units without `--target` are host units and are forwarded unchanged. The driver analyzes a unit when it satisfies all these conditions for a request.
 
 - It has `--target` equal to `host`
 - `CARGO_PRIMARY_PACKAGE` is set and `CARGO_PKG_NAME` equals `package`
 - The crate name equals the target name with dashes replaced by underscores
+- For a binary, `CARGO_BIN_NAME` matches the name before replacement
 - The crate type matches the target kind
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
@@ -356,19 +357,21 @@ The driver creates `report_path` only after analysis, and fails when it already 
 
 A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, check modes, verdicts and root counts are derived, then compared with the stored values.
 
-A report without roots parses and has the verdict `pass`. Only the comparison with the expectation file, which always has a root, turns it into a failure. Never use a driver report as the result of a check.
+A report without roots parses and has the verdict `pass`. The command returns an inventory mismatch for missing roots or a separate `no-contracts` outcome for an explicitly empty target in a group. Never use a driver report as the result of a check.
 
 ### Result file and exit status
 
-`--json` writes a `CheckReport`, and the exit status follows from it.
+For one target, `--json` writes a `CheckReport`. The exit status follows from it.
 
 | `result` | Other fields | Exit status |
 |---|---|---|
 | `complete` | `schema`, `report` | 0 or 1 by the verdict of `report` |
 | `inventory-mismatch` | `schema`, `mismatches` (at least one, each with a `code`), `report` | 2 |
-| `tool-failure` | `schema`, `message` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` with the first five compiler errors and a count of further errors | 2 |
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
+
+For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. The highest status wins. An explicitly empty target produces `no-contracts` with status 2.
 
 ## Where to find each part
 

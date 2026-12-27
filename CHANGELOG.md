@@ -12,6 +12,7 @@ Lists and boxes without the heap.
 - `cargo bloodlust check` follows the actual allocator of a `Vec` or `Box`. Fixed storage passes `no_alloc`. An allocator that can continue on the heap, reads the clock or calls foreign code is reported with the path to that line. Version 0.1.0 reported every vector that can grow
 - The result says separately whether a contract can end the program when its storage runs out
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
+- `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build and name each target that has no contracts
 - When compilation fails, the JSON result lists the first five compiler errors with source locations and the number of errors left out
 - The rules have version 5. Install the command again, because it refuses the reports of an older version
 

@@ -70,6 +70,8 @@ pub struct CargoUnit {
     pub version: Option<String>,
     /// Whether `CARGO_PRIMARY_PACKAGE` is set
     pub is_primary: bool,
+    /// Exact Cargo binary name before rustc replaces hyphens with underscores
+    pub bin_name: Option<String>,
 }
 
 impl Invocation {
@@ -82,12 +84,11 @@ impl Invocation {
             package: utf8_env("CARGO_PKG_NAME")?,
             version: utf8_env("CARGO_PKG_VERSION")?,
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
+            bin_name: utf8_env("CARGO_BIN_NAME")?,
         };
         let options = UnitOptions::parse(&args)?;
         let unit = match options.target {
-            Some(_) if !options.is_probe => {
-                Unit::classify(&options, &cargo, Some(read_request()?))?
-            }
+            Some(_) if !options.is_probe => Unit::classify(&options, &cargo, read_requests()?)?,
             _ => Unit::Forward,
         };
 
@@ -121,17 +122,18 @@ impl Unit {
     pub fn classify(
         options: &UnitOptions,
         cargo: &CargoUnit,
-        request: Option<DriverRequest>,
+        requests: impl IntoIterator<Item = DriverRequest>,
     ) -> Result<Self, WrapperError> {
         let Some(target) = options.target.as_deref().filter(|_| !options.is_probe) else {
             return Ok(Self::Forward);
         };
-        let request = request.ok_or(WrapperError::MissingRequest)?;
+        let mut requests = requests.into_iter().peekable();
+        let request = requests.peek().ok_or(WrapperError::MissingRequest)?;
         if target != request.host.as_str() {
             return Ok(Self::Forward);
         }
 
-        if options.selects(cargo, &request) {
+        if let Some(request) = requests.find(|request| options.selects(cargo, request)) {
             return Ok(Self::Selected(Box::new(request)));
         }
         if cargo.package.as_deref() == Some("bloodlust")
@@ -205,6 +207,10 @@ impl UnitOptions {
         let crate_name = request.target.name.as_str().replace('-', "_");
 
         cargo.is_primary
+            && cargo
+                .bin_name
+                .as_deref()
+                .is_none_or(|name| name == request.target.name.as_str())
             && !self.is_test
             && cargo.package.as_deref() == Some(request.package.as_str())
             && self.crate_name.as_deref() == Some(&crate_name)
@@ -239,14 +245,23 @@ fn utf8(arg: &OsString) -> Result<String, WrapperError> {
         .ok_or_else(|| WrapperError::NotUnicode(arg.to_string_lossy().into_owned()))
 }
 
-fn read_request() -> Result<DriverRequest, WrapperError> {
+fn read_requests() -> Result<Vec<DriverRequest>, WrapperError> {
     let path = utf8_env(REQUEST_ENV)?.ok_or(WrapperError::MissingRequest)?;
     let text = fs::read(Path::new(&path)).map_err(|source| WrapperError::ReadRequest {
         path: path.clone(),
         source,
     })?;
 
-    serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Requests {
+        One(Box<DriverRequest>),
+        Many(Vec<DriverRequest>),
+    }
+    match serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)? {
+        Requests::One(request) => Ok(vec![*request]),
+        Requests::Many(requests) => Ok(requests),
+    }
 }
 
 /// Identity of the compiler that Cargo selected

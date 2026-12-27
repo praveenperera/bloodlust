@@ -137,6 +137,7 @@ impl Workspace {
 
         // only the selected unit enables the attribute namespace
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(source.package.to_owned()),
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             is_primary: source.name == "sample",
@@ -204,6 +205,7 @@ impl Workspace {
         ]);
         self.compile_runtime(&flags, |_| ());
     }
+
     fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
         let source = Source {
             name: "bloodlust",
@@ -1362,6 +1364,7 @@ fn runtime_candidates_require_the_exact_cargo_package_and_version() {
         ("other", Some(version), false),
     ] {
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(name.into()),
             version: version.map(str::to_owned),
             is_primary: false,
@@ -1590,6 +1593,7 @@ fn only_the_requested_unit_is_selected() {
         let args = args.split(' ').map(OsString::from).collect::<Vec<_>>();
         let options = UnitOptions::parse(&args).unwrap();
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(package.to_owned()),
             version: None,
             is_primary,

@@ -1,6 +1,6 @@
 //! Resolution of the selected package and target through Cargo metadata
 
-use std::{fs, io, process::Command};
+use std::{collections::BTreeSet, fs, io, process::Command};
 
 use cargo_metadata::{
     CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
@@ -9,7 +9,7 @@ use cargo_metadata::{
 use thiserror::Error;
 
 use super::{
-    arguments::{FeatureSelection, Selection, TargetSelector},
+    arguments::{FeatureSelection, Packages, Selection, TargetSelector},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
     sources::Sources,
@@ -26,6 +26,12 @@ const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SelectionError {
+    /// No member provides the requested kind of target
+    #[error("no selected package has a {0} target")]
+    MissingAcrossPackages(String),
+    /// No targets were selected
+    #[error("no library or binary was selected")]
+    NoTargets,
     /// Cargo could not describe the workspace
     #[error("cannot resolve the workspace. The lockfile must exist and be up to date")]
     Metadata(#[source] ProcessError),
@@ -107,11 +113,16 @@ pub(super) struct SelectedUnit {
     pub(super) cargo_target: cargo_metadata::Target,
     /// Upper bound of the features, because Cargo resolves the whole workspace at once here
     pub(super) resolved_features: FeatureSet,
+}
+
+pub(super) struct BuildPlan {
+    pub(super) units: Vec<SelectedUnit>,
+    /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) sources: Sources,
     pub(super) workspace: std::path::PathBuf,
 }
 
-impl SelectedUnit {
+impl BuildPlan {
     /// Asks Cargo for the locked workspace and finds the selected target in it
     pub(super) fn resolve(
         selection: &Selection,
@@ -134,49 +145,87 @@ impl SelectedUnit {
         process::run("cargo metadata", &mut command, &output, deadline)
             .map_err(SelectionError::Metadata)?;
         let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
-
-        let sources = Sources::new(&metadata, toolchain, run, deadline);
-        Self::find(selection, &metadata, sources)
-    }
-
-    fn find(
-        selection: &Selection,
-        metadata: &Metadata,
-        sources: Sources,
-    ) -> Result<Self, SelectionError> {
-        let name = &selection.package;
-        let packages = metadata
-            .workspace_packages()
-            .into_iter()
-            .filter(|package| package.name.as_str() == name.as_str())
-            .collect::<Vec<_>>();
-        let package = match packages.as_slice() {
-            [package] => *package,
-            [] => return Err(SelectionError::MissingPackage(name.clone())),
-            _ => return Err(SelectionError::AmbiguousPackage(name.clone())),
+        let members = metadata.workspace_packages();
+        let names = match &selection.packages {
+            Packages::Workspace => members
+                .iter()
+                .map(|p| PackageName::try_from(p.name.to_string()))
+                .collect::<Result<_, _>>()?,
+            Packages::Named(names) => names.clone(),
         };
-
-        let targets = package
-            .targets
-            .iter()
-            .filter(|target| selection.target.selects(target))
-            .collect::<Vec<_>>();
-        let cargo_target = match targets.as_slice() {
-            [target] => *target,
-            [] => {
+        let mut missing = selection.targets.clone();
+        let mut units = Vec::new();
+        for name in &names {
+            let mut matching = members
+                .iter()
+                .copied()
+                .filter(|p| p.name.as_str() == name.as_str());
+            let package = matching
+                .next()
+                .ok_or_else(|| SelectionError::MissingPackage(name.clone()))?;
+            if matching.next().is_some() {
+                return Err(SelectionError::AmbiguousPackage(name.clone()));
+            }
+            let mut seen = BTreeSet::new();
+            for target in &package.targets {
+                let selector = if TargetSelector::Lib.selects(target) {
+                    TargetSelector::Lib
+                } else if target.kind.contains(&CargoKind::Bin) {
+                    TargetSelector::Bin(TargetName::try_from(target.name.clone())?)
+                } else {
+                    continue;
+                };
+                if !selection.targets.is_empty() && !selection.targets.contains(&selector) {
+                    continue;
+                }
+                if !seen.insert(selector.clone()) {
+                    return Err(SelectionError::AmbiguousTarget {
+                        package: name.clone(),
+                        target: selector.describe(),
+                    });
+                }
+                missing.remove(&selector);
+                let unit = SelectedUnit::new(&metadata, package, name, target, selector.kind())?;
+                // Cargo skips binaries gated by missing features unless they were requested
+                if selection.targets.is_empty()
+                    && !target
+                        .required_features
+                        .iter()
+                        .all(|needed| unit.resolved_features.iter().any(|f| f.as_str() == needed))
+                {
+                    continue;
+                }
+                units.push(unit);
+            }
+        }
+        if let Some(target) = missing.first() {
+            if let Some(name) = names.first().filter(|_| names.len() == 1) {
                 return Err(SelectionError::MissingTarget {
                     package: name.clone(),
-                    target: selection.target.describe(),
+                    target: target.describe(),
                 });
             }
-            _ => {
-                return Err(SelectionError::AmbiguousTarget {
-                    package: name.clone(),
-                    target: selection.target.describe(),
-                });
-            }
-        };
-        let kind = selection.target.kind();
+            return Err(SelectionError::MissingAcrossPackages(target.describe()));
+        }
+        if units.is_empty() {
+            return Err(SelectionError::NoTargets);
+        }
+        Ok(Self {
+            sources: Sources::new(&metadata, toolchain, run, deadline),
+            workspace: metadata.workspace_root.into_std_path_buf(),
+            units,
+        })
+    }
+}
+
+impl SelectedUnit {
+    fn new(
+        metadata: &Metadata,
+        package: &cargo_metadata::Package,
+        name: &PackageName,
+        cargo_target: &cargo_metadata::Target,
+        kind: TargetKind,
+    ) -> Result<Self, SelectionError> {
         let is_rust_library = cargo_target
             .crate_types
             .iter()
@@ -222,8 +271,6 @@ impl SelectedUnit {
             },
             cargo_target: cargo_target.clone(),
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
-            workspace: metadata.workspace_root.clone().into_std_path_buf(),
-            sources,
         })
     }
 }
