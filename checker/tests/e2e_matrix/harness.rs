@@ -637,3 +637,6 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
     .unwrap();
     assert!(run("456", true).contains(&"scene".to_owned()));
 }
+
+#[path = "harness/reuse.rs"]
+mod reuse;

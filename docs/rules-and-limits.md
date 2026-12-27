@@ -220,7 +220,7 @@ These hold for every result.
 - The pinned compiler gives correct bodies for the build that was checked. Your release compiler can be another one
 - The rules describe the pinned standard library correctly. A test fails when a rule names nothing in it
 - Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
-- Registry sources are immutable. Build scripts and procedural macros must declare their inputs to Cargo and keep generated files in `OUT_DIR`. The checker cache, like Cargo’s target directory, must be private to trusted builds
+- Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 - Unsafe code keeps its promises. Undefined behavior can do anything
 
 ## What a budget measures

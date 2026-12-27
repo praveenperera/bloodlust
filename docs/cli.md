@@ -186,9 +186,15 @@ Each selection keeps one build. Changing the working directory, package, target,
 rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
 ```
 
-Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. The checker compares the contents of the inputs that rustc recorded for each local dependency. When a source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build. An interrupted run, a failed build or a foreign file forces a fresh build. The command also starts fresh after any build script from outside crates.io runs, including the selected package’s own script. Such scripts can write to other crates outside the directory Cargo tracks.
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. It keeps input records for earlier profile settings too. When an editable source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build.
 
-Changing terminal, editor or CI sessions does not by itself discard dependencies. The checker tracks Cargo build settings, compiler overrides and the host tools found on `PATH`. Cargo tracks profile settings, compiler flags and variables that a crate reads through `env!`, `option_env!` or `cargo::rerun-if-env-changed`. As with `cargo build`, a registry build script or macro that does not declare an input can leave a stale result when that input changes.
+A normal compiler error can leave dependencies ready for the next check. An interrupted run, a checker error or a foreign file forces a fresh build. Internal symbolic links are checked along with their targets. A link outside the build directory prevents reuse. If the cache is read-only or access is denied, the checker warns once and uses a temporary build.
+
+Changing terminal, editor or CI sessions does not by itself discard dependencies. Cargo tracks profile settings, compiler flags and variables read through `env!`, `option_env!` or `cargo::rerun-if-env-changed`.
+
+Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Vendored copies are editable. After an editable build script runs, the next check starts fresh because the script can change files in other crates. The checker rebuilds direct and indirect users of editable procedural macros on every run. For the reviewed `bloodlust-macros` sources it tracks the manifests read during expansion instead.
+
+Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 
 ## Environment and Cargo configuration
 
