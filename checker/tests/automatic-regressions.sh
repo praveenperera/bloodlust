@@ -119,6 +119,25 @@ RS
     ;;
 esac
 case ${3:-all} in
+all|scripts)
+    cp Cargo.toml base
+    cp helper/Cargo.toml helper.orig
+    sed -i '/^\[package\]/a build="gen.rs"' Cargo.toml
+    sed -i '/^\[package\]/a build="prepare.rs"' helper/Cargo.toml
+    echo 'fn main() { println!("cargo::rerun-if-changed=gen.rs"); }' >gen.rs
+    echo 'fn main() { println!("cargo::rerun-if-changed=prepare.rs"); }' >helper/prepare.rs
+    source_file 'helper::work();'
+    cargo bloodlust enable
+    cargo check -p probe
+    source_file 'let _ = std::time::Instant::now();'
+    reject scripts BL101 cargo check -p probe
+    cargo bloodlust disable
+    rm gen.rs helper/prepare.rs
+    mv base Cargo.toml
+    mv helper.orig helper/Cargo.toml
+    ;;
+esac
+case ${3:-all} in
 all|inputs)
     cp Cargo.toml base
     printf '\n[lints.rust]\nunexpected_cfgs="allow"\n[profile.test]\ndebug-assertions=false\n' >>Cargo.toml

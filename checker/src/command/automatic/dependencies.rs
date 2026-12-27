@@ -94,6 +94,12 @@ fn location<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
 }
 
 impl Record {
+    // Cargo's calculate_run_custom_build sets no source, target or features.
+    // The edge name comes from the script's file name and can also be an extern alias
+    fn script_execution(&self) -> bool {
+        self.features.is_empty() && self.path == 0 && self.target == 0
+    }
+
     fn difference(&self, other: &Self) -> Option<&'static str> {
         [
             ("compiler", self.rustc != other.rustc),
@@ -130,7 +136,7 @@ impl Node {
             .to_owned();
         let record: Record = serde_json::from_slice(&fs::read(path)?)?;
         // run-custom-build has no features of its own and points at the compiled build script
-        let features = if record.features.is_empty() && record.path == 0 && record.target == 0 {
+        let features = if record.script_execution() {
             Vec::new()
         } else {
             serde_json::from_str(&record.features)?
@@ -333,18 +339,21 @@ pub(in crate::command) fn compare(
             return Err(io::Error::other(format!("duplicate --extern {name}")));
         }
     }
-    if let Some(dir) = env::var_os("OUT_DIR") {
-        roots.insert(
-            "build_script_build".into(),
-            fingerprint(&adjacent(Path::new(&dir))?)?,
-        );
-    }
+    let mut script = env::var_os("OUT_DIR")
+        .map(|dir| fingerprint(&adjacent(Path::new(&dir))?))
+        .transpose()?;
     let mut work = Vec::new();
     for (_, name, _, hash) in Node::read(&adjacent(inner_output)?)?.record.deps {
-        let actual = roots
-            .remove(&name)
-            .ok_or_else(|| io::Error::other(format!("missing dependency {name} in cargo check")))?;
+        let actual = if inner.lookup(&name, hash)?.record.script_execution() {
+            script.take()
+        } else {
+            roots.remove(&name)
+        }
+        .ok_or_else(|| io::Error::other(format!("missing dependency {name} in cargo check")))?;
         work.push((name, actual, hash));
+    }
+    if script.is_some() {
+        return Err(io::Error::other("extra build script in cargo check"));
     }
     if let Some((name, hash)) = roots.first_key_value() {
         let extra = outer.lookup(name, *hash)?;
