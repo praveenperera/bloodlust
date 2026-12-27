@@ -151,11 +151,12 @@ all|scripts)
     cp helper/Cargo.toml helper.orig
     sed -i '/^\[package\]/a build="gen.rs"' Cargo.toml
     sed -i '/^\[package\]/a build="prepare.rs"' helper/Cargo.toml
-    echo 'fn main() { println!("cargo::rerun-if-changed=gen.rs"); }' >gen.rs
+    # without rerun directives Cargo fingerprints the newest file, including the log
+    echo 'fn main() {}' >gen.rs
     echo 'fn main() { println!("cargo::rerun-if-changed=prepare.rs"); }' >helper/prepare.rs
     source_file 'helper::work();'
     cargo bloodlust enable
-    cargo check -p probe
+    cargo check -p probe >cargo.log 2>&1 || { cat cargo.log; exit 1; }
     source_file 'let _ = std::time::Instant::now();'
     reject scripts BL101 cargo check -p probe
     cargo bloodlust disable

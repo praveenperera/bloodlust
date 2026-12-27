@@ -147,12 +147,13 @@ impl UnitOptions {
     pub fn selects(&self, package: Option<&str>, reviewed: &PackageName, target: &Target) -> bool {
         self.named(package, reviewed, target)
             && (self.harness()
-                || (!self.test && self.types.iter().any(|kind| {
-                    matches!(
-                        (target.kind, kind.as_str()),
-                        (TargetKind::Lib, "lib" | "rlib") | (TargetKind::Bin, "bin")
-                    )
-                })))
+                || (!self.test
+                    && self.types.iter().any(|kind| {
+                        matches!(
+                            (target.kind, kind.as_str()),
+                            (TargetKind::Lib, "lib" | "rlib") | (TargetKind::Bin, "bin")
+                        )
+                    })))
     }
 
     /// Whether this unit has the shape of the runtime library

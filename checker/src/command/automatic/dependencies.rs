@@ -73,6 +73,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 enum LocalInput {
     Precalculated(String),
+    #[serde(skip)]
+    ScriptOutput(blake3::Hash),
     CheckDepInfo {
         #[serde(deserialize_with = "location")]
         dep_info: (),
@@ -91,6 +93,19 @@ enum LocalInput {
 
 fn location<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
     PathBuf::deserialize(input).map(drop)
+}
+
+// PathSource::fingerprint is the newest package file's mtime and name. Even a
+// redirected Cargo log can change it between runs. Other Precalculated values
+// include source revisions and build script override hashes and must match
+fn package_mtime(value: &str) -> bool {
+    let Some((time, _)) = value.strip_suffix(')').and_then(|s| s.split_once("s (")) else {
+        return false;
+    };
+    let Some((seconds, nanos)) = time.split_once('.') else {
+        return false;
+    };
+    seconds.parse::<i64>().is_ok() && nanos.len() == 9 && nanos.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl Record {
@@ -134,9 +149,15 @@ impl Node {
             .and_then(|s| s.to_str())
             .ok_or_else(|| io::Error::other("missing Cargo package directory"))?
             .to_owned();
-        let record: Record = serde_json::from_slice(&fs::read(path)?)?;
+        let mut record: Record = serde_json::from_slice(&fs::read(path)?)?;
         // run-custom-build has no features of its own and points at the compiled build script
         let features = if record.script_execution() {
+            if let [LocalInput::Precalculated(value)] = record.local.as_slice()
+                && package_mtime(value)
+            {
+                let stdout = parent(parent(path)?)?.join("run/stdout");
+                record.local[0] = LocalInput::ScriptOutput(blake3::hash(&fs::read(stdout)?));
+            }
             Vec::new()
         } else {
             serde_json::from_str(&record.features)?
@@ -250,13 +271,15 @@ fn compare_arguments(outer: &[String], path: &Path) -> io::Result<()> {
     let inner: Vec<String> = serde_json::from_slice(&fs::read(path)?)?;
     let index = outer.iter().zip(&inner).take_while(|(a, b)| a == b).count();
     if index != outer.len() || index != inner.len() {
-        let describe = |args: &[String]| {
-            match args.get(index) {
-                None => "end of arguments".into(),
-                Some(arg) if matches!(arg.as_str(), "-C" | "--cfg" | "--check-cfg")
-                    && index + 1 < args.len() => format!("{arg} {:?}", args[index + 1]),
-                Some(arg) => format!("{arg:?}"),
+        let describe = |args: &[String]| match args.get(index) {
+            None => "end of arguments".into(),
+            Some(arg)
+                if matches!(arg.as_str(), "-C" | "--cfg" | "--check-cfg")
+                    && index + 1 < args.len() =>
+            {
+                format!("{arg} {:?}", args[index + 1])
             }
+            Some(arg) => format!("{arg:?}"),
         };
         return Err(io::Error::other(format!(
             "rustc argument {} differs: cargo check {}, analysis {}",
