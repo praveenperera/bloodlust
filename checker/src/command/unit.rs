@@ -6,7 +6,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::policy::{PackageName, Target, TargetKind};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    policy::{PackageName, Target, TargetKind},
+    report::DriverRequest,
+};
+
+/// How Cargo separates the selected targets from dependencies of host tools
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Requests {
+    /// A project check without an explicit target triple
+    Implicit {
+        /// Only automatic checks mirror an implicit host target
+        implicit: Box<DriverRequest>,
+    },
+    /// A single target with an explicit triple
+    One(Box<DriverRequest>),
+    /// Several targets sharing an explicit triple
+    Many(Vec<DriverRequest>),
+}
+
+impl Requests {
+    /// All reports required from this build
+    pub fn into_requests(self) -> Vec<DriverRequest> {
+        match self {
+            Self::Implicit { implicit } | Self::One(implicit) => vec![*implicit],
+            Self::Many(requests) => requests,
+        }
+    }
+}
 
 /// Options that identify a Cargo compilation
 #[derive(Debug, Default)]

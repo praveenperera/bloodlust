@@ -326,7 +326,7 @@ Existing wrappers and flags are handled by where they come from.
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
-The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
+The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. For an automatic check without `--target`, the file wraps the single request in an `implicit` field. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 
 ```json
 {
@@ -342,7 +342,7 @@ The request file contains a `DriverRequest` or an array of requests with a commo
 
 It leaves out features and the compiler commit on purpose. The driver reports what it observed, and the command compares that with the expectation file and the pin.
 
-Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. Linked host tools go to the original compiler. The driver analyzes each unit that satisfies all these conditions for a request.
+Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. In an explicit build, all units without a target triple go to the original compiler. This includes metadata checks of a selected library used by a procedural macro. The driver analyzes each unit that satisfies all these conditions for a request.
 
 - It has `--target` equal to `host` or is a Cargo metadata check on the implicit host
 - `CARGO_PRIMARY_PACKAGE` is set and `CARGO_PKG_NAME` equals `package`
@@ -352,7 +352,7 @@ Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo 
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
 
-For automatic checks the wrapper compares the ordered arguments in the driver's `arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
+For automatic checks the wrapper compares the ordered arguments in the driver’s `report.arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
 
 ### Driver report, schema 2
 

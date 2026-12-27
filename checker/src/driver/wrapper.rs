@@ -4,6 +4,7 @@ use std::{env, ffi::OsString, fs, io, path::Path, process::Command};
 
 pub(super) use bloodlust_checker::command::unit::UnitOptions;
 use bloodlust_checker::{
+    command::unit::Requests,
     policy::{CompilerCommit, InvalidValue},
     report::{DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
@@ -124,12 +125,16 @@ impl Unit {
     pub fn classify(
         options: &UnitOptions,
         cargo: &CargoUnit,
-        requests: impl IntoIterator<Item = DriverRequest>,
+        requests: Requests,
     ) -> Result<Self, WrapperError> {
-        if options.target().is_none() && !options.is_check() {
+        // a proc macro can depend on another selected library. Cargo checks
+        // the host copy without --target even when it only emits metadata
+        if options.target().is_none()
+            && (!options.is_check() || !matches!(requests, Requests::Implicit { .. }))
+        {
             return Ok(Self::Forward);
         }
-        let mut requests = requests.into_iter().peekable();
+        let mut requests = requests.into_requests().into_iter().peekable();
         let request = requests.peek().ok_or(WrapperError::MissingRequest)?;
         if options
             .target()
@@ -162,23 +167,14 @@ fn utf8(arg: &OsString) -> Result<String, WrapperError> {
         .ok_or_else(|| WrapperError::NotUnicode(arg.to_string_lossy().into_owned()))
 }
 
-fn read_requests() -> Result<Vec<DriverRequest>, WrapperError> {
+fn read_requests() -> Result<Requests, WrapperError> {
     let path = utf8_env(REQUEST_ENV)?.ok_or(WrapperError::MissingRequest)?;
     let text = fs::read(Path::new(&path)).map_err(|source| WrapperError::ReadRequest {
         path: path.clone(),
         source,
     })?;
 
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Requests {
-        One(Box<DriverRequest>),
-        Many(Vec<DriverRequest>),
-    }
-    match serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)? {
-        Requests::One(request) => Ok(vec![*request]),
-        Requests::Many(requests) => Ok(requests),
-    }
+    serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)
 }
 
 /// Identity of the compiler that Cargo selected

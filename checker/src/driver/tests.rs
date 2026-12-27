@@ -12,6 +12,7 @@ use std::{
 };
 
 use bloodlust_checker::{
+    command::unit::Requests,
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, Node, NodeBody, Observation, UnknownDimension,
         UnknownReason,
@@ -159,7 +160,7 @@ impl Workspace {
         selected.target.name = "sample".parse().unwrap();
         let options =
             UnitOptions::parse(&args[1..].iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
-        let unit = Unit::classify(&options, &cargo, Some(selected)).unwrap();
+        let unit = Unit::classify(&options, &cargo, Requests::One(Box::new(selected))).unwrap();
         let mut callbacks = Inspect {
             is_inlined: source.is_inlined,
             unit,
@@ -1388,7 +1389,7 @@ fn runtime_candidates_require_the_exact_cargo_package_and_version() {
             is_primary: false,
         };
         let request = request(TargetKind::Lib, PathBuf::from("/run/report.json"));
-        let unit = Unit::classify(&options, &cargo, Some(request)).unwrap();
+        let unit = Unit::classify(&options, &cargo, Requests::One(Box::new(request))).unwrap();
         assert_eq!(
             matches!(
                 unit,
@@ -1627,7 +1628,7 @@ fn only_the_requested_unit_is_selected() {
             is_primary,
         };
         let request = request(TargetKind::Bin, PathBuf::from("/run/report.json"));
-        match Unit::classify(&options, &cargo, Some(request)).unwrap() {
+        match Unit::classify(&options, &cargo, Requests::One(Box::new(request))).unwrap() {
             Unit::Forward => Kind::Forward,
             Unit::Target {
                 request: Some(_),
@@ -1659,6 +1660,12 @@ fn only_the_requested_unit_is_selected() {
             Kind::Forward,
         ),
         (unit.to_owned(), "frame-demo", true, Kind::Forward),
+        (
+            format!("{unit} --emit=metadata"),
+            "frame-demo",
+            true,
+            Kind::Forward,
+        ),
         (
             format!("{unit} --target=wasm32-unknown-unknown"),
             "frame-demo",
@@ -1698,7 +1705,7 @@ fn only_the_requested_unit_is_selected() {
     }
 
     let options = UnitOptions::parse(&[OsString::from(HOST)]).unwrap();
-    assert!(Unit::classify(&options, &CargoUnit::default(), None).is_err());
+    assert!(Unit::classify(&options, &CargoUnit::default(), Requests::Many(Vec::new())).is_err());
 }
 
 #[test]

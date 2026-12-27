@@ -20,7 +20,7 @@ use super::{
     selection::{BuildPlan, FeatureListError, Requirement, SelectedUnit, parse_features},
     sources::Reuse,
     toolchain::Toolchain,
-    unit::UnitOptions,
+    unit::{Requests, UnitOptions},
 };
 use crate::{
     policy::{FeatureSet, PackageName, Profile, Target, TargetKind},
@@ -146,7 +146,9 @@ pub(super) fn analyze(
 ) -> Result<Analysis, AnalysisError> {
     let request_path = run.path("request.json");
     let messages_path = run.path("messages.jsonl");
-    let requests = plan
+    // --target changes which flags reach host tools, even for the host triple
+    let explicit = outer.is_none_or(|options| options.target().is_some());
+    let mut requests = plan
         .units
         .iter()
         .enumerate()
@@ -163,11 +165,18 @@ pub(super) fn analyze(
             profile: selection.profile,
         })
         .collect::<Vec<_>>();
-    let content = match requests.as_slice() {
-        [only] => serde_json::to_vec(only),
-        _ => serde_json::to_vec(&requests),
-    }
-    .map_err(AnalysisError::Request)?;
+    let batch = if requests.len() == 1 {
+        let only = Box::new(requests.remove(0));
+        if explicit {
+            Requests::One(only)
+        } else {
+            Requests::Implicit { implicit: only }
+        }
+    } else {
+        Requests::Many(requests)
+    };
+    let content = serde_json::to_vec(&batch).map_err(AnalysisError::Request)?;
+    let requests = batch.into_requests();
     fs::write(&request_path, content).map_err(at(&request_path))?;
     if requests
         .iter()
@@ -191,8 +200,6 @@ pub(super) fn analyze(
             }
         }
     }
-    // --target changes which flags reach host tools, even for the host triple
-    let explicit = outer.is_none_or(|options| options.target().is_some());
     if explicit {
         command.args(["--target", toolchain.pin.host.as_str()]);
     }
