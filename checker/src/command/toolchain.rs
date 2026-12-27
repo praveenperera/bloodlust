@@ -286,6 +286,7 @@ impl Toolchain {
                     | "CARGO_BIN_NAME"
                     | "OUT_DIR"
                     | "CARGO_TARGET_TMPDIR"
+                    | "CARGO_SBOM_PATH"
             ) || ["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_EXE_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix))
