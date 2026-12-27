@@ -134,12 +134,8 @@ pub(super) fn analyze(
             command.arg("--workspace");
         }
         Packages::Named(_) => {
-            let mut previous = None;
-            for unit in &plan.units {
-                if previous != Some(&unit.package_id) {
-                    command.args(["-p", &unit.package_id.repr]);
-                    previous = Some(&unit.package_id);
-                }
+            for package in &plan.packages {
+                command.args(["-p", &package.repr]);
             }
         }
     }

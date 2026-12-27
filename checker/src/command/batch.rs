@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CheckArguments, CheckStatus, CommandError, Session, describe_features, describe_target, encode,
-    failure, inventory, print_error, read_expectation, reconcile, selection::SelectedUnit, summary,
-    write_result,
+    failure, inventory, print_error, read_expectation, reconcile,
+    selection::{SelectedUnit, UnsupportedLibrary},
+    summary, write_result,
 };
 use crate::{
     policy::{ExpectationFile, FeatureSet, PackageName, Target},
@@ -16,6 +17,8 @@ use crate::{
 #[serde(deny_unknown_fields)]
 struct Inventory {
     targets: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsupported_libraries: Vec<UnsupportedLibrary>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +74,10 @@ fn label(package: &PackageName, target: &Target) -> String {
     format!("package `{package}`, {}", describe_target(target))
 }
 
-pub(super) fn list(reports: &[DriverReport]) -> Result<Vec<u8>, CommandError> {
+pub(super) fn list(
+    reports: &[DriverReport],
+    unsupported_libraries: Vec<UnsupportedLibrary>,
+) -> Result<Vec<u8>, CommandError> {
     let mut targets = Vec::new();
     for report in reports {
         let build = report.build();
@@ -90,7 +96,16 @@ pub(super) fn list(reports: &[DriverReport]) -> Result<Vec<u8>, CommandError> {
             targets.push(Entry::Reviewed(inventory(report)?));
         }
     }
-    encode(&Inventory { targets })
+    for unit in &unsupported_libraries {
+        print_error(&format!(
+            "{} has an unsupported crate type\n",
+            label(&unit.package, &unit.target)
+        ));
+    }
+    encode(&Inventory {
+        targets,
+        unsupported_libraries,
+    })
 }
 
 #[derive(Serialize)]
@@ -137,6 +152,19 @@ impl Outcome {
 pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
     let mut reviewed: Inventory = read_expectation(&arguments.expect)?;
     let session = Session::open(&arguments.selection)?;
+    for unit in &session.plan.unsupported {
+        let Some(index) = reviewed
+            .unsupported_libraries
+            .iter()
+            .position(|entry| entry == unit)
+        else {
+            return Err(CommandError::Coverage(format!(
+                "missing unsupported {}",
+                label(&unit.package, &unit.target)
+            )));
+        };
+        reviewed.unsupported_libraries.swap_remove(index);
+    }
     let mut ordered = Vec::new();
     for unit in &session.plan.units {
         let Some(index) = reviewed
@@ -151,7 +179,7 @@ pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandEr
         };
         ordered.push(reviewed.targets.swap_remove(index));
     }
-    if !reviewed.targets.is_empty() {
+    if !reviewed.targets.is_empty() || !reviewed.unsupported_libraries.is_empty() {
         return Err(CommandError::Coverage(
             "unexpected or duplicate target".into(),
         ));
@@ -183,6 +211,19 @@ pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandEr
             package: &unit.package,
             target: &unit.target,
             outcome,
+        });
+    }
+    for unit in &session.plan.unsupported {
+        let error = super::SelectionError::UnsupportedLibrary(unit.package.clone());
+        print_error(&format!(
+            "{}: {error}\n",
+            label(&unit.package, &unit.target)
+        ));
+        status = CheckStatus::ToolFailure;
+        targets.push(TargetResult {
+            package: &unit.package,
+            target: &unit.target,
+            outcome: Outcome::Report(Box::new(failure(&error.into()))),
         });
     }
     write_result(

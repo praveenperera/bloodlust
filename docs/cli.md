@@ -83,6 +83,8 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml \
 
 A workspace selection, several distinct packages or several distinct target options use a file with a `targets` array. Each element is a [single expectation](#expectation-file). When a target has no contracts, its entry contains `package`, `target`, `features` and an empty `roots` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
 
+Libraries with an unsupported crate type, such as a procedural macro, appear in a separate `unsupported_libraries` array in the expectation file. Keep these entries when you review the file. Each gets a tool failure in the result. The checker still analyzes the supported targets.
+
 The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The latter names a target with no contracts in either the source or the reviewed file. A contract added or removed since review causes an inventory mismatch.
 
 Status 2 takes precedence over 1, and 1 over 0. A target without contracts gives status 2. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.

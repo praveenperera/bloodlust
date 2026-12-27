@@ -115,8 +115,17 @@ pub(super) struct SelectedUnit {
     pub(super) resolved_features: FeatureSet,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UnsupportedLibrary {
+    pub(super) package: PackageName,
+    pub(super) target: Target,
+}
+
 pub(super) struct BuildPlan {
     pub(super) units: Vec<SelectedUnit>,
+    pub(super) packages: Vec<PackageId>,
+    pub(super) unsupported: Vec<UnsupportedLibrary>,
     /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) sources: Sources,
     pub(super) workspace: std::path::PathBuf,
@@ -155,6 +164,8 @@ impl BuildPlan {
         };
         let mut missing = selection.targets.clone();
         let mut units = Vec::new();
+        let mut unsupported = Vec::new();
+        let mut packages = Vec::new();
         for name in &names {
             let mut matching = members
                 .iter()
@@ -166,6 +177,7 @@ impl BuildPlan {
             if matching.next().is_some() {
                 return Err(SelectionError::AmbiguousPackage(name.clone()));
             }
+            packages.push(package.id.clone());
             let mut seen = BTreeSet::new();
             for target in &package.targets {
                 let selector = if TargetSelector::Lib.selects(target) {
@@ -185,7 +197,22 @@ impl BuildPlan {
                     });
                 }
                 missing.remove(&selector);
-                let unit = SelectedUnit::new(&metadata, package, name, target, selector.kind())?;
+                let unit =
+                    match SelectedUnit::new(&metadata, package, name, target, selector.kind()) {
+                        Err(SelectionError::UnsupportedLibrary(package))
+                            if selection.is_batch() =>
+                        {
+                            unsupported.push(UnsupportedLibrary {
+                                package,
+                                target: Target {
+                                    kind: TargetKind::Lib,
+                                    name: TargetName::try_from(target.name.clone())?,
+                                },
+                            });
+                            continue;
+                        }
+                        other => other?,
+                    };
                 // Cargo skips binaries gated by missing features unless they were requested
                 if selection.targets.is_empty()
                     && !target
@@ -207,10 +234,12 @@ impl BuildPlan {
             }
             return Err(SelectionError::MissingAcrossPackages(target.describe()));
         }
-        if units.is_empty() {
+        if units.is_empty() && unsupported.is_empty() {
             return Err(SelectionError::NoTargets);
         }
         Ok(Self {
+            packages,
+            unsupported,
             sources: Sources::new(&metadata, toolchain, run, deadline),
             workspace: metadata.workspace_root.into_std_path_buf(),
             units,

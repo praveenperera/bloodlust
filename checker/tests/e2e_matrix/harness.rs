@@ -734,7 +734,7 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
     fs::create_dir(&root).unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nresolver='3'\nmembers=['one','two','shared']\n",
+        "[workspace]\nresolver='3'\nmembers=['one','two','shared','derive']\n",
     )
     .unwrap();
     for package in ["one", "two", "shared"] {
@@ -751,6 +751,13 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
         )
         .unwrap();
     }
+    fs::create_dir_all(root.join("derive/src")).unwrap();
+    fs::write(
+        root.join("derive/Cargo.toml"),
+        "[package]\nname='derive'\nversion='1.0.0'\nedition='2024'\n[lib]\nproc-macro=true\n",
+    )
+    .unwrap();
+    fs::write(root.join("derive/src/lib.rs"), "").unwrap();
     fs::write(root.join("shared/src/lib.rs"), "pub fn read() -> u8 { 7 }").unwrap();
     fs::write(
         root.join("one/src/lib.rs"),
@@ -809,14 +816,20 @@ fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
     );
     assert_eq!(targets[2]["outcome"]["report"]["verdict"], "fail");
     assert_eq!(targets[2]["package"], "two");
-    let (_, missing) = invoke("check", &["--workspace"], 2);
+    let (_, missing) = invoke("check", &["-p", "one", "-p", "two", "-p", "shared"], 2);
     assert!(missing.contains("missing package `shared`"), "{missing}");
 
     let (mut all, _) = invoke("inventory", &["--workspace"], 0);
     let (result, text) = invoke("check", &["--workspace"], 2);
     assert!(text.contains("has no contracts"), "{text}");
     let targets = result["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 4);
+    assert_eq!(targets.len(), 5);
+    assert_eq!(all["unsupported_libraries"][0]["package"], "derive");
+    let unsupported = targets
+        .iter()
+        .find(|target| target["package"] == "derive")
+        .unwrap();
+    assert_eq!(unsupported["outcome"]["result"], "tool-failure");
     let empty = targets
         .iter()
         .find(|target| target["package"] == "shared")

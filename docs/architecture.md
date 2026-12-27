@@ -371,7 +371,7 @@ For one target, `--json` writes a `CheckReport`. The exit status follows from it
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
 
-For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. The highest status wins. An explicitly empty target produces `no-contracts` with status 2.
+For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. The inventory lists unsupported libraries separately under `unsupported_libraries`. Each result entry names the package and target and gives its `outcome`. The highest status wins. An explicitly empty target produces `no-contracts` with status 2.
 
 ## Where to find each part
 

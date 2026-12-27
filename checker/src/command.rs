@@ -256,9 +256,10 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
         return Err(CommandError::InventoryExists(out.clone()));
     }
 
-    let reports = Session::open(&arguments.selection)?.analyze()?;
+    let session = Session::open(&arguments.selection)?;
+    let reports = session.analyze()?;
     let content = if arguments.selection.is_batch() {
-        batch::list(&reports)?
+        batch::list(&reports, session.plan.unsupported)?
     } else {
         encode(&inventory(&reports[0])?)?
     };
@@ -308,6 +309,9 @@ impl<'a> Session<'a> {
 
     /// Run one Cargo build with one driver report per selected target
     fn analyze(&self) -> Result<Vec<DriverReport>, AnalysisError> {
+        if self.plan.units.is_empty() {
+            return Ok(Vec::new());
+        }
         analysis::analyze(
             self.selection,
             &self.plan,
