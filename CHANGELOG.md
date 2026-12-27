@@ -13,6 +13,7 @@ Lists and boxes without the heap.
 - The result says separately whether a contract can end the program when its storage runs out
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build and name each target that has no contracts
+- A local build script no longer forces a new build of all crates.io dependencies. The checker still runs the script on each check
 - When compilation fails, the JSON result lists the first five compiler errors with source locations and the number of errors left out
 - The rules have version 5. Install the command again, because it refuses the reports of an older version
 

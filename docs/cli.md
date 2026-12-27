@@ -218,7 +218,7 @@ A normal compiler error can leave dependencies ready for the next check. An inte
 
 Changing terminal, editor or CI sessions does not by itself discard dependencies. Cargo tracks profile settings, compiler flags and variables read through `env!`, `option_env!` or `cargo::rerun-if-env-changed`.
 
-Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Vendored copies are editable. After an editable build script runs, the next check starts fresh because the script can change files in other crates. The checker rebuilds direct and indirect users of editable procedural macros on every run. For the reviewed `bloodlust-macros` sources it tracks the manifests read during expansion instead.
+Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Vendored copies are editable. An editable build script can change source files in other crates. The next check runs the script again, clears its generated files, rebuilds editable dependencies and verifies the runtime again. Other crates.io releases can still be reused. The checker rebuilds direct and indirect users of editable procedural macros on every run. For the reviewed `bloodlust-macros` sources it tracks the manifests read during expansion instead.
 
 Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 

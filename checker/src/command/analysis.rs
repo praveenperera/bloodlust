@@ -239,6 +239,7 @@ struct Evidence {
     compiler_error: bool,
     artifacts: Vec<Artifact>,
     reusable: Option<Vec<(Artifact, Reuse)>>,
+    scripts: Vec<PathBuf>,
 }
 
 impl Evidence {
@@ -249,6 +250,7 @@ impl Evidence {
             compiler_error: false,
             artifacts: Vec::new(),
             reusable: Some(Vec::new()),
+            scripts: Vec::new(),
         };
         for message in Message::parse_stream(BufReader::new(file)) {
             match message.map_err(at(messages))? {
@@ -275,7 +277,7 @@ impl Evidence {
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
                     if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        evidence.reusable = None;
+                        evidence.scripts.push(script.out_dir.into_std_path_buf());
                     }
                 }
                 Message::TextLine(_) => evidence.reusable = None,
@@ -306,7 +308,7 @@ impl Evidence {
 
     fn publish(&self, cache: Option<Build>, workspace: &Path) {
         if let (Some(cache), Some(deps)) = (cache, &self.reusable)
-            && let Err(error) = cache.publish(workspace, deps, &self.artifacts)
+            && let Err(error) = cache.publish(workspace, deps, &self.artifacts, &self.scripts)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }

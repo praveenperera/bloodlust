@@ -61,7 +61,10 @@ fn build_setting(name: &OsStr) -> bool {
 
 /// Cargo can leave more than one profile's artifacts in a single directory
 #[derive(Default, Serialize, Deserialize)]
-struct Inventory(BTreeMap<PathBuf, Inputs>);
+struct Inventory {
+    outputs: BTreeMap<PathBuf, Inputs>,
+    scripts: BTreeSet<PathBuf>,
+}
 
 #[derive(Serialize, Deserialize)]
 enum Inputs {
@@ -143,15 +146,30 @@ fn dep_info(path: &Path) -> Option<PathBuf> {
 impl Inventory {
     fn refresh(root: &Path) -> io::Result<Self> {
         let mut inventory: Self = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
+        for dir in &inventory.scripts {
+            if !dir.starts_with(root)
+                || !dir.ends_with("out")
+                || dir.components().any(|c| c == path::Component::ParentDir)
+                || !dir.symlink_metadata()?.is_dir()
+                || !dir.canonicalize()?.starts_with(root.canonicalize()?)
+            {
+                return Err(io::Error::other("invalid build script output directory"));
+            }
+            // discard both Cargo directives and untracked generated files
+            output::discard(&dir.with_file_name("output"))?;
+            fs::remove_dir_all(dir)?;
+        }
         let mut changed = BTreeSet::new();
         let mut records = Vec::new();
-        for (path, inputs) in &inventory.0 {
+        for (path, inputs) in &inventory.outputs {
             check_output(root, path)?;
             let record = path.with_added_extension("bloodlust");
             if record.try_exists()? {
                 records.push((record, path.clone()));
             }
-            if inputs.stale()? {
+            if (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))
+                || inputs.stale()?
+            {
                 changed.insert(path.clone());
             }
         }
@@ -163,7 +181,7 @@ impl Inventory {
             }
             // missing outputs invalidate downstream units even with a restored timestamp
             for path in changed {
-                inventory.0.remove(&path);
+                inventory.outputs.remove(&path);
                 fs::remove_file(path)?;
             }
         }
@@ -184,16 +202,16 @@ impl Inventory {
                 Some(policy) => Inputs::capture(workspace, artifact, path, policy)?,
                 None => Inputs::Selected,
             };
-            self.0.insert(path.to_owned(), inputs);
+            self.outputs.insert(path.to_owned(), inputs);
         }
         Ok(())
     }
 
     /// A Rust library can leave a metadata sidecar that Cargo does not list separately
     fn covers(&self, path: &Path) -> bool {
-        self.0.contains_key(path)
+        self.outputs.contains_key(path)
             || (path.extension() == Some(OsStr::new("rmeta"))
-                && self.0.contains_key(&path.with_extension("rlib")))
+                && self.outputs.contains_key(&path.with_extension("rlib")))
     }
 }
 
@@ -357,12 +375,22 @@ impl Build {
         workspace: &Path,
         artifacts: &[(Artifact, Reuse)],
         targets: &[Artifact],
+        scripts: &[PathBuf],
     ) -> io::Result<()> {
         let root = self.slot.join(self.generation.as_str());
-        self.inventory.0.retain(|path, _| path.exists());
+        self.inventory.outputs.retain(|path, _| path.exists());
+        self.inventory.scripts = scripts.iter().cloned().collect();
         for (artifact, policy) in artifacts {
+            // a local script can change a source after rustc has already read it
+            let policy = if !scripts.is_empty()
+                && (*policy != Reuse::Cargo || artifact.target.name == "bloodlust")
+            {
+                Reuse::Rebuild
+            } else {
+                *policy
+            };
             self.inventory
-                .register(&root, workspace, artifact, Some(*policy))?;
+                .register(&root, workspace, artifact, Some(policy))?;
         }
         for target in targets {
             self.inventory.register(&root, workspace, target, None)?;

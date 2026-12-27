@@ -326,13 +326,23 @@ fn generated_source(profile: Profile) -> Vec<Control> {
         "pixel[2] = sample;",
         "pixel[2] = include!(\"generated.rs\");",
     );
-    RENDERER.run_copy(&consumer, profile);
+    let run = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        run.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        run.stderr
+    );
     // an old script result would consume the replacement instead of regenerating it
     consumer.write(
         "scene/src/generated.rs",
         "compile_error!(\"foreign generated source\")",
     );
-    RENDERER.run_copy(&consumer, profile);
+    let run = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        !run.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        run.stderr
+    );
     assert_eq!(
         fs::read_to_string(consumer.fixtures().join("scene/src/generated.rs")).unwrap(),
         "sample"
@@ -344,6 +354,11 @@ fn generated_source(profile: Profile) -> Vec<Control> {
             "GENERATED_PIXEL",
             "{ let _ = std::time::Instant::now(); sample }",
         )],
+    );
+    assert!(
+        !changed.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        changed.stderr
     );
     assert_eq!(changed.status, Some(1), "{}", changed.stderr);
     assert!(changed.stderr.contains("BL101") && changed.stderr.contains("clock"));
