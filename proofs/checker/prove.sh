@@ -11,6 +11,8 @@ threads=${PROVE_JOBS:-8}
 lanes=$(((threads + 1) / 2))
 verus_version=0.2026.12.20.7c69201
 export RUSTUP_AUTO_INSTALL=0
+# the errors of the prover are read below, and CI colors them
+export CARGO_TERM_COLOR=never
 
 if ! command -v verus > /dev/null || ! command -v cargo-verus > /dev/null; then
     echo "error: nothing was proven, because verus and cargo-verus are not installed" >&2
