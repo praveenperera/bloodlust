@@ -123,9 +123,8 @@ pub(super) fn analyze(
         .env(REQUEST_ENV, &request_path);
     selection.target.apply(&mut command);
     selection.features.apply(&mut command);
-    if selection.profile == Profile::Release {
-        command.arg("--release");
-    }
+    // always named, because `build.profile` can change the default
+    command.args(["--profile", profile_name(selection.profile)]);
     let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
         Ok(build) => Some(build),
         Err(Refused::Unavailable(error)) => {

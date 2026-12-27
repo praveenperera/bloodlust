@@ -59,7 +59,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | `--manifest-path <path>` | `Cargo.toml` of the package or workspace. Required |
 | `-p`, `--package <name>` | Workspace member to check. Required |
 | `--lib` or `--bin <name>` | Target to check. Exactly one is required |
-| `--release` | Use the release profile instead of the dev profile |
+| `--release` | Use the release profile instead of the dev profile. Cargo's `build.profile` and `CARGO_BUILD_PROFILE` are ignored |
 | `--features <list>` | Features separated by commas or single spaces |
 | `--no-default-features` | Leave out the default features |
 | `--all-features` | Enable every feature. Cannot be combined with the two options above |
