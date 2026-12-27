@@ -219,7 +219,8 @@ Find the operation at the end of the path, then change the code.
 | `ok_or(error)` with `BL201` | Use `ok_or_else(\|\| error)`. An unused error is dropped, and another variant can hold a boxed error |
 | A dropped `io::Error` | Return the error to the caller |
 | A parameter with a destructor | Borrow it |
-| `dyn Trait` or a function pointer | Call a generic helper with a concrete type or a closure |
+| `dyn Trait` or a function pointer | Call a generic helper with a concrete type or a closure. A `&dyn Trait` made from one concrete type in the same function also passes |
+| `HashMap::new()`, `insert`, or `entry` with `BL201` | Create and fill the map or set in the caller, and pass it in. Looking up, removing, and iterating pass with plain keys |
 | A new thread | Start it in the caller, and put the contract on the work that it does |
 | The first use of a `OnceLock`, `LazyLock`, or thread local | The checker follows the initializer. Run it in the caller when it needs more than the contract allows |
 

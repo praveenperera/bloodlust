@@ -135,15 +135,16 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 ## Unknown and unsupported
 
-A call through `dyn` can't be followed.
+The checker follows a call through `dyn` when it can trace the reference to one concrete type in the same function, or to a direct argument from its caller. It can't trace a reference that comes from a list, a field, another function, or two places.
 
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -13,3 +13,4 @@
+@@ -13,3 +13,5 @@
  fn fade(started: Instant, now: Instant, pixels: &mut [u8]) {
 -    let level = brightness(started, now);
-+    let curve: &dyn Fn(Instant, Instant) -> u8 = &brightness;
++    let curve: &dyn Fn(Instant, Instant) -> u8 =
++        if pixels.is_empty() { &|_, _| 0 } else { &brightness };
 +    let level = curve(started, now);
      for pixel in pixels {
 ```
@@ -152,7 +153,7 @@ A call through `dyn` can't be followed.
 bloodlust: package `demo`, bin `demo`, release profile, features []
 UNKNOWN crate::fade
   BL201: services and allocation unknown because of `dynamic-dispatch`, in 1 place
-    dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:15:17
+    dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:16:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
 assumes: panic-machinery, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
