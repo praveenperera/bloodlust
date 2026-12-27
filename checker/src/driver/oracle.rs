@@ -30,7 +30,7 @@ const ROUTES: [(&str, &str, &str, Dispatch); 15] = [
     ("argument", "Run", "r.apply(CODE)", Typed),
     ("value", "Run", "r.take(OnDrop(CODE))", Typed),
     ("pointer", "Run", "r.pointer(CODE)", Pointer),
-    ("object", "Run", "r.object(&(CODE))", Object),
+    ("object", "Run", "r.object(&(CODE))", Typed),
     ("constant", "Run", "r.own(VALUE)", Pointer),
     ("table", "Run", "r.table(TABLE)", Pointer),
     ("global", "Run", "r.borrow(&OPS)", Pointer),

@@ -8,7 +8,7 @@ use std::{array::IntoIter, mem::MaybeUninit};
 use bloodlust::{
     __private::{BudgetGuard, enter_budget},
     CollectResult, Counting, Excess, Limits, Rejected, Run, Scratch, ScratchFull, ScratchVecExt,
-    SetupError, check,
+    SetupError, Steps, StepsExhausted, check,
     linear::{self, Abort, Closed, Open, Outcome, Resource},
     prepare_thread,
 };
@@ -93,6 +93,19 @@ fn meter_signatures_are_stable() {
 }
 
 #[test]
+fn the_same_helper_accepts_a_budget_or_a_loan() {
+    fn spend(steps: &mut Steps<'_>) -> Result<(), StepsExhausted> {
+        steps.tick()?;
+        steps.tick_n(2)
+    }
+
+    let mut steps: Steps<'static> = Steps::new(5_u64);
+    assert_eq!(steps.lend(2_u64, spend), Err(StepsExhausted));
+    assert_eq!(spend(&mut steps), Ok(()));
+    assert_eq!((steps.used(), steps.remaining()), (4_u64, 1_u64));
+}
+
+#[test]
 fn scratch_signatures_preserve_the_input_on_exhaustion() {
     let mut storage = [MaybeUninit::uninit(); 8];
     let mut scratch: Scratch<'_, 4> = Scratch::new(&mut storage);
@@ -110,7 +123,11 @@ fn scratch_signatures_preserve_the_input_on_exhaustion() {
             rest,
             prefix: (),
         } = extended.unwrap_err();
-        assert_eq!(numbers, [1, 2, 7, 3]);
+        let copied: Result<(), ScratchFull> = numbers.try_extend_from_slice(&[4]);
+        assert_eq!(
+            (numbers.as_slice(), copied),
+            (&[1, 2, 7, 3][..], Err(ScratchFull))
+        );
         assert_eq!((value, rest.as_slice()), (4, &[5][..]));
         assert_eq!((child.used(), scratch.peak()), (5, 5));
     }

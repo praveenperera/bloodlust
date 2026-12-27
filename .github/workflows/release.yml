@@ -40,9 +40,31 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
+  drivers:
+    needs: version
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/drivers.yml
+
+  attest:
+    name: attest the tested archive
+    needs: drivers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.drivers.outputs.archive }}
+          subject-digest: sha256:${{ needs.drivers.outputs.sha256 }}
+
   publish:
     name: publish to crates.io
-    needs: [version, acceptance]
+    needs: [version, acceptance, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: crates-io
@@ -96,3 +118,27 @@ jobs:
             # the acceptance job built the packages, so no dependency has to run code next to the token
             cargo +stable publish --manifest-path "$manifest" -p "$crate" --locked --no-verify
           done
+
+  release:
+    name: publish the verified GitHub release
+    needs: [drivers, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ needs.drivers.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Publish the archive and changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA256: ${{ needs.drivers.outputs.sha256 }}
+        run: bash .github/release.sh

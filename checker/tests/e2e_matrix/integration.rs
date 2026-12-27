@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    fs,
     path::Path,
     process::{Command, Output},
 };
@@ -10,19 +11,27 @@ use serde_json::json;
 
 use crate::{
     Control,
-    controls::{Area, DEMO_WITH_CLOCK, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED},
-    harness::{Consumer, Profile, TempDir, fixtures, refuse_fixture, stable_cargo},
+    controls::{Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED},
+    harness::{
+        Consumer, Profile, Selection, Target, TempDir, check_fixture, fixtures,
+        plain_library_build, refuse_fixture, stable_cargo,
+    },
 };
 
 /// Runs one sequence and returns a control for each of its steps
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 4] = [
+pub const JOBS: [(&str, Sequence); 9] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
+    ("another default profile", default_profile),
+    ("third-party dependencies", dependency_mix),
+    ("generated source", generated_source),
+    ("calls to change", calls_to_change),
+    ("call identity", call_identity),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -83,7 +92,24 @@ fn stable_toolchain(profile: Profile) -> Vec<Control> {
         "{message}"
     );
 
+    // the static control for guarded_sum reports BL102. Exercise both paths with the meter
+    let test = [
+        "test",
+        "--locked",
+        "-p",
+        "matrix-effects",
+        "--test",
+        "runtime",
+        "caught_overflow",
+    ];
+    let output = cargo(&[&test[..], profile.args()].concat());
+    assert!(
+        output.contains("test caught_overflow_exceeds_the_zero_budget ... ok"),
+        "{output}"
+    );
+
     let mut controls = vec![
+        control(profile, "caught overflow exceeds the guarded_sum budget"),
         control(profile, "stable build runs an undeclared file read"),
         control(profile, "conditional growth passes on its empty path"),
         control(profile, "conditional growth fails once it grows"),
@@ -103,6 +129,30 @@ fn stable_toolchain(profile: Profile) -> Vec<Control> {
     controls
 }
 
+#[test]
+fn renamed_runtime_keeps_its_meter_rules_with_release_lto() {
+    let consumer = Consumer::new("release-lto");
+    consumer.edit(
+        "Cargo.toml",
+        "[workspace]",
+        "[profile.release]\nlto = true\n\n[workspace]",
+    );
+    let checked = RENDERER.run_copy(&consumer, Profile::Release);
+    let roots = checked.result["report"]["roots"].as_array().unwrap();
+    let draw = roots
+        .iter()
+        .find(|root| root["path"] == "crate::draw")
+        .unwrap();
+    for rule in ["meter::enter-budget", "meter::budget-guard-drop"] {
+        assert!(
+            draw["rule_hits"][rule]
+                .as_u64()
+                .is_some_and(|hits| hits > 0),
+            "{draw}"
+        );
+    }
+}
+
 /// Checks a copy of the renderer before, during and after an edit of a dependency of a dependency
 fn edited_palette(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("palette");
@@ -112,24 +162,100 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
         assert!(runs.insert(id), "a report was reused");
     };
 
-    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
-    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
-
-    let original = consumer.edit(
-        PALETTE,
-        "    sample ^ texel\n",
-        "    sample ^ texel ^ (std::time::Instant::now().elapsed().as_secs() / u64::MAX) as u8\n",
+    // preserve size and timestamp to defeat mtime-only dependency checks
+    let changed =
+        "    sample ^ texel ^ (std::time::Instant::now().elapsed().as_secs() / u64::MAX) as u8\n";
+    let plain = format!(
+        "{:<width$}\n",
+        "    sample ^ texel",
+        width = changed.len() - 1
     );
-    is_new_run(&RENDERER_WITH_CLOCK.run_copy(&consumer, profile).result);
+    consumer.edit(PALETTE, "    sample ^ texel\n", &plain);
+    let file = consumer.fixtures().join(PALETTE);
+    let modified = file.metadata().unwrap().modified().unwrap();
+    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
+    let warm = RENDERER.run_copy(&consumer, profile);
+    is_new_run(&warm.result);
+    let built = warm
+        .stderr
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            matches!(words.next(), Some("Compiling" | "Checking")).then(|| words.next().unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(built, ["frame-renderer"], "{}", warm.stderr);
 
+    let original = consumer.edit(PALETTE, &plain, changed);
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let clock = RENDERER_WITH_CLOCK.run_copy(&consumer, profile);
+    is_new_run(&clock.result);
+    assert!(
+        clock.stderr.contains(
+            "FAIL crate::draw\n  \
+             BL101: can use the undeclared service `clock`, in 1 place\n    \
+             calls scene::paint at frame-renderer/src/main.rs:35:5\n      \
+             reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)\n"
+        ),
+        "{}",
+        clock.stderr
+    );
+
+    consumer.write(
+        PALETTE,
+        r#"pub fn shade(sample: u8, texel: u8) -> u8 {
+    apply(u8::reverse_bits, sample ^ texel)
+}
+
+#[inline(never)]
+fn apply(transform: fn(u8) -> u8, value: u8) -> u8 {
+    transform(value)
+}
+"#,
+    );
+    let unknown = consumer.check(RENDERER.selection, profile);
+    is_new_run(&unknown.result);
+    assert_eq!(unknown.status, Some(1), "{}", unknown.stderr);
+    assert!(
+        unknown.stderr.contains(
+            "UNKNOWN crate::draw\n  \
+             BL201: services and allocation unknown because of `function-pointer`, in 1 place\n    \
+             calls scene::paint at frame-renderer/src/main.rs:35:5\n      \
+             cannot follow call through fn(u8) -> u8 at palette/src/lib.rs:7:5\n"
+        ),
+        "{}",
+        unknown.stderr
+    );
     consumer.write(PALETTE, &original);
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    is_new_run(&RENDERER.run_copy(&consumer, profile).result);
+
+    let scene = "scene/src/lib.rs";
+    let original = consumer.edit(
+        scene,
+        "pixel[2] = sample;",
+        "pixel[2] = sample; let _ = std::time::Instant::now();",
+    );
+    let direct = consumer.check(RENDERER.selection, profile);
+    assert_eq!(direct.status, Some(1), "{}", direct.stderr);
+    assert!(direct.stderr.contains("BL101") && direct.stderr.contains("scene/src/lib.rs"));
+    consumer.write(scene, &original);
     is_new_run(&RENDERER.run_copy(&consumer, profile).result);
 
     [
         "unrelated directory with two binaries",
         "unchanged renderer again",
         "renderer with an edited palette",
+        "renderer with an indirect call in its palette",
         "renderer with a restored palette",
+        "renderer with an edited direct dependency",
+        "renderer with a restored direct dependency",
     ]
     .map(|name| control(profile, name))
     .into()
@@ -138,15 +264,31 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
 /// Makes the two edits that the plan describes for the public example, and restores it
 fn edited_example(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("example");
+    let check = || {
+        let clean = consumer.check(DEMO_WITH_CLOCK.selection, profile);
+        assert_eq!(clean.status, Some(0), "{}", clean.stderr);
+        assert_eq!(clean.result["report"]["stats"]["roots"], 3);
+    };
+    check();
 
     let original = consumer.edit(
         EXAMPLE,
         "    t ^ 0x55\n",
         "    t ^ 0x55 ^ (Instant::now().elapsed().as_secs() / u64::MAX) as u8\n",
     );
-    DEMO_WITH_CLOCK.run_copy(&consumer, profile);
+    let clock = DEMO_WITH_CLOCK.run_copy(&consumer, profile);
+    assert!(
+        clock.stderr.contains(
+            "  BL101: can use the undeclared service `clock`, in 2 places\n    \
+             calls std::time::Instant::now at frame-demo/src/main.rs:20:17\n    \
+             calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17\n    help:"
+        ),
+        "{}",
+        clock.stderr
+    );
 
     consumer.write(EXAMPLE, &original);
+    check();
     consumer.edit(
         EXAMPLE,
         "#[contract(effects(), no_alloc)]\nfn draw(",
@@ -162,8 +304,88 @@ fn edited_example(profile: Profile) -> Vec<Control> {
 
     vec![
         control(profile, "example with a clock in its helper"),
+        control(profile, "example with its restored helper"),
         control(profile, "example without its attribute"),
     ]
+}
+
+/// A shared rule, callback, generic instance or macro expansion must not hide another edit
+fn calls_to_change(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("places");
+    consumer.write(
+        "scratch-memory/src/lib.rs",
+        r#"use bloodlust::{Scratch, contract};
+use std::time::Instant;
+
+fn sample<T>(_: T) {
+    let _ = Instant::now();
+}
+fn worker() {}
+unsafe extern "C" { safe fn external(); }
+macro_rules! twice {
+    () => {{ let _ = Instant::now(); let _ = Instant::now(); }};
+}
+
+#[contract(effects(), no_alloc)]
+pub fn count_matches(space: &Scratch<'_>) {
+    let mut list = Vec::with_capacity_in(1, space);
+    list.push(1_u8);
+    list.extend_from_slice(&[2, 3]);
+    let _boxed = Box::new_in(4_u32, space);
+    sample(1u8);
+    sample(2u32);
+    let _ = Instant::now();
+    let _ = Instant::now();
+    twice!();
+    let _ = Some(1).map(|_| Instant::now());
+    let _a = Box::new(1_u8);
+    let _b = Box::new(2_u8);
+    external();
+    external();
+    std::mem::forget(std::thread::spawn(worker));
+    std::mem::forget(std::thread::spawn(worker));
+}
+"#,
+    );
+    let checked = consumer.check(
+        Selection {
+            package: "scratch-memory",
+            target: Target::Lib,
+            features: "",
+            expect: "scratch-memory/expect.json",
+        },
+        profile,
+    );
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let root = &checked.result["report"]["roots"][0];
+    let lines = |evidence: &serde_json::Value| {
+        let mut lines = evidence["witnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                let index = w["place"].as_u64().unwrap() as usize;
+                let step = w["steps"].as_array().unwrap().get(index).unwrap_or(w);
+                assert_eq!(
+                    step["site"]["file"], "scratch-memory/src/lib.rs",
+                    "{step:#}"
+                );
+                step["site"]["line"].as_u64().unwrap()
+            })
+            .collect::<Vec<_>>();
+        lines.sort_unstable();
+        assert_eq!(evidence["sources"], lines.len());
+        assert_eq!(evidence["omitted"], 0);
+        lines
+    };
+    let findings = root["findings"].as_array().unwrap();
+    let places = |code: &str| lines(findings.iter().find(|f| f["code"] == code).unwrap());
+    assert_eq!(places("BL101"), [5, 21, 22, 23, 23, 24]);
+    assert_eq!(places("BL102"), [25, 26, 29, 30]);
+    assert_eq!(places("BL201"), [27, 28]);
+    assert_eq!(places("BL202"), [29, 30]);
+    assert_eq!(lines(&root["exhaustion"]), [15, 16, 17, 18, 25, 26, 29, 30]);
+    vec![control(profile, "every call to a shared operation")]
 }
 
 /// Checks a limit on a library without its `budget` feature, which must say what is missing
@@ -189,6 +411,47 @@ fn limit_without_guard(profile: Profile) -> Vec<Control> {
     }]
 }
 
+/// Reads the clock only in the selected profile while Cargo is configured to default to the other one
+fn default_profile(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("default-profile");
+    let (condition, default) = match profile {
+        Profile::Dev => ("debug_assertions", "release"),
+        Profile::Release => ("not(debug_assertions)", "dev"),
+    };
+    consumer.edit(
+        EXAMPLE,
+        "    t ^ 0x55\n",
+        &format!(
+            "    #[cfg({condition})]\n    \
+             let t = t ^ (Instant::now().elapsed().as_secs() / u64::MAX) as u8;\n    \
+             t ^ 0x55\n"
+        ),
+    );
+    let finds_clock = |vars: &[(&str, &str)]| {
+        let checked = consumer.check_with_env(DEMO_WITH_CLOCK.selection, profile, vars);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let draw = "FAIL crate::draw\n  BL101: can use the undeclared service `clock`";
+        assert!(checked.stderr.contains(draw), "{}", checked.stderr);
+    };
+
+    finds_clock(&[("CARGO_BUILD_PROFILE", default)]);
+
+    // Cargo reads the configuration above the directory that the check starts in
+    let config = consumer.fixtures().join("../../.cargo");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("[build]\nprofile = \"{default}\"\n"),
+    )
+    .unwrap();
+    finds_clock(&[]);
+
+    vec![
+        control(profile, "default profile from the environment"),
+        control(profile, "default profile from a configuration file"),
+    ]
+}
+
 fn assert_success(output: &Output, stdout: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(text(&output.stdout), stdout);
@@ -200,4 +463,251 @@ fn text(bytes: &[u8]) -> String {
 
 fn path_text(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// Keeps the pinned baseline and the checked build free of warnings in both profiles
+fn dependency_mix(profile: Profile) -> Vec<Control> {
+    let selection = DEPENDENCY_MIX.selection;
+    let baseline = plain_library_build(selection.package, profile);
+    let checked = check_fixture(selection, profile);
+    for (build, stderr, action) in [
+        ("pinned", &baseline, "Compiling"),
+        ("checker", &checked.stderr, "Compiling"),
+    ] {
+        assert!(
+            stderr.contains(&format!("{action} thiserror v2.0.21")),
+            "{build}\n{stderr}"
+        );
+        for diagnostic in [
+            "warning:",
+            "warning[",
+            "future-incompat",
+            "future version of Rust",
+        ] {
+            assert!(!stderr.contains(diagnostic), "{build}\n{stderr}");
+        }
+    }
+    let mut controls = DEPENDENCY_MIX.controls(profile, &checked);
+    controls.push(control(
+        profile,
+        "dependency diagnostics match the clean compiler build",
+    ));
+    controls
+}
+
+/// A local script may produce source outside Cargo's build directory
+fn generated_source(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("generated");
+    consumer.write(
+        "scene/build.rs",
+        r#"
+        fn main() {
+            println!("cargo::rerun-if-changed=build.rs");
+            let source = std::env::var("GENERATED_PIXEL").unwrap_or_else(|_| "sample".into());
+            std::fs::write("src/generated.rs", source).unwrap();
+        }
+    "#,
+    );
+    consumer.edit(
+        "scene/src/lib.rs",
+        "pixel[2] = sample;",
+        "pixel[2] = include!(\"generated.rs\");",
+    );
+    let first = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        first.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        first.stderr
+    );
+    let note = "note: `scene` runs a build script from editable sources";
+    assert!(first.stderr.contains(note), "{}", first.stderr);
+    // an old script result would consume the replacement instead of regenerating it
+    consumer.write(
+        "scene/src/generated.rs",
+        "compile_error!(\"foreign generated source\")",
+    );
+    let run = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        !run.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(consumer.fixtures().join("scene/src/generated.rs")).unwrap(),
+        "sample"
+    );
+    let changed = consumer.check_with_env(
+        RENDERER.selection,
+        profile,
+        &[(
+            "GENERATED_PIXEL",
+            "{ let _ = std::time::Instant::now(); sample }",
+        )],
+    );
+    assert!(
+        !changed.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        changed.stderr
+    );
+    assert_eq!(changed.status, Some(1), "{}", changed.stderr);
+    assert!(changed.stderr.contains("BL101") && changed.stderr.contains("clock"));
+    vec![
+        control(profile, "local script regenerates external output"),
+        control(profile, "script reads undeclared environment input"),
+    ]
+}
+
+/// The compiler can assign one position to different calls and several edges to one call
+fn call_identity(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("identity");
+    consumer.write(
+        "scene/src/lib.rs",
+        r#"pub struct A;
+pub struct B;
+impl Drop for A { fn drop(&mut self) { let _ = std::time::Instant::now(); } }
+impl Drop for B { fn drop(&mut self) { let _ = std::time::SystemTime::now(); } }
+pub trait Read { fn read(&self); }
+impl Read for A { fn read(&self) { let _ = std::time::Instant::now(); } }
+impl Read for B { fn read(&self) { let _ = std::time::SystemTime::now(); } }
+pub struct Items;
+pub struct Iter;
+impl IntoIterator for Items {
+    type Item = u8;
+    type IntoIter = Iter;
+    fn into_iter(self) -> Iter { let _ = std::time::Instant::now(); Iter }
+}
+impl Iterator for Iter {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { let _ = std::time::SystemTime::now(); None }
+}
+pub struct Stamp;
+impl Clone for Stamp {
+    fn clone(&self) -> Self { let _ = std::time::Instant::now(); Stamp }
+}
+pub struct Mesh;
+pub mod fast {
+    impl super::Mesh { pub fn draw(&self) { let _ = std::time::Instant::now(); } }
+    pub fn draw() {}
+}
+"#,
+    );
+    consumer.write(
+        "frame-renderer/src/main.rs",
+        r#"use bl::contract;
+use std::future::Future;
+
+#[contract(effects())]
+fn guards() { let _a = scene::A; let _b = scene::B; }
+#[contract(effects())]
+fn same() { let _a = scene::A; let _b = scene::A; }
+trait A {}
+trait B {}
+#[contract(effects())]
+fn boxes(_a: Box<dyn A>, _b: Box<dyn B>) {}
+#[contract(effects())]
+fn loops() { for _ in scene::Items {} }
+fn read<T: scene::Read>(v: &T) { v.read(); }
+#[contract(effects())]
+fn generic(a: &scene::A, b: &scene::B) { read(a); read(b); }
+fn quiet() {}
+#[contract(effects())]
+fn normal() { let _a = scene::A; quiet(); quiet(); }
+#[contract(effects())]
+fn callback(list: &mut Vec<scene::Stamp>, more: &[scene::Stamp]) { list.extend_from_slice(more); }
+#[contract(effects(), no_alloc)]
+fn standard(list: &Vec<u8>) { std::mem::forget(list.clone()); }
+#[contract(effects())]
+fn method() { scene::fast::draw(); scene::Mesh.draw(); }
+async fn load() -> u8 { 1 }
+#[contract(effects())]
+fn polls(context: &mut std::task::Context<'_>) {
+    let mut task = std::mem::ManuallyDrop::new(load());
+    let _ = unsafe { std::pin::Pin::new_unchecked(&mut *task) }.poll(context);
+}
+fn main() {}
+"#,
+    );
+    let roots = [
+        "guards", "same", "boxes", "loops", "generic", "normal", "callback", "standard", "method",
+        "polls",
+    ]
+    .map(|name| {
+        json!({
+            "path": format!("crate::{name}"),
+            "effects": [],
+            "allocation": {"kind": if name == "standard" { "none" } else { "unlimited" }}
+        })
+    });
+    consumer.write(
+        "frame-renderer/expect.json",
+        &json!({"schema": 1, "package": "frame-renderer", "features": [],
+            "target": {"kind": "bin", "name": "frame-renderer"}, "roots": roots})
+        .to_string(),
+    );
+    let checked = consumer.check(RENDERER.selection, profile);
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let stderr = &checked.stderr;
+    let roots = checked.result["report"]["roots"].as_array().unwrap();
+    let finding = |name: &str| {
+        let path = format!("crate::{name}");
+        let root = roots.iter().find(|r| r["path"] == path).unwrap();
+        &root["findings"][0]
+    };
+    for (name, parts) in [
+        ("guards", ["scene::A", "scene::B"]),
+        ("boxes", ["dyn frame_renderer::A", "dyn frame_renderer::B"]),
+        ("loops", ["::into_iter", "::next"]),
+    ] {
+        let found = finding(name);
+        assert_eq!(found["sources"], 2, "{name}\n{stderr}");
+        let calls = found["witnesses"].as_array().unwrap();
+        for part in parts {
+            assert!(
+                calls
+                    .iter()
+                    .any(|w| w["steps"][0]["callee"].as_str().unwrap().contains(part)),
+                "{found:#}"
+            );
+        }
+        assert_eq!(calls[0]["steps"][0]["site"], calls[1]["steps"][0]["site"]);
+    }
+    for name in ["same", "generic", "normal"] {
+        assert_eq!(finding(name)["sources"], 1, "{name}\n{stderr}");
+    }
+    assert_eq!(
+        finding("normal")["witnesses"][0]["steps"][0]["path"],
+        "normal"
+    );
+    assert!(
+        stderr.contains("calls scene::fast::<impl scene::Mesh>::draw at "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("calls scene::fast::draw at "), "{stderr}");
+    assert!(stderr.contains("frame_renderer::load::{closure#0} in generated code (last known call at frame-renderer/src/main.rs:30:"), "{stderr}");
+    let callback = stderr
+        .split_once("FAIL crate::callback\n")
+        .unwrap()
+        .1
+        .split_once("    help:")
+        .unwrap()
+        .0;
+    assert!(
+        callback.contains("::extend_from_slice at ") && callback.contains("scene/src/lib.rs:21:"),
+        "{callback}"
+    );
+    let standard = stderr
+        .split_once("FAIL crate::standard\n")
+        .unwrap()
+        .1
+        .split_once("    help:")
+        .unwrap()
+        .0;
+    assert!(
+        standard.contains("::clone at ") && !standard.contains("reaches "),
+        "{standard}"
+    );
+    vec![control(
+        profile,
+        "distinct calls at one position and repeated calls",
+    )]
 }

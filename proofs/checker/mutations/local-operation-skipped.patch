@@ -1,0 +1,12 @@
+property: complete places
+fails in: places
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1570,5 +1570,5 @@
+                 while slot < sources.len() {
+                     let source = sources[slot];
+-                    if source.fact == routes.fact {
++                    if source.fact == routes.fact && source.site.is_some() {
+                         #[cfg(verus_only)]
+                         proof_decl! { let ghost before = places.choices@; }

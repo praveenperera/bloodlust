@@ -1,7 +1,9 @@
 //! Contract markers, from attribute tokens to validated roots
 
+use std::sync::OnceLock;
+
 use bloodlust_checker::policy::{
-    AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath,
+    AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath, RunId,
 };
 use rustc_abi::ExternAbi;
 use rustc_ast::{
@@ -12,15 +14,39 @@ use rustc_ast::{
 use rustc_attr_ir::{AttrArgs, AttrItem, Attribute};
 use rustc_hir::{Constness, HirId, Node, def::DefKind, def_id::LocalDefId};
 use rustc_hir_id::definitions::DefPathData;
+use rustc_interface::{DEFAULT_QUERY_PROVIDERS, interface::Config};
 use rustc_middle::ty::{
     GenericParamDefKind, TyCtxt,
     print::{with_no_trimmed_paths, with_no_visible_paths},
 };
-use rustc_span::{Symbol, def_id::DefId};
+use rustc_span::{Ident, Symbol};
 use thiserror::Error;
 
-/// Tool namespace of every attribute that the macro or the wrapper emits
-const TOOL: &str = "bloodlust_check";
+// rustc's query provider is a function pointer, and each driver process checks one crate
+static TOOL: OnceLock<String> = OnceLock::new();
+
+/// Chooses a private attribute namespace so user macros keep their original resolution
+pub fn namespace(run: &RunId) -> &'static str {
+    TOOL.get_or_init(|| format!("bloodlust_check_{}", run.as_str().replace('-', "_")))
+}
+
+fn tool() -> &'static str {
+    TOOL.get().expect("marker namespace set before compilation")
+}
+
+/// Adds the marker namespace to rustc's attribute tools only for the selected crate
+pub fn register(config: &mut Config) {
+    // preserve the crate's own registrations without enabling features or changing its AST
+    config.override_queries = Some(|_, providers| {
+        providers.queries.registered_attr_tools = |tcx, ()| {
+            let mut tools = (DEFAULT_QUERY_PROVIDERS.queries.registered_attr_tools)(tcx, ());
+            if !tools.iter().any(|ident| ident.name.as_str() == tool()) {
+                tools.insert(Ident::with_dummy_span(Symbol::intern(tool())));
+            }
+            tools
+        };
+    });
+}
 
 /// Marker that cannot be read as exactly one contract
 #[derive(Debug, Error)]
@@ -117,8 +143,6 @@ fn read_attributes(
             .join("::");
         match name.as_str() {
             "v1" => {}
-            // the wrapper adds this one to the crate itself
-            "package" if is_crate => continue,
             _ => return Err(fail(MarkerProblem::UnknownAttribute(name))),
         }
         if found.is_some() {
@@ -145,28 +169,11 @@ fn read_attributes(
 
 /// Returns the item of an attribute in the tool namespace
 fn tool_attribute(attribute: &Attribute) -> Option<&AttrItem> {
-    match attribute {
-        Attribute::Tool(item) => {
-            let tool = item.path.segments.first()?;
-            (tool.as_str() == TOOL).then_some(&**item)
-        }
-        Attribute::Parsed(_) | Attribute::DeriveHelper(_) => None,
-    }
-}
-
-/// Returns the Cargo package that the wrapper stamped on a crate
-///
-/// A stamp written in the source makes a second one, which identifies nothing
-pub fn stamped_package(tcx: TyCtxt<'_>, crate_root: DefId) -> Option<String> {
-    let name = [Symbol::intern(TOOL), Symbol::intern("package")];
-    let mut stamps = tcx.tool_attrs(crate_root, &name);
-    let (Some(stamp), None) = (stamps.next(), stamps.next()) else {
+    let Attribute::Tool(item) = attribute else {
         return None;
     };
-    let mut tokens = Tokens::of(stamp).ok()?;
-    let package = tokens.string().ok()?;
-
-    tokens.end().is_ok().then_some(package)
+    let namespace = item.path.segments.first()?;
+    (namespace.as_str() == tool()).then_some(&**item)
 }
 
 fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
@@ -402,7 +409,10 @@ fn unsupported_reason(
         return Some("async function");
     }
     if tcx.constness(def_id) != Constness::NotConst
-        && contract.allocation != AllocationPolicy::Unlimited
+        && matches!(
+            contract.allocation,
+            AllocationPolicy::None | AllocationPolicy::Limited(_)
+        )
     {
         return Some("const function with a run-time budget");
     }

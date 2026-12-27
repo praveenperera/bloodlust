@@ -1,5 +1,8 @@
 //! Contracts of the fixtures with the exact judgment that each must get
 
+#[path = "maps.rs"]
+mod maps;
+
 use std::{collections::BTreeSet, fs, path};
 
 use serde_json::{Value, json};
@@ -44,6 +47,10 @@ pub enum Area {
     Integration,
     /// A library with only some of its features
     Features,
+    /// Call shims, attributes and library operations stabilized in Rust 1.101
+    Rust101,
+    /// Construction, allocation failure and user callbacks in hash tables
+    Maps,
 }
 
 /// One check and the judgment of every contract in its target
@@ -313,8 +320,31 @@ pub const DEMO_WITH_CLOCK: Case = case(
 );
 
 /// Contracts that need nothing but the attribute
-const SELECTED_CONTRACT: [Root; 2] = [
+const SELECTED_CONTRACT: [Root; 5] = [
     holds("crate::doubled", Area::Features),
+    holds("crate::fill_static", Area::Features),
+    breaks(
+        "crate::copy_static",
+        Area::Features,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[],
+            "alloc::slice::[]::to_vec",
+            (SELECTION, "input.to_vec()"),
+        )],
+    ),
+    breaks(
+        "crate::indirect",
+        Area::Features,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through fn(u32) -> u32",
+            (SELECTION, "shade(value)"),
+        )],
+    ),
     breaks(
         "crate::stamped",
         Area::Features,
@@ -326,12 +356,16 @@ const SELECTED_CONTRACT: [Root; 2] = [
     ),
 ];
 
-/// The same contracts and two with a limit
-const SELECTED_BUDGET: &[Root] = {
-    let [doubled, stamped] = SELECTED_CONTRACT;
-    &[
+/// Two guarded functions and a checker-only caller
+const SELECTED_BUDGET: [Root; 8] = {
+    let [doubled, fill_static, copy_static, indirect, stamped] = SELECTED_CONTRACT;
+    [
         doubled,
+        fill_static,
+        copy_static,
+        indirect,
         stamped,
+        holds("crate::outer", Area::Features),
         holds("crate::filled", Area::Features),
         breaks(
             "crate::copied",
@@ -347,6 +381,30 @@ const SELECTED_BUDGET: &[Root] = {
     ]
 };
 
+const SELECTED_EVERYTHING: &[Root] = {
+    let [
+        doubled,
+        fill_static,
+        copy_static,
+        indirect,
+        stamped,
+        outer,
+        filled,
+        copied,
+    ] = SELECTED_BUDGET;
+    &[
+        doubled,
+        fill_static,
+        copy_static,
+        indirect,
+        stamped,
+        outer,
+        filled,
+        copied,
+        storage(holds("crate::buffered", Area::Features), true),
+    ]
+};
+
 /// Limit on a library that has no guard for it, which no expectation file announces
 pub const UNGUARDED: Selection = Selection {
     package: "feature-selection",
@@ -355,8 +413,232 @@ pub const UNGUARDED: Selection = Selection {
     expect: "feature-selection/expect.json",
 };
 
+/// Clean build and one intentional violation with the third-party dependency graph
+pub const DEPENDENCY_MIX: Case = case(
+    "dependency-mix",
+    Lib,
+    "",
+    "dependency-mix/expect.json",
+    &[
+        holds("crate::check_size", Area::Downstream),
+        breaks(
+            "crate::received_at",
+            Area::Downstream,
+            &[clock(&[], "dependency-mix/src/lib.rs", "Instant::now()")],
+        ),
+    ],
+);
+
+const RUST_101: &str = "static-matrix/rust-101/src/lib.rs";
+const RUST_101_ROOTS: &[Root] = &[
+    holds("crate::pass_direct", Area::Rust101),
+    holds("crate::pass_generic", Area::Rust101),
+    holds("crate::pass_iterator", Area::Rust101),
+    holds("crate::pass_declared", Area::Rust101),
+    breaks(
+        "crate::bad_direct",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_generic",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::apply", "Fn<", "matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_once",
+        Area::Rust101,
+        &[clock(
+            &[
+                "matrix_rust_101::apply_once",
+                "FnOnce<",
+                "matrix_rust_101::clock_system",
+            ],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_iterator",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["FnMut<", "matrix_rust_101::heap"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    breaks(
+        "crate::bad_option",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["FnOnce<", "matrix_rust_101::heap_unwind"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_pointer",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &["matrix_rust_101::apply"],
+            "call through extern \"C\" fn",
+            (RUST_101, "f(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_dyn",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &["matrix_rust_101::dynamic"],
+            "dynamic call",
+            (RUST_101, "f(x)"),
+        )],
+    ),
+    breaks(
+        "crate::unknown_foreign",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "raw-ffi",
+            &["FnOnce<"],
+            "matrix_rust_101::abs",
+            (RUST_101, "x.map(abs)"),
+        )],
+    ),
+    holds("crate::pass_below", Area::Rust101),
+    holds("crate::pass_above", Area::Rust101),
+    holds("crate::pass_budget", Area::Rust101),
+    breaks(
+        "crate::bad_speed",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::clock_speed"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::bad_none",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["matrix_rust_101::heap_none"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(x)"),
+        )],
+    ),
+    holds("crate::pass_into_chars", Area::Rust101),
+    holds("crate::pass_try_remove", Area::Rust101),
+    holds("crate::pass_split", Area::Rust101),
+    breaks(
+        "crate::bad_split",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["split_once", "bad_split::{closure"],
+            "alloc::boxed::Box::new",
+            (RUST_101, "Box::new(1u8)"),
+        )],
+    ),
+    holds("crate::pass_funnel", Area::Rust101),
+    holds("crate::pass_pointers", Area::Rust101),
+    holds("crate::pass_nonzero", Area::Rust101),
+    holds("crate::pass_sync_view", Area::Rust101),
+    breaks(
+        "crate::bad_boxed_exact",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["into_boxed_slice"],
+            "alloc::alloc::Global::shrink_impl",
+            (RUST_101, "x.into_boxed_slice()"),
+        )],
+    ),
+    breaks(
+        "crate::bad_boxed",
+        Area::Rust101,
+        &[finding(
+            "BL102",
+            "allocation",
+            &["into_boxed_slice"],
+            "alloc::alloc::Global::shrink_impl",
+            (RUST_101, "x.into_boxed_slice()"),
+        )],
+    ),
+    holds("crate::pass_into_iter", Area::Rust101),
+    holds("crate::pass_lookup", Area::Rust101),
+    breaks(
+        "crate::bad_lookup",
+        Area::Rust101,
+        &[
+            clock(&["HashMap", "PartialEq>::eq"], RUST_101, "Instant::now()"),
+            finding(
+                "BL102",
+                "allocation",
+                &["HashMap", "Hash>::hash"],
+                "alloc::boxed::Box::new",
+                (RUST_101, "Box::new(self.0)"),
+            ),
+        ],
+    ),
+    holds("crate::pass_dyn", Area::Rust101),
+    breaks(
+        "crate::bad_dyn",
+        Area::Rust101,
+        &[clock(
+            &["matrix_rust_101::dynamic", "matrix_rust_101::clock"],
+            RUST_101,
+            "Instant::now()",
+        )],
+    ),
+    breaks(
+        "crate::either_dyn",
+        Area::Rust101,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &["matrix_rust_101::dynamic"],
+            "dynamic call",
+            (RUST_101, "f(x)"),
+        )],
+    ),
+];
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
+    case(
+        "matrix-maps",
+        Lib,
+        "",
+        "static-matrix/maps/expect.json",
+        maps::ROOTS,
+    ),
+    case(
+        "matrix-rust-101",
+        Lib,
+        "",
+        "static-matrix/rust-101/expect.json",
+        RUST_101_ROOTS,
+    ),
     case(
         "frame-demo",
         Bin,
@@ -624,7 +906,7 @@ pub const CASES: &[Case] = &[
         Lib,
         "budget",
         "feature-selection/expect-budget.json",
-        SELECTED_BUDGET,
+        &SELECTED_BUDGET,
     ),
     // more features change nothing about contracts that do not need them
     case(
@@ -632,7 +914,7 @@ pub const CASES: &[Case] = &[
         Lib,
         "everything",
         "feature-selection/expect-everything.json",
-        SELECTED_BUDGET,
+        SELECTED_EVERYTHING,
     ),
     case(
         "bounded-transform",
@@ -748,6 +1030,10 @@ pub const CASES: &[Case] = &[
             holds("crate::harmless_names", Area::Positive),
             holds("crate::borrowed_parameter", Area::Positive),
             holds("crate::shared_dependency", Area::Positive),
+            holds("crate::first_use", Area::Positive),
+            holds("crate::caught_sum", Area::Positive),
+            holds("crate::no_storage", Area::Positive),
+            holds("crate::rotate_sum", Area::Positive),
         ],
     ),
     case(
@@ -945,6 +1231,52 @@ const SCRATCH_ROOTS: &[Root] = &[
 ];
 
 const EFFECT_ROOTS: &[Root] = &[
+    breaks(
+        "crate::guarded_sum",
+        Area::CallForm,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[],
+            "std::panic::catch_unwind",
+            (EFFECTS, "catch_unwind(|| a.checked_add(b).unwrap())"),
+        )],
+    ),
+    breaks(
+        "crate::file_exists",
+        Area::ServiceFamily,
+        &[finding(
+            "BL101",
+            "fs",
+            &[],
+            "std::fs::exists",
+            (EFFECTS, "fs::exists(path)"),
+        )],
+    ),
+    breaks(
+        "crate::first_clock",
+        Area::CallForm,
+        &[clock(&["get_or_init"], EFFECTS, "START.get_or_init")],
+    ),
+    breaks(
+        "crate::lazy_clock",
+        Area::CallForm,
+        &[clock(&[], EFFECTS, "*START")],
+    ),
+    breaks(
+        "crate::local_clock",
+        Area::CallForm,
+        &[clock(&[], EFFECTS, "Instant::now()")],
+    ),
+    breaks(
+        "crate::guarded_clock",
+        Area::CallForm,
+        &[clock(
+            &["catch_unwind"],
+            EFFECTS,
+            "catch_unwind(Instant::now)",
+        )],
+    ),
     breaks(
         "crate::direct_fs",
         Area::ServiceFamily,
@@ -1231,6 +1563,17 @@ const EFFECT_ROOTS: &[Root] = &[
 
 const INCOMPLETE_ROOTS: &[Root] = &[
     breaks(
+        "crate::cycles",
+        Area::Incomplete,
+        &[finding(
+            "BL201",
+            "unmodeled-intrinsic",
+            &["_rdtsc"],
+            "core::core_arch::x86::rdtsc::rdtsc",
+            (INCOMPLETE, "_rdtsc()"),
+        )],
+    ),
+    breaks(
         "crate::dynamic_dispatch",
         Area::Incomplete,
         &[finding(
@@ -1356,7 +1699,12 @@ impl Case {
     /// Runs the check and compares every contract with its control
     pub fn run(&self, profile: Profile) -> Vec<Control> {
         let checked = check_fixture(self.selection, profile);
-        self.assert(&checked, &fixtures());
+        self.controls(profile, &checked)
+    }
+
+    /// Requires the expected verdicts before counting any root
+    pub fn controls(&self, profile: Profile, checked: &Checked) -> Vec<Control> {
+        self.assert(checked, &fixtures());
 
         self.roots
             .iter()
@@ -1460,9 +1808,7 @@ impl Root {
                 .iter()
                 .find(|report| describe(report) == (finding.code.into(), finding.subject.into()))
                 .unwrap();
-            finding
-                .path
-                .assert_witness(path, &report["witnesses"][0], fixtures);
+            finding.path.assert_witness(path, report, fixtures);
         }
         let exhaustion = &report["exhaustion"];
         match &self.shortage {
@@ -1470,29 +1816,36 @@ impl Root {
             Some(Shortage::Handled) => assert!(exhaustion.is_null(), "{path}: {exhaustion:#}"),
             Some(Shortage::Aborts) => assert!(!exhaustion.is_null(), "{path}"),
             Some(Shortage::AbortsAt(abort)) => {
-                abort.assert_witness(path, &exhaustion["witnesses"][0], fixtures);
+                abort.assert_witness(path, exhaustion, fixtures);
             }
         }
     }
 }
 
 impl Path {
-    /// Follows the first witness, which is a shortest one
-    fn assert_witness(&self, root: &str, witness: &Value, fixtures: &path::Path) {
+    /// An earlier call can now appear before the destructor that the control checks
+    fn assert_witness(&self, root: &str, evidence: &Value, fixtures: &path::Path) {
+        let witnesses = evidence["witnesses"].as_array().unwrap();
+        assert!(
+            witnesses.iter().any(|w| self.matches(w, fixtures)),
+            "{root}: missing path via {:?} to {} at {:?}\n{evidence:#}",
+            self.via,
+            self.operation,
+            self.source
+        );
+    }
+
+    fn matches(&self, witness: &Value, fixtures: &path::Path) -> bool {
         let steps = witness["steps"].as_array().unwrap();
         let mut callees = steps.iter().map(|step| text(&step["callee"]));
         for part in self.via {
-            assert!(
-                callees.any(|callee| callee.contains(part)),
-                "{root}: no {part} in order\n{witness:#}"
-            );
+            if !callees.any(|callee| callee.contains(part)) {
+                return false;
+            }
         }
-        let operation = text(&witness["operation"]);
-        assert!(
-            operation.starts_with(self.operation),
-            "{root}: {operation} instead of {}",
-            self.operation
-        );
+        if !text(&witness["operation"]).starts_with(self.operation) {
+            return false;
+        }
 
         // library positions are absolute, those of a consumer are relative to its workspace
         let sites = steps.iter().map(|step| &step["site"]);
@@ -1500,15 +1853,14 @@ impl Path {
             .chain([&witness["site"]])
             .rfind(|site| !site.is_null() && !text(&site["file"]).starts_with('/'));
         match (self.source, last) {
-            (None, None) => {}
-            (Some((file, expected)), Some(site)) => {
-                assert_eq!(site["file"], file, "{root}\n{witness:#}");
+            (None, None) => true,
+            (Some((file, expected)), Some(site)) if site["file"] == file => {
                 let number = usize::try_from(site["line"].as_u64().unwrap()).unwrap();
                 let source = fs::read_to_string(fixtures.join(file)).unwrap();
                 let line = source.lines().nth(number - 1).unwrap();
-                assert!(line.contains(expected), "{root}: {file}:{number}: {line}");
+                line.contains(expected)
             }
-            (expected, last) => panic!("{root}: source {last:?} instead of {expected:?}"),
+            _ => false,
         }
     }
 }

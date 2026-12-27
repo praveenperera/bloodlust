@@ -181,6 +181,25 @@ impl<'tcx> Walker<'tcx> {
         links: &mut Links<'tcx>,
     ) {
         let tcx = self.tcx;
+        // resolving the body under an unsatisfied equality can produce ill-typed
+        // calls, for example an iterator of bytes partitioned as mutable references
+        if tcx.instantiate_and_check_impossible_clauses((method, args))
+            || tcx
+                .clauses_of(method)
+                .instantiate_own(tcx, args)
+                .any(|(clause, _)| {
+                    matches!(
+                        clause.skip_norm_wip().kind().skip_binder(),
+                        ty::ClauseKind::Projection(eq) if !matches!(eq.projection_term.self_ty().kind(), ty::Param(_))
+                    )
+                })
+        {
+            links.push(missing(format!(
+                "requirements of {reference}::{}",
+                tcx.item_name(method)
+            )));
+            return;
+        }
         let callee = self.resolve(context, method, args);
         if matches!(callee, Callee::Unresolved(..)) {
             links.push(missing(format!("{reference}::{}", tcx.item_name(method))));

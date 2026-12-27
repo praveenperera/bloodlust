@@ -1,0 +1,11 @@
+property: termination
+fails in: from_entry
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1459,5 +1459,4 @@
+             #[cfg(verus_only)]
+             proof! { proof::lemma_visit_complete(nodes@, visits@, position as int); }
+-            position += 1;
+         }
+ 

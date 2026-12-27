@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+# libgcc_s is supplied by the destination system and can itself depend on a newer host libc
+root=$BLOODLUST_GLIBC_SYSROOT
+exec gcc --sysroot="$root" -B"$root/usr/lib64" -L"$root/usr/lib64" -L"$root/lib64" \
+    -L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined "$@"

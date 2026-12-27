@@ -52,11 +52,15 @@ pub(super) fn var(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|value| !value.is_empty())
 }
 
-/// Fails when the caller asked for a wrapper or for compiler flags
-pub(super) fn reject_conflicts() -> Result<(), EnvironmentError> {
+/// Only the project wrapper can check inherited flags against the outer compilation
+pub(super) fn reject_wrappers() -> Result<(), EnvironmentError> {
     if let Some(name) = WRAPPERS.into_iter().find(|name| var(name).is_some()) {
         return Err(EnvironmentError::WrapperConflict(name));
     }
+    Ok(())
+}
+
+pub(super) fn reject_flags() -> Result<(), EnvironmentError> {
     if let Some(name) = COMPILER_FLAGS.into_iter().find(|name| var(name).is_some()) {
         return Err(EnvironmentError::FlagConflict(name.to_owned()));
     }

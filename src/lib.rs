@@ -4,6 +4,7 @@
 //! - [`check`] measures the global allocation requests of one call on the current thread
 //! - [`linear`] requires a scoped resource to be finished or aborted before a normal return
 //! - [`Scratch`] lends fixed storage to standard vectors and boxes
+//! - [`Steps`] limits work in units chosen by the caller
 //!
 //! Stable Rust checks contract syntax, runtime budgets and the scoped resource types. Service
 //! declarations are only checked by the separate `cargo bloodlust` command
@@ -14,10 +15,11 @@
 //!
 //! | Feature | Gives you | Also builds |
 //! |---|---|---|
-//! | `contract` | The [`contract`] attribute with `effects(...)` | `bloodlust-macros` and its dependencies, such as `syn` |
-//! | `budget` | [`Counting`], [`prepare_thread`], [`check`] and [`Limits`], and the limits of a contract | nothing |
+//! | `contract` | The [`contract`] attribute with `effects(...)` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
+//! | `budget` | [`Counting`], [`prepare_thread`], [`check`], [`Limits`], and run-time guards | nothing |
 //! | `linear` | The [`linear`] module | nothing |
 //! | `scratch` | [`Scratch`] and [`ScratchVecExt`] | nothing |
+//! | `steps` | [`Steps`] and [`StepsExhausted`] | nothing |
 //!
 //! To pick single features, turn the default off
 //!
@@ -27,13 +29,15 @@
 //! ```
 //!
 //! No feature turns another one on. `no_alloc` and `budget(...)` in a contract need both `contract`
-//! and `budget`. Without `budget` they are a compile error that names the missing feature
+//! and `budget`. Without `budget` they are a compile error that names the missing feature.
+//! Use `no_alloc(static)` for the same heap check in `cargo bloodlust check` with no run-time
+//! guard. It only needs `contract`, with no allocator or thread setup
 //!
 //! A feature only adds to the library. When several crates of a build use different features, Cargo
 //! can build the library once with all of them, and every crate still works
 
-// the pinned Miri compiler predates stabilization of the scratch allocator API
-#![cfg_attr(miri, feature(allocator_api))]
+// the pinned compilers of Miri and Kani predate stabilization of the scratch allocator API
+#![cfg_attr(all(any(miri, kani), feature = "scratch"), feature(allocator_api))]
 // docs.rs builds with nightly and shows which feature each item needs
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // the links above have no target when their feature is off
@@ -42,7 +46,8 @@
         feature = "contract",
         feature = "budget",
         feature = "linear",
-        feature = "scratch"
+        feature = "scratch",
+        feature = "steps"
     )),
     allow(rustdoc::broken_intra_doc_links)
 )]
@@ -53,9 +58,13 @@ pub mod linear;
 mod meter;
 #[cfg(feature = "scratch")]
 mod scratch;
+#[cfg(feature = "steps")]
+mod steps;
 
 #[cfg(feature = "scratch")]
 pub use crate::scratch::{CollectResult, Rejected, Scratch, ScratchFull, ScratchVecExt};
+#[cfg(feature = "steps")]
+pub use crate::steps::{Steps, StepsExhausted};
 
 #[cfg(feature = "contract")]
 pub use bloodlust_macros::contract;
@@ -74,7 +83,7 @@ pub mod __private {
 
     /// Opens the budget window of a contract
     ///
-    /// The macro crate always calls this and never looks at features itself. Only the library that
+    /// The macro crate calls this for every run-time limit. Only the library that
     /// has to supply the guard decides, so the two cannot disagree in any build
     #[cfg(feature = "budget")]
     #[doc(hidden)]
@@ -92,7 +101,7 @@ pub mod __private {
     macro_rules! __bloodlust_guard {
         ($($guard:tt)*) => {
             ::core::compile_error!(
-                "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`, add \"budget\" to its `features` in Cargo.toml"
+                "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml. For zero heap requests, `no_alloc(static)` uses only the checker and gives up the run-time guard."
             )
         };
     }

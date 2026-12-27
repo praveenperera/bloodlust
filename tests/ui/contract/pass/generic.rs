@@ -24,7 +24,7 @@ impl<T: Copy> Read for Source<T> {
 }
 
 impl<T> Source<T> {
-    #[contract(effects())]
+    #[contract(effects(), no_alloc(static))]
     const fn new(value: T) -> Self {
         Self(value)
     }

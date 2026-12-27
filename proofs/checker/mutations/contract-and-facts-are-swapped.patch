@@ -1,0 +1,12 @@
+property: soundness
+fails in: all
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -180,5 +180,5 @@
+             policy::proof::lemma_all_services();
+         }
+-        let undeclared = inferred.effects.difference(declared.effects);
++        let undeclared = declared.effects.difference(inferred.effects);
+         #[cfg_attr(verus_only, verus_spec(iter => invariant
+             is_sound_set(violations),

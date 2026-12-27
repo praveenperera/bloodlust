@@ -1,0 +1,13 @@
+property: soundness
+fails in: checks_zero
+
+--- a/checker/src/policy.rs
++++ b/checker/src/policy.rs
+@@ -560,5 +560,5 @@
+         match self {
+-            Self::StaticZeroAndRuntime | Self::StaticZeroOnly => true,
+-            Self::None | Self::RuntimeOnly => false,
++            Self::StaticZeroAndRuntime => true,
++            Self::None | Self::RuntimeOnly | Self::StaticZeroOnly => false,
+         }
+     }

@@ -88,6 +88,14 @@ fn every_storage_holds_the_reference_lists() {
 }
 
 #[test]
+fn word_scans_check_the_prefix_and_exact_step_count() {
+    for charge in ["plain", "byte", "word"] {
+        let job = format!(r#"{{"steps":"{charge}"}}"#);
+        assert_completes(PLAIN, &job, 1, 256);
+    }
+}
+
+#[test]
 fn a_repeated_job_counts_every_pass() {
     let request = r#"{"kind":"repeat","job":{"storage":["list","fixed-try"]},"passes":3}"#;
     let output = Command::new(PLAIN).arg(request).output().unwrap();

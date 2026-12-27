@@ -1,0 +1,12 @@
+property: real places
+fails in: witness
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1715,5 +1715,5 @@
+                         kind: edge.kind,
+                         path: edge.path,
+-                        site: location(edge.site.as_ref()),
++                        site: None,
+                     });
+                     #[cfg(verus_only)]

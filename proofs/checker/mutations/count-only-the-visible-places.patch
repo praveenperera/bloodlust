@@ -1,0 +1,12 @@
+property: complete places
+fails in: evidence
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1499,5 +1499,5 @@
+     fn evidence(&self, routes: &Routes) -> Option<Evidence> {
+         let choices = self.places(routes);
+-        let count = NonZeroU64::new(choices.len() as u64)?;
++        let count = NonZeroU64::new(if choices.len() > MAX_WITNESSES { MAX_WITNESSES as u64 } else { choices.len() as u64 })?;
+         let mut witnesses = Vec::new();
+         #[cfg_attr(verus_only, verus_spec(invariant

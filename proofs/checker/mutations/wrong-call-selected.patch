@@ -1,0 +1,12 @@
+property: real places
+fails in: witness
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1734,5 +1734,5 @@
+         };
+         let witness = Witness {
+-            place,
++            place: 0,
+             steps,
+             operation: source.operation.clone(),

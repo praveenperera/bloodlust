@@ -8,20 +8,43 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(verus_only)]
+use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
+#[cfg(verus_only)]
 use crate::{
-    graph::{EdgeKind, EdgePath, SourceLocation, Unknown, UnknownDimension},
+    graph::proof::{
+        comes_before, is_sound, is_sound_set, iterates, lemma_comes_next, lemma_visits_set,
+        stored_sets_are_sound, violation_order, visits_set,
+    },
+    policy,
+};
+use crate::{
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, Unknown, UnknownDimension},
     policy::{
         AllocationCheckMode, CompilerCommit, Contract, FeatureSet, HostTriple, PackageName,
         Profile, RootPath, RuleId, RunId, Service, ServiceSet, Target,
     },
 };
 
+#[cfg(verus_only)]
+pub mod proof;
+
+#[cfg(verus_only)]
+verus! {
+    broadcast use {
+        vstd::std_specs::btree::group_btree_axioms,
+        vstd::set::group_set_lemmas,
+    };
+}
+
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
+#[cfg_attr(verus_only, verus_verify)]
 pub const REPORT_SCHEMA: u32 = 3;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
-pub const RULES_VERSION: u32 = 4;
+#[cfg_attr(verus_only, verus_verify)]
+pub const RULES_VERSION: u32 = 7;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -29,11 +52,18 @@ pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
 /// Environment variable that makes `#[contract]` emit markers when its value is `1`
 pub const EMIT_MARKERS_ENV: &str = "BLOODLUST_EMIT_MARKERS";
 
-/// Largest number of example paths stored per finding
-pub const MAX_WITNESSES: usize = 3;
+/// Largest number of paths through distinct places stored per finding
+#[cfg_attr(verus_only, verus_verify)]
+pub const MAX_WITNESSES: usize = 16;
 
 /// Stable identity of a diagnostic
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum DiagnosticCode {
     /// A root can reach a service it does not declare
     #[serde(rename = "BL101")]
@@ -76,6 +106,12 @@ impl DiagnosticCode {
 /// Everything a root can do, as far as the analysis established
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Inferred {
     /// Services the root can use
     pub effects: ServiceSet,
@@ -90,6 +126,13 @@ pub struct Inferred {
 /// Reason a root does not pass
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Violation {
     /// The root can use an undeclared service
     ForbiddenService {
@@ -105,6 +148,7 @@ pub enum Violation {
     },
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Violation {
     /// Returns the diagnostic code
     pub const fn code(self) -> DiagnosticCode {
@@ -119,35 +163,83 @@ impl Violation {
     ///
     /// A missing service fact always counts because every contract declares its services. A
     /// missing allocation fact only counts when a zero limit is checked statically
+    #[cfg_attr(verus_only, verus_spec(violations =>
+        requires is_sound(*inferred),
+        ensures
+            is_sound_set(violations),
+            forall|v: Self| #[trigger] violations@.contains(v)
+                <==> proof::is_violation(declared, *inferred, v),))]
     pub fn all(declared: Contract, inferred: &Inferred) -> BTreeSet<Self> {
-        let forbids_allocation =
-            declared.allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime;
+        let forbids_allocation = declared.allocation.check_mode().checks_zero();
 
-        let services = inferred
-            .effects
-            .difference(declared.effects)
-            .iter()
-            .map(|service| Self::ForbiddenService { service });
-        let allocation =
-            (forbids_allocation && inferred.may_allocate).then_some(Self::PotentialAllocation {});
-        let unknowns = inferred
-            .unknowns
-            .iter()
-            .filter(|unknown| {
-                forbids_allocation || unknown.dimension != UnknownDimension::Allocation
-            })
-            .map(|unknown| Self::Unknown { unknown: *unknown });
+        let mut violations = BTreeSet::new();
+        #[cfg(verus_only)]
+        proof! {
+            violation_order();
+            policy::proof::lemma_all_services();
+        }
+        let undeclared = inferred.effects.difference(declared.effects);
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            is_sound_set(violations),
+            iter.seq() == Service::ALL@,
+            forall|v: Self| #[trigger] violations@.contains(v) <==> match v {
+                Self::ForbiddenService { service } => policy::proof::lists(undeclared, service)
+                    && policy::proof::position(service) < iter.index(),
+                _ => false,
+            },
+        ))]
+        for service in Service::ALL {
+            #[cfg(verus_only)]
+            proof! { policy::proof::lemma_position(iter.index() as int); }
+            if undeclared.contains(service) {
+                violations.insert(Self::ForbiddenService { service });
+            }
+        }
+        if forbids_allocation && inferred.may_allocate {
+            violations.insert(Self::PotentialAllocation {});
+        }
 
-        services.chain(allocation).chain(unknowns).collect()
+        let unknowns = inferred.unknowns.iter();
+        #[cfg(verus_only)]
+        proof! { lemma_visits_set(unknowns.remaining(), inferred.unknowns@); }
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            is_sound_set(violations),
+            forbids_allocation == policy::proof::is_zero(declared.allocation),
+            visits_set(iter.seq(), inferred.unknowns@),
+            forall|v: Self| #[trigger] violations@.contains(v) <==> match v {
+                Self::ForbiddenService { service } => policy::proof::lists(undeclared, service),
+                Self::PotentialAllocation {} => forbids_allocation && inferred.may_allocate,
+                Self::Unknown { unknown } => (forbids_allocation
+                    || unknown.dimension != UnknownDimension::Allocation)
+                    && comes_before(iter.seq(), iter.index() as int, unknown),
+            },
+        ))]
+        for unknown in unknowns {
+            #[cfg(verus_only)]
+            proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
+            if forbids_allocation || unknown.dimension != UnknownDimension::Allocation {
+                violations.insert(Self::Unknown { unknown: *unknown });
+            }
+        }
+
+        violations
     }
 }
 
 /// One call on the path from a root to a fact
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct WitnessStep {
     /// Called function as shown to a user
     pub callee: String,
+    /// Origin of the callee, independent of the names of its concrete type arguments
+    pub owner: Owner,
     /// How control passes to it
     pub kind: EdgeKind,
     /// Ordinary or cleanup path
@@ -156,10 +248,18 @@ pub struct WitnessStep {
     pub site: Option<SourceLocation>,
 }
 
-/// Shortest path from a root to one source of a fact
+/// A shortest path through one place in the checked crate
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Witness {
+    /// Index of the call to change in `steps`, or `steps.len()` for the final operation
+    pub place: usize,
     /// Calls after the root, empty when the root body itself is the source
     pub steps: Vec<WitnessStep>,
     /// Operation at the end of the path, such as `std::time::Instant::now`
@@ -170,35 +270,66 @@ pub struct Witness {
     pub site: Option<SourceLocation>,
 }
 
+impl Witness {
+    /// Returns the call or operation to change, and its position when available
+    pub fn at_place(&self) -> (&str, Option<&SourceLocation>) {
+        match self.steps.get(self.place) {
+            Some(step) => (&step.callee, step.site.as_ref()),
+            None => (&self.operation, self.site.as_ref()),
+        }
+    }
+}
+
 /// Proof that a root can reach a fact
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "EvidenceWire", into = "EvidenceWire")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Evidence {
     sources: NonZeroU64,
     witnesses: Vec<Witness>,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Evidence {
-    /// Combines the exact number of sources with some example paths
+    /// Combines the exact number of places with the first paths
     ///
     /// # Errors
     ///
-    /// Fails without a witness, or with more than [`MAX_WITNESSES`] or `sources` of them
+    /// Fails when the count or a place index disagrees with the paths
+    #[cfg_attr(verus_only, verus_spec(built => ensures
+        (0 < witnesses@.len() <= MAX_WITNESSES && witnesses@.len() <= sources@
+            && (witnesses@.len() == MAX_WITNESSES || witnesses@.len() == sources@)
+            && (forall|i: int| 0 <= i < witnesses@.len() ==> (#[trigger] witnesses@[i]).place <= witnesses@[i].steps@.len())) ==> built is Ok,
+        built is Ok ==> built->Ok_0.paths() == witnesses@ && witnesses@.len() > 0 && built->Ok_0.total() == sources@))]
     pub fn new(sources: NonZeroU64, witnesses: Vec<Witness>) -> Result<Self, ReportError> {
         let count = witnesses.len();
-        if count == 0 || count > MAX_WITNESSES || count as u64 > sources.get() {
+        if count == 0
+            || count > MAX_WITNESSES
+            || count as u64 > sources.get()
+            || (count < MAX_WITNESSES && (count as u64) < sources.get())
+        {
             return Err(ReportError::WitnessCount { count, sources });
         }
 
+        for witness in &witnesses {
+            if witness.place > witness.steps.len() {
+                return Err(ReportError::InvalidPlace);
+            }
+        }
         Ok(Self { sources, witnesses })
     }
 
-    /// Returns the exact number of reachable sources
+    /// Returns the exact number of places in the checked crate
     pub const fn sources(&self) -> NonZeroU64 {
         self.sources
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] example paths
+    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
     pub fn witnesses(&self) -> &[Witness] {
         &self.witnesses
     }
@@ -207,6 +338,7 @@ impl Evidence {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvidenceWire {
+    omitted: u64,
     sources: NonZeroU64,
     witnesses: Vec<Witness>,
 }
@@ -214,6 +346,7 @@ struct EvidenceWire {
 impl From<Evidence> for EvidenceWire {
     fn from(evidence: Evidence) -> Self {
         Self {
+            omitted: evidence.sources.get() - evidence.witnesses.len() as u64,
             sources: evidence.sources,
             witnesses: evidence.witnesses,
         }
@@ -224,20 +357,32 @@ impl TryFrom<EvidenceWire> for Evidence {
     type Error = ReportError;
 
     fn try_from(wire: EvidenceWire) -> Result<Self, Self::Error> {
-        Self::new(wire.sources, wire.witnesses)
+        let evidence = Self::new(wire.sources, wire.witnesses)?;
+        if evidence.sources.get() - evidence.witnesses.len() as u64 != wire.omitted {
+            return Err(ReportError::WrongOmissions);
+        }
+        Ok(evidence)
     }
 }
 
 /// Violation with its evidence
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FindingWire", into = "FindingWire")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct Finding {
     violation: Violation,
     evidence: Evidence,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Finding {
     /// Combines what is wrong with where it happens
+    #[cfg_attr(verus_only, verus_spec(finding => ensures finding.about() == violation, finding.proof() == evidence))]
     pub const fn new(violation: Violation, evidence: Evidence) -> Self {
         Self {
             violation,
@@ -255,12 +400,12 @@ impl Finding {
         &self.evidence
     }
 
-    /// Returns the exact number of reachable sources
+    /// Returns the exact number of places in the checked crate
     pub const fn sources(&self) -> NonZeroU64 {
         self.evidence.sources()
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] example paths
+    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
     pub fn witnesses(&self) -> &[Witness] {
         self.evidence.witnesses()
     }
@@ -269,6 +414,7 @@ impl Finding {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FindingWire {
+    omitted: u64,
     code: DiagnosticCode,
     violation: Violation,
     sources: NonZeroU64,
@@ -280,6 +426,7 @@ impl From<Finding> for FindingWire {
         Self {
             code: finding.violation.code(),
             violation: finding.violation,
+            omitted: finding.evidence.sources.get() - finding.evidence.witnesses.len() as u64,
             sources: finding.evidence.sources,
             witnesses: finding.evidence.witnesses,
         }
@@ -296,7 +443,12 @@ impl TryFrom<FindingWire> for Finding {
 
         Ok(Self::new(
             wire.violation,
-            Evidence::new(wire.sources, wire.witnesses)?,
+            EvidenceWire {
+                sources: wire.sources,
+                omitted: wire.omitted,
+                witnesses: wire.witnesses,
+            }
+            .try_into()?,
         ))
     }
 }
@@ -304,6 +456,13 @@ impl TryFrom<FindingWire> for Finding {
 /// Whether a root or a whole target satisfies its contracts
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Verdict {
     /// No violation and no relevant missing fact
     Pass,
@@ -314,6 +473,12 @@ pub enum Verdict {
 /// Work selected by the caller of a generic function
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum CallerOperation {
     /// Method supplied by the root's bounds or the bounds of a caller's associated type
     Call(String),
@@ -324,6 +489,12 @@ pub enum CallerOperation {
 /// Boundary of the static check, independent of the run-time budget
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum CheckScope {
     /// Dispatch includes the implementations selected by concrete types
     Concrete {},
@@ -337,6 +508,12 @@ pub enum CheckScope {
 /// Judged root
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RootReportWire", into = "RootReportWire")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct RootReport {
     path: RootPath,
     scope: CheckScope,
@@ -347,12 +524,26 @@ pub struct RootReport {
     exhaustion: Option<Evidence>,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl RootReport {
     /// Builds a report whose findings explain exactly the violations of the contract
     ///
     /// # Errors
     ///
     /// Fails when `findings` misses, repeats or adds a violation
+    #[cfg_attr(verus_only, verus_spec(built =>
+        requires is_sound(inferred),
+        ensures match built {
+            Ok(report) => {
+                &&& report.is_consistent()
+                &&& report.boundary() is Concrete
+                &&& report.contract() == declared
+                &&& report.facts() == inferred
+                &&& report.all_findings() == findings@
+                &&& report.exhausts() == exhaustion
+            },
+            Err(_) => !proof::is_explained(declared, inferred, findings@),
+        }))]
     pub fn new(
         path: RootPath,
         declared: Contract,
@@ -361,12 +552,43 @@ impl RootReport {
         findings: Vec<Finding>,
         exhaustion: Option<Evidence>,
     ) -> Result<Self, ReportError> {
-        let explained = findings
-            .iter()
-            .map(Finding::violation)
-            .collect::<BTreeSet<_>>();
-        if explained.len() != findings.len() || explained != Violation::all(declared, &inferred) {
+        let mut unexplained = Violation::all(declared, &inferred);
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            is_sound_set(unexplained),
+            iterates(iter.seq(), findings@),
+            forall|v: Violation| #[trigger] unexplained@.contains(v)
+                <==> proof::is_violation(declared, inferred, v)
+                && !proof::is_found(findings@.take(iter.index() as int), v),
+            forall|i: int| 0 <= i < iter.index() ==>
+                proof::is_violation(declared, inferred, (#[trigger] findings@[i]).about()),
+            forall|i: int, j: int| 0 <= i < j < iter.index() ==>
+                (#[trigger] findings@[i]).about() != (#[trigger] findings@[j]).about(),
+        ))]
+        for finding in &findings {
+            #[cfg(verus_only)]
+            proof! { proof::lemma_found_next(findings@, iter.index() as int); }
+            // a violation that is explained twice is already gone the second time
+            if !unexplained.remove(&finding.violation) {
+                return Err(ReportError::FindingsMismatch(path));
+            }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert(findings@.take(findings@.len() as int) == findings@);
+            if !unexplained@.is_empty() {
+                let v = choose|v: Violation| #[trigger] unexplained@.contains(v);
+                assert(proof::is_violation(declared, inferred, v));
+            }
+        }
+        if !unexplained.is_empty() {
             return Err(ReportError::FindingsMismatch(path));
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|v: Violation| #[trigger] proof::is_violation(declared, inferred, v) implies
+                proof::is_found(findings@, v) by {
+                assert(!unexplained@.contains(v));
+            }
         }
 
         Ok(Self {
@@ -381,12 +603,17 @@ impl RootReport {
     }
 
     /// Records the operations left to the caller during a generic walk
+    #[cfg_attr(verus_only, verus_spec(updated => ensures
+        updated == self.with_boundary(CheckScope::Generic { through_caller }),
+        updated.is_consistent() == self.is_consistent(),
+        updated.passes() == self.passes()))]
     pub fn with_caller(mut self, through_caller: BTreeSet<CallerOperation>) -> Self {
         self.scope = CheckScope::Generic { through_caller };
         self
     }
 
     /// Returns which work the static check includes
+    #[cfg_attr(verus_only, verus_spec(scope => ensures *scope == self.boundary()))]
     pub const fn scope(&self) -> &CheckScope {
         &self.scope
     }
@@ -425,6 +652,7 @@ impl RootReport {
     }
 
     /// Returns whether the root satisfies its contract
+    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
     pub const fn verdict(&self) -> Verdict {
         if self.findings.is_empty() {
             Verdict::Pass
@@ -436,6 +664,12 @@ impl RootReport {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 struct RootReportWire {
     path: RootPath,
     scope: CheckScope,
@@ -466,12 +700,21 @@ impl From<RootReport> for RootReportWire {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl TryFrom<RootReportWire> for RootReport {
     type Error = ReportError;
 
+    #[cfg_attr(verus_only, verus_spec(read =>
+        ensures read matches Ok(report) ==> {
+            &&& report.is_consistent()
+            &&& report.boundary() == wire.boundary()
+            &&& wire.claims_pass() <==> report.passes()
+        }))]
     fn try_from(wire: RootReportWire) -> Result<Self, Self::Error> {
         let mode = wire.check_mode;
         let verdict = wire.verdict;
+        #[cfg(verus_only)]
+        proof! { stored_sets_are_sound(wire.inferred); }
         let mut report = Self::new(
             wire.path,
             wire.declared,
@@ -480,11 +723,11 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.findings,
             wire.exhaustion,
         )?;
-        report.scope = wire.scope;
         if mode != report.declared.allocation.check_mode() || verdict != report.verdict() {
             return Err(ReportError::DerivedFieldMismatch);
         }
 
+        report.scope = wire.scope;
         Ok(report)
     }
 }
@@ -492,6 +735,12 @@ impl TryFrom<RootReportWire> for RootReport {
 /// Boundary that a passing result depends on
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Assumption {
     /// Panic machinery and hooks are outside the graph
     PanicMachinery,
@@ -501,10 +750,13 @@ pub enum Assumption {
     AllocatorInternals,
     /// The bloodlust runtime itself was reviewed instead of analyzed
     MeterInstrumentation,
+    /// The assembly honors its pure and memory options
+    PureAssembly,
 }
 
 /// Identity of one analyzed build
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct BuildIdentity {
     /// Run that the report belongs to
     pub run_id: RunId,
@@ -524,6 +776,7 @@ pub struct BuildIdentity {
 
 /// Size of the analyzed graph
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct GraphSize {
     /// Number of nodes
     pub instances: u64,
@@ -536,6 +789,12 @@ pub struct GraphSize {
 /// The target can have no contract at all. The command rejects that against the expectation file
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DriverReportWire", into = "DriverReportWire")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub struct DriverReport {
     build: BuildIdentity,
     rules_version: u32,
@@ -544,12 +803,15 @@ pub struct DriverReport {
     size: GraphSize,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl DriverReport {
     /// Builds a report under the current [`RULES_VERSION`]
     ///
     /// # Errors
     ///
     /// Fails when two roots share a path
+    #[cfg_attr(verus_only, verus_spec(built =>
+        ensures built matches Ok(report) ==> report.all_roots() == roots@))]
     pub fn new(
         build: BuildIdentity,
         roots: Vec<RootReport>,
@@ -593,6 +855,7 @@ impl DriverReport {
     }
 
     /// Returns whether every root passes, which also holds without any root
+    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
     pub fn verdict(&self) -> Verdict {
         if self.failed_roots() == 0 {
             Verdict::Pass
@@ -601,11 +864,21 @@ impl DriverReport {
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(failed => ensures failed == 0 <==> self.passes()))]
     fn failed_roots(&self) -> usize {
-        self.roots
-            .iter()
-            .filter(|root| root.verdict() == Verdict::Fail)
-            .count()
+        let mut failed = 0;
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            iterates(iter.seq(), self.roots@),
+            failed <= iter.index(),
+            failed == 0 <==> proof::all_pass(self.roots@, iter.index() as int),
+        ))]
+        for root in &self.roots {
+            if root.verdict() == Verdict::Fail {
+                failed += 1;
+            }
+        }
+
+        failed
     }
 
     fn stats(&self) -> StatsWire {
@@ -620,6 +893,12 @@ impl DriverReport {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 struct DriverReportWire {
     schema: u32,
     run_id: RunId,
@@ -638,6 +917,12 @@ struct DriverReportWire {
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 struct StatsWire {
     instances: u64,
     edges: u64,
@@ -669,9 +954,15 @@ impl From<DriverReport> for DriverReportWire {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl TryFrom<DriverReportWire> for DriverReport {
     type Error = ReportError;
 
+    #[cfg_attr(verus_only, verus_spec(read =>
+        ensures read matches Ok(report) ==> {
+            &&& report.all_roots() == wire.all_roots()
+            &&& wire.claims_pass() <==> report.passes()
+        }))]
     fn try_from(wire: DriverReportWire) -> Result<Self, Self::Error> {
         if wire.schema != REPORT_SCHEMA {
             return Err(ReportError::Schema(wire.schema));
@@ -704,7 +995,19 @@ impl TryFrom<DriverReportWire> for DriverReport {
 
 /// Record that contradicts itself or uses another version
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Display),
+    verifier::external_derive(Error)
+)]
 pub enum ReportError {
+    /// A witness points past its operation
+    #[error("place index is outside the path")]
+    InvalidPlace,
+    /// The number of omitted places disagrees with the evidence
+    #[error("wrong number of omitted places")]
+    WrongOmissions,
     /// The record has another version
     #[error("report schema {0} is not supported, expected {REPORT_SCHEMA}")]
     Schema(u32),
@@ -718,11 +1021,11 @@ pub enum ReportError {
     #[error("the findings of root `{0}` do not match its facts")]
     FindingsMismatch(RootPath),
     /// The evidence of a finding is missing or excessive
-    #[error("a finding with {sources} sources cannot have {count} witnesses")]
+    #[error("invalid witness count {count} for a place count of {sources}")]
     WitnessCount {
         /// Number of witnesses
         count: usize,
-        /// Exact number of sources
+        /// Exact number of places
         sources: NonZeroU64,
     },
     /// A diagnostic code belongs to another violation
@@ -886,6 +1189,30 @@ impl From<InventoryMismatches> for Vec<InventoryMismatch> {
     }
 }
 
+/// Rust compiler diagnostics from a failed build, in Cargo message order
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerErrors {
+    /// First errors, with at most five entries
+    pub errors: Vec<CompilerError>,
+    /// Additional errors omitted from the report
+    pub remaining: usize,
+}
+
+/// One error reported by rustc
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerError {
+    /// Cargo package in which compilation failed
+    pub package_id: String,
+    /// Rust error code, when rustc supplies one
+    pub code: Option<String>,
+    /// Primary location, when the error refers to source text
+    pub location: Option<SourceLocation>,
+    /// Diagnostic text without terminal formatting
+    pub message: String,
+}
+
 /// Content of the file written by `--json`
 ///
 /// `result` separates a judged target from a run that never produced a judgment
@@ -914,6 +1241,9 @@ pub enum CheckReport {
         schema: ReportSchema,
         /// Explanation for people
         message: String,
+        /// Compiler errors when a build failed with diagnostics
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnostics: Option<CompilerErrors>,
     },
 }
 
@@ -994,7 +1324,11 @@ mod tests {
             "unknown field `through_caller`",
         );
         rejected(|v| v["schema"] = json!(1), "schema 1");
+        rejected(|v| v["schema"] = json!(2), "schema 2");
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
+        rejected(|v| v["rules_version"] = json!(4), "rules version 4");
+        rejected(|v| v["rules_version"] = json!(5), "rules version 5");
+        rejected(|v| v["rules_version"] = json!(6), "rules version 6");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");
@@ -1008,7 +1342,19 @@ mod tests {
         );
         rejected(
             |v| v["roots"][0]["findings"][0]["witnesses"] = json!([]),
-            "cannot have 0 witnesses",
+            "invalid witness count 0",
+        );
+        rejected(
+            |v| v["roots"][1]["exhaustion"]["omitted"] = json!(1),
+            "wrong number of omitted places",
+        );
+        rejected(
+            |v| v["roots"][0]["findings"][0]["witnesses"][0]["place"] = json!(2),
+            "place index is outside the path",
+        );
+        rejected(
+            |v| v["roots"][0]["findings"][0]["sources"] = json!(2),
+            "invalid witness count 1",
         );
         rejected(
             |v| v["roots"][1]["exhaustion"]["sources"] = json!(0),
@@ -1016,7 +1362,7 @@ mod tests {
         );
         rejected(
             |v| v["roots"][1]["exhaustion"]["witnesses"] = json!([]),
-            "cannot have 0 witnesses",
+            "invalid witness count 0",
         );
         rejected(
             |v| {

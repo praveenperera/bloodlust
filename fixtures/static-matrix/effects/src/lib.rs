@@ -334,3 +334,42 @@ impl AsRef<Path> for Located<'_> {
 pub fn callback_in_conversion(path: Located<'_>) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
+
+/// Checks a path without declaring the file service
+#[contract(effects())]
+pub fn file_exists(path: &str) -> io::Result<bool> {
+    fs::exists(path)
+}
+
+/// The first call reads the clock
+#[contract(effects())]
+pub fn first_clock() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+
+/// The initializer is stored as a function pointer in a shared static
+#[contract(effects())]
+pub fn lazy_clock() -> Instant {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    *START
+}
+
+/// The first access on each thread reads the clock
+#[contract(effects())]
+pub fn local_clock() -> Instant {
+    thread_local! { static START: Instant = Instant::now(); }
+    START.with(|value| *value)
+}
+
+/// Catching a panic leaves the service visible
+#[contract(effects())]
+pub fn guarded_clock() -> std::thread::Result<Instant> {
+    std::panic::catch_unwind(Instant::now)
+}
+
+/// A caught overflow returns a panic payload before the budget guard closes
+#[contract(effects(), no_alloc)]
+pub fn guarded_sum(a: u32, b: u32) -> std::thread::Result<u32> {
+    std::panic::catch_unwind(|| a.checked_add(b).unwrap())
+}

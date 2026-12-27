@@ -1,0 +1,12 @@
+property: stored reports
+fails in: with_caller
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -609,5 +609,5 @@
+         updated.passes() == self.passes()))]
+     pub fn with_caller(mut self, through_caller: BTreeSet<CallerOperation>) -> Self {
+-        self.scope = CheckScope::Generic { through_caller };
++        self.scope = CheckScope::Concrete;
+         self
+     }

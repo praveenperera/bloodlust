@@ -102,6 +102,12 @@ pub fn forbidden_and_unknown(shade: fn(u32) -> u32) -> (Instant, u32) {
     (Instant::now(), shade(1))
 }
 
+/// Reads the processor counter
+#[contract(effects())]
+pub fn cycles() -> u64 {
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;

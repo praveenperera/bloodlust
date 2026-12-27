@@ -9,6 +9,7 @@ pub mod empty;
 pub mod export;
 pub mod frame;
 pub mod stats;
+pub mod steps;
 pub mod storage;
 pub mod worker;
 

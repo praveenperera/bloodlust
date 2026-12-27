@@ -12,7 +12,9 @@ use rustc_middle::{
     ty::{self, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv},
 };
 
-use super::{BodyVisit, Callee, CapReached, EdgeKind, EdgePath, UnknownReason, printed_path};
+use super::{
+    BodyVisit, Callee, CapReached, EdgeKind, EdgePath, Operation, UnknownReason, printed_path,
+};
 
 /// The compiler's visitor covers every operand position, including aggregate fields
 #[derive(Default)]
@@ -39,7 +41,9 @@ impl<'tcx> Constants<'tcx> {
                 continue;
             }
             let value = visit.instantiate(raw);
-            let site = visit.walker.locate(operand.span);
+            let site = visit
+                .walker
+                .locate(operand.span, Operation::Constant(operand.const_.ty()));
             let Some(value) = value.and_then(|c| c.eval(tcx, env, operand.span).ok()) else {
                 let ty = value.map_or(raw.ty(), |c| c.ty());
                 if can_hold_code(tcx, env, ty) {
@@ -73,7 +77,9 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
         path: EdgePath,
     ) -> Result<(), CapReached> {
         let tcx = self.walker.tcx;
-        let site = self.walker.locate(operand.span);
+        let site = self
+            .walker
+            .locate(operand.span, Operation::Constant(operand.const_.ty()));
         let mut seen = HashSet::new();
         let mut pending = vec![first];
         while let Some(id) = pending.pop() {

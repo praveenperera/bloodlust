@@ -17,9 +17,9 @@ use crate::json::Json;
 #[path = "ui/contract/json.rs"]
 mod json;
 
-const REJECTED_CASES: usize = 30;
-const ACCEPTED_CASES: usize = 5;
-const MARKER_CASES: usize = 10;
+const REJECTED_CASES: usize = 37;
+const ACCEPTED_CASES: usize = 6;
+const MARKER_CASES: usize = 11;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable
 struct Workspace {
@@ -68,6 +68,9 @@ impl Workspace {
             for (name, source) in sources("pass") {
                 workspace.write(&format!("{accept}/src/bin/{name}.rs"), &source);
             }
+            // cover the same signatures, body forms and macro inputs without a guard
+            let bodies = source("pass/bodies.rs").replace("no_alloc)", "no_alloc(static))");
+            workspace.write(&format!("{accept}/src/bin/static_bodies.rs"), &bodies);
 
             let trace = format!("trace-{edition}");
             workspace.package(
@@ -91,6 +94,24 @@ impl Workspace {
 
         workspace.package("bloodlust_check", "2024", "", "[lib]\nproc-macro = true\n");
         workspace.write("bloodlust_check/src/lib.rs", &source("witness.rs"));
+
+        let facade = format!(
+            "bloodlust = {{ path = {:?}, default-features = false, features = [\"contract\"] }}\n\
+             bloodlust_check = {{ path = \"../bloodlust_check\" }}",
+            repository()
+        );
+        workspace.package("facade", "2024", &facade, "");
+        workspace.write(
+            "facade/src/lib.rs",
+            "pub use bloodlust::contract;\npub use bloodlust_check::pass;\n",
+        );
+        workspace.package(
+            "via-facade",
+            "2024",
+            "facade = { path = \"../facade\" }",
+            "[features]\nstacked = []\n",
+        );
+        workspace.write("via-facade/src/main.rs", &source("facade.rs"));
 
         let witness = format!("{runtime}\nbloodlust_check = {{ path = \"../bloodlust_check\" }}");
         workspace.package("marked", "2024", &witness, "");
@@ -364,6 +385,29 @@ fn accepted_contracts_build_cleanly_in_both_editions() {
 fn a_renamed_dependency_is_found() {
     let build = WORKSPACE.cargo("renamed", &["build"], None);
     run(build.expect_clean(1)["renamed"]);
+}
+
+#[test]
+fn checker_only_contracts_work_through_a_reexport_and_still_reject_stacking() {
+    let package = "via-facade";
+    let build = WORKSPACE.cargo(package, &["build"], None);
+    run(build.expect_clean(1)[package]);
+
+    let broken = WORKSPACE.cargo(package, &["check", "--features", "stacked"], None);
+    assert!(!broken.succeeded);
+    let errors: Vec<_> = broken.targets[package]
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.span.is_some())
+        .collect();
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    for error in errors {
+        assert_eq!(error.level, "error");
+        assert_eq!(
+            error.message,
+            "multiple contracts on one function, merge them into one `#[contract(...)]`"
+        );
+    }
 }
 
 #[test]

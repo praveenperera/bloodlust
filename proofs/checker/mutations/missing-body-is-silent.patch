@@ -1,0 +1,11 @@
+property: incomplete graphs
+fails in: sources
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -413,5 +413,4 @@
+             }
+             NodeBody::Opaque { missing, .. } => {
+-                sources.push(self.as_source(Fact::Unknown(*missing), None));
+                 #[cfg(verus_only)]
+                 proof! {

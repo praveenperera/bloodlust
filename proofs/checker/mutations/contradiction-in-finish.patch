@@ -1,0 +1,13 @@
+property: no contradiction
+fails in: finish
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -670,4 +670,7 @@
+         }
+ 
++        #[cfg(verus_only)]
++        proof! { assert(false); }
++
+         Ok(Graph {
+             nodes,
