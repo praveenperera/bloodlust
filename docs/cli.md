@@ -283,7 +283,7 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 |---|---|
 | `the pinned toolchain ... was not found` | Install it as shown in [Requirements](#requirements) and set `BLOODLUST_PIN_HOME` |
 | `is not the pinned compiler` | The `rustc` that was found has another commit or host. Point `BLOODLUST_PIN_HOME` at the right one |
-| `bloodlust-driver was not found` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
+| `` `bloodlust-driver` was not found `` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
 | `bloodlust-driver failed with exit status: 127` | The driver cannot load its compiler library. Build it with the pinned toolchain |
 | `wrapper conflict` or `flag conflict` | Unset the variable for this command, for example `env -u RUSTC_WRAPPER cargo bloodlust ...` |
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
@@ -294,7 +294,7 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
 | `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
-| `dependencies are checked from scratch each time` | See [Editable build scripts](#editable-build-scripts) |
+| `editable dependencies are checked again each time` | See [Editable build scripts](#editable-build-scripts) |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |
 
 ## Limits
