@@ -16,13 +16,15 @@ use crate::policy::{
 };
 
 /// Time a run can take without `--timeout`
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Text printed by `cargo bloodlust --help`
 pub(super) const HELP: &str = "\
 Check bloodlust contracts across every function they can reach
 
 Usage:
+  cargo bloodlust enable [--expect <path>]
+  cargo bloodlust disable
   cargo bloodlust check --manifest-path <path> -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
       --expect <path> --json <path> [--timeout <seconds>]
@@ -31,6 +33,8 @@ Usage:
       [--out <path>] [--timeout <seconds>]
 
 Commands:
+  enable     Run the reviewed target check during cargo check (default expect.json)
+  disable    Remove the automatic check from this project
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
 
@@ -43,6 +47,9 @@ Exit status:
 /// Parsed command line
 #[derive(Debug)]
 pub(super) enum Invocation {
+    Enable(PathBuf),
+    Disable,
+    Compiler(PathBuf, Vec<OsString>),
     Help,
     Check(CheckArguments),
     Inventory(InventoryArguments),
@@ -93,10 +100,10 @@ pub(super) enum FeatureSelection {
 #[non_exhaustive]
 pub enum UsageError {
     /// No subcommand was given
-    #[error("a subcommand is missing, expected `check` or `inventory`")]
+    #[error("a subcommand is missing, expected `check`, `inventory`, `enable` or `disable`")]
     MissingCommand,
     /// The subcommand does not exist
-    #[error("unknown subcommand `{0}`, expected `check` or `inventory`")]
+    #[error("unknown subcommand `{0}`, expected `check`, `inventory`, `enable` or `disable`")]
     UnknownCommand(String),
     /// The subcommand does not have this option
     #[error("unknown option `{option}` for `{command}`")]
@@ -248,6 +255,21 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     args.next_if(|arg| arg == "bloodlust");
 
     let command = args.next().ok_or(UsageError::MissingCommand)?;
+    if super::automatic::wrapper_path().is_some() {
+        return Ok(Invocation::Compiler(command.into(), args.collect()));
+    }
+    if command == "enable" || command == "disable" {
+        let tail = args.collect::<Vec<_>>();
+        return match tail.as_slice() {
+            [] if command == "disable" => Ok(Invocation::Disable),
+            [] => Ok(Invocation::Enable("expect.json".into())),
+            [flag, path] if command == "enable" && flag == "--expect" => {
+                Ok(Invocation::Enable(path.into()))
+            }
+            [only] if only == "--help" || only == "-h" => Ok(Invocation::Help),
+            _ => Err(UsageError::UnexpectedArgument(lossy(&tail[0])).into()),
+        };
+    }
     let command = match command.to_str() {
         Some("check") => Subcommand::Check,
         Some("inventory") => Subcommand::Inventory,

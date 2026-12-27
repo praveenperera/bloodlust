@@ -13,7 +13,7 @@ Bloodlust checks contracts on Rust functions.
 - `no_alloc` and `budget(...)` cap heap requests for a call
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
-Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which uses the private interfaces of a matching stable compiler.
+Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
@@ -27,7 +27,7 @@ The library only needs current stable Rust. `mimalloc` is just for the example b
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
-`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
+`cargo bloodlust` is optional and Linux-only (`x86_64-unknown-linux-gnu`). A [prebuilt driver matched to Rust 1.101.0 or 1.100.1](docs/cli.md#requirements) needs only a minimal stable installation. To build the checker from this repository instead, run these commands.
 
 ```sh
 rustup component add --toolchain 1.101.0 rustc-dev llvm-tools

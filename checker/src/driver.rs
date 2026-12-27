@@ -3,6 +3,8 @@
 //! The binary loads this file through `#[path]`, so a child module needs an explicit path such as
 //! `#[path = "driver/walk.rs"] mod walk;`
 
+#[path = "driver/diagnostics.rs"]
+mod diagnostics;
 #[path = "driver/marker.rs"]
 mod marker;
 #[path = "driver/rules.rs"]
@@ -81,6 +83,8 @@ enum DriverError {
         version: &'static str,
         hash: String,
     },
+    #[error("cannot read automatic check report")]
+    Diagnostics(#[source] io::Error),
     #[error(transparent)]
     Wrapper(#[from] WrapperError),
     #[error("cannot start the wrapped compiler")]
@@ -129,6 +133,12 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, DriverError> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--bloodlust-diagnostics")
+    {
+        return diagnostics::run();
+    }
     let (invocation, unit) = Invocation::from_process()?;
     let request = match unit {
         Unit::Forward => return Err(replace(invocation.command())),

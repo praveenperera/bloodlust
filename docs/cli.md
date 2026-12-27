@@ -1,6 +1,6 @@
 # `cargo bloodlust` reference
 
-`cargo bloodlust` builds one Cargo target with a pinned compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
+`cargo bloodlust` checks one Cargo target with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
@@ -20,6 +20,37 @@ RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install --path checker --all-fea
 ```
 
 The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
+
+## Automatic checks
+
+For one reviewed library or binary, run these commands from the directory with the project or workspace manifest and an up-to-date lockfile.
+
+```sh
+cargo bloodlust enable --expect expect.json
+cargo check
+cargo bloodlust disable
+```
+
+`enable` uses `expect.json` by default. Create and review the file with [inventory](#inventory) first. The package and target inside the file select the unit. Use the same features for `cargo check`. In a workspace, select that package with `-p` if it is outside the default members. Commands that do not compile that target do not check it. Use explicit `cargo bloodlust check` in CI to require a specific target even if it is removed or renamed.
+
+The command adds `build.rustc-workspace-wrapper` to the local `.cargo/config.toml` (or legacy `.cargo/config`), creates a local link to the installed command and saves the selection in `.cargo/bloodlust.json`. These files refer to this checkout and installation. Keep the changes local. `disable` removes the setting, selection and link, preserving other settings. It refuses to remove a replacement wrapper. Disable before moving a project or installation. Cargo reads project configuration from the current directory and its parents. Start Cargo and your editor there. An environment or command-line override that bypasses the wrapper also bypasses these checks.
+
+The mode starts off. It cannot share a compiler wrapper with sccache. Remove that setting before enabling or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. Test harnesses, cross-compilation and custom profiles are outside the scope of this mode.
+
+A violation or an unknown is an **error**. Rustc reports the code and the first available local call site. Generated code may have no source position. A change to the inventory, a missing driver or an unsupported compiler also fails the check. The editor can read the same diagnostics with `cargo check --message-format=json`. A passing check gives no runtime measurement of positive budgets.
+
+### Cost
+
+Each selected check runs one extra metadata check in the [dependency cache](#dependency-cache). The first run builds dependencies there. Later runs check their inputs and always analyze the selected crate. An ordinary Cargo build may already have cached dependencies without their MIR. Reusing those artifacts cannot give the same evidence.
+
+On one library with one arithmetic contract, Rust 1.101.0, two Cargo jobs and a release checker on a shared Ryzen 9 9950X, the first enabled check took 6.70 seconds with a warm ordinary Cargo build and an empty analysis cache. Six alternating pairs per case gave these warm wall times.
+
+| Input | Plain median | Enabled median | Enabled range |
+|---|---:|---:|---:|
+| Unchanged | 0.01 s | 0.41 s | 0.35–0.49 s |
+| One literal edited | 0.04 s | 0.46 s | 0.36–0.61 s |
+
+These times include Cargo startup. The host was busy. Dependency count, build scripts and the size of the reachable graph can change both costs.
 
 ## `check`
 
@@ -187,20 +218,20 @@ Changing terminal, editor or CI sessions does not by itself discard dependencies
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |
 
-Do not put `-Z` MIR options into a configuration file. The command does not detect them there.
+Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOODLUST_PIN_RUSTC` selects a compiler, optionally with `BLOODLUST_PIN_CARGO`. For an isolated toolchain, `BLOODLUST_PIN_HOME` selects the first installed compiler in registry order. The [release guide](driver-releases.md) explains the order and driver verification.
 
 ## Troubleshooting
 
 | Message | What to do |
 |---|---|
-| `the pinned toolchain ... was not found` | Install it as shown in [Requirements](#requirements) and set `BLOODLUST_PIN_HOME` |
+| `the pinned toolchain ... was not found` | Install it as shown in [Requirements](#requirements) and select it with rustup |
 | `unsupported Rust` | Select an official supported compiler or install a release of the checker for your project compiler |
 | `missing bloodlust-driver` | Install again with `--all-features`, or set `BLOODLUST_DRIVER` |
 | `bloodlust-driver failed with exit status: 127` | The driver cannot load its compiler library. Build it with the pinned toolchain |
 | `wrapper conflict` or `flag conflict` | Unset the variable for this command, for example `env -u RUSTC_WRAPPER cargo bloodlust ...` |
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
 | `the expectation file is for another build` | Select the package, target and features that the file names, or use the file for this build |
-| `the build failed` | Fix the compiler error above it. The pinned compiler can reject code that your own accepts |
+| `the build failed` | Fix the compiler error above it. Check that the project uses a supported target and feature set |
 | ``need the `budget` feature of `bloodlust` `` | A contract has a limit, but the library was selected without the code that enforces it. Add `budget` to the features of `bloodlust` |
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |

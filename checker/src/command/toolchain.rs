@@ -179,9 +179,19 @@ pub(super) struct Toolchain {
 
 impl Toolchain {
     /// Finds the pinned compiler, proves its identity, then finds Cargo and the driver
-    pub(super) fn discover(run: &RunDirectory, deadline: Deadline) -> Result<Self, ToolchainError> {
+    pub(super) fn discover(
+        run: &RunDirectory,
+        deadline: Deadline,
+        compiler: Option<&Path>,
+    ) -> Result<Self, ToolchainError> {
         let releases = Releases::load()?;
-        let source = CompilerSource::find(&releases)?;
+        let source = match compiler {
+            None => CompilerSource::find(&releases)?,
+            Some(path) if path.is_file() => CompilerSource::SearchPath(path.to_owned()),
+            Some(path) => CompilerSource::SearchPath(
+                search_path(path).ok_or_else(|| ToolchainError::MissingTool(path.to_owned()))?,
+            ),
+        };
         let candidate = absolute("rustc", source.rustc())?;
 
         let ask = |program, command: &mut Command| -> Result<String, ToolchainError> {
@@ -265,7 +275,21 @@ impl Toolchain {
     pub(super) fn cargo(&self) -> Command {
         let mut command = Command::new(&self.cargo);
         self.apply(&mut command);
+        // a nested Cargo must not wait for the jobserver permit held by its caller
+        command
+            .env_remove("CARGO_MAKEFLAGS")
+            .env_remove("MAKEFLAGS");
 
+        command
+    }
+
+    pub(super) fn diagnostic_driver(&self, report: &Path) -> Command {
+        let mut command = Command::new(&self.driver);
+        self.apply(&mut command);
+        command
+            .arg("--bloodlust-diagnostics")
+            .arg(report)
+            .arg(&self.rustc);
         command
     }
 

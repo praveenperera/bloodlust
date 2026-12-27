@@ -11,6 +11,7 @@
 
 mod analysis;
 mod arguments;
+mod automatic;
 mod cache;
 mod environment;
 mod output;
@@ -97,6 +98,9 @@ impl From<&CheckReport> for CheckStatus {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CommandError {
+    /// Automatic checks cannot be configured or run
+    #[error("automatic check: {0}")]
+    Automatic(String),
     /// The command line does not select one build
     #[error("invalid arguments, see `cargo bloodlust --help`")]
     Usage(#[from] UsageError),
@@ -179,6 +183,9 @@ pub enum CommandError {
 /// Fails when no judgment could be made. A `check` also records the failure in its result file
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, CommandError> {
     match arguments::parse(args) {
+        Ok(Invocation::Enable(expect)) => automatic::enable(expect),
+        Ok(Invocation::Disable) => automatic::disable(),
+        Ok(Invocation::Compiler(compiler, args)) => automatic::wrap(compiler, args),
         Ok(Invocation::Help) => {
             print_output(HELP.as_bytes())?;
 
@@ -209,6 +216,10 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
     let reviewed = read_expectation(&arguments.expect)?;
     let session = Session::open(&arguments.selection)?;
 
+    judge(&session, &reviewed)
+}
+
+fn judge(session: &Session<'_>, reviewed: &ExpectationFile) -> Result<CheckReport, CommandError> {
     let unit = &session.unit;
     require_same(
         "package",
@@ -227,16 +238,16 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
         .iter()
         .all(|feature| resolved.iter().any(|resolved| resolved == feature));
     if !is_possible {
-        return Err(foreign_features(&reviewed, describe_features(resolved)));
+        return Err(foreign_features(reviewed, describe_features(resolved)));
     }
 
     let report = session.analyze()?;
     let built = &report.build().features;
     if reviewed.features() != built {
-        return Err(foreign_features(&reviewed, describe_features(built)));
+        return Err(foreign_features(reviewed, describe_features(built)));
     }
 
-    Ok(reconcile(&reviewed, report))
+    Ok(reconcile(reviewed, report))
 }
 
 fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandError> {
@@ -295,10 +306,14 @@ struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn open(selection: &'a Selection) -> Result<Self, CommandError> {
+        Self::open_for(selection, None)
+    }
+
+    fn open_for(selection: &'a Selection, compiler: Option<&Path>) -> Result<Self, CommandError> {
         environment::reject_conflicts()?;
         let deadline = Deadline::after(selection.timeout);
         let run = RunDirectory::create()?;
-        let toolchain = Toolchain::discover(&run, deadline)?;
+        let toolchain = Toolchain::discover(&run, deadline, compiler)?;
         let unit = SelectedUnit::resolve(selection, &toolchain, &run, deadline)?;
 
         Ok(Self {
@@ -310,8 +325,8 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Consumes the session, because its directory holds the evidence of one build only
-    fn analyze(self) -> Result<DriverReport, AnalysisError> {
+    /// The session keeps the report alive until the compiler has recorded its input
+    fn analyze(&self) -> Result<DriverReport, AnalysisError> {
         analysis::analyze(
             self.selection,
             &self.unit,

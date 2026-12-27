@@ -377,8 +377,9 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive | transitive | transitive |
 | `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |  |  |  | transitive |
-| `bump-scope` | 3.0.4 | MIT OR Apache-2.0 |  |  |  | direct |
 | `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |  | direct |  |  |
+| `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `bump-scope` | 3.0.4 | MIT OR Apache-2.0 |  |  |  | direct |
 | `bytes` | 1.12.2 | MIT |  |  | direct |  |
 | `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |  |
@@ -393,21 +394,25 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `color-spantrace` | 0.3.0 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `colorchoice` | 1.0.6 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `constant_time_eq` | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |  | transitive |  |  |
+| `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cpufeatures` | 0.3.2 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `crossbeam-deque` | 0.8.8 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |  | transitive |  |  |
+| `digest` | 0.10.7 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `either` | 1.19.0 | MIT OR Apache-2.0 |  |  | transitive |  |
-| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |  |  |  | transitive |
 | `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive | direct | transitive |
 | `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `foldhash` | 0.2.0 | Zlib |  |  | transitive |  |
+| `generic-array` | 0.14.7 | MIT |  | transitive |  |  |
 | `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive |  | direct | transitive |
+| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive | transitive | direct | transitive |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
-| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive |  | transitive | transitive |
+| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
@@ -439,6 +444,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `serde_core` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 |  | direct | direct | direct |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 |  | direct |  |  |
 | `sharded-slab` | 0.1.7 | MIT |  | transitive |  | transitive |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `strsim` | 0.11.1 | MIT |  |  | transitive |  |
@@ -451,22 +457,25 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `tokio` | 1.55.0 | MIT |  |  | direct |  |
 | `tokio-macros` | 2.7.2 | MIT |  |  | transitive |  |
-| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
-| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive |  | transitive | transitive |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | transitive | direct | transitive | transitive |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
+| `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `tracing` | 0.1.45 | MIT |  | transitive | direct | transitive |
 | `tracing-attributes` | 0.1.32 | MIT |  |  | transitive |  |
 | `tracing-core` | 0.1.37 | MIT |  | transitive | transitive | transitive |
 | `tracing-error` | 0.2.1 | MIT |  | transitive |  | transitive |
 | `tracing-subscriber` | 0.3.24 | MIT |  | transitive |  | transitive |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | transitive | transitive | transitive | transitive |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT |  |  | transitive |  |
 | `valuable` | 0.1.1 | MIT |  | transitive |  | transitive |
+| `version_check` | 0.9.5 | MIT/Apache-2.0 |  | transitive |  |  |
 | `windows-link` | 0.101.0 | MIT OR Apache-2.0 |  |  | transitive | transitive |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |  |  | transitive | transitive |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |  |  |  | transitive |
-| `winnow` | 1.0.5 | MIT | transitive |  | direct | transitive |
+| `winnow` | 1.0.5 | MIT | transitive | transitive | direct | transitive |
 | `zmij` | 1.0.23 | MIT |  | transitive | transitive | transitive |
 <!-- licenses:end -->
 

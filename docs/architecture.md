@@ -1,6 +1,6 @@
 # Architecture
 
-Bloodlust is a stable library with an attribute macro, and a separate command that checks contracts with a pinned compiler. They live in separate Cargo workspaces.
+Bloodlust is a stable library with an attribute macro, and a separate command that checks contracts through the private interfaces of a reviewed stable release. They live in separate Cargo workspaces.
 
 | Workspace | Toolchain | Contents |
 |---|---|---|
@@ -16,12 +16,14 @@ The formats below are contracts between the parts. A change to one has to reach 
 ## From source to verdict
 
 1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
-2. `cargo bloodlust check` verifies the pinned compiler and builds the selected target with the driver as compiler wrapper.
+2. `cargo bloodlust check` verifies the project compiler and checks the selected target with the driver as compiler wrapper.
 3. The driver applies MIR settings to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
 4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification-checker.md) covers this step.
 5. The command matches the report with this run and with the reviewed expectation file, then sets the exit status.
 
 An ordinary stable build stops after the first step. The body that the checker analyzes has the same instrumentation as the one that runs.
+
+In [automatic mode](cli.md#automatic-checks), Cargo uses a project-specific workspace wrapper. Only a metadata check of the selected library or binary triggers a separate analysis. The analysis disables the workspace wrapper and uses the same driver and verified dependency cache as an explicit check. The driver then compiles the ordinary unit with its original options. A callback checks the enabled features and converts witness positions back to compiler spans. The report path is a tracked compiler input. The wrapper deletes that report after compilation so even a previous pass requires another check. Each enable creates a new wrapper path to separate the first check from any older Cargo artifacts.
 
 ## Runtime API
 
@@ -285,7 +287,7 @@ An unknown has a dimension of `effects`, `allocation` or `both`. One that can af
 
 ### Command and driver handshake
 
-The command runs the pinned `cargo check`. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
+The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
 
 | Variable | Value |
 |---|---|

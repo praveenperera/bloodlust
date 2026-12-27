@@ -314,6 +314,9 @@ _checker-matrix:
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     {{ driver_cargo }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
+    out=$({{ pinned }} metadata --manifest-path checker/Cargo.toml --format-version 1 --no-deps | jq -er .target_directory)
+    sysroot=$({{ pin_env }} rustc +{{ pin_channel }} --print sysroot)
+    bash checker/tests/automatic.sh "$out/debug" "$sysroot"
     if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
         echo "error: the matrix of consumers did not run completely" >&2
         exit 1

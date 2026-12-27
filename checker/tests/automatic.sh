@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# use a private Cargo configuration even on a machine with a global compiler cache
+set -euo pipefail
+repo=$PWD
+tools=${1:?supply the directory of the command and drivers}
+sysroot=${2:?supply a reviewed Rust sysroot}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"/{cargo,src,.cargo,dep/src,bin}
+cp "$tools/cargo-bloodlust" "$work/bin/"
+if [[ -x "$tools/bloodlust-driver" ]]; then
+    cp "$tools/bloodlust-driver" "$work/bin/"
+else
+    cp "$tools"/bloodlust-driver-* "$work/bin/"
+fi
+ln -s "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo/registry"
+export CARGO_HOME=$work/cargo BLOODLUST_CACHE_DIR=$work/cache PATH="$work/bin:$sysroot/bin:/usr/bin:/bin"
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTC CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
+unset BLOODLUST_PIN_HOME BLOODLUST_DRIVER BLOODLUST_PIN_RUSTC BLOODLUST_PIN_CARGO
+cd "$work"
+cp "$repo/Cargo.lock" .
+printf '[workspace]\n[package]\nname="probe"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nbloodlust={path="%s"}\nhelper={path="dep"}\n' "$repo" >Cargo.toml
+printf '[package]\nname="helper"\nversion="0.1.0"\nedition="2024"\n' >dep/Cargo.toml
+printf '#[bloodlust::contract(effects())]\npub fn run() { helper::work(); }\n' >src/lib.rs
+echo '{"schema":1,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"}}]}' >expect.json
+printf '# keep me\n[build]\njobs = 2\n' >original
+cp original .cargo/config.toml
+chmod 600 .cargo/config.toml
+bad='pub fn work() { let _ = std::time::Instant::now(); }'
+printf "%-${#bad}s\n" 'pub fn work() {}' >dep/src/lib.rs
+touch -r dep/src/lib.rs stamp
+cargo check --offline
+refuse() {
+    local message=$1
+    shift
+    if "$@" >log 2>&1; then cat log; exit 1; fi
+    grep -F "$message" log
+}
+finding() {
+    if cargo check --message-format=json >messages; then exit 1; fi
+    jq -es --arg code "$1" 'any(.[]; .reason=="compiler-message" and .message.level=="error"
+        and (.message.message|contains($code)) and any(.message.spans[];
+        .is_primary and .file_name=="src/lib.rs" and .line_start==2))' messages
+}
+refuse 'wrapper conflict' env RUSTC_WRAPPER=sccache cargo-bloodlust enable
+echo 'rustc-wrapper = "sccache"' >>.cargo/config.toml
+cp .cargo/config.toml with-wrapper
+refuse 'wrapper conflict' cargo-bloodlust enable
+cmp with-wrapper .cargo/config.toml
+cp original .cargo/config.toml
+chmod 600 .cargo/config.toml
+cargo bloodlust enable
+cargo check
+cargo check
+# an ordinary Cargo cache can miss this change
+echo "$bad" >dep/src/lib.rs
+touch -r stamp dep/src/lib.rs
+finding BL101
+finding BL101
+cargo build
+cargo test
+cargo bloodlust disable
+cmp original .cargo/config.toml
+[[ $(stat -c %a .cargo/config.toml) == 600 ]]
+cargo check
+cargo bloodlust enable
+finding BL101
+printf '#[bloodlust::contract(effects())]\npub fn run(f: fn()) { f(); }\n' >src/lib.rs
+finding BL201
+sed -i 's/f();/let _ = f;/' src/lib.rs
+cargo check
+# replace the command behind the same wrapper path with a different executable
+mv bin/cargo-bloodlust saved
+printf '#!/bin/sh\necho "new checker invoked" >"%s/version"\nexit 1\n' "$work" >bin/cargo-bloodlust
+chmod +x bin/cargo-bloodlust
+if cargo check; then exit 1; fi
+grep -F 'new checker invoked' version
+mv saved bin/cargo-bloodlust
+cargo check
+sed -i 's/crate::run/crate::gone/' expect.json
+refuse BL301 cargo check
+sed -i 's/crate::gone/crate::run/' expect.json
+# a build script may read more files than it lists
+cat >build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    let code = std::fs::read_to_string("input").unwrap();
+    std::fs::write(std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("body.rs"), code).unwrap();
+}
+RS
+printf '#[bloodlust::contract(effects())]\npub fn run() { include!(concat!(env!("OUT_DIR"), "/body.rs")); }\n' >src/lib.rs
+echo '{}' >input
+cargo check
+echo '{ let _ = std::time::Instant::now(); }' >input
+if cargo check --message-format=json >messages; then exit 1; fi
+jq -es 'any(.[]; .reason=="compiler-message" and (.message.message|contains("BL101")))' messages
+echo 'incremental = false' >>.cargo/config.toml
+cargo bloodlust disable
+echo 'incremental = false' >>original
+cmp original .cargo/config.toml
+[[ $(stat -c %a .cargo/config.toml) == 600 ]]
+rm .cargo/config.toml
+cargo bloodlust enable --expect expect.json
+refuse 'BL101' cargo check --release
+cargo bloodlust disable
+[[ ! -e .cargo/config.toml && ! -e .cargo/bloodlust.json ]]

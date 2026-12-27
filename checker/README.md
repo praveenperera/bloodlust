@@ -13,6 +13,8 @@ RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --all-
 
 The command uses `cargo check`. It reuses dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and analyzes the selected target every time. Run `cargo build` separately for code generation and linking.
 
+With a reviewed `expect.json`, run `cargo bloodlust enable` to show violations and unknowns as compiler errors during `cargo check`. Run `cargo bloodlust disable` to remove the project setting.
+
 - [Introduction](https://github.com/praveenperera/bloodlust#readme)
 - [Command reference](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md)
 - [Rules and limits](https://github.com/praveenperera/bloodlust/blob/master/docs/rules-and-limits.md)
