@@ -191,6 +191,9 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
         Ok(Scratch::empty(base, span.len(), Some(self)))
     }
 
+    // the steps of a box or a push are short, but at `opt-level` s and z they stay calls
+    // unless inlining is forced. Forcing it for `resize` would slow down `push`
+    #[inline(always)]
     fn release_usage(&self, bytes: usize) {
         let mut level = Some(self);
         while let Some(scope) = level {
@@ -199,6 +202,7 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
         }
     }
 
+    #[inline(always)]
     fn claim_usage(&self, bytes: usize) {
         // disjoint reservations keep each total within its buffer length
         let mut level = Some(self);
@@ -210,6 +214,7 @@ impl<'buf, const SLOTS: usize> Scratch<'buf, SLOTS> {
         }
     }
 
+    #[inline(always)]
     fn commit(&self, blocks: Blocks) {
         let old = self.blocks.replace(blocks);
         if blocks.end < old.end {
@@ -234,6 +239,7 @@ impl<const SLOTS: usize> Drop for Scratch<'_, SLOTS> {
 }
 
 impl<const SLOTS: usize> Scratch<'_, SLOTS> {
+    #[inline(always)]
     fn allocate_block(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         if layout.size() == 0 {
             return Ok(NonNull::slice_from_raw_parts(layout.dangling_ptr(), 0));
@@ -258,6 +264,7 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
     }
 
     // only a nonempty live block at the cursor can rewind it
+    #[inline(always)]
     fn release_block(&self, ptr: NonNull<u8>, layout: Layout) {
         if layout.size() == 0 {
             return;
@@ -280,6 +287,7 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
     ///
     /// Returns false without any change when it is not the last block, or when
     /// the bytes do not fit
+    #[inline(always)]
     fn extend_last(&self, end: usize, bytes: usize) -> bool {
         let blocks = self.blocks.get();
         let last = self.base.addr().get() + blocks.end == end;
@@ -345,10 +353,12 @@ impl<const SLOTS: usize> Scratch<'_, SLOTS> {
 // The cursor and live count are bounded by the slice length (only nonempty
 // blocks count). Checked requests fail before mutation and no path calls user code
 unsafe impl<const SLOTS: usize> Allocator for &Scratch<'_, SLOTS> {
+    #[inline(always)]
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         self.allocate_block(layout)
     }
 
+    #[inline(always)]
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
         self.release_block(ptr, layout);
     }

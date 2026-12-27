@@ -209,7 +209,7 @@ fn fill<T, A: Allocator>(list: &mut Vec<T, A>, values: &mut impl Iterator<Item =
 }
 
 impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
-    #[inline]
+    #[inline(always)]
     fn try_push(&mut self, value: T) -> Result<(), Rejected<T>> {
         if self.len() == self.capacity() && reserve(self, 1).is_err() {
             return Err(Rejected::single(value));
@@ -267,6 +267,7 @@ pub type CollectResult<T, I, A> = Result<Vec<T, A>, Rejected<T, I, Vec<T, A>>>;
 
 impl<const SLOTS: usize> Scratch<'_, SLOTS> {
     /// Boxes a value in this scope or returns the original value
+    #[inline(always)]
     pub fn try_box<T>(&self, value: T) -> Result<Box<T, &Self>, Rejected<T>> {
         let Ok(block) = self.allocate(Layout::new::<T>()) else {
             return Err(Rejected::single(value));
