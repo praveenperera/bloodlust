@@ -7,6 +7,6 @@ fails in: try_from
          }
 
 -        report.scope = wire.scope;
-+        report.scope = CheckScope::Concrete;
++        report.scope = CheckScope::Concrete {};
          Ok(report)
      }

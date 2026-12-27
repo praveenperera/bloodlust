@@ -7,6 +7,6 @@ fails in: with_caller
          updated.passes() == self.passes()))]
      pub fn with_caller(mut self, through_caller: BTreeSet<CallerOperation>) -> Self {
 -        self.scope = CheckScope::Generic { through_caller };
-+        self.scope = CheckScope::Concrete;
++        self.scope = CheckScope::Concrete {};
          self
      }
