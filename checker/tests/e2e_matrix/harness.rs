@@ -1098,18 +1098,11 @@ fn batch_errors_name_the_entry_and_keep_the_policy_error() {
     let root = project.root.path("consumer");
     let workspace = ["--workspace"];
     let (mut review, _) = batch_command(&root, "inventory", &workspace, 0);
-    let index = review["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|t| t["package"] == "bloodlust")
-        .unwrap();
+    let index = review["targets"].as_array().unwrap().len() - 1;
+    assert_eq!(review["targets"][index]["package"], "bloodlust-macros");
     let check = |review: &Value| {
-        fs::write(
-            root.join("review.json"),
-            serde_json::to_vec(review).unwrap(),
-        )
-        .unwrap();
+        let text = format!("\n\n{}", serde_json::to_string_pretty(review).unwrap());
+        fs::write(root.join("review.json"), text).unwrap();
         batch_command(&root, "check", &workspace, 2).0
     };
     review["targets"][index]["schema"] = 1.into();
@@ -1130,10 +1123,25 @@ fn batch_errors_name_the_entry_and_keep_the_policy_error() {
     review["targets"][index]["roots"] = serde_json::json!([{
         "path":"crate::read", "effects":["clok"], "allocation":{"kind":"unlimited"}
     }]);
-    let typo = check(&review);
-    let message = typo["message"].as_str().unwrap();
-    assert!(
-        message.contains("package `bloodlust`, lib `bloodlust`") && message.contains("clok"),
-        "{message}"
-    );
+    let assert_error = |review: &Value, mistake: &str| {
+        let typo = check(review);
+        let message = typo["message"].as_str().unwrap();
+        let file = fs::read_to_string(root.join("review.json")).unwrap();
+        let line = file
+            .lines()
+            .position(|line| line.contains(mistake))
+            .unwrap()
+            + 1;
+        assert!(
+            message.contains("package `bloodlust-macros`, lib `bloodlust_macros`")
+                && message.contains(mistake)
+                && message.contains(&format!("at line {line} column ")),
+            "{message}, expected line {line}"
+        );
+    };
+    assert_error(&review, "clok");
+    let entry = review["targets"][index].as_object_mut().unwrap();
+    let roots = entry.remove("roots").unwrap();
+    entry.insert("rootz".into(), roots);
+    assert_error(&review, "rootz");
 }

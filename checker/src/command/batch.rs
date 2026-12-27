@@ -1,6 +1,6 @@
 //! One reviewed entry and one named outcome for each target of a shared build
 
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde::{Deserialize, Serialize, de::Error as _};
 use serde_json::{Value, value::RawValue};
 
 use super::{
@@ -16,13 +16,29 @@ use crate::{
     report::{CheckReport, DriverReport, ReportSchema, Verdict},
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct Inventory {
     targets: Vec<Entry>,
 }
 
 impl Inventory {
+    fn parse(file: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire<'a> {
+            #[serde(borrow)]
+            targets: Vec<&'a RawValue>,
+        }
+
+        let wire: Wire<'_> = serde_json::from_slice(file)?;
+        let mut targets = Vec::with_capacity(wire.targets.len());
+        for raw in wire.targets {
+            let entry = raw.get().as_bytes();
+            targets.push(Entry::parse(entry).map_err(|error| entry_error(file, entry, error))?);
+        }
+        Ok(Self { targets })
+    }
+
     fn take(&mut self, package: &PackageName, target: &Target) -> Result<Entry, CommandError> {
         let index = self
             .targets
@@ -56,8 +72,32 @@ enum UnjudgedRoots {
     Unknown(()),
 }
 
-impl<'de> Deserialize<'de> for Entry {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+/// Reparse only the failed entry with its original line and column in the file
+fn entry_error(file: &[u8], entry: &[u8], error: serde_json::Error) -> serde_json::Error {
+    #[derive(Deserialize)]
+    struct Identity {
+        package: PackageName,
+        target: Target,
+    }
+
+    // RawValue borrows the entry directly from file. Preserve newlines and byte columns
+    let offset = entry.as_ptr().addr() - file.as_ptr().addr();
+    let mut padded = file[..offset].to_vec();
+    for byte in &mut padded {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+    padded.extend_from_slice(entry);
+    let error = Entry::parse(&padded).err().unwrap_or(error);
+    match serde_json::from_slice::<Identity>(entry) {
+        Ok(id) => serde_json::Error::custom(format!("{}: {error}", label(&id.package, &id.target))),
+        Err(_) => error,
+    }
+}
+
+impl Entry {
+    fn parse(raw: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Shape {
@@ -74,33 +114,24 @@ impl<'de> Deserialize<'de> for Entry {
         }
 
         // keep the original object so the single-target parser still sees duplicate fields
-        let raw = <&RawValue>::deserialize(deserializer)?.get();
         let Shape {
             package,
             target,
             features,
             schema,
             roots,
-        } = serde_json::from_str(raw).map_err(D::Error::custom)?;
-        let name = label(&package, &target);
+        } = serde_json::from_slice(raw)?;
         if schema != EXPECTATION_SCHEMA {
-            return Err(D::Error::custom(format!(
-                "{name}: {}",
-                ExpectationError::Schema(schema)
-            )));
+            return Err(serde_json::Error::custom(ExpectationError::Schema(schema)));
         }
         let roots = match roots {
             Value::Null => UnjudgedRoots::Unknown(()),
             Value::Array(roots) if roots.is_empty() => UnjudgedRoots::Empty([]),
-            Value::Array(_) => {
-                return serde_json::from_str(raw)
-                    .map(Self::Reviewed)
-                    .map_err(|error| D::Error::custom(format!("{name}: {error}")));
-            }
+            Value::Array(_) => return serde_json::from_slice(raw).map(Self::Reviewed),
             _ => {
-                return Err(D::Error::custom(format!(
-                    "{name}: expected a list of roots or null"
-                )));
+                return Err(serde_json::Error::custom(
+                    "expected a list of roots or null",
+                ));
             }
         };
         Ok(Self::Unjudged(UnjudgedTarget {
@@ -110,9 +141,7 @@ impl<'de> Deserialize<'de> for Entry {
             roots,
         }))
     }
-}
 
-impl Entry {
     fn identity(&self) -> (&PackageName, &Target) {
         match self {
             Self::Reviewed(file) => (file.package(), file.target()),
@@ -312,7 +341,7 @@ impl Totals {
 }
 
 pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
-    let mut reviewed: Inventory = read_expectation(&arguments.expect)?;
+    let mut reviewed = read_expectation(&arguments.expect, Inventory::parse)?;
     let session = Session::open(&arguments.selection)?;
     let plan = &session.plan;
     // a failed shared build cannot establish that any of its reports are complete

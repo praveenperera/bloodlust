@@ -224,7 +224,8 @@ fn run_check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
 }
 
 fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
-    let reviewed: ExpectationFile = read_expectation(&arguments.expect)?;
+    let reviewed: ExpectationFile =
+        read_expectation(&arguments.expect, |data| serde_json::from_slice(data))?;
     let session = Session::open(&arguments.selection)?;
 
     let unit = &session.plan.units[0];
@@ -331,13 +332,16 @@ impl<'a> Session<'a> {
     }
 }
 
-fn read_expectation<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, CommandError> {
+fn read_expectation<T>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+) -> Result<T, CommandError> {
     let content = fs::read(path).map_err(|source| CommandError::ReadExpectation {
         path: path.to_owned(),
         source,
     })?;
 
-    serde_json::from_slice(&content).map_err(|source| CommandError::InvalidExpectation {
+    parse(&content).map_err(|source| CommandError::InvalidExpectation {
         path: path.to_owned(),
         source,
     })
