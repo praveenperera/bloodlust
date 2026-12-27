@@ -48,6 +48,26 @@ cp .cargo/config.toml with-wrapper
 refuse 'wrapper conflict' cargo-bloodlust enable
 cmp with-wrapper .cargo/config.toml
 cp original .cargo/config.toml
+for restore in original missing replacement; do
+    cargo bloodlust enable
+    link=$(jq -r .wrapper .cargo/bloodlust.json)
+    case $restore in
+        original) cp original .cargo/config.toml ;;
+        missing) rm .cargo/config.toml ;;
+        replacement)
+            cp original replacement
+            echo 'rustc-workspace-wrapper = "sccache"' >>replacement
+            cp replacement .cargo/config.toml ;;
+    esac
+    cargo bloodlust disable
+    [[ ! -L $link && ! -e .cargo/bloodlust.json ]]
+    if [[ $restore == missing ]]; then
+        [[ ! -e .cargo/config.toml ]]
+    else
+        cmp "$restore" .cargo/config.toml
+    fi
+    cp original .cargo/config.toml
+done
 chmod 600 .cargo/config.toml
 cargo bloodlust enable
 cargo check

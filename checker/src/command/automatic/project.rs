@@ -204,24 +204,21 @@ pub(in crate::command) fn disable() -> Result<CheckStatus, CommandError> {
     let project: Project =
         serde_json::from_slice(&fs::read(&state).map_err(settings)?).map_err(settings)?;
     let mut doc = document(&path).map_err(settings)?;
-    let build = doc
-        .get_mut("build")
+    if let Some(build) = doc.get_mut("build")
         .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| settings("missing [build] in Cargo configuration"))?;
-    if build.get(WRAPPER).and_then(Item::as_str).map(Path::new) != Some(&project.wrapper) {
-        return Err(settings(
-            "the configured wrapper changed. Restore the Bloodlust wrapper before disabling it",
-        ));
-    }
-    build.remove(WRAPPER);
-    if !matches!(project.added, Added::WrapperOnly) && build.is_empty() {
-        doc.remove("build");
-    }
-    let text = doc.to_string();
-    if matches!(project.added, Added::Config) && text.trim().is_empty() {
-        fs::remove_file(&path).map_err(settings)?;
-    } else {
-        output::replace(&path, text.as_bytes()).map_err(settings)?;
+        && build.get(WRAPPER).and_then(Item::as_str).map(Path::new) == Some(&project.wrapper)
+    {
+        build.remove(WRAPPER);
+        if !matches!(project.added, Added::WrapperOnly) && build.is_empty() {
+            doc.remove("build");
+        }
+        let text = doc.to_string();
+        if matches!(project.added, Added::Config) && text.trim().is_empty() {
+            fs::remove_file(&path).map_err(settings)?;
+        } else {
+            output::replace(&path, text.as_bytes()).map_err(settings)?;
+        }
+        eprintln!("Removed build.{WRAPPER} from {}", path.display());
     }
     if project.wrapper.parent() == Some(env::current_dir().map_err(settings)?.join(dir).as_path())
         && project
@@ -232,13 +229,9 @@ pub(in crate::command) fn disable() -> Result<CheckStatus, CommandError> {
         && project.wrapper.is_symlink()
     {
         fs::remove_file(&project.wrapper).map_err(settings)?;
+        eprintln!("Removed the link {}", project.wrapper.display());
     }
     fs::remove_file(&state).map_err(settings)?;
-    eprintln!(
-        "Disabled Bloodlust. Removed build.{WRAPPER} from {}, its link {} and {}",
-        path.display(),
-        project.wrapper.display(),
-        state.display()
-    );
+    eprintln!("Disabled Bloodlust. Removed {}", state.display());
     Ok(CheckStatus::Pass)
 }
