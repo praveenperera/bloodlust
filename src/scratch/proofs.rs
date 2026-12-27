@@ -1,4 +1,4 @@
-//! Kani proofs of the allocator, run by `just prove`
+//! Kani proofs of the allocator, run by `just prove-scratch`
 //!
 //! Each harness starts in an arbitrary state that satisfies the invariant, runs one operation of
 //! the real code, and requires the exact next state and the invariant again. The buffer length,

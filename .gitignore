@@ -4,7 +4,7 @@
 /checker/target
 /proofs/checker/target
 /fixtures/target
-/proofs/lean/.lake
+/proofs/scratch/lean/.lake
 /kani-list.json
 *.rs.bk
 .DS_Store

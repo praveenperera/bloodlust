@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # runs every proof of `Scratch` and reports what each one shows, see docs/verification.md
-# usage: proofs/prove.sh all|code|model|mutations
+# usage: proofs/scratch/prove.sh all|code|model|mutations
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 kani_version=0.68.0
 jobs=${PROVE_JOBS:-8}
 # a query takes seconds, so a longer one means that a harness has to be split
 timeout=${PROVE_TIMEOUT:-240}
-table=proofs/properties.json
-kani=(cargo kani -Z stubbing -Z unstable-options --harness-timeout "${timeout}s" --output-format terse)
+table=proofs/scratch/properties.json
+# the allocator does not depend on the other features of the library
+features=(--no-default-features --features scratch)
+kani=(cargo kani "${features[@]}" -Z stubbing -Z unstable-options --harness-timeout "${timeout}s" --output-format terse)
 
 # proven, refuted by a failed check, or undecided, for each harness in the JSON of Kani
 #
@@ -42,14 +44,14 @@ need_kani() {
 }
 
 need_lean() {
-    lean_version=$(cd proofs/lean && lake env lean --version 2>/dev/null | grep -oE 'version [0-9.]+' | cut -d ' ' -f 2) || true
-    [[ -n "$lean_version" ]] || fail "cannot run the proofs of the model, they need Lean. Install elan from https://elan.lean-lang.org, it reads proofs/lean/lean-toolchain"
+    lean_version=$(cd proofs/scratch/lean && lake env lean --version 2>/dev/null | grep -oE 'version [0-9.]+' | cut -d ' ' -f 2) || true
+    [[ -n "$lean_version" ]] || fail "cannot run the proofs of the model, they need Lean. Install elan from https://elan.lean-lang.org, it reads proofs/scratch/lean/lean-toolchain"
 }
 
 # every harness has to be found, named by a property, and proven with all its cases reachable
 code() {
     need_kani
-    cargo kani list -Z stubbing --format json > "$out/list.log" 2>&1 || { cat "$out/list.log" >&2; exit 1; }
+    cargo kani "${features[@]}" list -Z stubbing --format json > "$out/list.log" 2>&1 || { cat "$out/list.log" >&2; exit 1; }
     jq -er '."standard-harnesses" | to_entries[] | .value[]' kani-list.json | sed 's/^scratch::proofs:://' | sort > "$out/harnesses"
     rm -f kani-list.json
     [[ -s "$out/harnesses" ]] || fail "Kani found no harness"
@@ -79,10 +81,10 @@ code() {
 # build the proofs, reject any axiom that Lean does not have itself, and replay the real allocator
 model() {
     need_lean
-    (cd proofs/lean && lake build --wfail) > "$out/lean.log" 2>&1 || { cat "$out/lean.log" >&2; fail "the model has no proof"; }
+    (cd proofs/scratch/lean && lake build --wfail) > "$out/lean.log" 2>&1 || { cat "$out/lean.log" >&2; fail "the model has no proof"; }
     jq -r '.properties[].lean[]' "$table" | sort -u > "$out/theorems"
     { echo "import Scratch"; sed 's/^/#print axioms Scope./' "$out/theorems"; } > "$out/axioms.lean"
-    (cd proofs/lean && lake env lean "$out/axioms.lean") > "$out/axioms"
+    (cd proofs/scratch/lean && lake env lean "$out/axioms.lean") > "$out/axioms"
     if grep -vE "^'[^']*' (does not depend on any axioms|depends on axioms: \[(propext|Quot\.sound|Classical\.choice|, )*\])\$" "$out/axioms" >&2; then
         fail "a theorem depends on more than the axioms of Lean"
     fi
@@ -96,11 +98,12 @@ replay() {
     trace=$(mktemp -p "$out")
     (cd "$1" && SCRATCH_TRACE=$trace cargo +stable test --quiet --locked --test scratch_trace -- --ignored) > "$trace.log" 2>&1 \
         || { cat "$trace.log" >&2; return 1; }
-    proofs/lean/.lake/build/bin/replay "$trace"
+    proofs/scratch/lean/.lake/build/bin/replay "$trace"
 }
 
 # print what the parts that ran have shown, for each property
 report() {
+    echo "features: ${features[*]}"
     touch "$out/harnesses" "$out/theorems"
     jq -r --rawfile harnesses "$out/harnesses" --rawfile theorems "$out/theorems" \
         --arg kani "$kani_version" --arg lean "${lean_version:-}" '
@@ -153,7 +156,7 @@ mutation() {
 mutations() {
     need_kani
     need_lean
-    (cd proofs/lean && lake build replay) > "$out/lean.log" 2>&1 || { cat "$out/lean.log" >&2; exit 1; }
+    (cd proofs/scratch/lean && lake build replay) > "$out/lean.log" 2>&1 || { cat "$out/lean.log" >&2; exit 1; }
     jq -er '([.properties[].mutations[]] | unique) as $used
         | if any(.properties[]; .mutations == []) then error("a property has no mutation")
           elif $used != (.mutations | keys) then error("mutations and properties do not match")
@@ -185,5 +188,5 @@ case "${1:-}" in
         report
         mutations
         ;;
-    *) fail "usage: proofs/prove.sh all|code|model|mutations" ;;
+    *) fail "usage: proofs/scratch/prove.sh all|code|model|mutations" ;;
 esac

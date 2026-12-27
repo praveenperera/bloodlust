@@ -1,6 +1,6 @@
-//! Records what the real allocator does, for the replay through the Lean model in `proofs/lean`
+//! Records what the real allocator does, for the replay through the Lean model in `proofs/scratch/lean`
 //!
-//! `just prove` runs this and compares every result and counter with the model. Without a file
+//! `just prove-scratch` runs this and compares every result and counter with the model. Without a file
 //! to write to there is nothing to test, so an ordinary test run ignores it
 
 #![cfg(feature = "scratch")]
@@ -201,7 +201,7 @@ fn record<const N: usize>(random: &mut Random, out: &mut String) {
 }
 
 #[test]
-#[ignore = "writes a trace for `just prove`"]
+#[ignore = "writes a trace for `just prove-scratch`"]
 fn record_trace() {
     let path = env::var_os("SCRATCH_TRACE").expect("SCRATCH_TRACE names the file to write");
     let mut out = String::new();
