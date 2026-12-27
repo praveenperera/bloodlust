@@ -248,7 +248,7 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
         return Err(foreign_features(&reviewed, describe_features(resolved)));
     }
 
-    let report = session.analyze()?.remove(0);
+    let report = session.analyze()?.reports.remove(0);
     let built = &report.build().features;
     if reviewed.features() != built {
         return Err(foreign_features(&reviewed, describe_features(built)));
@@ -266,7 +266,7 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
     }
 
     let session = Session::open(&arguments.selection)?;
-    let reports = session.analyze()?;
+    let reports = session.analyze()?.reports;
     let content = if arguments.selection.is_batch() {
         batch::list(&reports, session.plan.unsupported)?
     } else {
@@ -317,9 +317,9 @@ impl<'a> Session<'a> {
     }
 
     /// Run one Cargo build with one driver report per selected target
-    fn analyze(&self) -> Result<Vec<DriverReport>, AnalysisError> {
+    fn analyze(&self) -> Result<analysis::Analysis, AnalysisError> {
         if self.plan.units.is_empty() {
-            return Ok(Vec::new());
+            return Ok(analysis::Analysis::default());
         }
         analysis::analyze(
             self.selection,

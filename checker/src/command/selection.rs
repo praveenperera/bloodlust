@@ -111,8 +111,16 @@ pub(super) struct SelectedUnit {
     pub(super) target: Target,
     /// Cargo's own description, compared with the built artifact
     pub(super) cargo_target: cargo_metadata::Target,
-    /// Upper bound of the features, because Cargo resolves the whole workspace at once here
+    /// Workspace features for early rejection of impossible single-target expectations only
     pub(super) resolved_features: FeatureSet,
+    pub(super) requirement: Requirement,
+}
+
+/// Only Cargo knows which dependency features enable a default binary
+#[derive(Debug)]
+pub(super) enum Requirement {
+    Required,
+    IfBuilt,
 }
 
 pub(super) struct UnsupportedLibrary {
@@ -189,6 +197,8 @@ pub(super) struct BuildPlan {
     pub(super) units: Vec<SelectedUnit>,
     pub(super) packages: Vec<PackageId>,
     pub(super) unsupported: Vec<UnsupportedLibrary>,
+    /// A binary may need its package library even when only binaries were requested
+    pub(super) other_libraries: Vec<(PackageId, cargo_metadata::Target)>,
     /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) sources: Sources,
     pub(super) workspace: std::path::PathBuf,
@@ -228,6 +238,7 @@ impl BuildPlan {
         let mut missing = selection.targets.clone();
         let mut units = Vec::new();
         let mut unsupported = Vec::new();
+        let mut other_libraries = Vec::new();
         let mut packages = Vec::new();
         for name in &names {
             let mut matching = members
@@ -251,6 +262,9 @@ impl BuildPlan {
                     continue;
                 };
                 if !selection.targets.is_empty() && !selection.targets.contains(&selector) {
+                    if selector == TargetSelector::Lib {
+                        other_libraries.push((package.id.clone(), target.clone()));
+                    }
                     continue;
                 }
                 if !seen.insert(selector.clone()) {
@@ -260,28 +274,34 @@ impl BuildPlan {
                     });
                 }
                 missing.remove(&selector);
-                let unit =
-                    match SelectedUnit::new(&metadata, package, name, target, selector.kind()) {
-                        Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
-                            unsupported.push(UnsupportedLibrary::resolve(
-                                &metadata,
-                                &package.id,
-                                name,
-                                TargetName::try_from(target.name.clone())?,
-                            )?);
-                            continue;
-                        }
-                        other => other?,
-                    };
-                // Cargo skips binaries gated by missing features unless they were requested
-                if selection.targets.is_empty()
-                    && !target
-                        .required_features
-                        .iter()
-                        .all(|needed| unit.resolved_features.iter().any(|f| f.as_str() == needed))
+                let requirement = if selection.targets.is_empty()
+                    && matches!(selector, TargetSelector::Bin(_))
+                    && !target.required_features.is_empty()
                 {
-                    continue;
-                }
+                    Requirement::IfBuilt
+                } else {
+                    Requirement::Required
+                };
+                let unit = match SelectedUnit::new(
+                    &metadata,
+                    package,
+                    name,
+                    target,
+                    selector.kind(),
+                    requirement,
+                ) {
+                    Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
+                        other_libraries.push((package.id.clone(), target.clone()));
+                        unsupported.push(UnsupportedLibrary::resolve(
+                            &metadata,
+                            &package.id,
+                            name,
+                            TargetName::try_from(target.name.clone())?,
+                        )?);
+                        continue;
+                    }
+                    other => other?,
+                };
                 units.push(unit);
             }
         }
@@ -300,6 +320,7 @@ impl BuildPlan {
         Ok(Self {
             packages,
             unsupported,
+            other_libraries,
             sources: Sources::new(&metadata, toolchain, run, deadline),
             workspace: metadata.workspace_root.into_std_path_buf(),
             units,
@@ -314,6 +335,7 @@ impl SelectedUnit {
         name: &PackageName,
         cargo_target: &cargo_metadata::Target,
         kind: TargetKind,
+        requirement: Requirement,
     ) -> Result<Self, SelectionError> {
         let is_rust_library = cargo_target
             .crate_types
@@ -353,6 +375,7 @@ impl SelectedUnit {
 
         Ok(Self {
             package_id: package.id.clone(),
+            requirement,
             package: name.clone(),
             target: Target {
                 kind,
@@ -392,7 +415,7 @@ impl TargetSelector {
     }
 
     /// Returns whether Cargo would build `target` for this selection
-    fn selects(&self, target: &cargo_metadata::Target) -> bool {
+    pub(super) fn selects(&self, target: &cargo_metadata::Target) -> bool {
         match self {
             Self::Lib => target.kind.iter().any(|kind| {
                 matches!(

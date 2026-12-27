@@ -7,21 +7,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cargo_metadata::{Artifact, Message, diagnostic::DiagnosticLevel};
+use cargo_metadata::{Artifact, Message, TargetKind as CargoKind, diagnostic::DiagnosticLevel};
+use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    arguments::{Packages, Selection},
+    arguments::{Packages, Selection, TargetSelector},
     cache::{Build, Refused},
     messages::Style,
     process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
-    selection::{BuildPlan, FeatureListError, SelectedUnit, parse_features},
+    selection::{BuildPlan, FeatureListError, Requirement, SelectedUnit, parse_features},
     sources::Reuse,
     toolchain::Toolchain,
 };
 use crate::{
-    policy::{FeatureSet, Profile, Target, TargetKind},
+    policy::{FeatureSet, PackageName, Profile, Target, TargetKind},
     report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 
@@ -58,8 +59,11 @@ pub enum AnalysisError {
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
     /// Cargo did not report exactly one artifact for the selected target
-    #[error("cargo reported {0} artifacts for the selected target instead of one")]
-    ArtifactCount(usize),
+    #[error("cargo reported {0} artifacts for {1} instead of one")]
+    ArtifactCount(usize, String),
+    /// Cargo built a target with no corresponding driver request
+    #[error("cargo built {0} without a matching driver request")]
+    UnexpectedArtifact(String),
     /// Cargo reused an earlier artifact
     #[error("cargo reused an earlier build of the selected target, so it was not analyzed")]
     ReusedArtifact,
@@ -67,8 +71,8 @@ pub enum AnalysisError {
     #[error(transparent)]
     Features(#[from] FeatureListError),
     /// The driver did not write a report
-    #[error("the build succeeded but bloodlust-driver wrote no report for the selected target")]
-    MissingReport,
+    #[error("the build succeeded but bloodlust-driver wrote no report for {0}")]
+    MissingReport(String),
     /// The report is truncated, malformed, contradictory or from another version
     #[error("the driver report is invalid")]
     InvalidReport(#[source] serde_json::Error),
@@ -86,14 +90,45 @@ pub enum AnalysisError {
     },
 }
 
-/// Checks the whole selection in one Cargo build and verifies one report per unit
+#[derive(Default)]
+pub(super) struct Analysis {
+    pub(super) reports: Vec<DriverReport>,
+    pub(super) skipped: Vec<Skipped>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub(super) enum Skipped {
+    RequiredFeaturesDisabled {
+        package: PackageName,
+        target: Target,
+    },
+}
+
+impl Skipped {
+    pub(super) fn identity(&self) -> (&PackageName, &Target) {
+        match self {
+            Self::RequiredFeaturesDisabled { package, target } => (package, target),
+        }
+    }
+
+    pub(super) fn describe(&self) -> String {
+        let (package, target) = self.identity();
+        format!(
+            "cargo skipped package `{package}`, {} because required features are disabled",
+            describe_target(target)
+        )
+    }
+}
+
+/// Checks the whole selection in one Cargo build and verifies one report per built unit
 pub(super) fn analyze(
     selection: &Selection,
     plan: &BuildPlan,
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
-) -> Result<Vec<DriverReport>, AnalysisError> {
+) -> Result<Analysis, AnalysisError> {
     let request_path = run.path("request.json");
     let messages_path = run.path("messages.jsonl");
     let requests = plan
@@ -207,13 +242,24 @@ pub(super) fn analyze(
         });
     }
     let evidence = evidence?;
-    let reports = requests
-        .into_iter()
-        .zip(&plan.units)
-        .map(|(request, unit)| read_report(request, evidence.built_features(unit)?, toolchain))
-        .collect::<Result<Vec<_>, AnalysisError>>()?;
+    let mut analysis = Analysis::default();
+    for (request, unit) in requests.into_iter().zip(&plan.units) {
+        match evidence.built_features(unit, &request.report_path)? {
+            Some(features) => analysis
+                .reports
+                .push(read_report(request, features, toolchain)?),
+            None => {
+                let skipped = Skipped::RequiredFeaturesDisabled {
+                    package: request.package,
+                    target: request.target,
+                };
+                super::print_error(&format!("{}\n", skipped.describe()));
+                analysis.skipped.push(skipped);
+            }
+        }
+    }
     evidence.publish(cache, plan);
-    Ok(reports)
+    Ok(analysis)
 }
 
 fn read_report(
@@ -225,7 +271,11 @@ fn read_report(
     let content = match fs::read(&report_path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(AnalysisError::MissingReport);
+            return Err(AnalysisError::MissingReport(format!(
+                "package `{}`, {}",
+                request.package,
+                describe_target(&request.target)
+            )));
         }
         Err(error) => return Err(at(&report_path)(error)),
     };
@@ -277,20 +327,10 @@ impl Evidence {
                     DiagnosticLevel::Ice => evidence.reusable = None,
                     _ => {}
                 },
-                // a macro or build script can also link the selected library for the host
-                // only --target units put their outputs under the target triple
-                Message::CompilerArtifact(artifact)
-                    if plan.units.iter().any(|unit| is_selected(unit, &artifact))
-                        && artifact.filenames.iter().all(|path| {
-                            target_dirs
-                                .iter()
-                                .any(|dir| path.as_std_path().starts_with(dir))
-                        }) =>
-                {
-                    evidence.artifacts.push(artifact);
-                }
                 Message::CompilerArtifact(artifact) => {
-                    if let Some(deps) = &mut evidence.reusable {
+                    if requested(plan, &artifact, target_dirs)? {
+                        evidence.artifacts.push(artifact);
+                    } else if let Some(deps) = &mut evidence.reusable {
                         let reuse = plan.sources.reuse(&artifact.package_id);
                         deps.push((artifact, reuse));
                     }
@@ -313,7 +353,11 @@ impl Evidence {
         Ok(evidence)
     }
 
-    fn built_features(&self, unit: &SelectedUnit) -> Result<FeatureSet, AnalysisError> {
+    fn built_features(
+        &self,
+        unit: &SelectedUnit,
+        report: &Path,
+    ) -> Result<Option<FeatureSet>, AnalysisError> {
         if self.finished != Some(true) {
             return Err(AnalysisError::UnconfirmedBuild);
         }
@@ -323,12 +367,26 @@ impl Evidence {
             .filter(|artifact| is_selected(unit, artifact))
             .collect::<Vec<_>>();
         let [artifact] = selected.as_slice() else {
-            return Err(AnalysisError::ArtifactCount(selected.len()));
+            // a driver report without its artifact is inconsistent evidence, even for a gated bin
+            if selected.is_empty()
+                && matches!(unit.requirement, Requirement::IfBuilt)
+                && matches!(fs::symlink_metadata(report), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            {
+                return Ok(None);
+            }
+            return Err(AnalysisError::ArtifactCount(
+                selected.len(),
+                format!(
+                    "package `{}`, {}",
+                    unit.package,
+                    describe_target(&unit.target)
+                ),
+            ));
         };
         if artifact.fresh {
             return Err(AnalysisError::ReusedArtifact);
         }
-        Ok(parse_features(artifact.features.clone())?)
+        Ok(Some(parse_features(artifact.features.clone())?))
     }
 
     fn publish(&self, cache: Option<Build>, plan: &BuildPlan) {
@@ -351,6 +409,47 @@ impl Evidence {
     }
 }
 
+fn requested(
+    plan: &BuildPlan,
+    artifact: &Artifact,
+    target_dirs: &[PathBuf],
+) -> Result<bool, AnalysisError> {
+    // host copies linked by macros and build scripts have no target triple in their path
+    if artifact.profile.test
+        || !plan.packages.contains(&artifact.package_id)
+        || artifact.filenames.iter().any(|path| {
+            !target_dirs
+                .iter()
+                .any(|dir| path.as_std_path().starts_with(dir))
+        })
+    {
+        return Ok(false);
+    }
+    if plan.units.iter().any(|unit| is_selected(unit, artifact)) {
+        return Ok(true);
+    }
+    let target = &artifact.target;
+    let kind = if target.kind.contains(&CargoKind::Bin) {
+        "bin"
+    } else if TargetSelector::Lib.selects(target) {
+        if plan
+            .other_libraries
+            .iter()
+            .any(|(id, lib)| id == &artifact.package_id && lib == target)
+        {
+            return Ok(false);
+        }
+        "lib"
+    } else {
+        return Ok(false);
+    };
+    Err(AnalysisError::UnexpectedArtifact(format!(
+        "package `{}`, {kind} `{}`",
+        plan.sources.name(&artifact.package_id),
+        target.name
+    )))
+}
+
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
     let expected = &unit.cargo_target;
     let target = &artifact.target;
@@ -359,7 +458,6 @@ fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
         && target.name == expected.name
         && target.kind == expected.kind
         && target.src_path == expected.src_path
-        && !artifact.profile.test
 }
 
 fn verify_identity(expected: &BuildIdentity, found: &BuildIdentity) -> Result<(), AnalysisError> {

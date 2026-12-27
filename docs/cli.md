@@ -87,6 +87,8 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml \
   --expect reviewed.json --json result.json
 ```
 
+For a default selection, the checker asks Cargo which binaries it built. This includes gates such as `required-features = ["helper/x"]` on a dependency. If required features are disabled, `inventory` names the skipped binary and leaves it out of the expectation file. `check` also names it in the result under `skipped`, with the reason `required-features-disabled`. An expectation for a skipped binary is an error. A binary named with `--bin` must build.
+
 A workspace selection, several distinct packages or several distinct target options use one expectation file with a `targets` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
 
 For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If someone later adds a contract, the check reports an inventory mismatch.

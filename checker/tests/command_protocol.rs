@@ -962,7 +962,7 @@ fn a_missing_stale_duplicate_or_corrupt_report_is_refused() {
             "report-missing",
             |s, v| s.on_compile = v,
             String::new(),
-            "wrote no report",
+            "wrote no report for package `frame-demo`, bin `frame-demo`",
         ),
         (
             "report-planted",
@@ -1029,7 +1029,7 @@ fn cargo_must_confirm_one_new_artifact_of_the_target() {
         (
             "artifact-missing",
             |m| drop(m.remove(0)),
-            "reported 0 artifacts",
+            "reported 0 artifacts for package `frame-demo`, bin `frame-demo`",
         ),
         (
             "artifact-twice",
@@ -1044,7 +1044,7 @@ fn cargo_must_confirm_one_new_artifact_of_the_target() {
         (
             "artifact-source",
             |m| m[0]["target"]["src_path"] = json!("/work/other.rs"),
-            "reported 0 artifacts",
+            "package `frame-demo`, bin `frame-demo` without a matching driver request",
         ),
         ("build-unfinished", |m| drop(m.pop()), "did not confirm"),
         (

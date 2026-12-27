@@ -371,6 +371,8 @@ For one target, `--json` writes a `CheckReport`. The exit status follows from it
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
 
+The command requests a driver report for every candidate binary. Cargo artifacts decide which default binaries with required features belong to the check. Only an absent artifact and absent report together establish a skip after a successful build. Host copies of a library linked into macros or build scripts are separate from target artifacts.
+
 For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. A reviewed empty target produces `no-contracts` and contributes no judgment. A library of an unsupported type can have that outcome only if no normal dependency path reaches `bloodlust` or `bloodlust-macros`. Otherwise its inventory has `"roots": null` and its outcome is a tool failure. Only complete results count toward the contract totals. Any error, inventory mismatch or absence of judgments gives status 2. Otherwise a failed contract gives status 1 and all passes give status 0.
 
 ## Where to find each part

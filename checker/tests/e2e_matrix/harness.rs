@@ -1034,3 +1034,6 @@ fn workspace_empty_targets_are_neutral_only_when_reviewed_and_contract_free() {
         "{text}"
     );
 }
+
+#[path = "harness/gates.rs"]
+mod gates;

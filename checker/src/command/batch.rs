@@ -62,15 +62,6 @@ impl Entry {
         }
     }
 
-    fn result(&self, outcome: Outcome) -> TargetResult<'_> {
-        let (package, target) = self.identity();
-        TargetResult {
-            package,
-            target,
-            outcome,
-        }
-    }
-
     fn judge(&self, report: DriverReport) -> Outcome {
         let features = match self {
             Self::Reviewed(file) => file.features(),
@@ -171,15 +162,17 @@ pub(super) fn list(
 }
 
 #[derive(Serialize)]
-struct Results<'a> {
+struct Results {
     schema: ReportSchema,
-    targets: Vec<TargetResult<'a>>,
+    targets: Vec<TargetResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<super::analysis::Skipped>,
 }
 
 #[derive(Serialize)]
-struct TargetResult<'a> {
-    package: &'a PackageName,
-    target: &'a Target,
+struct TargetResult {
+    package: PackageName,
+    target: Target,
     outcome: Outcome,
 }
 
@@ -207,8 +200,8 @@ struct Totals {
 }
 
 impl Totals {
-    fn record(&mut self, result: &TargetResult<'_>) {
-        let name = label(result.package, result.target);
+    fn record(&mut self, result: &TargetResult) {
+        let name = label(&result.package, &result.target);
         let Outcome::Report(report) = &result.outcome else {
             self.empty += 1;
             print_error(&format!("{name} has no contracts, not judged\n"));
@@ -264,47 +257,69 @@ pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandEr
     let mut reviewed: Inventory = read_expectation(&arguments.expect)?;
     let session = Session::open(&arguments.selection)?;
     let plan = &session.plan;
-    let ordered = plan
-        .units
-        .iter()
-        .map(|unit| reviewed.take(&unit.package, &unit.target))
-        .collect::<Result<Vec<_>, _>>()?;
-    let unsupported = plan
-        .unsupported
-        .iter()
-        .map(|unit| reviewed.take(&unit.package, &unit.target))
-        .collect::<Result<Vec<_>, _>>()?;
-    if !reviewed.targets.is_empty() {
-        return Err(CommandError::Coverage(
-            "unexpected or duplicate target".into(),
-        ));
-    }
-
     // a failed shared build cannot establish that any of its reports are complete
-    let targets = match session.analyze() {
-        Ok(reports) => {
-            let judged = ordered
-                .iter()
-                .zip(reports)
-                .map(|(entry, report)| entry.result(entry.judge(report)));
-            let others = unsupported
-                .iter()
-                .zip(&plan.unsupported)
-                .map(|(entry, library)| entry.result(entry.uninspected(library)));
-            judged.chain(others).collect()
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    match session.analyze() {
+        Ok(analysis) => {
+            skipped = analysis.skipped;
+            for binary in &skipped {
+                if reviewed
+                    .targets
+                    .iter()
+                    .any(|entry| entry.identity() == binary.identity())
+                {
+                    return Err(CommandError::Coverage(format!(
+                        "unexpected entry, {}",
+                        binary.describe()
+                    )));
+                }
+            }
+            for report in analysis.reports {
+                let build = report.build();
+                let entry = reviewed.take(&build.package, &build.target)?;
+                targets.push(TargetResult {
+                    package: build.package.clone(),
+                    target: build.target.clone(),
+                    outcome: entry.judge(report),
+                });
+            }
+            for library in &plan.unsupported {
+                let entry = reviewed.take(&library.package, &library.target)?;
+                targets.push(TargetResult {
+                    package: library.package.clone(),
+                    target: library.target.clone(),
+                    outcome: entry.uninspected(library),
+                });
+            }
+            if let Some(extra) = reviewed.targets.first() {
+                let (package, target) = extra.identity();
+                return Err(CommandError::Coverage(format!(
+                    "unexpected or duplicate target: {}",
+                    label(package, target)
+                )));
+            }
         }
         Err(error) => {
             let report = failure(&error.into());
-            ordered
+            let units = plan.units.iter().map(|unit| (&unit.package, &unit.target));
+            let libraries = plan
+                .unsupported
                 .iter()
-                .chain(&unsupported)
-                .map(|entry| entry.result(Outcome::Report(Box::new(report.clone()))))
-                .collect()
+                .map(|lib| (&lib.package, &lib.target));
+            for (package, target) in units.chain(libraries) {
+                targets.push(TargetResult {
+                    package: package.clone(),
+                    target: target.clone(),
+                    outcome: Outcome::Report(Box::new(report.clone())),
+                });
+            }
         }
-    };
+    }
     let results = Results {
         schema: ReportSchema,
         targets,
+        skipped,
     };
     write_result(&arguments.json, &results)?;
     let mut totals = Totals::default();
