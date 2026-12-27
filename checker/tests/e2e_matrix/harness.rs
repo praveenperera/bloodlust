@@ -1076,20 +1076,36 @@ fn a_selected_runtime_still_has_to_earn_its_meter_rules() {
         assert_eq!(report["roots"], reference["report"]["roots"]);
         assert_eq!(report["assumptions"], reference["report"]["assumptions"]);
     }
-    let meter = root.join("src/meter.rs");
-    let source = fs::read_to_string(&meter).unwrap();
-    fs::write(&meter, format!("{source}\n")).unwrap();
+    // a reused exemption would hide the clock read in the changed guard
+    let source = project.edit(
+        "../src/meter.rs",
+        "match open_scope() {",
+        "let _ = std::time::Instant::now(); match open_scope() {",
+    );
     let edited = check(1);
     assert_eq!(edited["verdict"], "fail");
+    for rule in ["meter::enter-budget", "meter::budget-guard-drop"] {
+        assert!(
+            reference["report"]["roots"][0]["rule_hits"][rule]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            edited["roots"][0]["rule_hits"].get(rule).is_none(),
+            "{edited:#}"
+        );
+    }
     assert!(
         edited["roots"][0]["findings"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["code"] == "BL202")
+            .any(|f| f["code"] == "BL101" && f["violation"]["service"] == "clock"),
+        "{edited:#}"
     );
-    fs::write(&meter, source).unwrap();
-    assert_eq!(check(0)["verdict"], "pass");
+    project.write("../src/meter.rs", &source);
+    assert_eq!(check(0)["roots"], reference["report"]["roots"]);
 }
 
 #[test]
