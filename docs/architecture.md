@@ -16,9 +16,9 @@ The formats below are contracts between the parts. A change to one has to reach 
 ## From source to verdict
 
 1. `#[contract]` checks its own syntax. It asks the library for a budget guard when there is a budget, and a marker when the checker asks for one.
-2. `cargo bloodlust check` verifies the project compiler and checks the selected target with the driver as compiler wrapper.
-3. The driver applies MIR settings to every target crate. In the selected crate it finds the markers and builds a graph of everything that they can reach.
-4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification-checker.md) covers this step.
+2. `cargo bloodlust check` verifies the project compiler and checks the selected targets with the driver as compiler wrapper.
+3. The driver applies MIR settings to every target crate. In each selected crate it finds the markers and builds a graph of everything that they can reach.
+4. The analysis moves services, allocation and unknowns from callees to callers, and compares each contract with the result. [What is proven about the checker](verification.md#the-checker) covers this step.
 5. The command matches the report with this run and with the reviewed expectation file, then sets the exit status.
 
 An ordinary stable build stops after the first step. The body that the checker analyzes has the same instrumentation as the one that runs.
@@ -174,7 +174,7 @@ The macro writes fields in this order and services in the order of the `service`
 
 A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
 
-Only contracts in the selected target become roots. Dependencies compile without markers. The checker follows their contracted functions like any other call.
+Each selected target has its own contract roots. Dependencies outside the selection compile without markers. The checker follows their contracted functions like any other call.
 
 ## Checker
 
@@ -209,20 +209,20 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of four ways.
+Cargo starts the driver instead of `rustc`. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
 
 | Invocation | Treatment |
 |---|---|
 | Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
 | Target dependency | Compiled inside the driver with MIR settings and without markers |
-| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with MIR settings, without markers, to identify the runtime |
+| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with MIR settings to identify the runtime. Only selected units request markers |
 | The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with MIR settings and a request for markers, then analyzed |
 
 The compiler callback asks rustc to encode MIR for all functions, sets the MIR optimization level to zero, and disables MIR inlining. These settings preserve calls across crate boundaries without enabling unstable syntax in the project.
 
-For a runtime dependency, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read by the compiler against [`runtime.rs`](../checker/src/driver/runtime.rs). It excludes builds with injected crate attributes or `cfg(test)`. Disabled features can leave files out.
+For a runtime library, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read against [`runtime.rs`](../checker/src/driver/runtime.rs). Features can leave files out. The driver rejects injected crate attributes or `cfg(test)`.
 
-The same source can call different code if a dependency takes the name `std`. The driver permits only `bloodlust_macros` as an explicit dependency when `contract` is enabled. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
+The same source can call different code if a dependency takes the name `std`. With the `contract` feature, the driver requires exactly one explicit dependency, `bloodlust_macros`. Without it, no explicit dependency is allowed. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
 
 The driver locks each record before rustc can announce its metadata to Cargo. A consumer that starts early waits on that lock. After a successful build, the driver writes the package name, version and SHA-256 hash of each library and metadata file beside that file, with `.bloodlust` appended to its name.
 
@@ -326,7 +326,7 @@ Existing wrappers and flags are handled by where they come from.
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
-The request file is a `DriverRequest`.
+The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 
 ```json
 {
@@ -342,11 +342,12 @@ The request file is a `DriverRequest`.
 
 It leaves out features and the compiler commit on purpose. The driver reports what it observed, and the command compares that with the expectation file and the pin.
 
-Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. Linked host tools go to the original compiler. The driver analyzes the one unit that satisfies all of these.
+Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. Linked host tools go to the original compiler. The driver analyzes each unit that satisfies all these conditions for a request.
 
 - It has `--target` equal to `host` or is a Cargo metadata check on the implicit host
 - `CARGO_PRIMARY_PACKAGE` is set and `CARGO_PKG_NAME` equals `package`
 - The crate name equals the target name with dashes replaced by underscores
+- For a binary, `CARGO_BIN_NAME` matches the name before replacement
 - The crate type matches the target kind or Cargo requested that target's test harness
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
@@ -377,19 +378,23 @@ The text shows up to eight places so that a finding and its advice fit on a smal
 
 A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, check modes, verdicts and root counts are derived, then compared with the stored values.
 
-A report without roots parses and has the verdict `pass`. Only the comparison with the expectation file, which always has a root, turns it into a failure. Never use a driver report as the result of a check.
+A report without roots parses and has the verdict `pass`. The command returns an inventory mismatch for missing roots or a separate `no-contracts` outcome for an explicitly empty target in a group. Never use a driver report as the result of a check.
 
 ### Result file and exit status
 
-`--json` writes a `CheckReport`, and the exit status follows from it.
+For one target, `--json` writes a `CheckReport`. The exit status follows from it.
 
 | `result` | Other fields | Exit status |
 |---|---|---|
 | `complete` | `schema`, `report` | 0 or 1 by the verdict of `report` |
 | `inventory-mismatch` | `schema`, `mismatches` (at least one, each with a `code`), `report` | 2 |
-| `tool-failure` | `schema`, `message` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` with the first five compiler errors and a count of further errors | 2 |
 
 A different package, target, feature set, profile, host, run ID or compiler is a `tool-failure`, not an inventory mismatch.
+
+The command requests a driver report for every candidate binary. Cargo artifacts decide which default binaries with required features belong to the check. Only an absent artifact and absent report together establish a skip after a successful build. Host copies of a library linked into macros or build scripts are separate from target artifacts.
+
+For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. A reviewed empty target produces `no-contracts` and contributes no judgment. A library of an unsupported type can have that outcome only if no normal dependency path reaches `bloodlust` or `bloodlust-macros`. Otherwise its inventory has `"roots": null` and its outcome is a tool failure. Only complete results count toward the contract totals. Any error, inventory mismatch or absence of judgments gives status 2. Otherwise a failed contract gives status 1 and all passes give status 0.
 
 ## Where to find each part
 
@@ -397,6 +402,7 @@ A different package, target, feature set, profile, host, run ID or compiler is a
 |---|---|
 | Meter | `src/meter.rs`, `src/meter/`, `tests/meter*` |
 | Scratch storage | `src/scratch.rs`, `src/scratch/`, `tests/scratch*`, `tests/ui/scratch/`, `examples/scratch_intersection.rs` |
+| Proofs, described in [Verification](verification.md) | `src/scratch/proofs.rs`, `src/scratch/proofs/`, `checker/src/{graph,policy,report}/proof.rs`, `proofs/` |
 | Scoped resources | `src/linear.rs`, `tests/linear*`, `tests/ui/linear/` |
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |

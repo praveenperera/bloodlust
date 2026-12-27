@@ -157,14 +157,14 @@ impl Consumer {
     ///
     /// Only a directory with the two binaries is added to the path of the system
     pub fn check(&self, selection: Selection, profile: Profile) -> Checked {
-        self.check_with_env(selection, profile, [])
+        self.check_with_env(selection, profile, &[])
     }
 
-    pub fn check_with_env<const N: usize>(
+    pub fn check_with_env(
         &self,
         selection: Selection,
         profile: Profile,
-        vars: [(&str, &str); N],
+        vars: &[(&str, &str)],
     ) -> Checked {
         let tools = self.root.path("tools");
         let unrelated = self.root.path("unrelated");
@@ -187,7 +187,7 @@ impl Consumer {
         command
             .arg("bloodlust")
             .current_dir(&unrelated)
-            .envs(vars)
+            .envs(vars.iter().copied())
             .env(MARKERS, "1")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
         let result = self.root.path("result.json");
@@ -742,5 +742,481 @@ fn a_new_session_reuses_dependencies_unless_they_read_the_changed_id() {
     assert!(run("456", true).contains(&"scene".to_owned()));
 }
 
+#[test]
+fn build_errors_have_source_locations_and_count_omissions() {
+    let project = Consumer::new("compile-errors");
+    let mut source = "fn main() {\n".to_owned();
+    for _ in 0..7 {
+        source.push_str("    let _: u32 = true;\n");
+    }
+    source.push_str("}\n");
+    project.write("frame-renderer/src/main.rs", &source);
+    let result = project.root.path("errors.json");
+    let output = start(
+        clean_command(&binary(COMMAND)),
+        &project.fixtures(),
+        crate::controls::RENDERER.selection,
+        Profile::Dev,
+        &result,
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[E0308]"), "{stderr}");
+    let report: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(report["result"], "tool-failure");
+    let diagnostics = &report["diagnostics"];
+    assert_eq!(diagnostics["remaining"], 2, "{report}");
+    let errors = diagnostics["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 5);
+    for (i, error) in errors.iter().enumerate() {
+        assert_eq!(error["code"], "E0308");
+        assert_eq!(error["message"], "mismatched types");
+        let at = &error["location"];
+        assert!(
+            at["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("frame-renderer/src/main.rs")
+        );
+        assert_eq!(at["line"], i + 2);
+        assert_eq!(at["column"], 18);
+    }
+}
+
 #[path = "harness/reuse.rs"]
 mod reuse;
+
+#[test]
+fn batch_inventory_covers_every_target_and_builds_shared_crates_once() {
+    let project = Consumer::new("batch");
+    let root = project.root.path("consumer/batch");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['one','two','shared','derive']\n",
+    )
+    .unwrap();
+    for package in ["one", "two", "shared"] {
+        let dir = root.join(package);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let dependencies = if package == "shared" {
+            ""
+        } else {
+            "[dependencies]\nbloodlust={path='../..'}\nshared={path='../shared'}\n"
+        };
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{package}'\nversion='1.0.0'\nedition='2024'\n{dependencies}"),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(root.join("derive/src")).unwrap();
+    fs::write(
+        root.join("derive/Cargo.toml"),
+        "[package]\nname='derive'\nversion='1.0.0'\nedition='2024'\n[lib]\nproc-macro=true\n",
+    )
+    .unwrap();
+    fs::write(root.join("derive/src/lib.rs"), "").unwrap();
+    fs::write(root.join("shared/src/lib.rs"), "pub fn read() -> u8 { 7 }").unwrap();
+    fs::write(
+        root.join("one/src/lib.rs"),
+        "#[bloodlust::contract(effects())] pub fn read() -> u8 { shared::read() }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("one/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = one::read(); }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("two/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = std::time::Instant::now(); }",
+    )
+    .unwrap();
+
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let invoke = |action: &str, selection: &[&str], expected| {
+        batch_command(&root, action, selection, expected)
+    };
+    let packages = [
+        "-p", "one", "-p", "two", "--lib", "--lib", "--bin", "one", "--bin", "two",
+    ];
+    let (entries, cold) = invoke("inventory", &packages, 0);
+    assert_eq!(entries["targets"].as_array().unwrap().len(), 3);
+    assert_eq!(cold.matches("Checking shared ").count(), 1, "{cold}");
+    let (result, warm) = invoke("check", &packages, 1);
+    assert!(!warm.contains("Checking shared "), "{warm}");
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert_eq!(
+        targets
+            .iter()
+            .filter(|t| t["outcome"]["report"]["verdict"] == "pass")
+            .count(),
+        2
+    );
+    assert_eq!(targets[2]["outcome"]["report"]["verdict"], "fail");
+    assert_eq!(targets[2]["package"], "two");
+    let (_, missing) = invoke("check", &["-p", "one", "-p", "two", "-p", "shared"], 2);
+    assert!(missing.contains("missing package `shared`"), "{missing}");
+
+    let (mut all, _) = invoke("inventory", &["--workspace"], 0);
+    let (result, text) = invoke("check", &["--workspace"], 1);
+    assert!(text.contains("has no contracts"), "{text}");
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 5);
+    assert_eq!(all["targets"].as_array().unwrap().len(), 5);
+    let unsupported = targets
+        .iter()
+        .find(|target| target["package"] == "derive")
+        .unwrap();
+    assert_eq!(unsupported["outcome"]["result"], "no-contracts");
+    assert_eq!(
+        text.lines().last(),
+        Some(
+            "total: targets judged 3, without contracts 2, with errors 0, contracts passed 2, failed 1"
+        )
+    );
+    let empty = targets
+        .iter()
+        .find(|target| target["package"] == "shared")
+        .unwrap();
+    assert_eq!(empty["outcome"]["result"], "no-contracts");
+    assert!(empty["outcome"].get("report").is_none());
+    assert!(
+        targets
+            .iter()
+            .any(|target| target["outcome"]["report"]["verdict"] == "fail")
+    );
+    let targets = all["targets"].as_array_mut().unwrap();
+    targets.push(targets[0].clone());
+    fs::write(root.join("review.json"), serde_json::to_vec(&all).unwrap()).unwrap();
+    let (_, extra) = invoke("check", &["--workspace"], 2);
+    assert!(extra.contains("duplicate target"), "{extra}");
+    invoke(
+        "inventory",
+        &["--workspace", "--bin", "one", "--bin", "two"],
+        0,
+    );
+    let (only, _) = invoke("check", &["--workspace", "--bin", "one", "--bin", "two"], 1);
+    assert_eq!(only["targets"].as_array().unwrap().len(), 2);
+    fs::write(
+        root.join("two/src/main.rs"),
+        "#[bloodlust::contract(effects())] fn main() { let _ = shared::read(); }",
+    )
+    .unwrap();
+    let bins = ["--workspace", "--bin", "one", "--bin", "two"];
+    let (passing, _) = invoke("check", &bins, 0);
+    assert!(
+        passing["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|target| target["outcome"]["report"]["verdict"] == "pass")
+    );
+    fs::write(
+        root.join("two/src/main.rs"),
+        "fn main() { let _: u8 = false; }",
+    )
+    .unwrap();
+    let (failed, text) = invoke("check", &bins, 2);
+    assert!(
+        text.ends_with("with errors 2, no contracts were judged\n"),
+        "{text}"
+    );
+    let errors = failed["targets"].as_array().unwrap();
+    assert_eq!(errors.len(), 2);
+    for entry in errors {
+        assert_eq!(entry["outcome"]["result"], "tool-failure");
+        assert_eq!(
+            entry["outcome"]["diagnostics"]["errors"][0]["code"],
+            "E0308"
+        );
+    }
+}
+
+fn batch_command(root: &Path, action: &str, selection: &[&str], expected: i32) -> (Value, String) {
+    let mut cmd = clean_command(&binary(COMMAND));
+    cmd.current_dir(root)
+        .env("BLOODLUST_CACHE_DIR", root.parent().unwrap().join("cache"))
+        .arg(action)
+        .args(["--manifest-path", "Cargo.toml"])
+        .args(selection);
+    let path = if action == "inventory" {
+        let _ = fs::remove_file(root.join("review.json"));
+        cmd.args(["--out", "review.json"]);
+        "review.json"
+    } else {
+        cmd.args(["--expect", "review.json", "--json", "results.json"]);
+        "results.json"
+    };
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(expected), "{stderr}");
+    let json: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+    (json, stderr)
+}
+
+#[test]
+fn workspace_requires_a_judgment_even_for_the_runtime_and_its_macro() {
+    let project = Consumer::new("empty-workspace");
+    let root = project.root.path("consumer");
+    let (inventory, _) = batch_command(&root, "inventory", &["--workspace"], 0);
+    let entries = inventory["targets"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["roots"] == serde_json::json!([])),
+        "{entries:?}"
+    );
+    let (result, text) = batch_command(&root, "check", &["--workspace"], 2);
+    let targets = result["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .all(|t| t["outcome"]["result"] == "no-contracts"),
+        "{targets:?}"
+    );
+    assert!(text.contains("package `bloodlust-macros`"), "{text}");
+    assert!(text.ends_with("no contracts were judged\n"), "{text}");
+}
+
+#[test]
+fn workspace_empty_targets_are_neutral_only_when_reviewed_and_contract_free() {
+    let project = Consumer::new("mixed");
+    let root = project.root.path("consumer/mixed");
+    for name in ["corelib", "plain", "derive"] {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(root.join(name).join("src/lib.rs"), "").unwrap();
+        let options = if name == "derive" {
+            "[lib]\nproc-macro=true\n[dependencies]\nreader={package='corelib',path='../corelib',optional=true}\n[dev-dependencies]\nbloodlust={path='../..'}"
+        } else {
+            "[dependencies]\nbloodlust={path='../..'}"
+        };
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\n{options}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['corelib','plain','derive']\n",
+    )
+    .unwrap();
+    let contract = "#[bloodlust::contract(effects())] pub fn read() {}";
+    fs::write(root.join("corelib/src/lib.rs"), contract).unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let workspace = ["--workspace"];
+    let (inventory, _) = batch_command(&root, "inventory", &workspace, 0);
+    let entries = inventory["targets"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    for name in ["derive", "plain"] {
+        let entry = entries.iter().find(|e| e["package"] == name).unwrap();
+        assert_eq!(entry["roots"], serde_json::json!([]));
+    }
+    let (checked, text) = batch_command(&root, "check", &workspace, 0);
+    let targets = checked["targets"].as_array().unwrap();
+    assert_eq!(
+        targets
+            .iter()
+            .filter(|t| t["outcome"]["result"] == "no-contracts")
+            .count(),
+        2
+    );
+    assert_eq!(
+        text.lines().last(),
+        Some(
+            "total: targets judged 1, without contracts 2, with errors 0, contracts passed 1, failed 0"
+        )
+    );
+
+    fs::write(root.join("plain/src/lib.rs"), contract).unwrap();
+    let (added, text) = batch_command(&root, "check", &workspace, 2);
+    assert!(
+        added["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["package"] == "plain" && t["outcome"]["result"] == "inventory-mismatch")
+    );
+    assert!(
+        text.ends_with("with errors 1, contracts passed 1, failed 0\n"),
+        "{text}"
+    );
+    fs::write(root.join("plain/src/lib.rs"), "").unwrap();
+    fs::write(
+        root.join("corelib/src/lib.rs"),
+        contract.replace("{}", "{ let _ = std::time::Instant::now(); }"),
+    )
+    .unwrap();
+    let (_, text) = batch_command(&root, "check", &workspace, 1);
+    assert!(text.ends_with("contracts passed 0, failed 1\n"), "{text}");
+
+    // the optional edge through an alias now reaches bloodlust transitively
+    let enabled = ["--workspace", "--all-features"];
+    let (unknown, text) = batch_command(&root, "check", &enabled, 2);
+    assert!(
+        text.contains("Add the `rlib` crate type") && text.contains("`-p`"),
+        "{text}"
+    );
+    assert!(
+        unknown["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["package"] == "derive" && t["outcome"]["result"] == "tool-failure")
+    );
+    let (inventory, _) = batch_command(&root, "inventory", &enabled, 0);
+    let entry = inventory["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["package"] == "derive")
+        .unwrap();
+    assert_eq!(entry.get("roots"), Some(&Value::Null));
+    let (_, text) = batch_command(&root, "check", &enabled, 2);
+    assert!(
+        text.ends_with("with errors 1, contracts passed 0, failed 1\n"),
+        "{text}"
+    );
+
+    // a renamed macro package alone is enough to make a cdylib unsafe to skip
+    fs::write(root.join("derive/Cargo.toml"), "[package]\nname='derive'\nversion='1.0.0'\nedition='2024'\n[lib]\ncrate-type=['cdylib']\n[dependencies]\nattr={package='bloodlust-macros',path='../../bloodlust-macros'}\n").unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    batch_command(&root, "inventory", &workspace, 0);
+    let (_, text) = batch_command(&root, "check", &workspace, 2);
+    assert!(
+        text.contains("cannot check the library of `derive`"),
+        "{text}"
+    );
+}
+
+#[path = "harness/gates.rs"]
+mod gates;
+
+#[test]
+fn a_selected_runtime_still_has_to_earn_its_meter_rules() {
+    let project = Consumer::new("selected-runtime");
+    let root = project.root.path("consumer");
+    project.edit(
+        "../Cargo.toml",
+        "members = [\"bloodlust-macros\"]",
+        "members = [\"bloodlust-macros\", \"user\"]",
+    );
+    fs::create_dir_all(root.join("user/src")).unwrap();
+    fs::write(root.join("user/Cargo.toml"), "[package]\nname='user'\nversion='1.0.0'\nedition='2024'\n[dependencies]\nbloodlust={path='..'}\n").unwrap();
+    fs::write(
+        root.join("user/src/lib.rs"),
+        "#[bloodlust::contract(effects(), no_alloc)] pub fn fine(x: u8) -> u8 { x }",
+    )
+    .unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let single = ["-p", "user", "--lib"];
+    batch_command(&root, "inventory", &single, 0);
+    let (reference, _) = batch_command(&root, "check", &single, 0);
+    assert_eq!(reference["report"]["verdict"], "pass");
+    let workspace = ["--workspace"];
+    batch_command(&root, "inventory", &workspace, 0);
+    let check = |status| {
+        let (result, _) = batch_command(&root, "check", &workspace, status);
+        let targets = result["targets"].as_array().unwrap();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t["package"] == "bloodlust" && t["outcome"]["result"] == "no-contracts")
+        );
+        targets.iter().find(|t| t["package"] == "user").unwrap()["outcome"]["report"].clone()
+    };
+    for _ in 0..2 {
+        let report = check(0);
+        assert_eq!(report["roots"], reference["report"]["roots"]);
+        assert_eq!(report["assumptions"], reference["report"]["assumptions"]);
+    }
+    // a reused exemption would hide the clock read in the changed guard
+    let source = project.edit(
+        "../src/meter.rs",
+        "match open_scope() {",
+        "let _ = std::time::Instant::now(); match open_scope() {",
+    );
+    let edited = check(1);
+    assert_eq!(edited["verdict"], "fail");
+    for rule in ["meter::enter-budget", "meter::budget-guard-drop"] {
+        assert!(
+            reference["report"]["roots"][0]["rule_hits"][rule]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            edited["roots"][0]["rule_hits"].get(rule).is_none(),
+            "{edited:#}"
+        );
+    }
+    assert!(
+        edited["roots"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "BL101" && f["violation"]["service"] == "clock"),
+        "{edited:#}"
+    );
+    project.write("../src/meter.rs", &source);
+    assert_eq!(check(0)["roots"], reference["report"]["roots"]);
+}
+
+#[test]
+fn batch_errors_name_the_entry_and_keep_the_policy_error() {
+    let project = Consumer::new("batch-policy");
+    let root = project.root.path("consumer");
+    let workspace = ["--workspace"];
+    let (mut review, _) = batch_command(&root, "inventory", &workspace, 0);
+    let index = review["targets"].as_array().unwrap().len() - 1;
+    assert_eq!(review["targets"][index]["package"], "bloodlust-macros");
+    let check = |review: &Value| {
+        let text = format!("\n\n{}", serde_json::to_string_pretty(review).unwrap());
+        fs::write(root.join("review.json"), text).unwrap();
+        batch_command(&root, "check", &workspace, 2).0
+    };
+    review["targets"][index]["schema"] = 1.into();
+    let empty = check(&review);
+    assert_eq!(
+        empty["targets"][index]["outcome"]["result"], "no-contracts",
+        "{empty}"
+    );
+
+    review["targets"][index]["schema"] = 2.into();
+    let wrong = check(&review);
+    assert!(
+        wrong["message"].as_str().unwrap().contains("schema 2"),
+        "{wrong}"
+    );
+
+    review["targets"][index]["schema"] = 1.into();
+    review["targets"][index]["roots"] = serde_json::json!([{
+        "path":"crate::read", "effects":["clok"], "allocation":{"kind":"unlimited"}
+    }]);
+    let assert_error = |review: &Value, mistake: &str| {
+        let typo = check(review);
+        let message = typo["message"].as_str().unwrap();
+        let file = fs::read_to_string(root.join("review.json")).unwrap();
+        let line = file
+            .lines()
+            .position(|line| line.contains(mistake))
+            .unwrap()
+            + 1;
+        assert!(
+            message.contains("package `bloodlust-macros`, lib `bloodlust_macros`")
+                && message.contains(mistake)
+                && message.contains(&format!("at line {line} column ")),
+            "{message}, expected line {line}"
+        );
+    };
+    assert_error(&review, "clok");
+    let entry = review["targets"][index].as_object_mut().unwrap();
+    let roots = entry.remove("roots").unwrap();
+    entry.insert("rootz".into(), roots);
+    assert_error(&review, "rootz");
+}

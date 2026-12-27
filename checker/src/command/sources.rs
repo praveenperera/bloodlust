@@ -32,6 +32,8 @@ pub(super) enum Reuse {
 pub(super) struct Sources {
     origins: HashMap<PackageId, Origin>,
     expanders: HashSet<PackageId>,
+    runtime_inputs: HashSet<PackageId>,
+    names: HashMap<PackageId, String>,
     pub(super) key: blake3::Hash,
 }
 
@@ -74,6 +76,25 @@ impl Sources {
         for node in metadata.resolve.iter().flat_map(|graph| &graph.nodes) {
             for dep in &node.deps {
                 reverse.entry(&dep.pkg).or_default().push(&node.id);
+            }
+        }
+        // invalidate runtime records only for changes in the runtime dependency graph
+        let mut runtime_inputs = HashSet::new();
+        let mut pending = metadata
+            .packages
+            .iter()
+            .filter(|p| p.name.as_str() == "bloodlust")
+            .map(|p| &p.id)
+            .collect::<Vec<_>>();
+        while let Some(id) = pending.pop() {
+            if runtime_inputs.insert(id.clone())
+                && let Some(node) = metadata
+                    .resolve
+                    .iter()
+                    .flat_map(|graph| &graph.nodes)
+                    .find(|node| node.id == *id)
+            {
+                pending.extend(node.deps.iter().map(|dep| &dep.pkg));
             }
         }
         let mut expanders = HashSet::new();
@@ -124,11 +145,22 @@ impl Sources {
                 u8::from(expanders.contains(id)),
             ]);
         }
+        let names = metadata
+            .packages
+            .iter()
+            .map(|package| (package.id.clone(), package.name.to_string()))
+            .collect();
         Self {
             origins,
             expanders,
+            runtime_inputs,
+            names,
             key: key.finalize(),
         }
+    }
+
+    pub(super) fn supplies_runtime(&self, id: &PackageId) -> bool {
+        self.runtime_inputs.contains(id) || !self.origins.contains_key(id)
     }
 
     pub(super) fn reuse(&self, id: &PackageId) -> Reuse {
@@ -139,6 +171,11 @@ impl Sources {
         } else {
             Reuse::Track
         }
+    }
+
+    /// Returns the name for people, or the whole ID of a package that the metadata does not list
+    pub(super) fn name<'a>(&'a self, id: &'a PackageId) -> &'a str {
+        self.names.get(id).unwrap_or(&id.repr)
     }
 }
 

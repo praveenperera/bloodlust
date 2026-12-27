@@ -48,12 +48,11 @@ pub struct Invocation {
 pub enum Unit {
     /// Probe or host unit, which the wrapped compiler gets unchanged and without markers
     Forward,
-    /// Dependency that needs MIR but no markers
-    Dependency,
-    /// Library that may provide the reviewed instrumentation
-    Runtime(Candidate),
-    /// Unit whose contracts become roots
-    Selected(Box<DriverRequest>),
+    /// A target crate can both supply instrumentation and have its own contracts
+    Target {
+        request: Option<Box<DriverRequest>>,
+        runtime: Option<Candidate>,
+    },
 }
 
 /// Facts that Cargo passes through the environment
@@ -65,6 +64,8 @@ pub struct CargoUnit {
     pub version: Option<String>,
     /// Whether `CARGO_PRIMARY_PACKAGE` is set
     pub is_primary: bool,
+    /// Exact Cargo binary name before rustc replaces hyphens with underscores
+    pub bin_name: Option<String>,
 }
 
 impl Invocation {
@@ -77,17 +78,22 @@ impl Invocation {
             package: utf8_env("CARGO_PKG_NAME")?,
             version: utf8_env("CARGO_PKG_VERSION")?,
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
+            bin_name: utf8_env("CARGO_BIN_NAME")?,
         };
         let options = UnitOptions::parse(&args)?;
         // without --target Cargo still checks the target crates but links the host tools
         let unit = if options.target().is_some()
             || (options.is_check() && env::var_os("CARGO_CRATE_NAME").is_some())
         {
-            Unit::classify(&options, &cargo, Some(read_request()?))?
+            Unit::classify(&options, &cargo, read_requests()?)?
         } else {
             Unit::Forward
         };
-        if let Unit::Selected(request) = &unit {
+        if let Unit::Target {
+            request: Some(request),
+            ..
+        } = &unit
+        {
             options.record(&request.report_path)?;
         }
 
@@ -118,12 +124,13 @@ impl Unit {
     pub fn classify(
         options: &UnitOptions,
         cargo: &CargoUnit,
-        request: Option<DriverRequest>,
+        requests: impl IntoIterator<Item = DriverRequest>,
     ) -> Result<Self, WrapperError> {
         if options.target().is_none() && !options.is_check() {
             return Ok(Self::Forward);
         }
-        let request = request.ok_or(WrapperError::MissingRequest)?;
+        let mut requests = requests.into_iter().peekable();
+        let request = requests.peek().ok_or(WrapperError::MissingRequest)?;
         if options
             .target()
             .is_some_and(|target| target != request.host.as_str())
@@ -131,18 +138,21 @@ impl Unit {
             return Ok(Self::Forward);
         }
 
-        if cargo.is_primary
-            && options.selects(cargo.package.as_deref(), &request.package, &request.target)
-        {
-            return Ok(Self::Selected(Box::new(request)));
-        }
-        if cargo.package.as_deref() == Some("bloodlust")
+        let request = requests
+            .find(|request| {
+                cargo.is_primary
+                    && cargo
+                        .bin_name
+                        .as_deref()
+                        .is_none_or(|name| name == request.target.name.as_str())
+                    && options.selects(cargo.package.as_deref(), &request.package, &request.target)
+            })
+            .map(Box::new);
+        let runtime = (cargo.package.as_deref() == Some("bloodlust")
             && cargo.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
-            && options.is_runtime_library()
-        {
-            return Ok(Self::Runtime(Candidate::default()));
-        }
-        Ok(Self::Dependency)
+            && options.is_runtime_library())
+        .then(Candidate::default);
+        Ok(Self::Target { request, runtime })
     }
 }
 
@@ -152,14 +162,23 @@ fn utf8(arg: &OsString) -> Result<String, WrapperError> {
         .ok_or_else(|| WrapperError::NotUnicode(arg.to_string_lossy().into_owned()))
 }
 
-fn read_request() -> Result<DriverRequest, WrapperError> {
+fn read_requests() -> Result<Vec<DriverRequest>, WrapperError> {
     let path = utf8_env(REQUEST_ENV)?.ok_or(WrapperError::MissingRequest)?;
     let text = fs::read(Path::new(&path)).map_err(|source| WrapperError::ReadRequest {
         path: path.clone(),
         source,
     })?;
 
-    serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Requests {
+        One(Box<DriverRequest>),
+        Many(Vec<DriverRequest>),
+    }
+    match serde_json::from_slice(&text).map_err(WrapperError::ParseRequest)? {
+        Requests::One(request) => Ok(vec![*request]),
+        Requests::Many(requests) => Ok(requests),
+    }
 }
 
 /// Identity of the compiler that Cargo selected

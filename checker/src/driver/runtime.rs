@@ -7,7 +7,7 @@ use std::{
 };
 
 use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::{Compiler, Config};
+use rustc_interface::interface::Compiler;
 use rustc_metadata::creader::CStore;
 use rustc_middle::ty::TyCtxt;
 use rustc_session::{
@@ -21,11 +21,45 @@ use rustc_span::{
 
 use super::from_sysroot;
 
-// a path dependency can declare the same package name and version as the published library
+/// Checks both the extern prelude and what rustc actually loaded through it
+fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
+    const MACROS: &str = "bloodlust_macros";
+    // an extra --extern can replace a standard crate or go unused and never be loaded
+    let externs = &tcx.sess.opts.externs;
+    if !tcx.sess.config.iter().any(|(name, value)| {
+        *name == sym::feature && value.is_some_and(|s| s.as_str() == "contract")
+    }) {
+        return externs.iter().next().is_none()
+            && tcx.crates(()).iter().all(|k| from_sysroot(tcx, *k));
+    }
+    if externs.iter().len() != 1
+        || !externs
+            .get(MACROS)
+            .and_then(|entry| entry.files())
+            .is_some_and(|files| files.count() == 1)
+    {
+        return false;
+    }
+    let mut external = tcx
+        .crates(())
+        .iter()
+        .copied()
+        .filter(|&krate| !from_sysroot(tcx, krate));
+    let Some(macros) = external.next() else {
+        return false;
+    };
+    external.next().is_none()
+        && tcx.crate_name(macros).as_str() == MACROS
+        && CStore::from_tcx(tcx)
+            .all_proc_macro_def_ids(tcx)
+            .any(|id| id.krate == macros)
+}
+
+// a path dependency may declare the same package name and version as the published library
 const REVIEWED: &[(&str, &str)] = &[
     (
         "lib.rs",
-        "sha256=d56fa62db79861d92a4b58856c0019b4809efa43bd0cf77c5789673be05a984e",
+        "sha256=9db75fe9d0402a43285a0fe9a6c3e9eef2d0de3a7526b6580a2670a55b5cf074",
     ),
     (
         "linear.rs",
@@ -41,20 +75,53 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch.rs",
-        "sha256=e677bc03eb7d1b2bd727b0f8e3669a0848f8b0a15cf203d26407b8ceb0225f95",
+        "sha256=4b9154659d1e4dd3d12b743b5f7161c90e1c86dbcadf1d144e2cd360fdf09564",
     ),
     (
         "scratch/fallible.rs",
-        "sha256=afba2f296e74e080237875080a541afc6ec943e491a7236d170bf52639982e9b",
+        "sha256=a010fa01efcfedd2da4cc7c4db20f8bb8ddfa39d208d5618aa921f0d2617248a",
+    ),
+    (
+        "scratch/proofs.rs",
+        "sha256=82b368e02dcb25522a3afbb38af4d2b0b835159f1016d5a64c59ef96f02e33ae",
+    ),
+    (
+        "scratch/proofs/blocks.rs",
+        "sha256=aafee283453e596b20cd8b9e813c03ff454183fcf8a8f542f1e8ed5881d96554",
+    ),
+    (
+        "scratch/proofs/contents.rs",
+        "sha256=a2ad7238051405fa3b67be93a2bb5913f563ad8214ccc31937c754a64884b9b4",
+    ),
+    (
+        "scratch/proofs/levels.rs",
+        "sha256=995acf9424f505c53f8ce24c2fd29230c58dc1ed2950cbc5c33e3ad855aba040",
+    ),
+    (
+        "scratch/proofs/recorded.rs",
+        "sha256=d2ffcf04921fbf679463431e8cd756fdc47dbc6679427348da3458eea6cfffb5",
+    ),
+    (
+        "scratch/proofs/reservations.rs",
+        "sha256=d8534f38cb760c3ed6b3bbabfab302aa657b4610b624117e0e22101a034fc6d7",
+    ),
+    (
+        "scratch/proofs/slots.rs",
+        "sha256=e75d010569c86e8c4b2850e0c053976067d148c4329bfee999b825825c96a32f",
+    ),
+    (
+        "scratch/proofs/values.rs",
+        "sha256=9b3f8609b01c4c7a3f3f08e19f510837997e0531723d9490c19e7a3897b52d66",
     ),
     (
         "scratch/scopes.rs",
-        "sha256=33d49457a27b47a562d7f4e9d2fb200b6cc919204e1d563cd33230e803e88912",
+        "sha256=9b64f578d963f728130a744016f39840177f20cfd83749c82eee1c06e9f5a5fc",
     ),
 ];
 
 fn reviewed(tcx: TyCtxt<'_>) -> Option<()> {
     let root = tcx.sess.io.input.opt_path()?;
+    let base = root.parent()?;
     if tcx.sess.edition() != Edition::Edition2024
         || tcx.sess.config.contains(&(sym::test, None))
         || !tcx.sess.opts.unstable_opts.crate_attr.is_empty()
@@ -62,7 +129,6 @@ fn reviewed(tcx: TyCtxt<'_>) -> Option<()> {
     {
         return None;
     }
-    let base = root.parent()?;
     let mut found_root = false;
     for file in tcx.sess.source_map().files().iter() {
         if file.is_imported() {
@@ -108,10 +174,6 @@ impl Pending {
 }
 
 impl Callbacks for Candidate {
-    fn config(&mut self, config: &mut Config) {
-        super::configure_mir(config);
-    }
-
     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         if tcx.dcx().has_errors().is_none()
             && reviewed(tcx).is_some()
@@ -124,40 +186,6 @@ impl Callbacks for Candidate {
         }
         Compilation::Continue
     }
-}
-
-/// Checks both the extern prelude and what rustc actually loaded through it
-fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
-    const MACROS: &str = "bloodlust_macros";
-    // an extra --extern can replace a standard crate or go unused and never be loaded
-    let externs = &tcx.sess.opts.externs;
-    if !tcx.sess.config.iter().any(|(name, value)| {
-        *name == sym::feature && value.is_some_and(|s| s.as_str() == "contract")
-    }) {
-        return externs.iter().next().is_none()
-            && tcx.crates(()).iter().all(|k| from_sysroot(tcx, *k));
-    }
-    if externs.iter().len() != 1
-        || !externs
-            .get(MACROS)
-            .and_then(|entry| entry.files())
-            .is_some_and(|files| files.count() == 1)
-    {
-        return false;
-    }
-    let mut external = tcx
-        .crates(())
-        .iter()
-        .copied()
-        .filter(|&krate| !from_sysroot(tcx, krate));
-    let Some(macros) = external.next() else {
-        return false;
-    };
-    external.next().is_none()
-        && tcx.crate_name(macros).as_str() == MACROS
-        && CStore::from_tcx(tcx)
-            .all_proc_macro_def_ids(tcx)
-            .any(|id| id.krate == macros)
 }
 
 impl Candidate {

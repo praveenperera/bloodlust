@@ -1,0 +1,417 @@
+//! One reviewed entry and one named outcome for each target of a shared build
+
+use serde::{Deserialize, Serialize, de::Error as _};
+use serde_json::{Value, value::RawValue};
+
+use super::{
+    CheckArguments, CheckStatus, CommandError, SelectionError, Session, describe_features,
+    describe_target, encode, failure, inventory, print_error, read_expectation, reconcile,
+    selection::{ContractAccess, UnsupportedLibrary},
+    summary, write_result,
+};
+use crate::{
+    policy::{
+        EXPECTATION_SCHEMA, ExpectationError, ExpectationFile, FeatureSet, PackageName, Target,
+    },
+    report::{CheckReport, DriverReport, ReportSchema, Verdict},
+};
+
+#[derive(Serialize)]
+struct Inventory {
+    targets: Vec<Entry>,
+}
+
+impl Inventory {
+    fn parse(file: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire<'a> {
+            #[serde(borrow)]
+            targets: Vec<&'a RawValue>,
+        }
+
+        let wire: Wire<'_> = serde_json::from_slice(file)?;
+        let mut targets = Vec::with_capacity(wire.targets.len());
+        for raw in wire.targets {
+            let entry = raw.get().as_bytes();
+            targets.push(Entry::parse(entry).map_err(|error| entry_error(file, entry, error))?);
+        }
+        Ok(Self { targets })
+    }
+
+    fn take(&mut self, package: &PackageName, target: &Target) -> Result<Entry, CommandError> {
+        let index = self
+            .targets
+            .iter()
+            .position(|entry| entry.identity() == (package, target))
+            .ok_or_else(|| CommandError::Coverage(format!("missing {}", label(package, target))))?;
+        Ok(self.targets.swap_remove(index))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Entry {
+    Reviewed(ExpectationFile),
+    Unjudged(UnjudgedTarget),
+}
+
+#[derive(Serialize)]
+struct UnjudgedTarget {
+    package: PackageName,
+    target: Target,
+    features: FeatureSet,
+    roots: UnjudgedRoots,
+}
+
+/// An empty list records an observed absence. Null says the checker could not look
+#[derive(Serialize)]
+#[serde(untagged)]
+enum UnjudgedRoots {
+    Empty([(); 0]),
+    Unknown(()),
+}
+
+/// Reparse only the failed entry with its original line and column in the file
+fn entry_error(file: &[u8], entry: &[u8], error: serde_json::Error) -> serde_json::Error {
+    #[derive(Deserialize)]
+    struct Identity {
+        package: PackageName,
+        target: Target,
+    }
+
+    // RawValue borrows the entry directly from file. Preserve newlines and byte columns
+    let offset = entry.as_ptr().addr() - file.as_ptr().addr();
+    let mut padded = file[..offset].to_vec();
+    for byte in &mut padded {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+    padded.extend_from_slice(entry);
+    let error = Entry::parse(&padded).err().unwrap_or(error);
+    match serde_json::from_slice::<Identity>(entry) {
+        Ok(id) => serde_json::Error::custom(format!("{}: {error}", label(&id.package, &id.target))),
+        Err(_) => error,
+    }
+}
+
+impl Entry {
+    fn parse(raw: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Shape {
+            package: PackageName,
+            target: Target,
+            features: FeatureSet,
+            #[serde(default = "current_schema")]
+            schema: u32,
+            roots: Value,
+        }
+
+        const fn current_schema() -> u32 {
+            EXPECTATION_SCHEMA
+        }
+
+        // keep the original object so the single-target parser still sees duplicate fields
+        let Shape {
+            package,
+            target,
+            features,
+            schema,
+            roots,
+        } = serde_json::from_slice(raw)?;
+        if schema != EXPECTATION_SCHEMA {
+            return Err(serde_json::Error::custom(ExpectationError::Schema(schema)));
+        }
+        let roots = match roots {
+            Value::Null => UnjudgedRoots::Unknown(()),
+            Value::Array(roots) if roots.is_empty() => UnjudgedRoots::Empty([]),
+            Value::Array(_) => return serde_json::from_slice(raw).map(Self::Reviewed),
+            _ => {
+                return Err(serde_json::Error::custom(
+                    "expected a list of roots or null",
+                ));
+            }
+        };
+        Ok(Self::Unjudged(UnjudgedTarget {
+            package,
+            target,
+            features,
+            roots,
+        }))
+    }
+
+    fn identity(&self) -> (&PackageName, &Target) {
+        match self {
+            Self::Reviewed(file) => (file.package(), file.target()),
+            Self::Unjudged(entry) => (&entry.package, &entry.target),
+        }
+    }
+
+    fn judge(&self, report: DriverReport) -> Outcome {
+        let features = match self {
+            Self::Reviewed(file) => file.features(),
+            Self::Unjudged(entry) => &entry.features,
+        };
+        if features != &report.build().features {
+            return Outcome::failure(CommandError::ForeignExpectation {
+                field: "features",
+                reviewed: describe_features(features),
+                selected: describe_features(&report.build().features),
+            });
+        }
+        let roots = match self {
+            Self::Reviewed(file) => file.roots(),
+            Self::Unjudged(entry) => match entry.roots {
+                UnjudgedRoots::Unknown(()) => return self.changed(),
+                UnjudgedRoots::Empty([]) if report.roots().is_empty() => {
+                    return Outcome::NoContracts;
+                }
+                UnjudgedRoots::Empty([]) => &[],
+            },
+        };
+        Outcome::Report(Box::new(reconcile(roots, report)))
+    }
+
+    fn uninspected(&self, library: &UnsupportedLibrary) -> Outcome {
+        match library.contracts {
+            ContractAccess::Possible => {
+                Outcome::failure(SelectionError::UnsupportedLibrary(library.package.clone()).into())
+            }
+            ContractAccess::Absent => match self {
+                Self::Unjudged(entry)
+                    if matches!(entry.roots, UnjudgedRoots::Empty([]))
+                        && entry.features == library.features =>
+                {
+                    Outcome::NoContracts
+                }
+                _ => self.changed(),
+            },
+        }
+    }
+
+    fn changed(&self) -> Outcome {
+        let (package, target) = self.identity();
+        Outcome::failure(CommandError::Coverage(format!(
+            "{} changed, run `inventory` and review it again",
+            label(package, target)
+        )))
+    }
+}
+
+fn label(package: &PackageName, target: &Target) -> String {
+    format!("package `{package}`, {}", describe_target(target))
+}
+
+pub(super) fn list(
+    reports: &[DriverReport],
+    unsupported_libraries: Vec<UnsupportedLibrary>,
+) -> Result<Vec<u8>, CommandError> {
+    let mut targets = Vec::new();
+    for report in reports {
+        let build = report.build();
+        if report.roots().is_empty() {
+            targets.push(Entry::Unjudged(UnjudgedTarget {
+                package: build.package.clone(),
+                target: build.target.clone(),
+                features: build.features.clone(),
+                roots: UnjudgedRoots::Empty([]),
+            }));
+        } else {
+            targets.push(Entry::Reviewed(inventory(report)?));
+        }
+    }
+    for library in unsupported_libraries {
+        targets.push(Entry::Unjudged(UnjudgedTarget {
+            package: library.package,
+            target: library.target,
+            features: library.features,
+            roots: match library.contracts {
+                ContractAccess::Absent => UnjudgedRoots::Empty([]),
+                ContractAccess::Possible => UnjudgedRoots::Unknown(()),
+            },
+        }));
+    }
+    for entry in &targets {
+        if let Entry::Unjudged(entry) = entry {
+            let reason = match entry.roots {
+                UnjudgedRoots::Empty([]) => "has no contracts",
+                UnjudgedRoots::Unknown(()) => "may have contracts in an unsupported crate type",
+            };
+            print_error(&format!(
+                "{} {reason}\n",
+                label(&entry.package, &entry.target)
+            ));
+        }
+    }
+    encode(&Inventory { targets })
+}
+
+#[derive(Serialize)]
+struct Results {
+    schema: ReportSchema,
+    targets: Vec<TargetResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<super::analysis::Skipped>,
+}
+
+#[derive(Serialize)]
+struct TargetResult {
+    package: PackageName,
+    target: Target,
+    outcome: Outcome,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "kebab-case")]
+enum Outcome {
+    NoContracts,
+    #[serde(untagged)]
+    Report(Box<CheckReport>),
+}
+
+impl Outcome {
+    fn failure(error: CommandError) -> Self {
+        Self::Report(Box::new(failure(&error)))
+    }
+}
+
+#[derive(Default)]
+struct Totals {
+    judged: usize,
+    empty: usize,
+    errors: usize,
+    passed: usize,
+    failed: usize,
+}
+
+impl Totals {
+    fn record(&mut self, result: &TargetResult) {
+        let name = label(&result.package, &result.target);
+        let Outcome::Report(report) = &result.outcome else {
+            self.empty += 1;
+            print_error(&format!("{name} has no contracts, not judged\n"));
+            return;
+        };
+        match report.as_ref() {
+            CheckReport::Complete { report, .. } => {
+                self.judged += 1;
+                for root in report.roots() {
+                    match root.verdict() {
+                        Verdict::Pass => self.passed += 1,
+                        Verdict::Fail => self.failed += 1,
+                    }
+                }
+            }
+            CheckReport::InventoryMismatch { .. } => self.errors += 1,
+            CheckReport::ToolFailure { message, .. } => {
+                self.errors += 1;
+                print_error(&format!("{name}: {message}\n"));
+                return;
+            }
+        }
+        print_error(&summary::describe(report));
+    }
+
+    fn finish(self) -> CheckStatus {
+        let Self {
+            judged,
+            empty,
+            errors,
+            passed,
+            failed,
+        } = self;
+        let contracts = if passed + failed == 0 {
+            "no contracts were judged".to_owned()
+        } else {
+            format!("contracts passed {passed}, failed {failed}")
+        };
+        print_error(&format!(
+            "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}\n"
+        ));
+        if errors > 0 || passed + failed == 0 {
+            CheckStatus::ToolFailure
+        } else if failed > 0 {
+            CheckStatus::Findings
+        } else {
+            CheckStatus::Pass
+        }
+    }
+}
+
+pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
+    let mut reviewed = read_expectation(&arguments.expect, Inventory::parse)?;
+    let session = Session::open(&arguments.selection)?;
+    let plan = &session.plan;
+    // a failed shared build cannot establish that any of its reports are complete
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    match session.analyze() {
+        Ok(analysis) => {
+            skipped = analysis.skipped;
+            for binary in &skipped {
+                if reviewed
+                    .targets
+                    .iter()
+                    .any(|entry| entry.identity() == binary.identity())
+                {
+                    return Err(CommandError::Coverage(format!(
+                        "unexpected entry, {}",
+                        binary.describe()
+                    )));
+                }
+            }
+            for report in analysis.reports {
+                let build = report.build();
+                let entry = reviewed.take(&build.package, &build.target)?;
+                targets.push(TargetResult {
+                    package: build.package.clone(),
+                    target: build.target.clone(),
+                    outcome: entry.judge(report),
+                });
+            }
+            for library in &plan.unsupported {
+                let entry = reviewed.take(&library.package, &library.target)?;
+                targets.push(TargetResult {
+                    package: library.package.clone(),
+                    target: library.target.clone(),
+                    outcome: entry.uninspected(library),
+                });
+            }
+            if let Some(extra) = reviewed.targets.first() {
+                let (package, target) = extra.identity();
+                return Err(CommandError::Coverage(format!(
+                    "unexpected or duplicate target: {}",
+                    label(package, target)
+                )));
+            }
+        }
+        Err(error) => {
+            let report = failure(&error.into());
+            let units = plan.units.iter().map(|unit| (&unit.package, &unit.target));
+            let libraries = plan
+                .unsupported
+                .iter()
+                .map(|lib| (&lib.package, &lib.target));
+            for (package, target) in units.chain(libraries) {
+                targets.push(TargetResult {
+                    package: package.clone(),
+                    target: target.clone(),
+                    outcome: Outcome::Report(Box::new(report.clone())),
+                });
+            }
+        }
+    }
+    let results = Results {
+        schema: ReportSchema,
+        targets,
+        skipped,
+    };
+    write_result(&arguments.json, &results)?;
+    let mut totals = Totals::default();
+    for target in &results.targets {
+        totals.record(target);
+    }
+    Ok(totals.finish())
+}

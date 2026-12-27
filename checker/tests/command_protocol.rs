@@ -4,12 +4,14 @@
 //! and must fail for the reason that the change introduced
 
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs::{self, Permissions},
+    io::{BufRead, BufReader, Read},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -49,6 +51,11 @@ static EXECUTABLES: Mutex<()> = Mutex::new(());
 
 fn lock_executables() -> MutexGuard<'static, ()> {
     EXECUTABLES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn spawn(command: &mut Command) -> Child {
+    let _guard = lock_executables();
+    command.spawn().unwrap()
 }
 
 /// Stand-in tools and inputs of one test, all inside one directory
@@ -202,7 +209,11 @@ esac"#,
                 sysroot.display()
             ),
         );
-        let (on_metadata, on_build) = (&self.on_metadata, &self.on_build);
+        let Self {
+            on_metadata,
+            on_build,
+            ..
+        } = self;
         self.script(
             &sysroot.join("bin/cargo"),
             &format!(
@@ -228,7 +239,7 @@ esac"#
         );
     }
 
-    fn run_raw(&self, program: &Path, args: &[&str]) -> Outcome {
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -245,10 +256,14 @@ esac"#
         for (name, value) in &self.env {
             command.env(name, value);
         }
-        let child = {
-            let _guard = lock_executables();
-            command.spawn().unwrap()
-        };
+        command
+    }
+
+    fn run_raw(&self, program: &Path, args: &[&str]) -> Outcome {
+        self.finish(spawn(&mut self.command(program, args)))
+    }
+
+    fn finish(&self, child: Child) -> Outcome {
         let Output {
             status,
             stdout,
@@ -512,8 +527,8 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     )));
     assert!(calls.contains(&format!(
         "cargo check --locked --manifest-path Cargo.toml -p {PACKAGE_ID} --target {HOST} \
-         --message-format=json --config build.rustc-workspace-wrapper=\"\" \
-         --bin frame-demo --profile release\n"
+         --config build.rustc-workspace-wrapper=\"\" --bin frame-demo --profile release \
+         --message-format=json\n"
     )));
 }
 
@@ -1119,7 +1134,9 @@ fn the_built_features_must_equal_the_reviewed_ones() {
     let calls = setup.calls();
     let flags = "--no-default-features --features extra";
     assert!(calls.contains(&format!("--manifest-path Cargo.toml {flags}\n")));
-    assert!(calls.contains(&format!("--bin frame-demo {flags} --profile release\n")));
+    assert!(calls.contains(&format!(
+        "--bin frame-demo {flags} --profile release --message-format=json\n"
+    )));
 
     // the driver saw something else than Cargo reported
     setup.report["features"] = json!([]);
@@ -1230,7 +1247,7 @@ fn a_missing_stale_duplicate_or_corrupt_report_is_refused() {
             "report-missing",
             |s, v| s.on_compile = v,
             String::new(),
-            "wrote no report",
+            "wrote no report for package `frame-demo`, bin `frame-demo`",
         ),
         (
             "report-planted",
@@ -1297,7 +1314,7 @@ fn cargo_must_confirm_one_new_artifact_of_the_target() {
         (
             "artifact-missing",
             |m| drop(m.remove(0)),
-            "reported 0 artifacts",
+            "reported 0 artifacts for package `frame-demo`, bin `frame-demo`",
         ),
         (
             "artifact-twice",
@@ -1312,7 +1329,7 @@ fn cargo_must_confirm_one_new_artifact_of_the_target() {
         (
             "artifact-source",
             |m| m[0]["target"]["src_path"] = json!("/work/other.rs"),
-            "reported 0 artifacts",
+            "package `frame-demo`, bin `frame-demo` without a matching driver request",
         ),
         ("build-unfinished", |m| drop(m.pop()), "did not confirm"),
         (
@@ -1531,11 +1548,13 @@ fn libraries_are_selected_by_kind() {
     assert!(
         setup
             .calls()
-            .contains("--lib --all-features --profile dev\n")
+            .contains("--lib --all-features --profile dev --message-format=json\n")
     );
 
     use_library(&mut setup, json!(["proc-macro"]));
-    setup.run(&args).tool_failure("is not a Rust library");
+    setup
+        .run(&args)
+        .tool_failure("Add the `rlib` crate type or select other packages with `-p`");
 }
 
 // environment and toolchain
@@ -1846,13 +1865,9 @@ fn invalid_arguments_are_refused_before_anything_runs() {
         (with(&["--"]), "unknown option `--`"),
         (with(&["stray"]), "unexpected argument `stray`"),
         (with(&[""]), "unexpected argument ``"),
-        (with(&["--lib"]), "cannot be combined"),
-        (with(&["--bin", "other"]), "`--bin` is given more than once"),
+        (with(&["--workspace"]), "cannot be combined"),
         (with(&["--release"]), "`--release` is given more than once"),
-        (
-            with(&["--package", "x"]),
-            "`--package` is given more than once",
-        ),
+        (with(&["--package", ""]), "`--package` needs a value"),
         (with(&["--features"]), "`--features` needs a value"),
         (with(&["--features="]), "`--features` needs a value"),
         (with(&["--features", "--lib"]), "`--features` needs a value"),
@@ -1919,6 +1934,24 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
         help.stdout
             .contains("cargo bloodlust check --manifest-path")
     );
+}
+
+#[test]
+fn the_version_needs_no_toolchain_or_cache() {
+    let setup = Setup::new("version");
+    let pin: Value = serde_json::from_str(include_str!("../toolchain-pin.json")).unwrap();
+    let expected = format!(
+        "bloodlust-checker {} ({})\n",
+        env!("CARGO_PKG_VERSION"),
+        pin["channel"].as_str().unwrap()
+    );
+    // nothing was installed and the home directory does not exist
+    for args in [&["bloodlust", "--version"][..], &["-V"]] {
+        let run = setup.run_raw(Path::new(COMMAND), args);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!((run.stdout.as_str(), run.stderr.as_str()), (&*expected, ""));
+    }
+    assert!(!setup.path("home").exists());
 }
 
 #[test]
@@ -2226,4 +2259,274 @@ fn cache_permission_errors_use_an_ephemeral_build() {
     let temporary = assert_cache(&setup, "cold");
     assert!(temporary.starts_with(setup.path("runs")));
     assert!(!temporary.exists());
+}
+
+#[test]
+fn the_cache_has_one_absolute_path_even_when_the_setting_goes_through_a_parent() {
+    let mut setup = cached_setup("parent");
+    fs::create_dir(setup.path("sub")).unwrap();
+    setup.env("BLOODLUST_CACHE_DIR", "sub/../kept");
+    let first = assert_cache(&setup, "cold");
+    assert!(first.starts_with(setup.path("kept").canonicalize().unwrap()));
+    assert_eq!(assert_cache(&setup, "warm"), first);
+}
+
+#[test]
+fn an_unusable_usual_cache_is_replaced_and_a_chosen_one_is_an_error() {
+    let mut setup = cached_setup("location");
+    let entry = assert_cache(&setup, "cold");
+    let entry = entry.parent().unwrap().parent().unwrap().to_owned();
+    let file = setup.path("expect.json").to_str().unwrap().to_owned();
+
+    for (variables, reason) in [
+        // an empty variable counts as missing
+        ([("HOME", ""), ("XDG_CACHE_HOME", "")], "HOME"),
+        ([("HOME", &file), ("XDG_CACHE_HOME", "")], "Not a directory"),
+        ([("XDG_CACHE_HOME", &file), ("_", "")], "Not a directory"),
+    ] {
+        setup.env.clear();
+        for (name, value) in variables {
+            setup.env(name, value);
+        }
+        let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+        run.complete(0);
+        assert_eq!(run.stderr.matches("warning:").count(), 1, "{}", run.stderr);
+        assert!(run.stderr.contains(reason), "{}", run.stderr);
+        assert!(run.stderr.contains("temporary build"), "{}", run.stderr);
+        assert!(assert_cache(&setup, "cold").starts_with(setup.path("runs")));
+    }
+
+    setup.env.clear();
+    let chosen = format!("{file}/cache");
+    setup.env("BLOODLUST_CACHE_DIR", &chosen);
+    let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+    run.tool_failure(&format!(
+        "Check BLOODLUST_CACHE_DIR: `{chosen}`: Not a directory"
+    ));
+
+    // the place is fine here, but its content was replaced
+    setup.env.clear();
+    fs::remove_dir_all(&entry).unwrap();
+    symlink(setup.path("sub"), &entry).unwrap();
+    setup
+        .run_raw(Path::new(COMMAND), &CHECK)
+        .tool_failure("the cache entry must be a directory");
+}
+
+#[test]
+fn a_build_script_that_prevents_reuse_is_named() {
+    let mut setup = cached_setup("scripts");
+    let ids = ["quote", "zeta", "anyhow"]
+        .map(|name| setup.dependency(PACKAGE_ID, name, "1.0.0", name, None));
+    let script = |id: &String| {
+        json!({
+            "reason": "build-script-executed", "package_id": id, "linked_libs": [],
+            "linked_paths": [], "cfgs": [], "env": [], "out_dir": "/work/out",
+        })
+    };
+    let artifact = setup.messages.clone();
+    for (count, subject) in [
+        (1, "`quote` runs a build script"),
+        (2, "`quote` and 1 other package run build scripts"),
+        (3, "`anyhow` and 2 other packages run build scripts"),
+    ] {
+        setup.messages = ids.iter().take(count).map(script).collect();
+        // one script can run for the host and for the target
+        setup.messages.push(script(&ids[0]));
+        setup.messages.extend(artifact.clone());
+        setup.install();
+        for _ in 0..2 {
+            assert_cache(&setup, "cold");
+            let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+            run.complete(0);
+            let note = format!(
+                "note: {subject} from editable sources, so editable dependencies are checked again each time\n"
+            );
+            assert_eq!(run.stderr.matches(&note).count(), 1, "{}", run.stderr);
+            assert_eq!(run.stderr.matches("note: ").count(), 2, "{}", run.stderr);
+        }
+    }
+    setup.messages = artifact;
+    setup.install();
+    assert_cache(&setup, "cold");
+    let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+    assert!(!run.stderr.contains("build script"), "{}", run.stderr);
+}
+
+/// Returns a compiler message of the target as Cargo prints it
+fn compiler_message(text: &str) -> String {
+    json!({
+        "reason": "compiler-message", "package_id": PACKAGE_ID,
+        "manifest_path": "/work/frame-demo/Cargo.toml",
+        "target": {
+            "name": "frame-demo", "kind": ["bin"], "crate_types": ["bin"],
+            "src_path": "/work/frame-demo/src/main.rs", "edition": "2024",
+        },
+        "message": {
+            "message": text, "code": null, "level": "warning", "spans": [], "children": [],
+            "rendered": format!("{text}\n"),
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn compiler_messages_appear_once_and_while_cargo_runs() {
+    let mut setup = Setup::new("live");
+    let first = compiler_message("first message");
+    let (start, end) = first.split_at(first.len() / 2);
+    let last = compiler_message("last message");
+    // an unfinished line must wait for its end, and a stray process must not hold up the command
+    setup.on_build = format!(
+        r#"printf '%s' '{start}'
+sleep 0.1
+printf '%s\n' '{end}'
+sleep 30 &
+tries=0
+until test -e "$ROOT/seen"; do
+    tries=$((tries + 1))
+    test $tries -lt 200 || exit 1
+    sleep 0.1
+done
+{BUILD_ONCE}
+printf '%s\n' '{last}'"#
+    );
+    setup.install();
+    let started = Instant::now();
+    let mut child = spawn(&mut setup.command(Path::new(COMMAND), &CHECK));
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut text = String::new();
+    while !text.contains("first message") {
+        assert_ne!(stderr.read_line(&mut text).unwrap(), 0, "{text}");
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    fs::write(setup.path("seen"), "").unwrap();
+    stderr.read_to_string(&mut text).unwrap();
+    setup.finish(child).complete(0);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(text.matches("first message").count(), 1, "{text}");
+    assert_eq!(text.matches("last message").count(), 1, "{text}");
+    assert!(text.find("last message") < text.find("result: pass"));
+}
+
+#[test]
+fn compiler_messages_stay_above_later_lines_of_cargo() {
+    let mut setup = Setup::new("live-order");
+    let message = compiler_message("message NUMBER.");
+    let (start, end) = message.split_once("NUMBER").unwrap();
+    let (middle, end) = end.split_once("NUMBER").unwrap();
+    // without a pause, many pairs fall between two looks at the output
+    setup.on_build = format!(
+        r#"{BUILD_ONCE}
+number=0
+while test $number -lt 5000; do
+    printf '%s\n' '{start}'"$number"'{middle}'"$number"'{end}'
+    echo "summary $number." >&2
+    number=$((number + 1))
+done"#
+    );
+    let run = setup.check();
+    run.complete(0);
+    let mut messages = HashSet::new();
+    let mut summaries = 0;
+    for line in run.stderr.lines() {
+        if let Some(number) = line.strip_prefix("message ") {
+            assert!(messages.insert(number), "message {number} appears twice");
+        } else if let Some(number) = line.strip_prefix("summary ") {
+            assert!(messages.contains(number), "summary {number} is too early");
+            assert_eq!(number, format!("{summaries}."));
+            summaries += 1;
+        }
+    }
+    assert_eq!((messages.len(), summaries), (5000, 5000));
+}
+
+#[test]
+fn compiler_messages_survive_a_timeout() {
+    let mut setup = Setup::new("live-timeout");
+    let whole = compiler_message("whole message");
+    let cut = compiler_message("cut message");
+    let cut = &cut[..cut.len() - 1];
+    setup.on_build = format!("printf '%s\\n' '{whole}'\nprintf '%s' '{cut}'\nsleep 30");
+    let mut args = CHECK.to_vec();
+    args.extend(["--timeout", "1"]);
+    let run = setup.run(&args);
+    run.tool_failure("cargo check did not finish within 1 seconds");
+    assert_eq!(run.stderr.matches("whole message").count(), 1);
+    assert!(!run.stderr.contains("cut message"), "{}", run.stderr);
+
+    // many messages arrive between the last look at the output and the end of Cargo
+    setup.on_build =
+        format!("while :; do printf '%s\\n' '{whole}'; echo x >> \"$ROOT/written\"; done");
+    let run = setup.run(&args);
+    run.tool_failure("cargo check did not finish within 1 seconds");
+    let shown = run.stderr.matches("whole message").count();
+    let written = fs::read_to_string(setup.path("written"))
+        .unwrap()
+        .lines()
+        .count();
+    // the loop can be stopped between its two commands
+    assert!(
+        (written..=written + 1).contains(&shown),
+        "{shown} of {written}"
+    );
+}
+
+#[test]
+fn messages_follow_the_color_settings_of_cargo() {
+    const PLAIN: &str = " --message-format=json\n";
+    const COLORED: &str = " --message-format=json-diagnostic-rendered-ansi\n";
+
+    /// Color setting in the environment, in a configuration file, and `NO_COLOR`
+    type Settings = [&'static str; 3];
+
+    let cases: [(Settings, &str, &str); 8] = [
+        (["", "", ""], PLAIN, COLORED),
+        (["auto", "", ""], PLAIN, COLORED),
+        (["always", "never", "1"], COLORED, COLORED),
+        (["never", "always", ""], PLAIN, PLAIN),
+        (["", "always", "1"], COLORED, COLORED),
+        (["", "never", ""], PLAIN, PLAIN),
+        (["", "auto", ""], PLAIN, COLORED),
+        (["", "", "1"], PLAIN, PLAIN),
+    ];
+    let mut setup = Setup::new("color");
+    let build = setup.on_build.clone();
+    for ([variable, configured, no_color], piped, terminal) in cases {
+        fs::create_dir_all(setup.path(".cargo")).unwrap();
+        let config = if configured.is_empty() {
+            String::new()
+        } else {
+            format!("[term]\ncolor = {configured:?}\n")
+        };
+        fs::write(setup.path(".cargo/config.toml"), config).unwrap();
+        setup.on_build =
+            format!("rm \"$ROOT/calls\"; echo \"cargo $*\" > \"$ROOT/calls\"\n{build}");
+        setup.env.clear();
+        setup
+            .env("CARGO_TERM_COLOR", variable)
+            .env("NO_COLOR", no_color)
+            .env("TERM", "xterm");
+        setup.install();
+
+        let run = setup.run_raw(Path::new(COMMAND), &CHECK);
+        run.complete(0);
+        assert!(!run.stderr.contains("not set"), "{}", run.stderr);
+        assert!(setup.calls().contains(piped), "{variable} {configured}");
+
+        let command = format!("'{COMMAND}' {}", CHECK.join(" "));
+        let script = ["--quiet", "--return", "--command", &command, "/dev/null"];
+        setup
+            .run_raw(Path::new("/usr/bin/script"), &script)
+            .complete(0);
+        assert!(setup.calls().contains(terminal), "{variable} {configured}");
+    }
+    setup.env("TERM", "dumb").env("NO_COLOR", "");
+    setup.install();
+    let command = format!("'{COMMAND}' {}", CHECK.join(" "));
+    let script = ["--quiet", "--return", "--command", &command, "/dev/null"];
+    setup
+        .run_raw(Path::new("/usr/bin/script"), &script)
+        .complete(0);
+    assert!(setup.calls().contains(PLAIN));
 }

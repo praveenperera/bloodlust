@@ -166,6 +166,31 @@ all|scripts)
     ;;
 esac
 case ${3:-all} in
+all|workspace)
+    source_file '#[cfg(fast)] let _ = std::time::Instant::now();'
+    cargo bloodlust inventory --manifest-path Cargo.toml --workspace --out workspace.json
+    workspace=(cargo bloodlust check --manifest-path ../Cargo.toml --workspace --expect ../workspace.json --json ../batch.json)
+    (cd helper && "${workspace[@]}")
+    cargo bloodlust enable
+    (
+        cd helper
+        cargo check -p probe
+        mkdir -p .cargo
+        printf '[build]\nrustflags=["--cfg=fast"]\n' >.cargo/config.toml
+        reject member-auto 'rustc argument.*fast.*workspace root' cargo check -p probe
+        rm .cargo/config.toml
+    )
+    cargo bloodlust disable
+    (
+        cd helper
+        printf '[build]\nrustflags=["--cfg=fast"]\n' >.cargo/config.toml
+        reject member-workspace BL101 "${workspace[@]}"
+        rm .cargo/config.toml
+        rm out err
+    )
+    ;;
+esac
+case ${3:-all} in
 all|inputs)
     cp Cargo.toml base
     printf '\n[lints.rust]\nunexpected_cfgs="allow"\n[profile.test]\ndebug-assertions=false\n' >>Cargo.toml

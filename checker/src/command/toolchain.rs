@@ -115,6 +115,10 @@ struct Releases {
     additional: Vec<Pin>,
 }
 
+pub(super) fn primary_channel() -> Result<String, ToolchainError> {
+    Ok(Releases::load()?.primary.channel)
+}
+
 impl Releases {
     fn load() -> Result<Self, ToolchainError> {
         serde_json::from_str(PIN).map_err(ToolchainError::InvalidPin)

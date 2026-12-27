@@ -127,7 +127,7 @@ impl UnitOptions {
 
     /// Saves the arguments of the selected invocation beside its report
     pub fn record(&self, report: &Path) -> io::Result<()> {
-        let file = fs::File::create_new(report.with_file_name("arguments.json"))?;
+        let file = fs::File::create_new(report.with_extension("arguments.json"))?;
         serde_json::to_writer(file, &self.arguments)?;
         Ok(())
     }

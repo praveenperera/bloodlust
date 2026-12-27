@@ -1,26 +1,29 @@
 //! The analyzed Cargo build and the evidence it has to leave behind
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
 };
 
-use cargo_metadata::{Artifact, Message, diagnostic::DiagnosticLevel};
+use cargo_metadata::{Artifact, Message, TargetKind as CargoKind, diagnostic::DiagnosticLevel};
+use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    arguments::Selection,
-    cache::Build,
-    process::{self, Deadline, ProcessError},
+    arguments::{Packages, Selection, TargetSelector},
+    cache::{Build, Refused},
+    messages::Style,
+    process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
-    selection::{FeatureListError, SelectedUnit, parse_features},
+    selection::{BuildPlan, FeatureListError, Requirement, SelectedUnit, parse_features},
     sources::Reuse,
     toolchain::Toolchain,
     unit::UnitOptions,
 };
 use crate::{
-    policy::{FeatureSet, Profile, Target, TargetKind},
+    policy::{FeatureSet, PackageName, Profile, Target, TargetKind},
     report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 
@@ -47,35 +50,43 @@ pub enum AnalysisError {
     StaleReport,
     /// Cargo or a compiler failed
     #[error("the build failed, so no contract was judged")]
-    Build(#[source] ProcessError),
-    /// The private build failed before rustc could diagnose a source error
-    #[error("the analysis build failed: {0}")]
-    Cargo(String),
+    Build {
+        /// Original failure of Cargo
+        source: ProcessError,
+        /// First errors reported by rustc during this build
+        diagnostics: Option<crate::report::CompilerErrors>,
+    },
     /// Cargo exited successfully without saying that the build finished
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
     /// Cargo did not report exactly one artifact for the selected target
-    #[error("cargo reported {0} artifacts for the selected target instead of one")]
-    ArtifactCount(usize),
+    #[error("cargo reported {0} artifacts for {1} instead of one")]
+    ArtifactCount(usize, String),
+    /// Cargo built a target with no corresponding driver request
+    #[error("cargo built {0} without a matching driver request")]
+    UnexpectedArtifact(String),
     /// Cargo reused an earlier artifact
     #[error("cargo reused an earlier build of the selected target, so it was not analyzed")]
     ReusedArtifact,
     /// Cargo returned an invalid feature list
     #[error(transparent)]
     Features(#[from] FeatureListError),
-    /// Cargo selected different compiler inputs, or did not record enough to compare them
+    /// Cargo failed before the compiler could explain an automatic check failure
+    #[error("the analysis build failed: {0}")]
+    Cargo(String),
+    /// Cargo selected different compiler inputs or did not record enough to compare them
     #[error(
         "cannot verify compiler inputs for {package}: {reason}. Put settings in the workspace root configuration or environment, or run cargo bloodlust check for the selected package"
     )]
-    Dependencies {
+    Inputs {
         /// Selected package
         package: String,
-        /// Missing evidence or differing features
+        /// First difference
         reason: String,
     },
     /// The driver did not write a report
-    #[error("the build succeeded but bloodlust-driver wrote no report for the selected target")]
-    MissingReport,
+    #[error("the build succeeded but bloodlust-driver wrote no report for {0}")]
+    MissingReport(String),
     /// The report is truncated, malformed, contradictory or from another version
     #[error("the driver report is invalid")]
     InvalidReport(#[source] serde_json::Error),
@@ -93,47 +104,102 @@ pub enum AnalysisError {
     },
 }
 
-/// Builds the selected target under the driver and returns the report of exactly this build
+#[derive(Default)]
+pub(super) struct Analysis {
+    pub(super) reports: Vec<DriverReport>,
+    pub(super) skipped: Vec<Skipped>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub(super) enum Skipped {
+    RequiredFeaturesDisabled {
+        package: PackageName,
+        target: Target,
+    },
+}
+
+impl Skipped {
+    pub(super) fn identity(&self) -> (&PackageName, &Target) {
+        match self {
+            Self::RequiredFeaturesDisabled { package, target } => (package, target),
+        }
+    }
+
+    pub(super) fn describe(&self) -> String {
+        let (package, target) = self.identity();
+        format!(
+            "cargo skipped package `{package}`, {} because required features are disabled",
+            describe_target(target)
+        )
+    }
+}
+
+/// Checks the whole selection in one Cargo build and verifies one report per built unit
 pub(super) fn analyze(
     selection: &Selection,
-    unit: &SelectedUnit,
+    plan: &BuildPlan,
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
     outer: Option<&UnitOptions>,
-) -> Result<DriverReport, AnalysisError> {
-    let report_path = run.path("report.json");
+) -> Result<Analysis, AnalysisError> {
     let request_path = run.path("request.json");
     let messages_path = run.path("messages.jsonl");
-    let request = DriverRequest {
-        run_id: run.id().clone(),
-        report_path: report_path.clone(),
-        package: unit.package.clone(),
-        target: unit.target.clone(),
-        host: toolchain.pin.host.clone(),
-        profile: selection.profile,
-    };
-    let content = serde_json::to_vec(&request).map_err(AnalysisError::Request)?;
+    let requests = plan
+        .units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| DriverRequest {
+            run_id: run.id().clone(),
+            report_path: if selection.is_batch() {
+                run.path(&format!("report-{index}.json"))
+            } else {
+                run.path("report.json")
+            },
+            package: unit.package.clone(),
+            target: unit.target.clone(),
+            host: toolchain.pin.host.clone(),
+            profile: selection.profile,
+        })
+        .collect::<Vec<_>>();
+    let content = match requests.as_slice() {
+        [only] => serde_json::to_vec(only),
+        _ => serde_json::to_vec(&requests),
+    }
+    .map_err(AnalysisError::Request)?;
     fs::write(&request_path, content).map_err(at(&request_path))?;
-    if fs::symlink_metadata(&report_path).is_ok() {
+    if requests
+        .iter()
+        .any(|request| fs::symlink_metadata(&request.report_path).is_ok())
+    {
         return Err(AnalysisError::StaleReport);
     }
 
     let mut command = toolchain.cargo();
     command
         .args(["check", "--locked", "--manifest-path"])
-        .arg(&selection.manifest_path)
-        // the full ID stays unambiguous when a dependency has the same name
-        .args(["-p", &unit.package_id.repr]);
+        .arg(&selection.manifest_path);
+    // the full ID stays unambiguous when a dependency has the same name
+    match selection.packages {
+        Packages::Workspace => {
+            command.arg("--workspace");
+        }
+        Packages::Named(_) => {
+            for package in &plan.packages {
+                command.args(["-p", &package.repr]);
+            }
+        }
+    }
     // --target changes which flags reach host tools, even for the host triple
-    if outer.is_none_or(|options| options.target().is_some()) {
+    let explicit = outer.is_none_or(|options| options.target().is_some());
+    if explicit {
         command.args(["--target", toolchain.pin.host.as_str()]);
     }
     if outer.is_none() {
         command.env("CARGO_INCREMENTAL", "0");
     }
     command
-        .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
@@ -141,8 +207,11 @@ pub(super) fn analyze(
         // the driver requests markers for the selected unit only, so build scripts must not inherit it
         .env_remove(EMIT_MARKERS_ENV)
         .env(REQUEST_ENV, &request_path);
-    selection.target.apply(&mut command);
+    for target in &selection.targets {
+        target.apply(&mut command);
+    }
     selection.features.apply(&mut command);
+    // always named, because `build.profile` can change the default
     let harness = outer.is_some_and(UnitOptions::harness);
     let profile = match (harness, selection.profile) {
         (true, Profile::Dev) => "test",
@@ -150,31 +219,52 @@ pub(super) fn analyze(
         (false, profile) => profile_name(profile),
     };
     command.args(["--profile", profile]);
-    let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
+    let cache = match Build::acquire(&command, toolchain, run, deadline, plan.sources.key) {
         Ok(build) => Some(build),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) =>
-        {
+        Err(Refused::Unavailable(error)) => {
             super::print_error(&format!(
                 "warning: cannot use dependency cache ({error}), using a temporary build\n"
             ));
-            command
-                .env("CARGO_TARGET_DIR", run.path("target"))
-                .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
             None
         }
-        Err(error) => return Err(AnalysisError::Cache(error)),
+        Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
     };
-    // only the outer Cargo should print progress and warnings in an editor
-    let log = run.path("cargo.stderr");
-    if outer.is_some() {
-        command.stderr(File::create(&log).map_err(at(&log))?);
-    }
-    let result = process::run("cargo check", &mut command, &messages_path, deadline);
-    let evidence = Evidence::read(unit, &messages_path, outer.is_none(), harness);
+    let root = cache.as_ref().map_or_else(|| run.path(""), Build::root);
+    let target = root.join("target");
+    let build = root.join("build");
+    command
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &build);
+    // added after the arguments chose the cache entry, so a terminal and a pipe share one build
+    let style = outer.is_none().then(Style::detect);
+    command.arg(style.map_or(
+        std::ffi::OsStr::new("--message-format=json"),
+        Style::message_format,
+    ));
+    let stderr_path = run.path("messages.txt");
+    let transcript = Transcript {
+        stdout: &messages_path,
+        stderr: (!style.is_some_and(Style::has_progress)).then_some(stderr_path.as_path()),
+    };
+    let result = process::run_shown(
+        "cargo check",
+        &mut command,
+        &transcript,
+        deadline,
+        |shown| {
+            if let Some(style) = style {
+                style.show(shown)
+            }
+        },
+    );
+    let target_dirs = [target, build].map(|dir| {
+        if explicit {
+            dir.join(toolchain.pin.host.as_str())
+        } else {
+            dir
+        }
+    });
+    let evidence = Evidence::read(plan, &messages_path, &target_dirs, harness);
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
         // complete stream before keeping any dependencies of an unsuccessful build
@@ -183,23 +273,66 @@ pub(super) fn analyze(
             && evidence.finished == Some(false)
             && evidence.compiler_error
         {
-            evidence.publish(cache, &unit.workspace);
+            evidence.publish(cache, plan, style.is_some());
         } else if outer.is_some()
-            && let Ok(text) = fs::read_to_string(log)
+            && let Ok(text) = fs::read_to_string(stderr_path)
             && !text.trim().is_empty()
         {
             return Err(AnalysisError::Cargo(format!("{error}\n{text}")));
         }
-        return Err(AnalysisError::Build(error));
+        return Err(AnalysisError::Build {
+            source: error,
+            diagnostics: super::diagnostics::failure(&messages_path),
+        });
     }
     let evidence = evidence?;
-    let artifact = evidence.built_artifact()?;
-    let features = parse_features(artifact.features.clone())?;
+    let mut analysis = Analysis::default();
+    for (request, unit) in requests.into_iter().zip(&plan.units) {
+        match evidence.built_artifact(unit, &request.report_path)? {
+            Some(artifact) => {
+                let features = parse_features(artifact.features.clone())?;
+                let arguments = request.report_path.with_extension("arguments.json");
+                analysis
+                    .reports
+                    .push(read_report(request, features, toolchain)?);
+                // the cache lock protects the dependency graph until comparison is complete
+                if let Some(options) = outer {
+                    super::automatic::compare(options, artifact, &arguments).map_err(|error| {
+                        AnalysisError::Inputs {
+                            package: unit.package.to_string(),
+                            reason: error.to_string(),
+                        }
+                    })?;
+                }
+            }
+            None => {
+                let skipped = Skipped::RequiredFeaturesDisabled {
+                    package: request.package,
+                    target: request.target,
+                };
+                super::print_error(&format!("{}\n", skipped.describe()));
+                analysis.skipped.push(skipped);
+            }
+        }
+    }
+    evidence.publish(cache, plan, style.is_some());
+    Ok(analysis)
+}
 
+fn read_report(
+    request: DriverRequest,
+    features: FeatureSet,
+    toolchain: &Toolchain,
+) -> Result<DriverReport, AnalysisError> {
+    let report_path = request.report_path;
     let content = match fs::read(&report_path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(AnalysisError::MissingReport);
+            return Err(AnalysisError::MissingReport(format!(
+                "package `{}`, {}",
+                request.package,
+                describe_target(&request.target)
+            )));
         }
         Err(error) => return Err(at(&report_path)(error)),
     };
@@ -215,20 +348,6 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
-    // the private build stays locked until its dependency records have been read
-    let comparison = outer
-        .map(|options| {
-            super::automatic::compare(options, artifact, &run.path("arguments.json")).map_err(
-                |error| AnalysisError::Dependencies {
-                    package: unit.package.to_string(),
-                    reason: error.to_string(),
-                },
-            )
-        })
-        .transpose();
-    evidence.publish(cache, &unit.workspace);
-
-    comparison?;
     Ok(report)
 }
 
@@ -236,14 +355,18 @@ struct Evidence {
     finished: Option<bool>,
     compiler_error: bool,
     artifacts: Vec<Artifact>,
+    /// No dependency is reusable after a compiler crash or an unrecognized message
     reusable: Option<Vec<(Artifact, Reuse)>>,
+    /// Packages whose build scripts can change files that nobody tracks
+    editable_scripts: BTreeSet<String>,
+    script_dirs: Vec<PathBuf>,
 }
 
 impl Evidence {
     fn read(
-        unit: &SelectedUnit,
+        plan: &BuildPlan,
         messages: &Path,
-        render: bool,
+        target_dirs: &[PathBuf],
         harness: bool,
     ) -> Result<Self, AnalysisError> {
         let file = File::open(messages).map_err(at(messages))?;
@@ -252,33 +375,32 @@ impl Evidence {
             compiler_error: false,
             artifacts: Vec::new(),
             reusable: Some(Vec::new()),
+            editable_scripts: BTreeSet::new(),
+            script_dirs: Vec::new(),
         };
         for message in Message::parse_stream(BufReader::new(file)) {
             match message.map_err(at(messages))? {
-                Message::CompilerMessage(event) => {
-                    let message = event.message;
-                    if render && let Some(text) = &message.rendered {
-                        super::print_error(text);
-                    }
-                    match message.level {
-                        DiagnosticLevel::Error => evidence.compiler_error = true,
-                        DiagnosticLevel::Ice => evidence.reusable = None,
-                        _ => {}
-                    }
-                }
-                Message::CompilerArtifact(artifact) if is_selected(unit, &artifact, harness) => {
-                    evidence.artifacts.push(artifact);
-                }
+                Message::CompilerMessage(event) => match event.message.level {
+                    DiagnosticLevel::Error => evidence.compiler_error = true,
+                    DiagnosticLevel::Ice => evidence.reusable = None,
+                    _ => {}
+                },
                 Message::CompilerArtifact(artifact) => {
-                    if let Some(deps) = &mut evidence.reusable {
-                        let reuse = unit.sources.reuse(&artifact.package_id);
+                    if requested(plan, &artifact, target_dirs, harness)? {
+                        evidence.artifacts.push(artifact);
+                    } else if let Some(deps) = &mut evidence.reusable {
+                        let reuse = plan.sources.reuse(&artifact.package_id);
                         deps.push((artifact, reuse));
                     }
                 }
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
-                    if unit.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        evidence.reusable = None;
+                    if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
+                        let name = plan.sources.name(&script.package_id);
+                        evidence.editable_scripts.insert(name.to_owned());
+                        evidence
+                            .script_dirs
+                            .push(script.out_dir.into_std_path_buf());
                     }
                 }
                 Message::TextLine(_) => evidence.reusable = None,
@@ -289,29 +411,105 @@ impl Evidence {
         Ok(evidence)
     }
 
-    fn built_artifact(&self) -> Result<&Artifact, AnalysisError> {
+    fn built_artifact(
+        &self,
+        unit: &SelectedUnit,
+        report: &Path,
+    ) -> Result<Option<&Artifact>, AnalysisError> {
         if self.finished != Some(true) {
             return Err(AnalysisError::UnconfirmedBuild);
         }
-        let [artifact] = self.artifacts.as_slice() else {
-            return Err(AnalysisError::ArtifactCount(self.artifacts.len()));
+        let selected = self
+            .artifacts
+            .iter()
+            .filter(|artifact| is_selected(unit, artifact))
+            .collect::<Vec<_>>();
+        let [artifact] = selected.as_slice() else {
+            // a driver report without its artifact is inconsistent evidence, even for a gated bin
+            if selected.is_empty()
+                && matches!(unit.requirement, Requirement::IfBuilt)
+                && matches!(fs::symlink_metadata(report), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            {
+                return Ok(None);
+            }
+            return Err(AnalysisError::ArtifactCount(
+                selected.len(),
+                format!(
+                    "package `{}`, {}",
+                    unit.package,
+                    describe_target(&unit.target)
+                ),
+            ));
         };
         if artifact.fresh {
             return Err(AnalysisError::ReusedArtifact);
         }
-        Ok(artifact)
+        Ok(Some(artifact))
     }
 
-    fn publish(&self, cache: Option<Build>, workspace: &Path) {
-        if let (Some(cache), Some(deps)) = (cache, &self.reusable)
-            && let Err(error) = cache.publish(workspace, deps, &self.artifacts)
+    fn publish(&self, cache: Option<Build>, plan: &BuildPlan, show_notes: bool) {
+        let Some(cache) = cache else { return };
+        if show_notes && let Some(first) = self.editable_scripts.first() {
+            let subject = match self.editable_scripts.len() - 1 {
+                0 => format!("`{first}` runs a build script"),
+                1 => format!("`{first}` and 1 other package run build scripts"),
+                others => format!("`{first}` and {others} other packages run build scripts"),
+            };
+            super::print_error(&format!(
+                "note: {subject} from editable sources, so editable dependencies are checked again each time\n"
+            ));
+        }
+        if let Some(deps) = &self.reusable
+            && let Err(error) = cache.publish(plan, deps, &self.artifacts, &self.script_dirs)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }
     }
 }
 
-fn is_selected(unit: &SelectedUnit, artifact: &Artifact, harness: bool) -> bool {
+fn requested(
+    plan: &BuildPlan,
+    artifact: &Artifact,
+    target_dirs: &[PathBuf],
+    harness: bool,
+) -> Result<bool, AnalysisError> {
+    // host copies linked by macros and build scripts have no target triple in their path
+    if artifact.profile.test != harness
+        || !plan.packages.contains(&artifact.package_id)
+        || artifact.filenames.iter().any(|path| {
+            !target_dirs
+                .iter()
+                .any(|dir| path.as_std_path().starts_with(dir))
+        })
+    {
+        return Ok(false);
+    }
+    if plan.units.iter().any(|unit| is_selected(unit, artifact)) {
+        return Ok(true);
+    }
+    let target = &artifact.target;
+    let kind = if target.kind.contains(&CargoKind::Bin) {
+        "bin"
+    } else if TargetSelector::Lib.selects(target) {
+        if plan
+            .other_libraries
+            .iter()
+            .any(|(id, lib)| id == &artifact.package_id && lib == target)
+        {
+            return Ok(false);
+        }
+        "lib"
+    } else {
+        return Ok(false);
+    };
+    Err(AnalysisError::UnexpectedArtifact(format!(
+        "package `{}`, {kind} `{}`",
+        plan.sources.name(&artifact.package_id),
+        target.name
+    )))
+}
+
+fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
     let expected = &unit.cargo_target;
     let target = &artifact.target;
 
@@ -319,7 +517,6 @@ fn is_selected(unit: &SelectedUnit, artifact: &Artifact, harness: bool) -> bool 
         && target.name == expected.name
         && target.kind == expected.kind
         && target.src_path == expected.src_path
-        && artifact.profile.test == harness
 }
 
 fn verify_identity(expected: &BuildIdentity, found: &BuildIdentity) -> Result<(), AnalysisError> {

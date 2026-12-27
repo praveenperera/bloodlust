@@ -22,11 +22,12 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 8] = [
+pub const JOBS: [(&str, Sequence); 9] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
+    ("another default profile", default_profile),
     ("third-party dependencies", dependency_mix),
     ("generated source", generated_source),
     ("calls to change", calls_to_change),
@@ -410,6 +411,47 @@ fn limit_without_guard(profile: Profile) -> Vec<Control> {
     }]
 }
 
+/// Reads the clock only in the selected profile while Cargo is configured to default to the other one
+fn default_profile(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("default-profile");
+    let (condition, default) = match profile {
+        Profile::Dev => ("debug_assertions", "release"),
+        Profile::Release => ("not(debug_assertions)", "dev"),
+    };
+    consumer.edit(
+        EXAMPLE,
+        "    t ^ 0x55\n",
+        &format!(
+            "    #[cfg({condition})]\n    \
+             let t = t ^ (Instant::now().elapsed().as_secs() / u64::MAX) as u8;\n    \
+             t ^ 0x55\n"
+        ),
+    );
+    let finds_clock = |vars: &[(&str, &str)]| {
+        let checked = consumer.check_with_env(DEMO_WITH_CLOCK.selection, profile, vars);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let draw = "FAIL crate::draw\n  BL101: can use the undeclared service `clock`";
+        assert!(checked.stderr.contains(draw), "{}", checked.stderr);
+    };
+
+    finds_clock(&[("CARGO_BUILD_PROFILE", default)]);
+
+    // Cargo reads the configuration above the directory that the check starts in
+    let config = consumer.fixtures().join("../../.cargo");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("[build]\nprofile = \"{default}\"\n"),
+    )
+    .unwrap();
+    finds_clock(&[]);
+
+    vec![
+        control(profile, "default profile from the environment"),
+        control(profile, "default profile from a configuration file"),
+    ]
+}
+
 fn assert_success(output: &Output, stdout: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(text(&output.stdout), stdout);
@@ -471,13 +513,25 @@ fn generated_source(profile: Profile) -> Vec<Control> {
         "pixel[2] = sample;",
         "pixel[2] = include!(\"generated.rs\");",
     );
-    RENDERER.run_copy(&consumer, profile);
+    let first = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        first.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        first.stderr
+    );
+    let note = "note: `scene` runs a build script from editable sources";
+    assert!(first.stderr.contains(note), "{}", first.stderr);
     // an old script result would consume the replacement instead of regenerating it
     consumer.write(
         "scene/src/generated.rs",
         "compile_error!(\"foreign generated source\")",
     );
-    RENDERER.run_copy(&consumer, profile);
+    let run = RENDERER.run_copy(&consumer, profile);
+    assert!(
+        !run.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        run.stderr
+    );
     assert_eq!(
         fs::read_to_string(consumer.fixtures().join("scene/src/generated.rs")).unwrap(),
         "sample"
@@ -485,10 +539,15 @@ fn generated_source(profile: Profile) -> Vec<Control> {
     let changed = consumer.check_with_env(
         RENDERER.selection,
         profile,
-        [(
+        &[(
             "GENERATED_PIXEL",
             "{ let _ = std::time::Instant::now(); sample }",
         )],
+    );
+    assert!(
+        !changed.stderr.contains("Compiling proc-macro2 "),
+        "{}",
+        changed.stderr
     );
     assert_eq!(changed.status, Some(1), "{}", changed.stderr);
     assert!(changed.stderr.contains("BL101") && changed.stderr.contains("clock"));

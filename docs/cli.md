@@ -1,6 +1,6 @@
 # `cargo bloodlust` reference
 
-`cargo bloodlust` checks one Cargo target with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
+`cargo bloodlust` checks the selected Cargo targets with a reviewed stable compiler, follows everything its contracts can reach, and compares the result with a reviewed file.
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
@@ -62,9 +62,15 @@ In a second run, two small workspace libraries each called the checked library. 
 
 Both measurements include Cargo startup. The timer resolution was 10 ms. The host load varied between runs. The number and size of dependent crates, build scripts and the size of the reachable graph can change both costs.
 
+To see which checker is installed and which compiler it needs, use `--version` or `-V`. This works without the pinned toolchain.
+
+```sh
+cargo bloodlust --version
+```
+
 ## `check`
 
-Compares the contracts of one target with an expectation file and judges them.
+Compares the contracts of the selected targets with an expectation file and judges them.
 
 ```sh
 cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
@@ -77,9 +83,10 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | Option | Meaning |
 |---|---|
 | `--manifest-path <path>` | `Cargo.toml` of the package or workspace. Required |
-| `-p`, `--package <name>` | Workspace member to check. Required |
-| `--lib` or `--bin <name>` | Target to check. Exactly one is required |
-| `--release` | Use the release profile instead of the dev profile |
+| `-p`, `--package <name>` | Workspace member to check. Repeat for more packages or use `--workspace` |
+| `--workspace` | Check all workspace members. Cannot be combined with `-p` |
+| `--lib`, `--bin <name>` | Include libraries or named binaries. These options can be combined and repeated |
+| `--release` | Use the release profile instead of the dev profile. Cargo's `build.profile` and `CARGO_BUILD_PROFILE` are ignored |
 | `--features <list>` | Features separated by commas or single spaces |
 | `--no-default-features` | Leave out the default features |
 | `--all-features` | Enable every feature. Cannot be combined with the two options above |
@@ -87,10 +94,39 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | `--json <path>` | Result file, replaced in one step. Missing directories are created. Required |
 | `--timeout <seconds>` | Limit for the whole run, 1800 by default |
 
-`--option=value` is accepted for the long options. Unknown, repeated, empty and conflicting arguments are errors.
+`--option=value` is accepted for the long options. Repeated package and target names count once. Other repeated options, unknown options, empty values and conflicting arguments are errors.
 
-Check one package, target, profile and feature set per run. Run the command again with another expectation file for another feature set.
-The explicit command always requests the dev profile unless you pass `--release`. This takes precedence over `build.profile` and `CARGO_BUILD_PROFILE`.
+Selections share one profile and feature choice. Run the command again with another expectation file for another feature set.
+The explicit command requests the dev profile unless you pass `--release`. This takes precedence over `build.profile` and `CARGO_BUILD_PROFILE`.
+
+## Several targets
+
+Use `--workspace` for all members or repeat `-p` for specific packages. With either selection, omit the target options for Cargo’s default libraries and binaries. Cargo skips binaries that need disabled features. Use `--lib` to include libraries and repeat `--bin <name>` for named binaries across the selected packages. A single `-p` still requires at least one target option.
+
+For example, list the contracts of two binaries. Review the file before the first check.
+
+```sh
+cargo bloodlust inventory --manifest-path fixtures/Cargo.toml \
+  -p frame-demo -p frame-renderer --bin frame-demo --bin frame-renderer \
+  --out reviewed.json
+cargo bloodlust check --manifest-path fixtures/Cargo.toml \
+  -p frame-demo -p frame-renderer --bin frame-demo --bin frame-renderer \
+  --expect reviewed.json --json result.json
+```
+
+For a default selection, the checker asks Cargo which binaries it built. This includes gates such as `required-features = ["helper/x"]` on a dependency. If required features are disabled, `inventory` names the skipped binary and leaves it out of the expectation file. `check` also names it in the result under `skipped`, with the reason `required-features-disabled`. An expectation for a skipped binary is an error. A binary named with `--bin` must build.
+
+A workspace selection, several distinct packages or several distinct target options use one expectation file with a `targets` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
+
+For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If you remove the last contract, you may keep `"schema": 1` with the empty list. If someone later adds a contract, the check reports an inventory mismatch.
+
+If `bloodlust` itself is a workspace member, the checker also verifies its allocation guards for the other members. A local change to the library can prevent that verification.
+
+For libraries the checker cannot inspect, such as procedural macros and libraries that only produce a `cdylib`, the checker follows normal dependencies for the selected features. If neither `bloodlust` nor `bloodlust-macros` is a direct or transitive dependency, the library gets an empty `roots` array. Otherwise `inventory` writes `"roots": null` and `check` reports a tool failure. Add `rlib` to the crate types where possible, or select packages with `-p`.
+
+The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The last line counts judged targets, targets without contracts, targets with errors, and contracts that passed or failed.
+
+A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If no contract was judged, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
 
 ## `inventory`
 
@@ -109,9 +145,9 @@ The list shows what the source declares, not what was approved, and a contract t
 
 | Status | Meaning |
 |---|---|
-| 0 | Every expected contract was judged and passed. Also a successful `inventory` or `--help` |
+| 0 | At least one contract was judged and all expected contracts passed. Also a successful `inventory`, `--help` or `--version` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | Nothing was judged, or the contracts differ from the expectation file |
+| 2 | A tool failed, the inventory differs or no contract was judged |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -142,13 +178,13 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 
 ## Result file
 
-`--json` is also written when the check fails to run, as long as the option itself could be read. The file has one of three forms.
+`--json` is also written when the check fails to run, as long as the option itself could be read. For a single target the file has one of three forms.
 
 | `result` | Other fields | Status |
 |---|---|---|
 | `complete` | `schema`, `report` | 0 or 1, by `report.verdict` |
 | `inventory-mismatch` | `schema`, `mismatches`, `report` | 2 |
-| `tool-failure` | `schema`, `message` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
 ```json
 {
@@ -162,6 +198,8 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 `report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-2). `BL303` also has `expected` and `found`, the two policies.
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
+
+When rustc reports errors, `diagnostics.errors` lists the first five in Cargo order. Each entry has `package_id`, `message`, `code` and `location`. The location gives `file`, `line` and `column` starting at one. A missing code or location is `null`. The number of other errors is `diagnostics.remaining`. The terminal still shows the full diagnostics.
 
 A result from an earlier run is removed before a new check starts, so an interrupted run leaves no old result behind.
 
@@ -241,21 +279,49 @@ The first run checks dependencies and builds host tools. Later runs can reuse th
 
 The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.
 
+If the default directory cannot be determined or created, for example in a CI job without `HOME`, the command prints a warning and uses a temporary build. It does the same for any location that is read-only or denies access. Any other problem with `BLOODLUST_CACHE_DIR`, such as a file in its path, is an error with status 2.
+
 Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. For example, the renderer fixture uses about 37 MiB in the dev profile. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
 
 ```sh
 rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
 ```
 
-Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. It keeps input records for earlier profile settings too. When an editable source or manifest changes, Cargo rebuilds that dependency and the crates that use it. The checker also discards the reviewed runtime and its record so the driver can verify the new build.
+### What is checked again
 
-A normal compiler error can leave dependencies ready for the next check. An interrupted run, a checker error or a foreign file forces a fresh build. Internal symbolic links are checked along with their targets. A link outside the build directory prevents reuse. If the cache is read-only or access is denied, the checker warns once and uses a temporary build.
+| Change since the last run | What the next run compiles besides the selected target |
+|---|---|
+| None, or only in the selected target | Nothing |
+| A source file or manifest of a path, Git or vendored dependency was edited, moved or deleted | That dependency and the crates that use it |
+| None, but the project has its own procedural macros | Direct and indirect users of those macros |
+| None, but a build script comes from [editable sources](#editable-build-scripts) | Editable dependencies and `bloodlust` |
+| Compiler, checker, build settings or workspace metadata | Everything |
+
+The driver verifies `bloodlust` again when it or one of its dependencies changes. For the reviewed `bloodlust-macros` sources, the checker tracks the manifests read during expansion.
+
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. It keeps input records for earlier profile settings too.
+
+A normal compiler error can leave dependencies ready for the next check. An interrupted run, a checker error or a foreign file forces a fresh build. Internal symbolic links are checked along with their targets. A link outside the build directory prevents reuse.
 
 Changing terminal, editor or CI sessions does not by itself discard dependencies. Cargo tracks profile settings, compiler flags and variables read through `env!`, `option_env!` or `cargo::rerun-if-env-changed`.
 
-Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Vendored copies are editable. After an editable build script runs, the next check starts fresh because the script can change files in other crates. The checker rebuilds direct and indirect users of editable procedural macros on every run. For the reviewed `bloodlust-macros` sources it tracks the manifests read during expansion instead.
+### Editable build scripts
+
+Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Path and Git dependencies, private registries and vendored copies are editable.
+
+A build script can change files in other crates. The checker names each group of editable scripts and runs them again. It clears their output directories, rebuilds editable dependencies and verifies the runtime again. Other crates.io releases can still be reused.
+
+```text
+note: `proc-macro2` and 1 other package run build scripts from editable sources, so editable dependencies are checked again each time
+```
+
+When all dependencies are vendored, a build script can cause a full rebuild. For example, `proc-macro2` and `quote` have build scripts.
+
+### Limits of the cache
 
 Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
+
+A script that rewrites another crate can run after Cargo has read that crate. Even with an empty cache, the first check can then pass and the next one can find a violation. Generate the file before the check starts, or generate it in the consuming crate’s `OUT_DIR`.
 
 ## Environment and Cargo configuration
 
@@ -266,6 +332,7 @@ Keep the cache private to trusted builds. Cargo and the checker assume that regi
 | `rustc-wrapper`, `rustc-workspace-wrapper`, `target-dir` and `build-dir` in a Cargo configuration file | Replaced for this run |
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |
+| `NO_COLOR`, `CARGO_TERM_COLOR` and `term.color` | Decide on colors like in Cargo. Otherwise, compiler messages are colored on a terminal only |
 
 Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOODLUST_PIN_RUSTC` selects a compiler, optionally with `BLOODLUST_PIN_CARGO`. For an isolated toolchain, `BLOODLUST_PIN_HOME` selects the first installed compiler in registry order. The [release guide](driver-releases.md) explains the order and driver verification. An alternate `--sysroot` is an error. Use the standard library installed with the compiler.
 
@@ -285,11 +352,13 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
+| `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
+| `editable dependencies are checked again each time` | See [Editable build scripts](#editable-build-scripts) |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |
 
 ## Limits
 
 - Only `x86_64-unknown-linux-gnu` is supported, and `--target` is refused
 - `--lib` needs the crate type `lib` or `rlib`. Procedural macros cannot be checked
-- Only the selected target is checked. Contracts in its dependencies are not listed
+- Only selected targets are checked. Contracts in other dependencies are not listed
 - With `BLOODLUST_PIN_CARGO` you choose Cargo yourself, and its version is not verified

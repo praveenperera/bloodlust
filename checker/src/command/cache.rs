@@ -18,8 +18,8 @@ use cargo_metadata::Artifact;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    environment, output, process::Deadline, run_directory::RunDirectory, sources::Reuse,
-    toolchain::Toolchain,
+    environment, output, process::Deadline, run_directory::RunDirectory, selection::BuildPlan,
+    sources::Reuse, toolchain::Toolchain,
 };
 use crate::policy::RunId;
 
@@ -61,7 +61,16 @@ fn build_setting(name: &OsStr) -> bool {
 
 /// Cargo can leave more than one profile's artifacts in a single directory
 #[derive(Default, Serialize, Deserialize)]
-struct Inventory(BTreeMap<PathBuf, Inputs>);
+struct Inventory {
+    outputs: BTreeMap<PathBuf, Dependency>,
+    scripts: BTreeSet<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Dependency {
+    inputs: Inputs,
+    supplies_runtime: bool,
+}
 
 #[derive(Serialize, Deserialize)]
 enum Inputs {
@@ -122,6 +131,7 @@ impl Inputs {
             let mut file = Hasher::new();
             file.update_reader(File::open(path)?)?;
             hash.update(file.finalize().as_bytes());
+            hash.update(&[u8::from(has_rival(path)?)]);
         }
         Ok(hash.finalize().to_hex().to_string())
     }
@@ -130,8 +140,34 @@ impl Inputs {
         match self {
             Self::Registry | Self::Selected => Ok(false),
             Self::ExpandAgain => Ok(true),
-            Self::Tracked { paths, digest } => Ok(Self::hash(paths)? != *digest),
+            Self::Tracked { paths, digest } => match Self::hash(paths) {
+                Ok(current) => Ok(current != *digest),
+                // a moved or deleted file changes only the crate that read it
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(error) => Err(error),
+            },
         }
+    }
+}
+
+/// Looks for the second file that `mod name;` could mean, which makes the compiler refuse both
+///
+/// Nothing else reports a new one, because a build lists only the files that it has read
+fn has_rival(source: &Path) -> io::Result<bool> {
+    if source.extension() != Some(OsStr::new("rs")) {
+        return Ok(false);
+    }
+    let rival = if source.file_name() == Some(OsStr::new("mod.rs")) {
+        source
+            .parent()
+            .map(|module| module.with_added_extension("rs"))
+    } else {
+        Some(source.with_extension("").join("mod.rs"))
+    };
+    match rival.map(|path| path.try_exists()).transpose() {
+        // a file has the name of the module directory
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => Ok(false),
+        exists => Ok(exists?.unwrap_or(false)),
     }
 }
 
@@ -143,29 +179,49 @@ pub(super) fn dep_info(path: &Path) -> Option<PathBuf> {
 impl Inventory {
     fn refresh(root: &Path) -> io::Result<Self> {
         let mut inventory: Self = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
+        for dir in &inventory.scripts {
+            if !dir.starts_with(root)
+                || !dir.ends_with("out")
+                || dir.components().any(|c| c == path::Component::ParentDir)
+                || !dir.symlink_metadata()?.is_dir()
+                || !dir.canonicalize()?.starts_with(root.canonicalize()?)
+            {
+                return Err(io::Error::other("invalid build script output directory"));
+            }
+            // discard both Cargo directives and untracked generated files
+            output::discard(&dir.with_file_name("output"))?;
+            fs::remove_dir_all(dir)?;
+        }
         let mut changed = BTreeSet::new();
         let mut records = Vec::new();
-        for (path, inputs) in &inventory.0 {
+        let mut invalidate_runtime = !inventory.scripts.is_empty();
+        for (path, dep) in &inventory.outputs {
+            let inputs = &dep.inputs;
             check_output(root, path)?;
             let record = path.with_added_extension("bloodlust");
             if record.try_exists()? {
+                // a selected runtime must earn a new record even if rustc emits identical bytes
+                invalidate_runtime |= matches!(inputs, Inputs::Selected);
                 records.push((record, path.clone()));
             }
-            if inputs.stale()? {
+            if (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))
+                || inputs.stale()?
+            {
+                invalidate_runtime |= dep.supplies_runtime;
                 changed.insert(path.clone());
             }
         }
-        if !changed.is_empty() {
+        if invalidate_runtime {
             // a changed crate may itself supply code to the reviewed runtime
             for (record, path) in records {
                 fs::remove_file(record)?;
                 changed.insert(path);
             }
-            // missing outputs invalidate downstream units even with a restored timestamp
-            for path in changed {
-                inventory.0.remove(&path);
-                fs::remove_file(path)?;
-            }
+        }
+        // missing outputs invalidate downstream units even with a restored timestamp
+        for path in changed {
+            inventory.outputs.remove(&path);
+            fs::remove_file(path)?;
         }
         Ok(inventory)
     }
@@ -173,7 +229,7 @@ impl Inventory {
     fn register(
         &mut self,
         root: &Path,
-        workspace: &Path,
+        plan: &BuildPlan,
         artifact: &Artifact,
         reuse: Option<Reuse>,
     ) -> io::Result<()> {
@@ -181,19 +237,25 @@ impl Inventory {
             let path = output.as_std_path();
             check_output(root, path)?;
             let inputs = match reuse {
-                Some(policy) => Inputs::capture(workspace, artifact, path, policy)?,
+                Some(policy) => Inputs::capture(&plan.workspace, artifact, path, policy)?,
                 None => Inputs::Selected,
             };
-            self.0.insert(path.to_owned(), inputs);
+            self.outputs.insert(
+                path.to_owned(),
+                Dependency {
+                    inputs,
+                    supplies_runtime: plan.sources.supplies_runtime(&artifact.package_id),
+                },
+            );
         }
         Ok(())
     }
 
     /// A Rust library can leave a metadata sidecar that Cargo does not list separately
     fn covers(&self, path: &Path) -> bool {
-        self.0.contains_key(path)
+        self.outputs.contains_key(path)
             || (path.extension() == Some(OsStr::new("rmeta"))
-                && self.0.contains_key(&path.with_extension("rlib")))
+                && self.outputs.contains_key(&path.with_extension("rlib")))
     }
 }
 
@@ -208,15 +270,69 @@ fn check_output(root: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn directory() -> io::Result<PathBuf> {
-    let configured = environment::var(DIRECTORY).map(PathBuf::from);
-    let root = configured.or_else(|| {
+/// Cache that this run cannot use
+pub(super) enum Refused {
+    /// Only the place is unusable, so a temporary build can replace it
+    Unavailable(io::Error),
+    /// The user has to act, or the content is suspicious
+    Failed(io::Error),
+}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                Self::Unavailable(error)
+            }
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+/// Directory of all cache entries and who decided on it
+enum Location {
+    /// Value of `BLOODLUST_CACHE_DIR`, where a mistake must not go unnoticed
+    Chosen(PathBuf),
+    /// Usual place, which a service or CI job may not have
+    Usual(PathBuf),
+}
+
+impl Location {
+    fn find() -> Result<Self, Refused> {
+        if let Some(path) = environment::var(DIRECTORY) {
+            return Ok(Self::Chosen(path.into()));
+        }
         environment::var("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".cache")))
-            .map(|p| p.join("bloodlust"))
-    });
-    path::absolute(root.ok_or_else(|| io::Error::other("set BLOODLUST_CACHE_DIR or HOME"))?)
+            .map(|cache| Self::Usual(cache.join("bloodlust")))
+            .ok_or_else(|| {
+                Refused::Unavailable(io::Error::other("set BLOODLUST_CACHE_DIR or HOME"))
+            })
+    }
+
+    /// Creates the entry `name` and returns its only absolute path, without links or `..`
+    fn prepare(self, name: &str) -> Result<PathBuf, Refused> {
+        let (Self::Chosen(root) | Self::Usual(root)) = &self;
+        create_entry(root, name).map_err(|error| {
+            let error = io::Error::new(error.kind(), format!("`{}`: {error}", root.display()));
+            match self {
+                Self::Chosen(_) => error.into(),
+                Self::Usual(_) => Refused::Unavailable(error),
+            }
+        })
+    }
+}
+
+fn create_entry(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut private = DirBuilder::new();
+    private.mode(0o700).recursive(true).create(root)?;
+    let entry = root.canonicalize()?.join(name);
+
+    match private.recursive(false).create(&entry) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(entry),
+    }
 }
 
 /// Only this file, written last and consumed before compilation, permits reuse
@@ -239,25 +355,21 @@ pub(super) struct Build {
 impl Build {
     /// Select a private generation from Cargo arguments and other stable build inputs
     pub(super) fn acquire(
-        command: &mut Command,
+        command: &Command,
         toolchain: &Toolchain,
         run: &RunDirectory,
         deadline: Deadline,
         sources: blake3::Hash,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, Refused> {
         let mut context = Hasher::new();
         field(&mut context, env::current_dir()?.as_os_str().as_bytes());
         for arg in command.get_args() {
             field(&mut context, arg.as_bytes());
         }
-        let slot = directory()?.join(context.finalize().to_hex().as_str());
+        let slot = Location::find()?.prepare(context.finalize().to_hex().as_str())?;
         context.update(sources.as_bytes());
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&slot)?;
         if !slot.symlink_metadata()?.is_dir() {
-            return Err(io::Error::other("the cache entry must be a directory"));
+            return Err(io::Error::other("the cache entry must be a directory").into());
         }
         let lock = File::open(&slot)?;
         loop {
@@ -270,9 +382,10 @@ impl Build {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "timed out waiting for another check of this target",
-                    ));
+                    )
+                    .into());
                 }
-                Err(TryLockError::Error(error)) => return Err(error),
+                Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
 
@@ -337,11 +450,6 @@ impl Build {
                 (run.id().clone(), Inventory::default())
             }
         };
-        let root = slot.join(generation.as_str());
-        command
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("CARGO_BUILD_BUILD_DIR", root.join("build"));
-
         Ok(Self {
             _lock: lock,
             slot,
@@ -351,21 +459,35 @@ impl Build {
         })
     }
 
+    pub(super) fn root(&self) -> PathBuf {
+        self.slot.join(self.generation.as_str())
+    }
+
     /// Retain every surviving artifact even if this run chose another profile override
     pub(super) fn publish(
         mut self,
-        workspace: &Path,
+        plan: &BuildPlan,
         artifacts: &[(Artifact, Reuse)],
         targets: &[Artifact],
+        scripts: &[PathBuf],
     ) -> io::Result<()> {
-        let root = self.slot.join(self.generation.as_str());
-        self.inventory.0.retain(|path, _| path.exists());
+        let root = self.root();
+        self.inventory.outputs.retain(|path, _| path.exists());
+        self.inventory.scripts = scripts.iter().cloned().collect();
         for (artifact, policy) in artifacts {
+            // a local script can change a source after rustc has already read it
+            let policy = if !scripts.is_empty()
+                && (*policy != Reuse::Cargo || artifact.target.name == "bloodlust")
+            {
+                Reuse::Rebuild
+            } else {
+                *policy
+            };
             self.inventory
-                .register(&root, workspace, artifact, Some(*policy))?;
+                .register(&root, plan, artifact, Some(policy))?;
         }
         for target in targets {
-            self.inventory.register(&root, workspace, target, None)?;
+            self.inventory.register(&root, plan, target, None)?;
         }
         fs::write(
             root.join("inputs.json"),

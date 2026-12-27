@@ -19,11 +19,34 @@ Lists and boxes without the heap.
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - The checker uses the private compiler interfaces of Rust 1.101.0 on x86-64 Linux. The library and macros require Rust 1.100 or later
 - `cargo bloodlust enable` adds checks to `cargo check` for a reviewed target. Use `cargo bloodlust disable` to remove them
+- `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build. The summary counts targets without contracts separately. A check can pass with reviewed empty targets only if it judges at least one contract
+- Workspace checks include every binary Cargo builds by default, including binaries that require a dependency feature. The result names binaries skipped because their required features are disabled
+- A workspace can include both the reviewed `bloodlust` library and a package that uses its allocation guards. The checker verifies the library in the same build
+- An invalid contract in a workspace expectation file now reports the package, target and policy error
+- An edit to a crate that the runtime does not use no longer forces all contract crates to rebuild
+- A local build script no longer forces a new build of all crates.io dependencies. The checker still runs the script on each check
+- When compilation fails, the JSON result lists the first five compiler errors with source locations and the number of errors left out
 - The rules have version 5. Install the command again, because it refuses the reports of an older version
 
-## 0.1.1
+## 0.1.2
 
-The checker now uses `cargo check` and keeps dependencies in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache). If the cache is read-only or access is denied, the command warns once and uses a temporary build. It analyzes the selected target on every run. Run `cargo build` separately to check code generation and linking.
+Repeated checks are much faster. `cargo bloodlust` now keeps dependency builds in a [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) and compiles only what changed. It still analyzes the selected target on every run.
+
+- The first check of a target still compiles everything, and so does a check with another working directory, profile or feature set
+- When a path, Git or vendored dependency changes, that dependency, `bloodlust` and every crate that uses one of them are compiled again
+- When the project has its own procedural macros, their users, `bloodlust` and every crate that uses it are compiled on every run
+- When a build script does not come from a crates.io download, nothing is kept and the command names the package. This includes every project that vendors all its dependencies
+- The cache is in `~/.cache/bloodlust` and has no size limit. `BLOODLUST_CACHE_DIR` selects another directory. If the default directory cannot be used, the command prints a warning and works without it
+
+The command now runs `cargo check` instead of `cargo build`, so it no longer reports errors from code generation or linking of the selected target. Run `cargo build` separately to find them.
+
+Fixed a check of the wrong profile. When a project set `build.profile = "release"` or `CARGO_BUILD_PROFILE=release`, a check without `--release` analyzed the release build but reported the dev profile, so code that exists only in dev builds could pass unseen. The command now ignores both settings. Versions 0.1.0 and 0.1.1 are affected.
+
+`cargo bloodlust --version` prints the version of the checker and its pinned toolchain.
+
+The repository has a [skill for coding agents](https://github.com/praveenperera/bloodlust/blob/master/README.md#skill-for-coding-agents). It teaches them to design with Bloodlust, choose and repair contracts, and read the checker’s results.
+
+## 0.1.1
 
 Fixed a checker bug that stopped valid crates from compiling. Projects that used `thiserror` could get an error about `extern crate std as core`. Calls to a crate’s own exported macros through `crate::` could cause an error or a future compatibility warning. The checker also accepts crates that register their own tools or enable the same nightly features.
 

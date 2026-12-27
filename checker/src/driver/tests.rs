@@ -64,13 +64,17 @@ where
 {
     fn config(&mut self, config: &mut Config) {
         super::configure_mir(config);
-        // synthetic controls also cover unstable operations that a stable user cannot write
+        // synthetic controls cover unstable operations a stable user cannot write
         config.opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
         if self.is_inlined {
             config.opts.unstable_opts.mir_opt_level = Some(3);
             config.opts.unstable_opts.inline_mir = Some(true);
         }
-        if let Unit::Selected(request) = &self.unit {
+        if let Unit::Target {
+            request: Some(request),
+            ..
+        } = &self.unit
+        {
             marker::namespace(&request.run_id);
             marker::register(config);
         }
@@ -78,7 +82,11 @@ where
 
     fn after_analysis<'tcx>(&mut self, compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         assert!(tcx.dcx().has_errors().is_none());
-        if let Unit::Runtime(candidate) = &mut self.unit {
+        if let Unit::Target {
+            runtime: Some(candidate),
+            ..
+        } = &mut self.unit
+        {
             candidate.after_analysis(compiler, tcx);
         }
         self.result = self.inspect.take().map(|inspect| inspect(tcx));
@@ -138,8 +146,10 @@ impl Workspace {
         for name in source.dependencies {
             args.push(format!("--extern={name}={}", self.metadata(name).display()));
         }
+
         // only the selected unit enables the attribute namespace
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(source.package.to_owned()),
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             is_primary: source.name == "sample",
@@ -157,7 +167,11 @@ impl Workspace {
             result: None,
         };
         super::compiler_entrypoint(&args, &mut callbacks);
-        if let Unit::Runtime(candidate) = callbacks.unit {
+        if let Unit::Target {
+            runtime: Some(candidate),
+            ..
+        } = callbacks.unit
+        {
             candidate.record().unwrap();
         }
         callbacks.result.expect("the crate compiles")
@@ -200,14 +214,16 @@ impl Workspace {
         self.0.join("libbloodlust_macros.so")
     }
 
-    fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
+    fn unreviewed_runtime(&self, flags: &[String]) {
         let mut flags = flags.to_vec();
-        if !flags.iter().any(|flag| flag.starts_with("--cfg=feature=")) {
-            flags.extend([
-                "--cfg=feature=\"contract\"".into(),
-                "--cfg=feature=\"budget\"".into(),
-            ]);
-        }
+        flags.extend([
+            "--cfg=feature=\"contract\"".into(),
+            "--cfg=feature=\"budget\"".into(),
+        ]);
+        self.compile_runtime(&flags, |_| ());
+    }
+
+    fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
         let source = Source {
             name: "bloodlust",
             package: "bloodlust",
@@ -216,22 +232,22 @@ impl Workspace {
             is_inlined: false,
         };
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib.rs");
-        self.compile_file(Path::new(root), &source, &flags, inspect);
+        self.compile_file(Path::new(root), &source, flags, inspect);
     }
 
     fn runtime(&self, features: &[&str]) {
         let mut flags = vec!["--edition=2024".into()];
+        flags.extend(
+            features
+                .iter()
+                .map(|feature| format!("--cfg=feature=\"{feature}\"")),
+        );
         if features.contains(&"contract") {
             flags.push(format!(
                 "--extern=bloodlust_macros={}",
                 self.attribute().display()
             ));
         }
-        flags.extend(
-            features
-                .iter()
-                .map(|feature| format!("--cfg=feature=\"{feature}\"")),
-        );
         let metadata = self.metadata("bloodlust");
         self.compile_runtime(&flags, |_| {
             // a pipelined consumer must find the lock before rustc can announce metadata
@@ -1302,7 +1318,7 @@ fn substituted_dependencies_never_exempt_unchanged_runtime_sources() {
                 workspace.metadata("replacement").display()
             ),
         ];
-        workspace.compile_runtime(&flags, |_| ());
+        workspace.unreviewed_runtime(&flags);
         assert!(!runtime::verified([&metadata].into_iter()), "{alias}");
         if alias == "std" {
             let consumer = marked(
@@ -1332,12 +1348,9 @@ fn unchanged_runtime_requires_the_reviewed_edition_and_a_procedural_macro() {
         workspace.attribute().display()
     );
     let metadata = workspace.metadata("bloodlust");
-    workspace.compile_runtime(&["--edition=2021".into(), macros.clone()], |_| ());
+    workspace.unreviewed_runtime(&["--edition=2021".into(), macros.clone()]);
     assert!(!runtime::verified([&metadata].into_iter()));
-    workspace.compile_runtime(
-        &["--edition=2024".into(), macros, "--cfg=test".into()],
-        |_| (),
-    );
+    workspace.unreviewed_runtime(&["--edition=2024".into(), macros, "--cfg=test".into()]);
     assert!(!runtime::verified([&metadata].into_iter()));
 
     workspace.dependency(
@@ -1346,13 +1359,10 @@ fn unchanged_runtime_requires_the_reviewed_edition_and_a_procedural_macro() {
         "pub fn contract() {}",
     );
     let library = workspace.metadata("bloodlust_macros");
-    workspace.compile_runtime(
-        &[
-            "--edition=2024".into(),
-            format!("--extern=bloodlust_macros={}", library.display()),
-        ],
-        |_| (),
-    );
+    workspace.unreviewed_runtime(&[
+        "--edition=2024".into(),
+        format!("--extern=bloodlust_macros={}", library.display()),
+    ]);
     assert!(!runtime::verified([&metadata].into_iter()));
 }
 
@@ -1372,13 +1382,24 @@ fn runtime_candidates_require_the_exact_cargo_package_and_version() {
         ("other", Some(version), false),
     ] {
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(name.into()),
             version: version.map(str::to_owned),
             is_primary: false,
         };
         let request = request(TargetKind::Lib, PathBuf::from("/run/report.json"));
         let unit = Unit::classify(&options, &cargo, Some(request)).unwrap();
-        assert_eq!(matches!(unit, Unit::Runtime(_)), expected, "{cargo:?}");
+        assert_eq!(
+            matches!(
+                unit,
+                Unit::Target {
+                    runtime: Some(_),
+                    ..
+                }
+            ),
+            expected,
+            "{cargo:?}"
+        );
     }
 }
 
@@ -1600,6 +1621,7 @@ fn only_the_requested_unit_is_selected() {
         let args = args.split(' ').map(OsString::from).collect::<Vec<_>>();
         let options = UnitOptions::parse(&args).unwrap();
         let cargo = CargoUnit {
+            bin_name: None,
             package: Some(package.to_owned()),
             version: None,
             is_primary,
@@ -1607,9 +1629,17 @@ fn only_the_requested_unit_is_selected() {
         let request = request(TargetKind::Bin, PathBuf::from("/run/report.json"));
         match Unit::classify(&options, &cargo, Some(request)).unwrap() {
             Unit::Forward => Kind::Forward,
-            Unit::Selected(_) => Kind::Selected,
-            Unit::Dependency => Kind::Dependency,
-            Unit::Runtime(_) => panic!("unexpected runtime"),
+            Unit::Target {
+                request: Some(_),
+                runtime: None,
+            } => Kind::Selected,
+            Unit::Target {
+                request: None,
+                runtime: None,
+            } => Kind::Dependency,
+            Unit::Target {
+                runtime: Some(_), ..
+            } => panic!("unexpected runtime"),
         }
     };
     let unit = "--crate-name frame_demo --crate-type bin";

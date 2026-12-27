@@ -14,15 +14,19 @@
    done
    ```
 
-3. Add an entry to [`CHANGELOG.md`](../CHANGELOG.md), then check everything.
+3. Update the [skill for agents](../skills/bloodlust/SKILL.md) to the new version. Read its guides against the changelog, because a changed limit or a new feature can make a sentence wrong. Set the version in `SKILL.md`, the installation command and links in [`checking.md`](../skills/bloodlust/references/checking.md), and the tag in the [README](../README.md#skill-for-coding-agents), which is `v0.2.0` in this example. A sentence about an older version has to say `before`, `since` or `also covers` in front of the number. `just skill` names what still has another version, and runs every example.
+4. Add an entry to [`CHANGELOG.md`](../CHANGELOG.md), then check everything.
 
    ```sh
    just release-check v0.2.0
    just accept
+   just prove
    ```
 
-4. Commit, push `master` and wait until CI passes.
-5. Tag that commit.
+   `just prove` needs [three provers](verification.md#run-the-proofs) that nothing else needs. A release needs its result, so do not skip it.
+
+5. Commit, push `master` and wait until the workflows CI and Proofs pass.
+6. Tag that commit.
 
    ```sh
    git tag v0.2.0
@@ -37,7 +41,7 @@ crates.io accepts a trusted publisher only for a crate that exists. The first ve
 
 1. On GitHub, create the environment `crates-io` in the settings of the repository. Allow only tags that match `v*` to use it.
 2. On crates.io, create an API token that expires soon, with the scope `publish-new` and the crate pattern `bloodlust*`.
-3. Publish from a clean checkout of a `master` commit that passed CI. `cargo login` asks for the token. `bloodlust` needs its macro to be published first.
+3. Publish from a clean checkout of a `master` commit that passed CI and Proofs. `cargo login` asks for the token. `bloodlust` needs its macro to be published first.
 
    ```sh
    cargo login

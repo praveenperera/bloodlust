@@ -21,7 +21,7 @@ pub(super) use project::{disable, enable, wrapper_path};
 
 use super::{
     CheckStatus, CommandError, Selection, Session,
-    arguments::{DEFAULT_TIMEOUT, FeatureSelection, TargetSelector},
+    arguments::{DEFAULT_TIMEOUT, FeatureSelection, Packages, TargetSelector},
     describe_target, judge, read_expectation, require_same,
     run_directory::RunDirectory,
     summary,
@@ -40,11 +40,12 @@ impl Selection {
         let target = reviewed.target();
         Self {
             manifest_path: root.join("Cargo.toml"),
-            package: reviewed.package().clone(),
-            target: match target.kind {
+            packages: Packages::Named([reviewed.package().clone()].into()),
+            targets: [match target.kind {
                 TargetKind::Lib => TargetSelector::Lib,
                 TargetKind::Bin => TargetSelector::Bin(target.name.clone()),
-            },
+            }]
+            .into(),
             profile: Profile::Dev,
             features: FeatureSelection::Listed {
                 default: false,
@@ -140,7 +141,9 @@ fn check(
     {
         return Ok(None);
     }
-    let reviewed = read_expectation(&root.join(project.expect))?;
+    let reviewed: ExpectationFile = read_expectation(&root.join(project.expect), |data| {
+        serde_json::from_slice(data)
+    })?;
     require_same(
         "package",
         reviewed.package().to_string(),
@@ -159,8 +162,7 @@ fn check(
     selection.profile = dependencies::profile(output).map_err(settings)?;
     let session = Session::open_for(&selection, Some(Path::new(original.get_program())))?;
     if source.canonicalize().map_err(settings)?
-        != session
-            .unit
+        != session.plan.units[0]
             .cargo_target
             .src_path
             .as_std_path()

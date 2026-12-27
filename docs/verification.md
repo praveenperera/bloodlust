@@ -1,0 +1,123 @@
+# Verification
+
+Two parts of Bloodlust are proven, not only tested, because a mistake in them would stay hidden.
+
+- **The scratch allocator.** `Scratch` lends your storage to standard `Vec` and `Box` through unsafe code. A mistake there would corrupt memory in a program that has no unsafe code of its own
+- **The analysis of the checker.** In `cargo bloodlust check`, a compiler driver first writes down which function calls which, and what each function does. The analysis then decides from that graph whether each contract holds. A mistake there would let a contract pass that does not hold. The driver is tested, not proven
+
+You need none of this to use the library or the command. The proofs add no dependency and no code to your build.
+
+## What is proven
+
+| Part | Property | How |
+|---|---|---|
+| Scratch | A block has the requested size and alignment, lies inside the buffer, and overlaps no other live block and no nested scope | Kani and Lean |
+| Scratch | Growing and shrinking keep the common part of the old bytes. `grow_zeroed` and `allocate_zeroed` fill the rest with zeros. No byte outside the returned block changes | Kani, with a [limit](#limits-of-the-scratch-proofs) |
+| Scratch | Freeing a block, `reset`, the end of a scope, scopes that end in another order and forgotten scopes never release storage that is still in use | Kani and Lean |
+| Scratch | A request that fails changes nothing, and it fails only when there is no room or no free slot | Kani |
+| Scratch | `used`, `peak` and `remaining` are exact, also across nested scopes | Kani and Lean |
+| Scratch | No size, alignment or count overflows or underflows | Kani |
+| Scratch | `try_push` and `try_box` keep every value, or return the one that did not fit. Reserving space never gives less than what was asked | Kani |
+| Checker | **Soundness.** A contract passes only when nothing it can reach uses an undeclared service, does something unknown that the contract depends on, or allocates under a limit of zero. Destructors, cleanup after a panic, and functions that call each other in a circle are included | Verus |
+| Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. A contract that the graph satisfies always passes | Verus |
+| Checker | **Real places.** Each path marks a call or operation in the checked crate. From that point to the fact the path never enters that crate again. This includes paths that reach a local closure through a library. Each step reports the owner of the callee in the graph | Verus |
+| Checker | **Complete places.** Before the display limit, every reachable local observation of the fact and every local call with a path to the fact through dependencies alone has a place. Combining instances with the same identity cannot lose a different identity | Verus |
+| Checker | **Termination.** The analysis ends for every graph | Verus |
+| Checker | **Order.** Listing functions, calls or facts in another order, or listing some twice, changes neither the verdict nor the facts nor the set of findings | Verus |
+| Checker | **Incomplete graphs.** A graph is refused when it calls a function that was never added, or has a function that was never described. A function cannot be described twice. A part that the driver did not follow is an unknown, and a contract that reaches it does not pass | Verus |
+| Checker | **Stored reports.** The verdict always follows from the findings, and the findings always follow from the facts. A report that is read back from its file is refused when they disagree | Verus |
+
+- [**Kani**](https://model-checking.github.io/kani/) and [**Verus**](https://github.com/verus-lang/verus) prove the source that you compile, not a copy. Kani has bounds, which are listed below. Verus has none here, so its results hold for graphs of every size
+- [**Lean**](https://lean-lang.org) proves a [description of the allocator](../proofs/scratch/lean/Scratch/Model.lean), a model. It has no bounds, but it is not the code
+
+## The scratch allocator
+
+### Why it needs two provers
+
+Kani takes one operation at a time. It starts in any state that the rules of the allocator allow, runs the real function, and checks that the result follows the same rules. A proof about any allowed state holds after any number of operations.
+
+Kani cannot name an unlimited number of blocks or scopes. It looks at the block in use, any other block and the last one. The model has complete lists instead. Lean proves that the same steps keep the rules for any number of blocks, siblings, nesting levels and operations.
+
+Two rules are sums over all blocks or all nested scopes: there are never more live blocks than used bytes, and nested scopes never use more than their ranges. Kani assumes both at the start of an operation, and only the model proves that they always hold.
+
+The model is a separate text, so it has to be tied to the code. A test records about 35,000 random operations of the real allocator, with every address, result and counter. The model repeats them and must agree on all of them. This comparison is a test, not a proof.
+
+### Limits of the scratch proofs
+
+- **Slots.** Kani proves which range a nested scope gets, and that releasing it is right, for up to four slots. Four is the default. The complete operations are proven with up to two slots. For more slots, only the model and the recorded operations cover it. Nothing else depends on the number of slots
+- **Bytes.** For a buffer of any length at any address, Kani proves that a move copies exactly the common part from the old block to the new one, that zeroed growth fills exactly the rest, and that nothing else is copied or filled. For buffers of up to 2^46 bytes, it also proves that nothing else is written in any other way. What a copy and a fill do is taken from the standard library. For buffers of up to 16 bytes that start up to 4 bytes behind an aligned address, Kani runs the real copy and checks every byte
+- **Nesting.** Kani proves the counters for up to three outer scopes. The loop over them does the same at every level, and the model covers any depth
+- **Addresses.** Kani proves the position, alignment and padding of blocks, overflow, refusals and the counters of a scope for a buffer of any length that Rust allows at any address, with every alignment. Such a buffer is only an address and a length, because Kani has no memory there. Everything that needs real memory is proven for buffers of up to 2^46 bytes, or 64 TiB, that start less than 2^46 bytes behind an aligned address: that no other byte is written, nested scopes, counters of outer scopes, vectors and boxes
+- **Element types.** The growth of vectors is proven for elements of one byte, four bytes and no bytes, with any length and capacity. Boxes are proven for one, sixteen and no bytes
+- **Tested only.** `try_extend` and `try_collect` repeat `try_push`. Tests and Miri cover them, and so do destructors, unwinding and the lifetimes that stop you from keeping a value after `reset`
+
+### What the scratch proofs assume
+
+- The Rust compiler, the standard library, Kani with its solver, and Lean are correct
+- Unsafe callers follow the contract of `Allocator`. They free or resize only live blocks, with the layout of that block. Standard `Vec` and `Box` do this for you
+- The borrow checker ends every borrow before `reset` or the end of a scope. [Programs that must not compile](../tests/scratch_ui.rs) test this
+- A buffer does not wrap around the end of the address space, which Rust guarantees for every allocation
+- Kani does not check the aliasing rules for references. Miri checks them for the tests in this repository
+
+## The checker
+
+An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. A target without any contract passes, because there is nothing that could fail.
+
+The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
+
+### How the checker finds the places
+
+The driver supplies the owner of each body and an identity for each positioned operation. It combines the original span with the operation in the generic body, before substituting concrete types. For example, a loop can call both `into_iter` and `next` at the same span. Without a position the analysis uses the visit and the index in the list of calls or operations.
+
+For each fact a reverse search starts at the external bodies that have it. A mark means that a chain of real calls with strictly decreasing distances leads to the fact without entering local code. Every external caller of a marked node gets a mark. By induction over the length of a path, every external path to the fact starts at a marked node.
+
+A forward search visits all functions reachable from the contract. In each local body the checker takes every direct observation and each call to a marked node. The proof checks that adding a place keeps all earlier places, including when a shorter route replaces the previous one. It checks the path through each selected place and the limit on the number of paths. The limit applies after the search.
+
+### What is not proven about the checker
+
+- **The graph itself.** If the driver misses a call or a fact, the analysis cannot know. The driver is covered by tests on real programs
+- **The rules about the standard library.** They are reviewed by people. A wrong rule gives a wrong fact. [Rules and limits](rules-and-limits.md) lists them
+- **Uniqueness of the count and shortest distances.** The proof covers inclusion of every place. A separate implementation walks forward from each call on 5,000 generated graphs and compares the distinct places, counts and path lengths. A test checks that a normal drop wins a tie with its cleanup copy in both orders. Other ties can depend on the order of calls. Tests also check the counts of rule hits
+- **Compiler names, owners and place identities.** The proof starts with the graph that the driver supplies. Tests on real reports check calls in a macro and a loop, drops of the same and different types at one closing brace, generic calls across instances and a dependency called by the standard library
+- **The text format of a report and the exit status of the command.** Both are tested. A stored report can be changed into another report that agrees with itself, so it is no protection against someone who edits it on purpose
+- **Running out of memory.** The analysis then stops without a verdict
+
+### What the proofs of the checker assume
+
+- Verus and its solver are correct, and so is the Rust compiler
+- The descriptions of `Vec`, `VecDeque`, `BTreeSet` and other standard types that come with Verus are right
+- Two small types are ordered consistently, so that a sorted set can hold them. The order is generated by the compiler. A test checks it for every possible value
+- A sorted set that was read from a file is a normal sorted set
+- Generated equality compares every field, and a generated copy equals its original
+- The count of rule hits, which has no influence on a verdict, does not disturb the analysis
+
+[`trusted.txt`](../proofs/checker/trusted.txt) lists every place where the code tells Verus to believe something. The proof run fails when that list changes.
+
+## Run the proofs
+
+```sh
+just prove          # everything
+just prove-checker  # the analysis of the checker
+just prove-scratch  # the scratch allocator
+```
+
+The proofs are not part of `just accept`, because most contributors do not have the tools. [`proofs.yml`](../.github/workflows/proofs.yml) runs them on GitHub, and [a release](releasing.md) needs them. Nothing is reported as proven when a tool is missing, or when a proof is missing, does not finish or fails.
+
+| Tool | Needed for | Install |
+|---|---|---|
+| Kani 0.68.0 | Scratch | `cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup` |
+| Lean | Scratch | [elan](https://elan.lean-lang.org), which picks the version from [`lean-toolchain`](../proofs/scratch/lean/lean-toolchain) |
+| Verus 0.2026.12.20.7c69201 | Checker | [The release](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.20.7c69201), with `verus` and `cargo-verus` on your `PATH` |
+
+Both runs print what they have shown for each property, with the tool, its version and the assumptions. `PROVE_JOBS` sets how many solvers run at the same time, 8 by default. With one solver, everything takes about an hour on a desktop computer. `just prove-scratch code`, `just prove-scratch model` and `just prove-scratch mutations` run one part of them.
+
+The scratch proofs build the library with only the feature `scratch`. The allocator does not depend on any other feature. Without `scratch`, the library has neither the allocator nor its proofs.
+
+### Proofs that have to fail
+
+A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
+
+- **Scratch.** [25 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer or releasing the wrong scope. For 13 of them, the recorded operations must also differ from the model
+- **Checker.** [48 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+
+The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

@@ -6,11 +6,15 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{Item, Table, value};
 
 use super::{CommandError, Selection, Session, settings};
 use crate::{
-    command::{CheckStatus, output, read_expectation},
+    command::{
+        CheckStatus,
+        config::{config, document, paths},
+        output, read_expectation,
+    },
     policy::{PackageName, Target},
 };
 
@@ -46,31 +50,8 @@ pub(in crate::command) fn wrapper_path() -> Option<PathBuf> {
     Some(path)
 }
 
-fn config(dir: &Path) -> PathBuf {
-    let legacy = dir.join("config");
-    if legacy.exists() {
-        legacy
-    } else {
-        dir.join("config.toml")
-    }
-}
-
-fn document(path: &Path) -> io::Result<DocumentMut> {
-    match fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|error| io::Error::other(format!("{}: {error}", path.display()))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(error) => Err(error),
-    }
-}
-
 fn conflicts(root: &Path) -> io::Result<()> {
-    let home = env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cargo")));
-    for dir in root.ancestors().map(|path| path.join(".cargo")).chain(home) {
-        let path = config(&dir);
+    for path in paths(root) {
         let doc = document(&path)?;
         if doc.contains_key("include") {
             return Err(io::Error::other(format!(
@@ -124,13 +105,13 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
         ));
     }
     conflicts(&root).map_err(settings)?;
-    let reviewed = read_expectation(&expect)?;
+    let reviewed = read_expectation(&expect, |data| serde_json::from_slice(data))?;
     let selection = Selection::automatic(&root, &reviewed);
     let session = Session::open_for(&selection, None)?;
     super::require_same(
         "target",
         super::describe_target(reviewed.target()),
-        super::describe_target(&session.unit.target),
+        super::describe_target(&session.plan.units[0].target),
     )?;
     let mut doc = document(&path).map_err(settings)?;
     fs::create_dir_all(&dir).map_err(settings)?;
@@ -139,7 +120,13 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
     let project = Project {
         package: reviewed.package().clone(),
         target: reviewed.target().clone(),
-        source: Some(session.unit.cargo_target.src_path.as_std_path().to_owned()),
+        source: Some(
+            session.plan.units[0]
+                .cargo_target
+                .src_path
+                .as_std_path()
+                .to_owned(),
+        ),
         expect,
         wrapper,
         added: if !path.exists() {

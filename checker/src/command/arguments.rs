@@ -1,7 +1,7 @@
 //! Parsing of the command line into a selection that can only name one build
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     num::NonZeroU64,
     os::unix::ffi::OsStrExt,
@@ -25,12 +25,13 @@ Check bloodlust contracts across every function they can reach
 Usage:
   cargo bloodlust enable [--expect <path>]
   cargo bloodlust disable
-  cargo bloodlust check --manifest-path <path> -p <package> (--lib | --bin <name>)
+  cargo bloodlust check --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       --expect <path> --json <path> [--timeout <seconds>]
-  cargo bloodlust inventory --manifest-path <path> -p <package> (--lib | --bin <name>)
+  cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
+  cargo bloodlust --version
 
 Commands:
   enable     Run the reviewed target check during cargo check (default expect.json)
@@ -38,10 +39,17 @@ Commands:
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
 
+Repeat -p, --lib and --bin to check several targets in one build.
+With a single package, select at least one target.
+
+Options:
+  -h, --help     Print this text
+  -V, --version  Print the version of the checker and its pinned toolchain
+
 Exit status:
   0  Every expected contract was judged and passed
   1  Every expected contract was judged and at least one failed
-  2  Nothing was judged, or the contracts differ from the expectation file
+  2  A check failed to run, differed from review or judged no contracts
 ";
 
 /// Parsed command line
@@ -51,6 +59,7 @@ pub(super) enum Invocation {
     Disable,
     Compiler(PathBuf, Vec<OsString>),
     Help,
+    Version,
     Check(CheckArguments),
     Inventory(InventoryArguments),
 }
@@ -74,15 +83,28 @@ pub(super) struct InventoryArguments {
 #[derive(Debug)]
 pub(super) struct Selection {
     pub(super) manifest_path: PathBuf,
-    pub(super) package: PackageName,
-    pub(super) target: TargetSelector,
+    pub(super) packages: Packages,
+    pub(super) targets: BTreeSet<TargetSelector>,
     pub(super) profile: Profile,
     pub(super) features: FeatureSelection,
     pub(super) timeout: Duration,
 }
 
-/// Target as selected by the user, where the name of a library is not known yet
+impl Selection {
+    pub(super) fn is_batch(&self) -> bool {
+        !matches!(&self.packages, Packages::Named(names) if names.len() == 1)
+            || self.targets.len() != 1
+    }
+}
+
 #[derive(Debug)]
+pub(super) enum Packages {
+    Workspace,
+    Named(BTreeSet<PackageName>),
+}
+
+/// Target as selected by the user, where the name of a library is not known yet
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TargetSelector {
     Lib,
     Bin(TargetName),
@@ -134,9 +156,9 @@ pub enum UsageError {
     /// Neither `--lib` nor `--bin` was given
     #[error("select one target with `--lib` or `--bin <name>`")]
     NoTarget,
-    /// Both `--lib` and `--bin` were given
-    #[error("`--lib` and `--bin` cannot be combined, check one target per run")]
-    AmbiguousTarget,
+    /// Conflicting package selectors
+    #[error("`--workspace` and `--package` cannot be combined")]
+    AmbiguousPackages,
     /// `--all-features` was combined with another feature selection
     #[error("`--all-features` cannot be combined with `--features` or `--no-default-features`")]
     AmbiguousFeatures,
@@ -191,6 +213,7 @@ impl Subcommand {
 enum Flag {
     ManifestPath,
     Package,
+    Workspace,
     Lib,
     Bin,
     Release,
@@ -208,6 +231,7 @@ impl Flag {
         let flag = match name {
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
+            "--workspace" => Self::Workspace,
             "--lib" => Self::Lib,
             "--bin" => Self::Bin,
             "--release" => Self::Release,
@@ -228,6 +252,7 @@ impl Flag {
         match self {
             Self::ManifestPath => "--manifest-path",
             Self::Package => "--package",
+            Self::Workspace => "--workspace",
             Self::Lib => "--lib",
             Self::Bin => "--bin",
             Self::Release => "--release",
@@ -244,7 +269,11 @@ impl Flag {
     const fn takes_value(self) -> bool {
         !matches!(
             self,
-            Self::Lib | Self::Release | Self::NoDefaultFeatures | Self::AllFeatures
+            Self::Workspace
+                | Self::Lib
+                | Self::Release
+                | Self::NoDefaultFeatures
+                | Self::AllFeatures
         )
     }
 }
@@ -274,6 +303,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         Some("check") => Subcommand::Check,
         Some("inventory") => Subcommand::Inventory,
         Some("help" | "--help" | "-h") => return Ok(Invocation::Help),
+        Some("--version" | "-V") => return Ok(Invocation::Version),
         _ => return Err(UsageError::UnknownCommand(lossy(&command)).into()),
     };
     let args = args.collect::<Vec<_>>();
@@ -299,9 +329,11 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     parsed.map_err(|error| options.protect_inputs(json, error))
 }
 
-/// Options as written, each at most once
+/// Repeated selectors form sets, all other options occur at most once
 #[derive(Default)]
 struct Options {
+    packages: BTreeSet<PackageName>,
+    targets: BTreeSet<TargetSelector>,
     values: BTreeMap<Flag, OsString>,
 }
 
@@ -355,6 +387,22 @@ impl Options {
         if flag.takes_value() && value.is_empty() {
             return Err(UsageError::MissingValue(flag.name()));
         }
+        match flag {
+            Flag::Package => {
+                self.packages.insert(parse_value(flag, &value)?);
+                return Ok(());
+            }
+            Flag::Bin => {
+                self.targets
+                    .insert(TargetSelector::Bin(parse_value(flag, &value)?));
+                return Ok(());
+            }
+            Flag::Lib => {
+                self.targets.insert(TargetSelector::Lib);
+                return Ok(());
+            }
+            _ => {}
+        }
         if self.values.insert(flag, value).is_some() {
             return Err(UsageError::Repeated(flag.name()));
         }
@@ -399,12 +447,15 @@ impl Options {
     }
 
     fn selection(&self) -> Result<Selection, UsageError> {
-        let target = match (self.has(Flag::Lib), self.values.get(&Flag::Bin)) {
-            (true, None) => TargetSelector::Lib,
-            (false, Some(name)) => TargetSelector::Bin(parse_value(Flag::Bin, name)?),
-            (true, Some(_)) => return Err(UsageError::AmbiguousTarget),
-            (false, None) => return Err(UsageError::NoTarget),
+        let packages = match (self.has(Flag::Workspace), self.packages.is_empty()) {
+            (true, false) => return Err(UsageError::AmbiguousPackages),
+            (true, true) => Packages::Workspace,
+            (false, true) => return Err(UsageError::MissingOption(Flag::Package.name())),
+            (false, false) => Packages::Named(self.packages.clone()),
         };
+        if self.targets.is_empty() && self.packages.len() == 1 {
+            return Err(UsageError::NoTarget);
+        }
         let profile = if self.has(Flag::Release) {
             Profile::Release
         } else {
@@ -413,8 +464,8 @@ impl Options {
 
         Ok(Selection {
             manifest_path: self.required(Flag::ManifestPath)?.into(),
-            package: parse_value(Flag::Package, self.required(Flag::Package)?)?,
-            target,
+            packages,
+            targets: self.targets.clone(),
             profile,
             features: self.features()?,
             timeout: self.timeout()?,

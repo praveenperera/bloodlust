@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bloodlust"
+  short_description: "Write and check Rust code with Bloodlust contracts"
+  default_prompt: "Use $bloodlust to implement and check this change in the Rust project."
