@@ -285,8 +285,31 @@ pub const DEMO_WITH_CLOCK: Case = case(
 );
 
 /// Contracts that need nothing but the attribute
-const SELECTED_CONTRACT: [Root; 2] = [
+const SELECTED_CONTRACT: [Root; 5] = [
     holds("crate::doubled", Area::Features),
+    holds("crate::fill_static", Area::Features),
+    breaks(
+        "crate::copy_static",
+        Area::Features,
+        &[finding(
+            "BL102",
+            "allocation",
+            &[],
+            "alloc::slice::[]::to_vec",
+            (SELECTION, "input.to_vec()"),
+        )],
+    ),
+    breaks(
+        "crate::indirect",
+        Area::Features,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through fn(u32) -> u32",
+            (SELECTION, "shade(value)"),
+        )],
+    ),
     breaks(
         "crate::stamped",
         Area::Features,
@@ -298,12 +321,16 @@ const SELECTED_CONTRACT: [Root; 2] = [
     ),
 ];
 
-/// The same contracts and two with a limit
-const SELECTED_BUDGET: &[Root] = {
-    let [doubled, stamped] = SELECTED_CONTRACT;
-    &[
+/// Two guarded functions and a checker-only caller
+const SELECTED_BUDGET: [Root; 8] = {
+    let [doubled, fill_static, copy_static, indirect, stamped] = SELECTED_CONTRACT;
+    [
         doubled,
+        fill_static,
+        copy_static,
+        indirect,
         stamped,
+        holds("crate::outer", Area::Features),
         holds("crate::filled", Area::Features),
         breaks(
             "crate::copied",
@@ -316,6 +343,30 @@ const SELECTED_BUDGET: &[Root] = {
                 (SELECTION, "pixels.to_vec()"),
             )],
         ),
+    ]
+};
+
+const SELECTED_EVERYTHING: &[Root] = {
+    let [
+        doubled,
+        fill_static,
+        copy_static,
+        indirect,
+        stamped,
+        outer,
+        filled,
+        copied,
+    ] = SELECTED_BUDGET;
+    &[
+        doubled,
+        fill_static,
+        copy_static,
+        indirect,
+        stamped,
+        outer,
+        filled,
+        copied,
+        storage(holds("crate::buffered", Area::Features), true),
     ]
 };
 
@@ -422,7 +473,7 @@ pub const CASES: &[Case] = &[
         Lib,
         "budget",
         "feature-selection/expect-budget.json",
-        SELECTED_BUDGET,
+        &SELECTED_BUDGET,
     ),
     // more features change nothing about contracts that do not need them
     case(
@@ -430,7 +481,7 @@ pub const CASES: &[Case] = &[
         Lib,
         "everything",
         "feature-selection/expect-everything.json",
-        SELECTED_BUDGET,
+        SELECTED_EVERYTHING,
     ),
     case(
         "bounded-transform",

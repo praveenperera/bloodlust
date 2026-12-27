@@ -170,8 +170,7 @@ impl Violation {
             forall|v: Self| #[trigger] violations@.contains(v)
                 <==> proof::is_violation(declared, *inferred, v),))]
     pub fn all(declared: Contract, inferred: &Inferred) -> BTreeSet<Self> {
-        let forbids_allocation =
-            declared.allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime;
+        let forbids_allocation = declared.allocation.check_mode().checks_zero();
 
         let mut violations = BTreeSet::new();
         #[cfg(verus_only)]

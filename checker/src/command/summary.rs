@@ -84,14 +84,20 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         write_finding(out, root, finding)?;
     }
 
-    if root.declared().allocation.check_mode() == AllocationCheckMode::RuntimeOnly {
-        writeln!(
+    let mode = root.declared().allocation.check_mode();
+    match mode {
+        AllocationCheckMode::StaticZeroOnly => writeln!(
+            out,
+            "  note: only the checker enforces `no_alloc(static)`. There is no run-time guard."
+        )?,
+        AllocationCheckMode::RuntimeOnly => writeln!(
             out,
             "  note: the allocation budget is only checked when the code runs"
-        )?;
+        )?,
+        AllocationCheckMode::None | AllocationCheckMode::StaticZeroAndRuntime => {}
     }
     // elsewhere running out of memory is the ordinary risk of any heap
-    if root.declared().allocation.check_mode() == AllocationCheckMode::StaticZeroAndRuntime
+    if mode.checks_zero()
         && let Some(exhaustion) = root.exhaustion()
     {
         write_exhaustion(out, root, exhaustion)?;
@@ -246,6 +252,9 @@ fn describe_contract(contract: Contract) -> String {
     let allocation = match contract.allocation {
         AllocationPolicy::Unlimited => String::new(),
         AllocationPolicy::None => ", no_alloc".to_owned(),
+        AllocationPolicy::StaticOnly => {
+            ", no_alloc(static) (checker only, no run-time guard)".to_owned()
+        }
         AllocationPolicy::Limited(limits) => {
             let limits = [
                 limits.allocations().map(|n| format!("allocations = {n}")),

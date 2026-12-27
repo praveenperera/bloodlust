@@ -107,6 +107,8 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `roots` lists every function with a contract, at least one
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
 
+`no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it. The result shows `"check_mode": "static-zero-only"` and the summary says there is no run-time guard. Plain `no_alloc` has kind `none` and mode `static-zero-and-runtime`. Switching between them gives `BL303` until you review the change and update the expectation file.
+
 Unknown fields, repeated roots, repeated features and repeated services are errors.
 
 ## Result file
@@ -198,7 +200,7 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
 | `the expectation file is for another build` | Select the package, target and features that the file names, or use the file for this build |
 | `the build failed` | Fix the compiler error above it. The pinned compiler can reject code that your own accepts |
-| ``need the `budget` feature of `bloodlust` `` | A contract has a limit, but the library was selected without the code that enforces it. Add `budget` to the features of `bloodlust` |
+| ``need the `budget` feature of `bloodlust` `` | Add `budget` for a run-time guard. If you want zero heap requests checked only by `cargo bloodlust check`, use `no_alloc(static)` |
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |

@@ -61,6 +61,8 @@ The model is a separate text, so it has to be tied to the code. A test records 3
 
 An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. A target without any contract passes, because there is nothing that could fail.
 
+The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
+
 ### What is not proven about the checker
 
 - **The graph itself.** If the driver misses a call or a fact, the analysis cannot know. The driver is covered by tests on real programs
@@ -106,6 +108,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [25 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer or releasing the wrong scope. For 13 of them, the recorded operations must also differ from the model
-- **Checker.** [36 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [38 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.
