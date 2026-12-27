@@ -453,12 +453,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             return None;
         }
         args.iter().enumerate().find_map(|(index, arg)| {
-            // only a direct reference can carry a table across the call
-            if !matches!(arg.node.ty(&body.local_decls, tcx).kind(), ty::Ref(_, ty, _) if ty.is_trait()) {
-                return None;
-            }
+            // a generic helper has a trait object here only after its type arguments are applied
             let (object, table) = self.vtable(body, &arg.node)?;
-            Some(Binding { parameter: Local::from_usize(index + 1), object, table })
+            Some(Binding {
+                parameter: Local::from_usize(index + 1),
+                object,
+                table,
+            })
         })
     }
 

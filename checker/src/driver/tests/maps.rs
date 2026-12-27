@@ -191,6 +191,9 @@ fn maps_direct_calls_keep_borrowed_targets_separate() {
         fn replace(x: &mut &dyn Work) { *x = &Timed; }
         fn aliased(mut x: &dyn Work) { replace(&mut x); x.run(); }
         fn second(_: &dyn Work, y: &dyn Work) { y.run(); }
+        fn generic<T: Work + ?Sized>(x: &T) { nested(x); }
+        fn nested<T: Work + ?Sized>(x: &T) { x.run(); }
+        fn nested_overwrite<'a, T: Work + ?Sized>(mut x: &'a T, y: &'a T) { x = y; nested(x); }
         #[root] fn clean() { forward(true, &Plain); }
         #[root] fn clock() { forward(true, &Timed); }
         #[root] fn unknown(x: &dyn Work) { forward(true, x); }
@@ -198,15 +201,30 @@ fn maps_direct_calls_keep_borrowed_targets_separate() {
         #[root] fn through_alias() { aliased(&Plain); }
         #[root] fn different(x: &dyn Work) { second(&Plain, x); }
         #[root] fn later(x: &dyn Work) { second(x, &Timed); }
+        #[root] fn generic_clean() { generic::<dyn Work>(&Plain); }
+        #[root] fn generic_clock() { generic::<dyn Work>(&Timed); }
+        #[root] fn generic_unknown(x: &dyn Work) { generic(x); }
+        #[root] fn generic_modified(x: &dyn Work) { nested_overwrite::<dyn Work>(&Plain, x); }
     "#,
     ));
-    checked.root("crate::clean").assert(&[], false, &[]);
-    for name in ["clock", "later"] {
+    for name in ["clean", "generic_clean"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["clock", "later", "generic_clock"] {
         checked
             .root(&format!("crate::{name}"))
             .assert(&[Service::Clock], false, &[]);
     }
-    for name in ["unknown", "different", "modified", "through_alias"] {
+    for name in [
+        "unknown",
+        "different",
+        "modified",
+        "through_alias",
+        "generic_unknown",
+        "generic_modified",
+    ] {
         checked.root(&format!("crate::{name}")).assert(
             &[],
             false,
