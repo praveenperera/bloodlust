@@ -75,19 +75,19 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch.rs",
-        "sha256=4b9154659d1e4dd3d12b743b5f7161c90e1c86dbcadf1d144e2cd360fdf09564",
+        "sha256=0ae12bfbc068788879e18972e4f625ef1c2c2e1e5ec6a20b55fef988572d1959",
     ),
     (
         "scratch/fallible.rs",
-        "sha256=a010fa01efcfedd2da4cc7c4db20f8bb8ddfa39d208d5618aa921f0d2617248a",
+        "sha256=d91c27f19a72b270d3aa9c87d72c91d1c397ffa9b2b4eec49ef50c9f57580bcc",
     ),
     (
         "scratch/proofs.rs",
-        "sha256=82b368e02dcb25522a3afbb38af4d2b0b835159f1016d5a64c59ef96f02e33ae",
+        "sha256=87d881888c0ac0d7a06cc1e0eee9f5c1ac71b5a705c4bcc3101d4805bdf68457",
     ),
     (
         "scratch/proofs/blocks.rs",
-        "sha256=aafee283453e596b20cd8b9e813c03ff454183fcf8a8f542f1e8ed5881d96554",
+        "sha256=976479bc9b569e1299d959ad6f51caddaf24080d319dd3845a142b86b5ff1476",
     ),
     (
         "scratch/proofs/contents.rs",
@@ -95,7 +95,11 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch/proofs/levels.rs",
-        "sha256=995acf9424f505c53f8ce24c2fd29230c58dc1ed2950cbc5c33e3ad855aba040",
+        "sha256=bf96257331f37347e72d1212e05c21317d4ad9bcffb37159bc63b92edb271213",
+    ),
+    (
+        "scratch/proofs/lists.rs",
+        "sha256=677fafc8311e452bcf4afdbadc929a4e1ec2040da46b8969748ac1784e1e1cc1",
     ),
     (
         "scratch/proofs/recorded.rs",
@@ -111,7 +115,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch/proofs/values.rs",
-        "sha256=9b3f8609b01c4c7a3f3f08e19f510837997e0531723d9490c19e7a3897b52d66",
+        "sha256=090c36b5eeee0145b83ad805b4c634f85e2cfe069073fa13ee7274e07e811a93",
     ),
     (
         "scratch/scopes.rs",

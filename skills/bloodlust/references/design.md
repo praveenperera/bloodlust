@@ -187,12 +187,73 @@ error[E0277]: the `?` operator can only be used in a closure that returns `Resul
 
 **Proven:** safe code that returns normally from `run` has called `finish` or `abort` on that resource once. **Not proven:** that `finish` succeeded, that the caller handled the `Outcome`, or what happens on a panic, `process::exit`, or an endless loop. Match on every `Outcome`. If the resource needs cleanup after a panic, put it in `Drop` too.
 
+## Lists without the heap
+
+Pick the simplest storage that fits.
+
+- **A slice from the caller** for one or two results whose length you can compute first
+- **`Scratch`** for several lists or boxes whose lengths are only known at the end. It lends a fixed buffer to the standard `Vec` and `Box`
+- **A list that you `clear` and use again** when allocating is acceptable. It's the fastest of the three, but it can't have `no_alloc`
+
+```rust
+use std::{alloc::System, mem::MaybeUninit};
+
+use bloodlust::{Counting, Scratch, ScratchFull, ScratchVecExt, contract, prepare_thread};
+
+#[global_allocator]
+static HEAP: Counting<System> = Counting::new(System);
+
+/// Lists that borrow the buffer of the caller
+struct Batch<'s> {
+    levels: Vec<i32, &'s Scratch<'s>>,
+    /// Positions of the samples below zero
+    refused: Vec<usize, &'s Scratch<'s>>,
+}
+
+#[contract(effects(), no_alloc)]
+fn sort_out<'s>(space: &'s Scratch<'_>, samples: &[i32]) -> Result<Batch<'s>, ScratchFull> {
+    let mut levels = Vec::new_in(space);
+    let mut refused = Vec::new_in(space);
+    for (position, &sample) in samples.iter().enumerate() {
+        if sample < 0 {
+            refused.try_push(position)?;
+        } else {
+            levels.try_push(sample)?;
+        }
+    }
+    Ok(Batch { levels, refused })
+}
+
+fn main() {
+    prepare_thread().expect("Counting is the global allocator");
+
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let mut space = Scratch::new(&mut buffer);
+    let batch = sort_out(&space, &[5, -1, 7]).expect("three samples fit");
+    assert_eq!((&*batch.levels, &*batch.refused), (&[5, 7][..], &[1][..]));
+    drop(batch);
+
+    // the whole buffer is free again
+    space.reset();
+    assert_eq!(sort_out(&space, &[1; 17]).err(), Some(ScratchFull));
+}
+```
+
+- Create the buffer once, outside the contract, such as `Box::new_uninit_slice(size)`. A `Scratch` stays on its thread, so give each worker one
+- Treat `ScratchFull` as an ordinary outcome, such as refusing one request. Never continue on the heap, because that breaks `no_alloc`
+- `push`, `extend`, `Vec::with_capacity_in` and `Box::new_in` end the program when the buffer is full. Use `try_push`, `try_extend`, `try_extend_from_slice`, `try_collect` and `try_box`. The checker notes every place that can still end the program
+- `scope_with_limit(bytes)` lends a part of the buffer to one step, so a bad input can't use up the rest
+- Choose the size from `peak()` after your largest input, and keep a test with one byte less. A list that grows with another one behind it moves, and needs room for both copies. Reserve first when you know a bound
+- Use `sort_unstable`. `sort` takes a buffer from the heap for long lists
+
+**Proven:** nothing in the buffer outlives it or a `reset`. **Not proven:** that the buffer is large enough.
+
 ## Performance from the first pass
 
 - Reserve from a bound that you trust. Cap a size that comes from input before you reserve it
 - Create a buffer once, and `clear` it between batches
 - Move setup such as compiling a pattern or building an index out of the loop
-- Write into a slice from the caller when a function must not allocate. `Vec::push` can always grow, so the checker refuses it under `no_alloc` even after `reserve`
+- Write into a slice from the caller when a function must not allocate. An ordinary `Vec::push` can always grow, so the checker refuses it under `no_alloc` even after `reserve`. For several lists, see [Lists without the heap](#lists-without-the-heap)
 - Look up a borrowed key, and create an owned one only on a miss
 - Hash trusted keys with `ahash::AHashMap`. Keep the standard hasher for keys that someone outside can choose
 - Consider `compact_str::CompactString` for many short strings and `smallvec::SmallVec` for lists that are nearly always short. Both allocate when they outgrow their inline space, and larger inline space costs more on every move
