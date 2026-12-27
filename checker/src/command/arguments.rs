@@ -29,10 +29,15 @@ Usage:
   cargo bloodlust inventory --manifest-path <path> -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
+  cargo bloodlust --version
 
 Commands:
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
+
+Options:
+  -h, --help     Print this text
+  -V, --version  Print the version of the checker and its pinned toolchain
 
 Exit status:
   0  Every expected contract was judged and passed
@@ -44,6 +49,7 @@ Exit status:
 #[derive(Debug)]
 pub(super) enum Invocation {
     Help,
+    Version,
     Check(CheckArguments),
     Inventory(InventoryArguments),
 }
@@ -252,6 +258,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         Some("check") => Subcommand::Check,
         Some("inventory") => Subcommand::Inventory,
         Some("help" | "--help" | "-h") => return Ok(Invocation::Help),
+        Some("--version" | "-V") => return Ok(Invocation::Version),
         _ => return Err(UsageError::UnknownCommand(lossy(&command)).into()),
     };
     let args = args.collect::<Vec<_>>();

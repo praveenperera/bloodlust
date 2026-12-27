@@ -1617,6 +1617,24 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
 }
 
 #[test]
+fn the_version_needs_no_toolchain_or_cache() {
+    let setup = Setup::new("version");
+    let pin: Value = serde_json::from_str(include_str!("../toolchain-pin.json")).unwrap();
+    let expected = format!(
+        "bloodlust-checker {} ({})\n",
+        env!("CARGO_PKG_VERSION"),
+        pin["channel"].as_str().unwrap()
+    );
+    // nothing was installed and the home directory does not exist
+    for args in [&["bloodlust", "--version"][..], &["-V"]] {
+        let run = setup.run_raw(Path::new(COMMAND), args);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!((run.stdout.as_str(), run.stderr.as_str()), (&*expected, ""));
+    }
+    assert!(!setup.path("home").exists());
+}
+
+#[test]
 fn the_result_file_never_replaces_an_input() {
     let mut args = CHECK.to_vec();
     args[12] = "./runs/../expect.json";
