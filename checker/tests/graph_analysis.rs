@@ -13,8 +13,8 @@ use std::{
 use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
-        Owner, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension, UnknownReason,
-        analyze,
+        Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
+        UnknownReason, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
     report::{
@@ -61,10 +61,10 @@ mod oracle {
     /// Enumerates each edit independently, walking forwards again from every library call
     fn places(graph: &Graph, entry: usize, fact: Fact) -> Vec<ExpectedPlace> {
         let mut places = Vec::<ExpectedPlace>::new();
-        let mut spans = BTreeMap::<usize, usize>::new();
+        let mut by_id = BTreeMap::<PlaceId, usize>::new();
         let mut add = |site: Option<&Site>, name: &str, length| {
             let index = match site {
-                Some(site) => *spans.entry(site.span).or_insert(places.len()),
+                Some(site) => *by_id.entry(site.id).or_insert(places.len()),
                 None => places.len(),
             };
             if index == places.len() {
@@ -346,6 +346,7 @@ mod oracle {
                 .flat_map(|node| edges(&graph.nodes()[node]))
                 .filter(|edge| {
                     graph.nodes()[edge.callee.index()].label == step.callee
+                        && graph.nodes()[edge.callee.index()].owner == step.owner
                         && edge.kind == step.kind
                         && edge.path == step.path
                         && edge.site.as_ref().map(|site| &site.location) == step.site.as_ref()
@@ -485,7 +486,7 @@ fn operations(witnesses: &[Witness]) -> Vec<&str> {
 
 fn site(line: u32, column: u32) -> Site {
     Site {
-        span: line as usize * 100 + column as usize,
+        id: PlaceId(line as usize * 100 + column as usize),
         location: SourceLocation {
             file: "src/main.rs".to_owned(),
             line: NonZeroU32::new(line).unwrap(),
@@ -767,7 +768,7 @@ fn a_back_edge_cannot_blame_the_library_for_a_callback() {
     let mut sketch = Sketch::default();
     let [root, callback] = ["root", "callback"].map(|n| sketch.node(n));
     let [apply, cycle, clock] =
-        ["apply", "cycle", "clock"].map(|n| sketch.0.intern(n, Owner::External));
+        ["apply", "cycle", "clock"].map(|n| sketch.0.intern(n, Owner::Dependency));
     sketch.calls(root, &[apply, apply]);
     sketch.calls(apply, &[cycle, callback]);
     sketch.calls(cycle, &[apply]);
@@ -796,10 +797,10 @@ fn a_back_edge_cannot_blame_the_library_for_a_callback() {
 }
 
 #[test]
-fn repeated_spans_take_the_shortest_complete_route() {
+fn repeated_places_take_the_shortest_complete_route() {
     let mut sketch = Sketch::default();
     let [root, a, b] = ["root", "helper<A>", "helper<B>"].map(|n| sketch.node(n));
-    let [far, near, now] = ["far", "near", "now"].map(|n| sketch.0.intern(n, Owner::External));
+    let [far, near, now] = ["far", "near", "now"].map(|n| sketch.0.intern(n, Owner::Dependency));
     sketch.calls(root, &[a, b]);
     let invoke = |callee| Edge {
         site: Some(site(12, 2)),
@@ -822,10 +823,35 @@ fn repeated_spans_take_the_shortest_complete_route() {
 }
 
 #[test]
+fn a_normal_drop_wins_a_tie_in_either_order() {
+    for reverse in [false, true] {
+        let mut sketch = Sketch::default();
+        let root = sketch.node("draw");
+        let sink = sketch.0.intern("drop of Guard", Owner::Dependency);
+        let mut edges = [EdgePath::Cleanup, EdgePath::Normal].map(|path| Edge {
+            callee: sink,
+            kind: EdgeKind::Drop,
+            path,
+            site: Some(site(13, 1)),
+        });
+        if reverse {
+            edges.reverse();
+        }
+        sketch.analyzed(root, vec![], edges.into());
+        sketch.analyzed(sink, vec![clock("now")], vec![]);
+        sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+        let reports = sketch.check();
+        let finding = &reports[0].findings()[0];
+        assert_eq!(finding.sources().get(), 1);
+        assert_eq!(finding.witnesses()[0].steps[0].path, EdgePath::Normal);
+    }
+}
+
+#[test]
 fn distinct_calls_to_one_operation_survive_both_limits() {
     let mut sketch = Sketch::default();
     let root = sketch.node("root");
-    let sink = sketch.0.intern("dependency", Owner::External);
+    let sink = sketch.0.intern("dependency", Owner::Dependency);
     let edges = (1..=40)
         .map(|line| Edge {
             site: Some(site(line, 1)),
@@ -1138,7 +1164,7 @@ fn the_golden_report_is_reproduced() {
     };
     let exhausted = sketch
         .0
-        .intern("alloc::raw_vec::handle_error", Owner::External);
+        .intern("alloc::raw_vec::handle_error", Owner::StandardLibrary);
     sketch.analyzed(copy, vec![growth], vec![call(exhausted)]);
     sketch.describe(
         exhausted,
@@ -1297,7 +1323,11 @@ impl Random {
         let nodes = (0..=self.below(9))
             .map(|i| {
                 let local = i == 0 || self.below(2) == 0;
-                let owner = if local { Owner::Local } else { Owner::External };
+                let owner = if local {
+                    Owner::Local
+                } else {
+                    Owner::Dependency
+                };
                 let node = sketch
                     .0
                     .intern(self.pick(&["draw", "shade", "load"]), owner);

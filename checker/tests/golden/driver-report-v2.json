@@ -31,6 +31,7 @@
               "steps": [
                 {
                   "callee": "frame_demo::shade",
+                  "owner": "local",
                   "kind": "call",
                   "path": "normal",
                   "site": {"file": "src/main.rs", "line": 13, "column": 17}
@@ -77,6 +78,7 @@
             "steps": [
               {
                 "callee": "alloc::raw_vec::handle_error",
+                "owner": "standard-library",
                 "kind": "call",
                 "path": "normal",
                 "site": null

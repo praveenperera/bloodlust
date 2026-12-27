@@ -238,13 +238,13 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 - The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
 - The owner of a function is the crate that defines its body. Local closures and methods stay local through a callback. Compiler glue and foreign functions count as external.
-- A site identifies the original span across instances and displays the position of its outermost macro call. Different spans inside one expansion can have the same displayed position. Without a span, each operation or edge in its body counts separately.
+- The driver assigns a place number to the original span and the operation there. For calls and drops it uses the function or dropped type before substituting concrete type arguments. This separates different destructors at one closing brace but counts two drops of the same type there once. The site displays the position of the outermost macro call. Different spans in one expansion can have the same displayed position. Without a position, each operation or edge in its body counts separately.
 
 `GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
 
 The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
 
-The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a span, the shortest complete path wins.
+The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
 
 `Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
 
@@ -346,7 +346,9 @@ The driver creates `report_path` only after analysis, and fails when it already 
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
 
-For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit. Each witness has a sequence of `steps` with the callee, kind, control path and site, followed by the final `operation`, its `rule` and `site`. Its `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
+For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
+
+Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's own `core`, `alloc` and `std`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 

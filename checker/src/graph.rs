@@ -66,12 +66,17 @@ fn location(site: Option<&Site>) -> Option<SourceLocation> {
     Some(site?.location.clone())
 }
 
-/// A source span in the graph, before its expansion is folded to the macro invocation
+/// Identity assigned by the driver to a call or operation before generic substitution
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(verus_only, verus_verify)]
+pub struct PlaceId(pub usize);
+
+/// A call or operation with a source position
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct Site {
-    /// Equal for repeated visits to the same source span across concrete instances
-    pub span: usize,
+    /// The original span and what is called there, shared across concrete instances
+    pub id: PlaceId,
     /// Position a reader can find in the source
     pub location: SourceLocation,
 }
@@ -312,14 +317,22 @@ impl NodeId {
 }
 
 /// Where the body being inspected was defined
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(verus_only, derive(StructuralEq))]
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
 pub enum Owner {
     /// Code of the crate under check, including callbacks
     Local,
-    /// A dependency or compiler glue
-    External,
+    /// The compiler's own core, alloc or std
+    StandardLibrary,
+    /// Any other external code
+    Dependency,
 }
 
 /// Instance with a complete description
@@ -1217,13 +1230,13 @@ impl Routes {
             proof::routing(nodes@, fact, hops@, order@, 0),
             owners@.len() == iter.index(),
             forall|i: int| 0 <= i < owners@.len() ==> (#[trigger] owners@[i]) == nodes@[i].owner,
-            forall|n: int| 0 <= n < iter.index() && nodes@[n].owner == Owner::External
+            forall|n: int| 0 <= n < iter.index() && nodes@[n].owner != Owner::Local
                 && proof::establishes(nodes@[n], fact) ==> (#[trigger] hops@[n]) is Some,
             forall|n: int| iter.index() <= n < nodes@.len() ==> (#[trigger] hops@[n]) is None,
         ))]
         for (n, node) in nodes.iter().enumerate() {
             owners.push(node.owner);
-            if node.owner == Owner::External && node.source(fact).is_some() {
+            if node.owner != Owner::Local && node.source(fact).is_some() {
                 #[cfg(verus_only)]
                 proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }
                 hops[n] = Some(Hop {
@@ -1259,13 +1272,13 @@ impl Routes {
                 proof::iterates(iter.seq(), callers@[callee as int]@),
                 forall|k: int| 0 <= k < iter.index() ==> {
                     let n = (#[trigger] callers@[callee as int]@[k]) as int;
-                    nodes@[n].owner == Owner::External ==> hops@[n] is Some
+                    nodes@[n].owner != Owner::Local ==> hops@[n] is Some
                 },
             ))]
             for &caller in &callers[callee] {
                 #[cfg(verus_only)]
                 proof! { assert(callers@[callee as int]@[iter.index() as int] == caller); }
-                if nodes[caller].owner == Owner::External && hops[caller].is_none() {
+                if nodes[caller].owner != Owner::Local && hops[caller].is_none() {
                     #[cfg(verus_only)]
                     proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }
                     hops[caller] = Some(Hop {
@@ -1303,10 +1316,10 @@ struct Choice<'a> {
     length: usize,
 }
 
-/// An unpositioned operation has no span to share with another one
+/// Only positioned operations have a driver identity
 #[cfg_attr(verus_only, verus_verify)]
 struct Places<'a> {
-    spans: BTreeMap<usize, usize>,
+    by_id: BTreeMap<usize, usize>,
     choices: Vec<Choice<'a>>,
 }
 
@@ -1327,15 +1340,20 @@ impl<'a> Places<'a> {
             Action::Call(edge) => edge.site.as_ref(),
         };
         if let Some(site) = site {
-            if let Some(&index) = self.spans.get(&site.span) {
-                if choice.length < self.choices[index].length {
+            if let Some(&index) = self.by_id.get(&site.id.0) {
+                let previous = &self.choices[index];
+                if choice.length < previous.length
+                    || (choice.length == previous.length
+                        && matches!(previous.action, Action::Call(edge) if edge.path == EdgePath::Cleanup)
+                        && matches!(choice.action, Action::Call(edge) if edge.path == EdgePath::Normal))
+                {
                     self.choices[index] = choice;
                 }
                 #[cfg(verus_only)]
                 proof! { proof::lemma_recorded(before, self.choices@, choice, index as int); }
                 return;
             }
-            self.spans.insert(site.span, self.choices.len());
+            self.by_id.insert(site.id.0, self.choices.len());
         }
         self.choices.push(choice);
         #[cfg(verus_only)]
@@ -1487,7 +1505,7 @@ impl<'a> Reach<'a> {
         Finding::new(violation, evidence)
     }
 
-    /// Counts each source span once even when reached through different concrete instances
+    /// Counts each place once even when reached through different concrete instances
     #[cfg_attr(verus_only, verus_spec(found =>
         requires proof::is_finished(*self), self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
             proof::routed(self.nodes@, *routes),
@@ -1537,7 +1555,7 @@ impl<'a> Reach<'a> {
         #[cfg(verus_only)]
         proof! { proof::lemma_done(*self); }
         let mut places = Places {
-            spans: BTreeMap::new(),
+            by_id: BTreeMap::new(),
             choices: Vec::new(),
         };
         #[cfg_attr(verus_only, verus_spec(outer => invariant
@@ -1668,6 +1686,7 @@ impl<'a> Reach<'a> {
             }
             steps.push(WitnessStep {
                 callee: self.nodes[visit.node].label.clone(),
+                owner: self.nodes[visit.node].owner,
                 kind: edge.kind,
                 path: edge.path,
                 site: location(edge.site.as_ref()),
@@ -1709,7 +1728,7 @@ impl<'a> Reach<'a> {
                         place == steps@.len() ==> edge == *first,
                         place < steps@.len() ==> proof::marks_call(self.nodes@, steps@[place as int], **first),
                         self.nodes@[path[place as int]].owner == Owner::Local,
-                        forall|i: int| place < i < path.len() ==> self.nodes@[#[trigger] path[i]].owner == Owner::External,
+                        forall|i: int| place < i < path.len() ==> self.nodes@[#[trigger] path[i]].owner != Owner::Local,
                     decreases routes.hops@[edge.callee.at()]->Some_0.distance,
                 ))]
                 #[cfg_attr(verus_only, verifier::loop_isolation(false))]
@@ -1719,6 +1738,7 @@ impl<'a> Reach<'a> {
                     let current = edge.callee.0;
                     steps.push(WitnessStep {
                         callee: self.nodes[current].label.clone(),
+                        owner: self.nodes[current].owner,
                         kind: edge.kind,
                         path: edge.path,
                         site: location(edge.site.as_ref()),

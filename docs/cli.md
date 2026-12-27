@@ -168,7 +168,9 @@ result: fail, 1 of 3 contracts violated, 0 could not be decided
 
 Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
 
-When a helper crate does the work, the next line names the operation. If the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
+Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. When the same drop occurs on both a normal path and an equally short cleanup path, the checker shows the normal one.
+
+When a helper crate does the work, the next line names the operation. If the place or the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
 
 ```text
     calls scene::paint at frame-renderer/src/main.rs:35:5
@@ -184,7 +186,7 @@ UNKNOWN crate::draw
       cannot follow call through fn(u8) -> u8 at palette/src/lib.rs:7:5
 ```
 
-There is no extra line when the call already names the operation, for a storage exhaustion note, or for a known service or allocation in a call to `std`, `core` or `alloc`.
+There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
 The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-2) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 

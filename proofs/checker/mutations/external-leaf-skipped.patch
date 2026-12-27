@@ -6,7 +6,7 @@ fails in: build
 @@ -1224,5 +1224,5 @@
          for (n, node) in nodes.iter().enumerate() {
              owners.push(node.owner);
--            if node.owner == Owner::External && node.source(fact).is_some() {
-+            if n != 0 && node.owner == Owner::External && node.source(fact).is_some() {
+-            if node.owner != Owner::Local && node.source(fact).is_some() {
++            if n != 0 && node.owner != Owner::Local && node.source(fact).is_some() {
                  #[cfg(verus_only)]
                  proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }

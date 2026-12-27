@@ -11,6 +11,7 @@ Lists and boxes without the heap.
 - `scope` and `scope_with_limit` lend a part of the buffer to a part of the work. `used`, `remaining` and `peak` show how much is in use
 - `cargo bloodlust check` follows the actual allocator of a `Vec` or `Box`. Fixed storage passes `no_alloc`. An allocator that can continue on the heap, reads the clock or calls foreign code is reported with the path to that line. Version 0.1.0 reported every vector that can grow
 - The result says separately whether a contract can end the program when its storage runs out
+- Each finding and storage note counts the places to change, including different calls at the same position. The text lists up to eight places and the JSON report gives a shortest path for up to 16. Both say how many they leave out
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - The rules have version 3. Install the command again, because it refuses the reports of an older version
 

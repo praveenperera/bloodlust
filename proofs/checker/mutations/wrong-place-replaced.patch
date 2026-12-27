@@ -3,9 +3,9 @@ fails in: add
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -1330,5 +1330,5 @@
-             if let Some(&index) = self.spans.get(&site.span) {
-                 if choice.length < self.choices[index].length {
+@@ -1348,5 +1348,5 @@
+                         && matches!(choice.action, Action::Call(edge) if edge.path == EdgePath::Normal))
+                 {
 -                    self.choices[index] = choice;
 +                    self.choices[0] = choice;
                  }

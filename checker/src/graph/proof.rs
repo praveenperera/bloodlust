@@ -185,6 +185,7 @@ pub open spec fn is_step(nodes: Seq<Node>, caller: int, callee: int, step: Witne
             &&& edges(nodes[caller])[i].path == step.path
             &&& edges(nodes[caller])[i].site is Some == step.site is Some
             &&& step.callee@ == nodes[callee].label@
+            &&& step.owner == nodes[callee].owner
         }
 }
 
@@ -833,7 +834,7 @@ pub proof fn lemma_all_unknowns(summaries: Seq<Inferred>, i: int)
 
 /// Every marked node starts a chain of actual calls, ending at this fact
 pub(super) open spec fn valid_hop(nodes: Seq<Node>, fact: Fact, hops: Seq<Option<Hop>>, n: int, hop: Hop) -> bool {
-    &&& nodes[n].owner == Owner::External
+    &&& nodes[n].owner != Owner::Local
     &&& match hop.next {
         None => establishes(nodes[n], fact),
         Some(next) => {
@@ -846,12 +847,12 @@ pub(super) open spec fn valid_hop(nodes: Seq<Node>, fact: Fact, hops: Seq<Option
 }
 
 pub(super) open spec fn seeded(nodes: Seq<Node>, fact: Fact, hops: Seq<Option<Hop>>) -> bool {
-    forall|n: int| 0 <= n < nodes.len() && nodes[n].owner == Owner::External
+    forall|n: int| 0 <= n < nodes.len() && nodes[n].owner != Owner::Local
         && establishes(nodes[n], fact) ==> (#[trigger] hops[n]) is Some
 }
 
 pub(super) open spec fn covered_callers(nodes: Seq<Node>, hops: Seq<Option<Hop>>, callee: int) -> bool {
-    forall|n: int| 0 <= n < nodes.len() && nodes[n].owner == Owner::External
+    forall|n: int| 0 <= n < nodes.len() && nodes[n].owner != Owner::Local
         && #[trigger] calls(nodes, n, callee) ==> hops[n] is Some
 }
 
@@ -949,12 +950,12 @@ pub(super) proof fn lemma_routed_callers(nodes: Seq<Node>, fact: Fact, hops: Seq
         is_caller_list(nodes, callers),
         forall|k: int| 0 <= k < callers[order[done] as int]@.len() ==> {
             let n = (#[trigger] callers[order[done] as int]@[k]) as int;
-            nodes[n].owner == Owner::External ==> hops[n] is Some
+            nodes[n].owner != Owner::Local ==> hops[n] is Some
         },
     ensures routing(nodes, fact, hops, order, done + 1),
 {
     let callee = order[done] as int;
-    assert forall|n: int| 0 <= n < nodes.len() && nodes[n].owner == Owner::External
+    assert forall|n: int| 0 <= n < nodes.len() && nodes[n].owner != Owner::Local
         && #[trigger] calls(nodes, n, callee) implies hops[n] is Some by {
         let e = choose|e: int| 0 <= e < edges(nodes[n]).len() && #[trigger] edges(nodes[n])[e].callee.at() == callee;
         assert(callers[callee]@.contains(n as usize));
@@ -1309,6 +1310,7 @@ pub(super) open spec fn at_location(site: Option<&Site>, printed: Option<SourceL
 
 pub(super) open spec fn marks_call(nodes: Seq<Node>, step: WitnessStep, edge: Edge) -> bool {
     &&& step.callee@ == nodes[edge.callee.at()].label@
+    &&& step.owner == nodes[edge.callee.at()].owner
     &&& step.kind == edge.kind
     &&& step.path == edge.path
     &&& at_location(site_ref(edge.site), step.site)
@@ -1336,12 +1338,12 @@ pub(super) proof fn lemma_external_path(nodes: Seq<Node>, routes: Routes, path: 
         is_path(nodes, path),
         establishes(nodes[path.last()], routes.fact),
         0 <= i < path.len(),
-        forall|j: int| i <= j < path.len() ==> nodes[#[trigger] path[j]].owner == Owner::External,
+        forall|j: int| i <= j < path.len() ==> nodes[#[trigger] path[j]].owner != Owner::Local,
     ensures routes.hops@[path[i]] is Some,
     decreases path.len() - i,
 {
     lemma_path_stays_inside(nodes, path, i);
-    assert(nodes[path[i]].owner == Owner::External);
+    assert(nodes[path[i]].owner != Owner::Local);
     if i < path.len() - 1 {
         lemma_external_path(nodes, routes, path, i + 1);
         lemma_path_stays_inside(nodes, path, i + 1);
@@ -1362,7 +1364,7 @@ pub(super) proof fn no_missing_call(reach: Reach<'_>, routes: Routes, choices: S
         is_path(reach.nodes@, suffix),
         suffix[0] == edges(reach.nodes@[caller])[edge].callee.at(),
         establishes(reach.nodes@[suffix.last()], routes.fact),
-        forall|j: int| 0 <= j < suffix.len() ==> reach.nodes@[#[trigger] suffix[j]].owner == Owner::External,
+        forall|j: int| 0 <= j < suffix.len() ==> reach.nodes@[#[trigger] suffix[j]].owner != Owner::Local,
     ensures
         exists|i: int| 0 <= i < reach.visits@.len() && (#[trigger] reach.visits@[i]).node == caller
             && keys(choices).contains(call_key(i, edge, edges(reach.nodes@[caller])[edge])),
@@ -1377,7 +1379,7 @@ pub(super) proof fn no_missing_call(reach: Reach<'_>, routes: Routes, choices: S
 pub open spec fn through_place(nodes: Seq<Node>, path: Seq<int>, place: int) -> bool {
     &&& 0 <= place < path.len()
     &&& nodes[path[place]].owner == Owner::Local
-    &&& forall|i: int| place < i < path.len() ==> nodes[#[trigger] path[i]].owner == Owner::External
+    &&& forall|i: int| place < i < path.len() ==> nodes[#[trigger] path[i]].owner != Owner::Local
 }
 
 pub(super) proof fn lemma_forward(nodes: Seq<Node>, path: Seq<int>, steps: Seq<WitnessStep>, entry: int, edge: Edge, longer: Seq<WitnessStep>)
@@ -1389,6 +1391,7 @@ pub(super) proof fn lemma_forward(nodes: Seq<Node>, path: Seq<int>, steps: Seq<W
         longer.last().kind == edge.kind, longer.last().path == edge.path,
         longer.last().site is Some == edge.site is Some,
         longer.last().callee@ == nodes[edge.callee.at()].label@,
+        longer.last().owner == nodes[edge.callee.at()].owner,
     ensures follows(nodes, path.push(edge.callee.at()), entry, edge.callee.at(), longer),
 {
     let i = edges(nodes[path.last()]).index_of(edge);
@@ -1402,23 +1405,23 @@ pub(super) proof fn lemma_forward(nodes: Seq<Node>, path: Seq<int>, steps: Seq<W
     }
 }
 
-/// Spans are shared across instances. Without one, the visit and operation identify the place
+/// Driver identities are shared across instances. Generated operations use the visit and slot
 pub(super) enum Key {
-    Span(usize),
+    Positioned(usize),
     Operation(int, int),
     Call(int, int),
 }
 
 pub(super) open spec fn operation_key(position: int, slot: int, site: Option<&Site>) -> Key {
     match site {
-        Some(s) => Key::Span(s.span),
+        Some(s) => Key::Positioned(s.id.0),
         None => Key::Operation(position, slot),
     }
 }
 
 pub(super) open spec fn call_key(position: int, slot: int, edge: Edge) -> Key {
     match edge.site {
-        Some(s) => Key::Span(s.span),
+        Some(s) => Key::Positioned(s.id.0),
         None => Key::Call(position, slot),
     }
 }
@@ -1435,11 +1438,11 @@ pub(super) open spec fn keys(choices: Seq<Choice<'_>>) -> ISet<Key> {
 }
 
 pub(super) open spec fn indexed(places: Places<'_>) -> bool {
-    let spans = places.spans@;
-    &&& vstd::std_specs::btree::btree_map_inv(&places.spans)
-    &&& forall|s: usize| #[trigger] spans.contains_key(s) ==> {
-        &&& spans[s] < places.choices@.len()
-        &&& key(places.choices@[spans[s] as int]) == Key::Span(s)
+    let by_id = places.by_id@;
+    &&& vstd::std_specs::btree::btree_map_inv(&places.by_id)
+    &&& forall|s: usize| #[trigger] by_id.contains_key(s) ==> {
+        &&& by_id[s] < places.choices@.len()
+        &&& key(places.choices@[by_id[s] as int]) == Key::Positioned(s)
     }
 }
 
@@ -1616,13 +1619,13 @@ pub(super) proof fn lemma_absent_path(reach: Reach<'_>, routes: Routes, path: Se
     assert(keys(Seq::empty()) =~= ISet::<Key>::empty());
     if i == path.len() - 1 {
         assert(establishes(nodes[n], routes.fact));
-        assert(nodes[n].owner == Owner::External);
+        assert(nodes[n].owner != Owner::Local);
     } else {
         lemma_absent_path(reach, routes, path, i + 1);
         lemma_path_stays_inside(nodes, path, i + 1);
         assert(calls_next(nodes,path,i));
         let e = choose|e: int| 0 <= e < edges(nodes[n]).len() && #[trigger] edges(nodes[n])[e].callee.at() == path[i + 1];
-        assert(nodes[n].owner == Owner::External);
+        assert(nodes[n].owner != Owner::Local);
     }
 }
 

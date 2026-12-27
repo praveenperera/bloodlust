@@ -20,12 +20,13 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 5] = [
+pub const JOBS: [(&str, Sequence); 6] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
     ("calls to change", calls_to_change),
+    ("call identity", call_identity),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";
@@ -329,4 +330,159 @@ fn text(bytes: &[u8]) -> String {
 
 fn path_text(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// The compiler can assign one position to different calls and several edges to one call
+fn call_identity(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("identity");
+    consumer.write(
+        "scene/src/lib.rs",
+        r#"pub struct A;
+pub struct B;
+impl Drop for A { fn drop(&mut self) { let _ = std::time::Instant::now(); } }
+impl Drop for B { fn drop(&mut self) { let _ = std::time::SystemTime::now(); } }
+pub trait Read { fn read(&self); }
+impl Read for A { fn read(&self) { let _ = std::time::Instant::now(); } }
+impl Read for B { fn read(&self) { let _ = std::time::SystemTime::now(); } }
+pub struct Items;
+pub struct Iter;
+impl IntoIterator for Items {
+    type Item = u8;
+    type IntoIter = Iter;
+    fn into_iter(self) -> Iter { let _ = std::time::Instant::now(); Iter }
+}
+impl Iterator for Iter {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { let _ = std::time::SystemTime::now(); None }
+}
+pub struct Stamp;
+impl Clone for Stamp {
+    fn clone(&self) -> Self { let _ = std::time::Instant::now(); Stamp }
+}
+pub struct Mesh;
+pub mod fast {
+    impl super::Mesh { pub fn draw(&self) { let _ = std::time::Instant::now(); } }
+    pub fn draw() {}
+}
+"#,
+    );
+    consumer.write(
+        "frame-renderer/src/main.rs",
+        r#"use bl::contract;
+use std::future::Future;
+
+#[contract(effects())]
+fn guards() { let _a = scene::A; let _b = scene::B; }
+#[contract(effects())]
+fn same() { let _a = scene::A; let _b = scene::A; }
+trait A {}
+trait B {}
+#[contract(effects())]
+fn boxes(_a: Box<dyn A>, _b: Box<dyn B>) {}
+#[contract(effects())]
+fn loops() { for _ in scene::Items {} }
+fn read<T: scene::Read>(v: &T) { v.read(); }
+#[contract(effects())]
+fn generic(a: &scene::A, b: &scene::B) { read(a); read(b); }
+fn quiet() {}
+#[contract(effects())]
+fn normal() { let _a = scene::A; quiet(); quiet(); }
+#[contract(effects())]
+fn callback(list: &mut Vec<scene::Stamp>, more: &[scene::Stamp]) { list.extend_from_slice(more); }
+#[contract(effects(), no_alloc)]
+fn standard(list: &Vec<u8>) { std::mem::forget(list.clone()); }
+#[contract(effects())]
+fn method() { scene::fast::draw(); scene::Mesh.draw(); }
+async fn load() -> u8 { 1 }
+#[contract(effects())]
+fn polls(context: &mut std::task::Context<'_>) {
+    let mut task = std::mem::ManuallyDrop::new(load());
+    let _ = unsafe { std::pin::Pin::new_unchecked(&mut *task) }.poll(context);
+}
+fn main() {}
+"#,
+    );
+    let roots = [
+        "guards", "same", "boxes", "loops", "generic", "normal", "callback", "standard", "method",
+        "polls",
+    ]
+    .map(|name| {
+        json!({
+            "path": format!("crate::{name}"),
+            "effects": [],
+            "allocation": {"kind": if name == "standard" { "none" } else { "unlimited" }}
+        })
+    });
+    consumer.write(
+        "frame-renderer/expect.json",
+        &json!({"schema": 1, "package": "frame-renderer", "features": [],
+            "target": {"kind": "bin", "name": "frame-renderer"}, "roots": roots})
+        .to_string(),
+    );
+    let checked = consumer.check(RENDERER.selection, profile);
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let stderr = &checked.stderr;
+    let roots = checked.result["report"]["roots"].as_array().unwrap();
+    let finding = |name: &str| {
+        let path = format!("crate::{name}");
+        let root = roots.iter().find(|r| r["path"] == path).unwrap();
+        &root["findings"][0]
+    };
+    for (name, parts) in [
+        ("guards", ["scene::A", "scene::B"]),
+        ("boxes", ["dyn frame_renderer::A", "dyn frame_renderer::B"]),
+        ("loops", ["::into_iter", "::next"]),
+    ] {
+        let found = finding(name);
+        assert_eq!(found["sources"], 2, "{name}\n{stderr}");
+        let calls = found["witnesses"].as_array().unwrap();
+        for part in parts {
+            assert!(
+                calls
+                    .iter()
+                    .any(|w| w["steps"][0]["callee"].as_str().unwrap().contains(part)),
+                "{found:#}"
+            );
+        }
+        assert_eq!(calls[0]["steps"][0]["site"], calls[1]["steps"][0]["site"]);
+    }
+    for name in ["same", "generic", "normal"] {
+        assert_eq!(finding(name)["sources"], 1, "{name}\n{stderr}");
+    }
+    assert_eq!(
+        finding("normal")["witnesses"][0]["steps"][0]["path"],
+        "normal"
+    );
+    assert!(
+        stderr.contains("calls scene::fast::<impl scene::Mesh>::draw at "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("calls scene::fast::draw at "), "{stderr}");
+    assert!(stderr.contains("frame_renderer::load::{closure#0} in generated code (last known call at frame-renderer/src/main.rs:30:"), "{stderr}");
+    let callback = stderr
+        .split_once("FAIL crate::callback\n")
+        .unwrap()
+        .1
+        .split_once("    help:")
+        .unwrap()
+        .0;
+    assert!(
+        callback.contains("::extend_from_slice at ") && callback.contains("scene/src/lib.rs:21:"),
+        "{callback}"
+    );
+    let standard = stderr
+        .split_once("FAIL crate::standard\n")
+        .unwrap()
+        .1
+        .split_once("    help:")
+        .unwrap()
+        .0;
+    assert!(
+        standard.contains("::clone at ") && !standard.contains("reaches "),
+        "{standard}"
+    );
+    vec![control(
+        profile,
+        "distinct calls at one position and repeated calls",
+    )]
 }

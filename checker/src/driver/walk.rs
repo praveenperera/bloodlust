@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 use bloodlust_checker::{
     graph::{
         EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
-        NodeId, Observation, Owner, ReviewedLeaf, Root, Site, SourceLocation, Unknown,
+        NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown,
         UnknownReason,
     },
     policy::RuleId,
@@ -55,7 +55,7 @@ pub struct Walker<'tcx> {
     pub assumptions: BTreeSet<Assumption>,
     limits: ExpansionLimits,
     builder: GraphBuilder,
-    spans: HashMap<Span, usize>,
+    places: HashMap<(Span, Operation<'tcx>), PlaceId>,
     nodes: HashMap<Instance<'tcx>, NodeId>,
     queue: VecDeque<(Instance<'tcx>, NodeId)>,
     edges: usize,
@@ -63,6 +63,25 @@ pub struct Walker<'tcx> {
 
 /// The run reached one of its [`ExpansionLimits`]
 pub struct CapReached;
+
+/// Operation as written in the generic body, before resolving a concrete instance
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operation<'tcx> {
+    /// The function item type includes the definition and its type arguments
+    Call(Ty<'tcx>),
+    /// Normal and cleanup copies of the same drop must agree
+    Drop(Ty<'tcx>),
+    /// Call recovered from the compiler's inline scope
+    Inlined(Instance<'tcx>),
+    /// Reference to a thread-local static
+    ThreadLocal(DefId),
+    /// Compiler intrinsic selecting its runtime implementation
+    Intrinsic(DefId),
+    /// Suspension of a coroutine
+    Suspension,
+    /// Inline assembly block
+    Assembly,
+}
 
 /// What a call operand or a destructor resolves to
 pub enum Callee<'tcx> {
@@ -82,7 +101,7 @@ impl<'tcx> Walker<'tcx> {
             rules: RuleBook::new(tcx),
             limits,
             builder: GraphBuilder::new(),
-            spans: HashMap::new(),
+            places: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
             edges: 0,
@@ -146,7 +165,8 @@ impl<'tcx> Walker<'tcx> {
                     InstanceKind::Item(id) if id.is_local() && !self.tcx.is_foreign_item(id) => {
                         Owner::Local
                     }
-                    _ => Owner::External,
+                    _ if self.rules.is_standard(instance.def_id()) => Owner::StandardLibrary,
+                    _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
                 self.queue.push_back((instance, node));
@@ -202,7 +222,8 @@ impl<'tcx> Walker<'tcx> {
                 };
             }
             Err(BodyGap::Selects(callee)) => {
-                let site = self.locate(self.tcx.def_span(instance.def_id()));
+                let id = instance.def_id();
+                let site = self.locate(self.tcx.def_span(id), Operation::Intrinsic(id));
                 let mut visit = BodyVisit::new(self, instance);
                 return match visit.link(callee, EdgeKind::Call, EdgePath::Normal, site) {
                     Ok(()) => visit.finish(),
@@ -352,19 +373,19 @@ impl<'tcx> Walker<'tcx> {
         }
     }
 
-    /// Converts a span to the position a user wrote, outside of any macro
-    pub fn locate(&mut self, original: Span) -> Option<Site> {
+    /// Identifies an operation before folding its displayed position to the macro invocation
+    pub fn locate(&mut self, original: Span, operation: Operation<'tcx>) -> Option<Site> {
         let span = original.source_callsite();
         if span.is_dummy() {
             return None;
         }
         let position = self.tcx.sess.source_map().lookup_char_pos(span.lo());
 
-        // keep distinct calls inside one macro separate, even at the same displayed position
-        let next = self.spans.len();
-        let span = *self.spans.entry(original).or_insert(next);
+        // distinct destructors and the calls of a for loop can share the very same span
+        let next = PlaceId(self.places.len());
+        let id = *self.places.entry((original, operation)).or_insert(next);
         Some(Site {
-            span,
+            id,
             location: SourceLocation {
                 file: position
                     .file

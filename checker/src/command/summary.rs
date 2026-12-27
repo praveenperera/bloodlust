@@ -7,11 +7,11 @@ use serde_json::Value;
 
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
-    graph::{EdgeKind, EdgePath, SourceLocation, UnknownDimension},
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
-        Violation, Witness,
+        Violation, Witness, WitnessStep,
     },
 };
 
@@ -180,7 +180,7 @@ fn write_places(
     let places = evidence.witnesses().iter().take(TEXT_LIMIT);
     let omitted = evidence.sources().get() - places.len() as u64;
     for witness in places {
-        let (name, site) = witness.at_place();
+        let (original, site) = witness.at_place();
         let step = witness.steps.get(witness.place);
         let kind = match step.map(|step| step.kind) {
             Some(EdgeKind::Call) => "calls ",
@@ -194,23 +194,26 @@ fn write_places(
             ""
         };
         let name = if step.is_some_and(|step| step.kind == EdgeKind::Drop) {
-            name.strip_prefix("drop of ").unwrap_or(name)
+            original.strip_prefix("drop of ").unwrap_or(original)
         } else {
-            name
+            original
         };
         let name = short_name(name);
         write!(out, "    {kind}{name}{cleanup}{}", describe_site(site))?;
         if site.is_none() {
-            let caller = witness
-                .steps
-                .get(..witness.place)
-                .and_then(|steps| steps.last())
-                .map_or(root.path().as_str(), |s| &s.callee);
-            write!(out, " ({caller})")?;
+            let before = &witness.steps[..witness.place];
+            if let Some(last) = last_call(before) {
+                write!(out, " (last known call{})", position(last))?;
+            } else {
+                let caller = before.last().map_or(root.path().as_str(), |s| &s.callee);
+                if caller != original && caller != name {
+                    write!(out, " ({caller})")?;
+                }
+            }
         }
         writeln!(out)?;
         if let (Some(violation), Some(step)) = (violation, step) {
-            write_operation(out, witness, &step.callee, violation)?;
+            write_operation(out, witness, step, violation)?;
         }
     }
     if omitted != 0 {
@@ -224,44 +227,50 @@ fn write_places(
 fn write_operation(
     out: &mut String,
     witness: &Witness,
-    callee: &str,
+    call: &WitnessStep,
     violation: Violation,
 ) -> fmt::Result {
     let operation = &witness.operation;
     if witness.place + 1 == witness.steps.len()
-        && (callee == operation || short_name(callee) == *operation)
+        && (call.callee == *operation || short_name(&call.callee) == *operation)
     {
         return Ok(());
     }
-    let path = callee.strip_prefix("drop of ").unwrap_or(callee);
+    // a standard library method can call a dependency's Clone, Drop or other implementation
+    let dependency = witness.steps[witness.place..]
+        .iter()
+        .find(|step| step.owner == Owner::Dependency);
     let verb = match violation {
         Violation::Unknown { .. } => "cannot follow",
-        _ if path.starts_with("std::")
-            || path.starts_with("core::")
-            || path.starts_with("alloc::") =>
-        {
-            return Ok(());
-        }
+        _ if dependency.is_none() => return Ok(()),
         _ => "reaches",
     };
     write!(out, "      {verb} {operation}")?;
+    if call.owner == Owner::StandardLibrary
+        && let Some(step) = dependency
+        && step.callee != *operation
+    {
+        write!(out, " via {}", short_name(&step.callee))?;
+    }
     if let Some(site) = &witness.site {
         write!(out, "{}", position(site))?;
-    } else if let Some(site) = witness
-        .steps
-        .iter()
-        .rev()
-        .find_map(|step| step.site.as_ref())
-    {
+    } else if let Some(site) = last_call(&witness.steps) {
         write!(out, " (last known call{})", position(site))?;
     }
     writeln!(out)
+}
+
+fn last_call(steps: &[WitnessStep]) -> Option<&SourceLocation> {
+    steps.iter().rev().find_map(|step| step.site.as_ref())
 }
 
 /// A collection method stays recognizable without its concrete allocator and element type
 fn short_name(name: &str) -> String {
     if let Some((owner, rest)) = name.split_once("::<")
         && !owner.contains(['<', '>', ' '])
+        // an impl identifies the receiver. Removing it can name a different free function
+        && !rest.starts_with("impl ")
+        && !rest.contains("::<")
     {
         if rest.ends_with('>') && !rest.contains(">::") {
             return owner.to_owned();
@@ -353,5 +362,27 @@ fn wire_name(value: &impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(Value::String(name)) => name,
         _ => "unnamed".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn shortened_names_keep_the_receiver_and_method() {
+        for name in [
+            "scene::fast::<impl scene::Mesh>::draw",
+            "scene::fast::<impl scene::Mesh>::draw::<u8>",
+            "<scene::Mesh as scene::Paint>::draw",
+            "scene::fast::<impl scene::Mesh>::draw::{closure#0}",
+            "scene::Mesh::<u8>::draw::<u8>",
+        ] {
+            assert_eq!(short_name(name), name);
+        }
+        assert_eq!(
+            short_name("alloc::vec::Vec::<u8>::push"),
+            "alloc::vec::Vec::push"
+        );
     }
 }

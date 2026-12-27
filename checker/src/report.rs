@@ -20,7 +20,7 @@ use crate::{
     policy,
 };
 use crate::{
-    graph::{EdgeKind, EdgePath, SourceLocation, Unknown, UnknownDimension},
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, Unknown, UnknownDimension},
     policy::{
         AllocationCheckMode, CompilerCommit, Contract, FeatureSet, HostTriple, PackageName,
         Profile, RootPath, RuleId, RunId, Service, ServiceSet, Target,
@@ -239,6 +239,8 @@ impl Violation {
 pub struct WitnessStep {
     /// Called function as shown to a user
     pub callee: String,
+    /// Origin of the callee, independent of the names of its concrete type arguments
+    pub owner: Owner,
     /// How control passes to it
     pub kind: EdgeKind,
     /// Ordinary or cleanup path

@@ -389,10 +389,10 @@ fn fail_draw(report: &mut Value, code: &str, violation: Value, inferred: Value) 
             "place": 0,
             "steps": [
                 {
-                    "callee": "scene::shade", "kind": "call", "path": "normal",
+                    "callee": "scene::shade", "owner": "dependency", "kind": "call", "path": "normal",
                     "site": {"file": "src/main.rs", "line": 13, "column": 17},
                 },
-                {"callee": "scene::Guard", "kind": "drop", "path": "cleanup", "site": null},
+                {"callee": "scene::Guard", "owner": "dependency", "kind": "drop", "path": "cleanup", "site": null},
             ],
             "operation": "the operation",
             "rule": "clock::instant-now",
@@ -557,7 +557,7 @@ fn only_a_zero_limit_explains_exhaustion() {
             "witnesses": [{
                 "place": 0,
                 "steps": [{
-                    "callee": callee, "kind": "call", "path": "normal",
+                    "callee": callee, "owner": "dependency", "kind": "call", "path": "normal",
                     "site": {"file": "src/main.rs", "line": 13, "column": 17},
                 }],
                 "operation": "alloc::raw_vec::handle_error",
@@ -639,22 +639,30 @@ fn generated_places_name_the_owner_and_the_operation() {
         json!({"effects":[], "may_allocate":true, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
-    finding["sources"] = json!(2);
+    finding["sources"] = json!(3);
     finding["witnesses"][0]["place"] = json!(1);
     finding["witnesses"].as_array_mut().unwrap().push(json!({
         "place": 0, "steps": [], "operation": "create a buffer", "rule": null, "site": null
+    }));
+    finding["witnesses"].as_array_mut().unwrap().push(json!({
+        "place": 0, "steps": [], "operation": "crate::draw", "rule": null, "site": null
     }));
     let outcome = setup.check();
     outcome.complete(1);
     assert!(
         outcome
             .stderr
-            .contains("drops scene::Guard while unwinding in generated code (scene::shade)")
+            .contains("drops scene::Guard while unwinding in generated code (last known call at src/main.rs:13:17)")
     );
     assert!(
         outcome
             .stderr
             .contains("create a buffer in generated code (crate::draw)")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("    crate::draw in generated code\n")
     );
 }
 
@@ -670,6 +678,10 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
     );
     let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
     witness["steps"][0]["callee"] = json!("alloc::vec::Vec::push");
+    witness["steps"][1]["callee"] = json!("alloc::vec::Vec");
+    for step in witness["steps"].as_array_mut().unwrap() {
+        step["owner"] = json!("standard-library");
+    }
     witness["operation"] = json!("dynamic call of Allocator::allocate");
     witness["site"] = Value::Null;
     let outcome = setup.check();
@@ -702,9 +714,17 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
     ] {
         let mut path = finding["witnesses"][0].clone();
         path["steps"][0]["callee"] = json!(callee);
+        path["steps"][1]["callee"] = json!("alloc::vec::Vec");
+        for step in path["steps"].as_array_mut().unwrap() {
+            step["owner"] = json!("standard-library");
+        }
         path["steps"][0]["site"]["line"] = json!(line);
         paths.push(path);
     }
+    let mut lookalike = finding["witnesses"][0].clone();
+    lookalike["steps"][0]["callee"] = json!("std::shade");
+    lookalike["steps"][0]["site"]["line"] = json!(17);
+    paths.push(lookalike);
     finding["sources"] = json!(paths.len());
     finding["witnesses"] = json!(paths);
     let outcome = setup.check();
@@ -714,7 +734,8 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
             "    calls scene::shade at src/main.rs:13:17\n    \
          calls std::fs::read at src/main.rs:14:17\n    \
          calls alloc::vec::Vec::push at src/main.rs:15:17\n    \
-         calls core::slice::sort at src/main.rs:16:17\n    help:"
+         calls core::slice::sort at src/main.rs:16:17\n    \
+         calls std::shade at src/main.rs:17:17\n      reaches the operation"
         ),
         "{}",
         outcome.stderr

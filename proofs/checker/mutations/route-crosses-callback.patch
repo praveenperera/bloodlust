@@ -6,7 +6,7 @@ fails in: build
 @@ -1266,5 +1266,5 @@
                  #[cfg(verus_only)]
                  proof! { assert(callers@[callee as int]@[iter.index() as int] == caller); }
--                if nodes[caller].owner == Owner::External && hops[caller].is_none() {
+-                if nodes[caller].owner != Owner::Local && hops[caller].is_none() {
 +                if hops[caller].is_none() {
                      #[cfg(verus_only)]
                      proof_decl! { let ghost old_hops = hops@; let ghost old_order = order@; }
