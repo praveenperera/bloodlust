@@ -53,12 +53,11 @@ pub struct Invocation {
 pub enum Unit {
     /// Probe or host unit, which the wrapped compiler gets unchanged and without markers
     Forward,
-    /// Dependency that needs MIR but no markers
-    Dependency,
-    /// Library that may provide the reviewed instrumentation
-    Runtime(Candidate),
-    /// Unit whose contracts become roots
-    Selected(Box<DriverRequest>),
+    /// A target crate can both supply instrumentation and have its own contracts
+    Target {
+        request: Option<Box<DriverRequest>>,
+        runtime: Option<Candidate>,
+    },
 }
 
 /// Facts that Cargo passes through the environment
@@ -133,18 +132,16 @@ impl Unit {
             return Ok(Self::Forward);
         }
 
-        if let Some(request) = requests.find(|request| options.selects(cargo, request)) {
-            return Ok(Self::Selected(Box::new(request)));
-        }
-        if cargo.package.as_deref() == Some("bloodlust")
+        let request = requests
+            .find(|request| options.selects(cargo, request))
+            .map(Box::new);
+        let runtime = (cargo.package.as_deref() == Some("bloodlust")
             && cargo.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
             && options.crate_name.as_deref() == Some("bloodlust")
             && !options.is_test
-            && matches!(options.crate_types.as_slice(), [kind] if matches!(kind.as_str(), "lib" | "rlib"))
-        {
-            return Ok(Self::Runtime(Candidate::default()));
-        }
-        Ok(Self::Dependency)
+            && matches!(options.crate_types.as_slice(), [kind] if matches!(kind.as_str(), "lib" | "rlib")))
+            .then(Candidate::default);
+        Ok(Self::Target { request, runtime })
     }
 }
 

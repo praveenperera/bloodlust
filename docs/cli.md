@@ -93,6 +93,8 @@ A workspace selection, several distinct packages or several distinct target opti
 
 For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If someone later adds a contract, the check reports an inventory mismatch.
 
+If `bloodlust` itself is a workspace member, the checker also verifies its allocation guards for the other members. A local change to the library can prevent that verification.
+
 For libraries the checker cannot inspect, such as procedural macros and libraries that only produce a `cdylib`, the checker follows normal dependencies for the selected features. If neither `bloodlust` nor `bloodlust-macros` is a direct or transitive dependency, the library gets an empty `roots` array. Otherwise `inventory` writes `"roots": null` and `check` reports a tool failure. Add `rlib` to the crate types where possible, or select packages with `-p`.
 
 The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The last line counts judged targets, targets without contracts, targets with errors, and contracts that passed or failed.

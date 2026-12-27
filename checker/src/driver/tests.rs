@@ -62,7 +62,11 @@ where
     T: Send,
 {
     fn config(&mut self, config: &mut Config) {
-        if let Unit::Selected(request) = &self.unit {
+        if let Unit::Target {
+            request: Some(request),
+            ..
+        } = &self.unit
+        {
             marker::namespace(&request.run_id);
             marker::register(config);
         }
@@ -70,7 +74,11 @@ where
 
     fn after_analysis<'tcx>(&mut self, compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         assert!(tcx.dcx().has_errors().is_none());
-        if let Unit::Runtime(candidate) = &mut self.unit {
+        if let Unit::Target {
+            runtime: Some(candidate),
+            ..
+        } = &mut self.unit
+        {
             candidate.after_analysis(compiler, tcx);
         }
         self.result = self.inspect.take().map(|inspect| inspect(tcx));
@@ -154,7 +162,11 @@ impl Workspace {
             result: None,
         };
         rustc_driver::compiler_entrypoint(&args, &mut callbacks);
-        if let Unit::Runtime(candidate) = callbacks.unit {
+        if let Unit::Target {
+            runtime: Some(candidate),
+            ..
+        } = callbacks.unit
+        {
             candidate.record().unwrap();
         }
         callbacks.result.expect("the crate compiles")
@@ -1371,7 +1383,17 @@ fn runtime_candidates_require_the_exact_cargo_package_and_version() {
         };
         let request = request(TargetKind::Lib, PathBuf::from("/run/report.json"));
         let unit = Unit::classify(&options, &cargo, Some(request)).unwrap();
-        assert_eq!(matches!(unit, Unit::Runtime(_)), expected, "{cargo:?}");
+        assert_eq!(
+            matches!(
+                unit,
+                Unit::Target {
+                    runtime: Some(_),
+                    ..
+                }
+            ),
+            expected,
+            "{cargo:?}"
+        );
     }
 }
 
@@ -1601,9 +1623,17 @@ fn only_the_requested_unit_is_selected() {
         let request = request(TargetKind::Bin, PathBuf::from("/run/report.json"));
         match Unit::classify(&options, &cargo, Some(request)).unwrap() {
             Unit::Forward => Kind::Forward,
-            Unit::Selected(_) => Kind::Selected,
-            Unit::Dependency => Kind::Dependency,
-            Unit::Runtime(_) => panic!("unexpected runtime"),
+            Unit::Target {
+                request: Some(_),
+                runtime: None,
+            } => Kind::Selected,
+            Unit::Target {
+                request: None,
+                runtime: None,
+            } => Kind::Dependency,
+            Unit::Target {
+                runtime: Some(_), ..
+            } => panic!("unexpected runtime"),
         }
     };
     let unit = "--crate-name frame_demo --crate-type bin";

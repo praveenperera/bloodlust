@@ -203,18 +203,18 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. The driver treats an invocation in one of four ways.
+Cargo starts the driver instead of `rustc`. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
 
 | Invocation | Treatment |
 |---|---|
 | Version and print probes, and host units such as build scripts, procedural macros and their dependencies | Forwarded unchanged, without markers |
 | Target dependency | Forwarded with the MIR flags and without markers |
-| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with the MIR flags, without markers, to identify the runtime |
+| Target library named `bloodlust` from the package `bloodlust` at the checker’s version | Compiled inside the driver with the MIR flags to identify the runtime. Only a selected unit requests markers |
 | The [selected unit](#command-and-driver-handshake) | Compiled inside the driver with the MIR flags and a request for markers, then analyzed |
 
 The flags are `-Zalways-encode-mir`, `-Zmir-opt-level=0` and `-Zinline-mir=no`, so that every dependency carries the bodies of its functions.
 
-For a runtime dependency, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read against [`runtime.rs`](../checker/src/driver/runtime.rs). Features can leave files out. The driver rejects injected crate attributes or `cfg(test)`.
+For a runtime library, the driver checks the Rust 2024 edition, the library root at `src/lib.rs` and the paths and SHA-256 hashes of all source files read against [`runtime.rs`](../checker/src/driver/runtime.rs). Features can leave files out. The driver rejects injected crate attributes or `cfg(test)`.
 
 The same source can call different code if a dependency takes the name `std`. With the `contract` feature, the driver requires exactly one explicit dependency, `bloodlust_macros`. Without it, no explicit dependency is allowed. It checks the compiler’s metadata for a procedural macro in that crate. Every other crate the compiler loaded must come from the pinned compiler’s sysroot. These checks also apply to local packages that declare the same name and version.
 

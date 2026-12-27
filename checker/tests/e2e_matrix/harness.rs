@@ -1037,3 +1037,57 @@ fn workspace_empty_targets_are_neutral_only_when_reviewed_and_contract_free() {
 
 #[path = "harness/gates.rs"]
 mod gates;
+
+#[test]
+fn a_selected_runtime_still_has_to_earn_its_meter_rules() {
+    let project = Consumer::new("selected-runtime");
+    let root = project.root.path("consumer");
+    project.edit(
+        "../Cargo.toml",
+        "members = [\"bloodlust-macros\"]",
+        "members = [\"bloodlust-macros\", \"user\"]",
+    );
+    fs::create_dir_all(root.join("user/src")).unwrap();
+    fs::write(root.join("user/Cargo.toml"), "[package]\nname='user'\nversion='1.0.0'\nedition='2024'\n[dependencies]\nbloodlust={path='..'}\n").unwrap();
+    fs::write(
+        root.join("user/src/lib.rs"),
+        "#[bloodlust::contract(effects(), no_alloc)] pub fn fine(x: u8) -> u8 { x }",
+    )
+    .unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let single = ["-p", "user", "--lib"];
+    batch_command(&root, "inventory", &single, 0);
+    let (reference, _) = batch_command(&root, "check", &single, 0);
+    assert_eq!(reference["report"]["verdict"], "pass");
+    let workspace = ["--workspace"];
+    batch_command(&root, "inventory", &workspace, 0);
+    let check = |status| {
+        let (result, _) = batch_command(&root, "check", &workspace, status);
+        let targets = result["targets"].as_array().unwrap();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t["package"] == "bloodlust" && t["outcome"]["result"] == "no-contracts")
+        );
+        targets.iter().find(|t| t["package"] == "user").unwrap()["outcome"]["report"].clone()
+    };
+    for _ in 0..2 {
+        let report = check(0);
+        assert_eq!(report["roots"], reference["report"]["roots"]);
+        assert_eq!(report["assumptions"], reference["report"]["assumptions"]);
+    }
+    let meter = root.join("src/meter.rs");
+    let source = fs::read_to_string(&meter).unwrap();
+    fs::write(&meter, format!("{source}\n")).unwrap();
+    let edited = check(1);
+    assert_eq!(edited["verdict"], "fail");
+    assert!(
+        edited["roots"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "BL202")
+    );
+    fs::write(&meter, source).unwrap();
+    assert_eq!(check(0)["verdict"], "pass");
+}

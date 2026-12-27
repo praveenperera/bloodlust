@@ -14,6 +14,7 @@ Lists and boxes without the heap.
 - Cargo features `contract`, `budget`, `linear` and `scratch` select parts of the library. All are on by default. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`
 - `check` and `inventory` now accept `--workspace` and repeated `-p`, `--lib` and `--bin` options. They share one build. The summary counts targets without contracts separately. A check can pass with reviewed empty targets only if it judges at least one contract
 - Workspace checks include every binary Cargo builds by default, including binaries that require a dependency feature. The result names binaries skipped because their required features are disabled
+- A workspace can include both the reviewed `bloodlust` library and a package that uses its allocation guards. The checker verifies the library in the same build
 - An edit to a crate that the runtime does not use no longer forces all contract crates to rebuild
 - A local build script no longer forces a new build of all crates.io dependencies. The checker still runs the script on each check
 - When compilation fails, the JSON result lists the first five compiler errors with source locations and the number of errors left out

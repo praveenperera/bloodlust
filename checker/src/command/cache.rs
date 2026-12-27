@@ -200,6 +200,8 @@ impl Inventory {
             check_output(root, path)?;
             let record = path.with_added_extension("bloodlust");
             if record.try_exists()? {
+                // a selected runtime must earn a new record even if rustc emits identical bytes
+                invalidate_runtime |= matches!(inputs, Inputs::Selected);
                 records.push((record, path.clone()));
             }
             if (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))

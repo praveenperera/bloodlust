@@ -116,38 +116,41 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 
 fn run() -> Result<ExitCode, DriverError> {
     let (invocation, unit) = Invocation::from_process()?;
-    let request = match unit {
-        Unit::Forward => return Err(replace(invocation.command(&[]))),
-        Unit::Dependency => return Err(replace(invocation.command(&TARGET_FLAGS))),
-        Unit::Runtime(mut candidate) => {
-            // SAFETY: rustc has not started any threads yet
-            unsafe { env::remove_var(EMIT_MARKERS_ENV) };
-            let status = compile(&invocation, &mut candidate)?;
-            if status == ExitCode::SUCCESS {
-                candidate.record().map_err(DriverError::Runtime)?;
-            }
-            return Ok(status);
-        }
-        Unit::Selected(request) => request,
+    let Unit::Target { request, runtime } = unit else {
+        return Err(replace(invocation.command(&[])));
     };
-
-    // SAFETY: the compiler starts later, so this process still has only its first thread
-    unsafe {
-        env::set_var(EMIT_MARKERS_ENV, "1");
-        env::set_var("BLOODLUST_MARKER_TOOL", marker::namespace(&request.run_id));
-    }
-    let compiler = WrappedCompiler::query(&invocation.rustc)?;
-    let mut analysis = SelectedUnit {
-        request: *request,
-        compiler,
+    let selected = if let Some(request) = request {
+        // SAFETY: the compiler starts later, so this process still has only its first thread
+        unsafe {
+            env::set_var(EMIT_MARKERS_ENV, "1");
+            env::set_var("BLOODLUST_MARKER_TOOL", marker::namespace(&request.run_id));
+        }
+        Some(SelectedUnit {
+            request: *request,
+            compiler: WrappedCompiler::query(&invocation.rustc)?,
+        })
+    } else if runtime.is_some() {
+        // SAFETY: rustc has not started any threads yet
+        unsafe { env::remove_var(EMIT_MARKERS_ENV) };
+        None
+    } else {
+        return Err(replace(invocation.command(&TARGET_FLAGS)));
+    };
+    let mut callbacks = TargetCallbacks {
+        selected,
+        runtime,
         failure: None,
     };
-
-    let status = compile(&invocation, &mut analysis)?;
-    match analysis.failure {
-        Some(error) => Err(error),
-        None => Ok(status),
+    let status = compile(&invocation, &mut callbacks)?;
+    if let Some(error) = callbacks.failure {
+        return Err(error);
     }
+    if status == ExitCode::SUCCESS
+        && let Some(candidate) = callbacks.runtime
+    {
+        candidate.record().map_err(DriverError::Runtime)?;
+    }
+    Ok(status)
 }
 
 fn compile(
@@ -177,11 +180,19 @@ fn replace(mut command: Command) -> DriverError {
 struct SelectedUnit {
     request: DriverRequest,
     compiler: WrappedCompiler,
+}
+
+struct TargetCallbacks {
+    selected: Option<SelectedUnit>,
+    runtime: Option<runtime::Candidate>,
     failure: Option<DriverError>,
 }
 
-impl Callbacks for SelectedUnit {
+impl Callbacks for TargetCallbacks {
     fn config(&mut self, config: &mut Config) {
+        if self.selected.is_none() {
+            return;
+        }
         marker::register(config);
         // only this unit depends on the unique request path. Cargo must always call us again
         config.track_state = Some(Box::new(|session| {
@@ -193,13 +204,21 @@ impl Callbacks for SelectedUnit {
         }));
     }
 
-    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+    fn after_analysis<'tcx>(&mut self, compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         // a broken crate has no meaningful graph, and rustc already explains why
         if tcx.dcx().has_errors().is_some() {
             return Compilation::Continue;
         }
 
-        match self.report(tcx) {
+        if let Some(candidate) = &mut self.runtime
+            && let Compilation::Stop = candidate.after_analysis(compiler, tcx)
+        {
+            return Compilation::Stop;
+        }
+        let Some(selected) = &self.selected else {
+            return Compilation::Continue;
+        };
+        match selected.report(tcx) {
             Ok(()) => Compilation::Continue,
             Err(error) => {
                 self.failure = Some(error);
