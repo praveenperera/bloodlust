@@ -235,3 +235,29 @@ fn a_list_from_a_box_can_grow_where_it_is() {
     assert_eq!(list.as_ptr(), address);
     assert_eq!(list.try_push(9).unwrap_err().value, 9);
 }
+
+#[test]
+fn a_list_with_free_slots_moves_with_its_values_only() {
+    let (live, clones) = (Cell::new(0), Cell::new(3));
+    let mut storage = [MaybeUninit::uninit(); 1024];
+    let scratch = Scratch::new(&mut storage);
+    let size = size_of::<Tracked<'_>>();
+    let mut list = Vec::with_capacity_in(4, &scratch);
+    for id in 1..=3 {
+        list.try_push(Tracked::new(id, &live, &clones)).unwrap();
+    }
+    let behind = scratch.try_box(7_u64).unwrap();
+    let before = scratch.used();
+
+    let more = [4, 5, 6].map(|id| Tracked::new(id, &live, &clones));
+    list.try_extend_from_slice(&more).unwrap();
+    // doubled at the cursor, and the old place stays behind as a hole
+    assert_eq!((ids(&list), list.capacity()), (vec![1, 2, 3, 4, 5, 6], 8));
+    assert_eq!(
+        (scratch.used(), scratch.peak()),
+        (before + 8 * size, before + 8 * size)
+    );
+    assert_eq!((*behind, live.get()), (7, 9));
+    drop((list, more));
+    assert_eq!(live.get(), 0);
+}

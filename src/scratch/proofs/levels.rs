@@ -66,8 +66,7 @@ fn above<'a>(
     parent: Option<&'a Scratch<'a, 1>>,
 ) -> ManuallyDrop<Scratch<'a, 1>> {
     let scratch = Scratch::empty(base, kani::any(), parent);
-    scratch.used.set(kani::any());
-    scratch.peak.set(kani::any());
+    any_counters(&scratch);
     ManuallyDrop::new(scratch)
 }
 
@@ -130,7 +129,7 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
         }
         EXTEND => {
             kani::assume(start + layout.size() == before.end);
-            let _ = scratch.extend_last(base.addr().get() + before.end, kani::any());
+            let _ = scratch.extend_last(before.end, kani::any_where(|&n| n <= isize::MAX as usize));
         }
         RESET => {
             scratch.reset();

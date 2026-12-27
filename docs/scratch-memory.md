@@ -8,7 +8,7 @@ A function with `#[contract(effects(), no_alloc)]` can still build lists. It use
 | [`Scratch`](#several-lists-in-one-buffer) | Several results with different types and lengths that are only known at the end. You get ordinary `Vec` and `Box` values, and a full buffer is an error that you can handle. |
 | [An arena crate](#use-an-arena-directly) | You do not know a useful maximum, and asking the heap for more is acceptable. Such a function needs a budget instead of `no_alloc`. |
 
-If allocating is acceptable in the first place, vectors that you clear and use again were the fastest choice in all of our [measurements](performance.md#lists-in-fixed-storage).
+If allocating is acceptable in the first place, vectors on the heap that you clear and use again are the simplest fast choice. They beat new lists in all of our [measurements](performance.md#lists-in-fixed-storage). Lists in `Scratch` that you clear and use again were as fast with the ordinary methods.
 
 ## Several lists in one buffer
 
@@ -109,7 +109,7 @@ Neither the compiler nor the checker proves that a buffer is large enough. You d
 
 The methods of `Scratch` and `ScratchVecExt` lose nothing. A failed `try_push` leaves the list as it was, and the error holds the value. After a failed `try_extend` or `try_collect` you still have the values that fit, the first one that did not, and the rest of the iterator. Use `?` if you do not need them. `try_extend_from_slice` adds all values or none, because you still have the slice.
 
-These methods [cost more](performance.md#what-the-try_-methods-cost) than `push` and `extend`. For real cache keys that was about 5% more time. A loop that only fills one long list with `try_push` took 3.3 times as long as with `push`.
+These methods [cost more](performance.md#what-the-try_-methods-cost) than `push` and `extend`. For real cache keys, new lists took about the same time with both. A loop that only fills one new list with `try_push` took 2.4 times as long as with `push` in the same `Scratch`. In a list that already had the room, it took 1% to 3% longer.
 
 The checker tells you which contracts can end the program this way. Replace `try_push(number)?` with `push(number)` in the first example and check it again.
 

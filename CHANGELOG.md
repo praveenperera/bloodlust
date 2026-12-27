@@ -10,6 +10,8 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - When a guard closes, it checks for an existing panic only if the budget failed or accounting was incomplete. It still refuses to open while the thread unwinds
 - The macro borrows attributes and builds fewer `syn` features, reducing the cost of clean release builds
 - The macro skips token formatting until it finds a possible duplicate contract
+- `try_push` and `try_extend` do less work for each value. Filling one long list with `try_push` takes 25% less time, and many lists that grow in turn 15% less, or 9% less with `push`
+- The same change makes some cache keys 1% to 2% slower, 4 to 9 ns per key. A loop that fills one list with `push` can be 30% slower when its code lands on an unlucky address. [Performance](https://github.com/praveenperera/bloodlust/blob/master/docs/performance.md#what-changed-after-030) has all numbers
 
 ## 0.3.0
 

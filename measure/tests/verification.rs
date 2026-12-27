@@ -79,6 +79,9 @@ fn every_storage_holds_the_reference_lists() {
                 "fixed-ordinary",
                 "fixed-try",
                 "bump-scope",
+                "retained-heap",
+                "retained-fixed",
+                "retained-fixed-try",
             ] {
                 let job = format!(r#"{{"storage":["{load}","{kind}"]}}"#);
                 assert_completes(program, &job, 1, operations);
