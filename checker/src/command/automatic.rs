@@ -22,7 +22,9 @@ pub(super) use project::{disable, enable, wrapper_path};
 use super::{
     CheckStatus, CommandError, Selection, Session,
     arguments::{DEFAULT_TIMEOUT, FeatureSelection, TargetSelector},
-    describe_target, judge, read_expectation, require_same, run_directory::RunDirectory, summary,
+    describe_target, judge, read_expectation, require_same,
+    run_directory::RunDirectory,
+    summary,
 };
 use crate::{
     policy::{ExpectationFile, Profile, TargetKind},
@@ -66,7 +68,11 @@ pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus
     }
 }
 
-fn failure(original: &mut Command, error: &CommandError, run: Option<&RunDirectory>) -> CheckStatus {
+fn failure(
+    original: &mut Command,
+    error: &CommandError,
+    run: Option<&RunDirectory>,
+) -> CheckStatus {
     // prefer the ordinary compiler's diagnostics. Some constants are evaluated only
     // when walking a concrete function, so rustc can succeed after the walk failed
     match original.status() {

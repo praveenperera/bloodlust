@@ -271,9 +271,11 @@ all|editor)
     source_file 'small::<9>();'
     echo 'fn small<const N: usize>() { const { assert!(N < 4, "too large") } }' >>src/lib.rs
     if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
+    # rustc can put the primary span in core's panic macro and the source in its expansion
     jq -es '[.[] | select(.message.code.code=="E0080")] | length==1
         and (.[0].message.rendered | contains("too large"))
-        and any(.[0].message.spans[]; .is_primary and .file_name=="src/lib.rs" and .line_start==3)' out ||
+        and any(.[0].message.spans[] | select(.is_primary) | recurse(.expansion.span? // empty);
+                .file_name=="src/lib.rs" and .line_start==3)' out ||
         { cat err out; exit 1; }
     source_file 'let unused = 3;'
     cargo check -p probe --message-format=json >out 2>err

@@ -207,8 +207,7 @@ pub(in crate::command) fn disable() -> Result<CheckStatus, CommandError> {
     let project: Project =
         serde_json::from_slice(&fs::read(&state).map_err(settings)?).map_err(settings)?;
     let mut doc = document(&path).map_err(settings)?;
-    if let Some(build) = doc.get_mut("build")
-        .and_then(Item::as_table_like_mut)
+    if let Some(build) = doc.get_mut("build").and_then(Item::as_table_like_mut)
         && build.get(WRAPPER).and_then(Item::as_str).map(Path::new) == Some(&project.wrapper)
     {
         build.remove(WRAPPER);
