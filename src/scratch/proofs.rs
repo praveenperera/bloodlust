@@ -8,12 +8,12 @@
 //! A scope can have any number of live blocks. A harness names at most three of them: the block
 //! that the operation consumes, an arbitrary other block and the last one. Every property
 //! concerns at most two blocks at a time, so an arbitrary choice covers them all. The Lean model
-//! in `proofs/` repeats this step for complete lists of blocks and trees of scopes
+//! in `proofs/scratch/` repeats this step for complete lists of blocks and trees of scopes
 
 // the assertions of Kani expand to a statement, which its compiler warns about in a match arm
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
-use std::{alloc::alloc, mem::ManuallyDrop};
+use std::{alloc::alloc, mem::ManuallyDrop, num::NonZero};
 
 use recorded::{COPIES, FILLS};
 
@@ -34,7 +34,18 @@ mod values;
 /// for an offset. The buffer and the bytes in front of it each get half of that
 const MAX_OFFSET: usize = 1 << 46;
 
-type Storage = &'static mut [MaybeUninit<u8>];
+/// All that a scope keeps of the slice it borrows, see `levels::create`
+#[derive(Clone, Copy)]
+struct Storage {
+    base: NonNull<u8>,
+    capacity: usize,
+}
+
+impl Storage {
+    fn address(self) -> usize {
+        self.base.addr().get()
+    }
+}
 
 /// A buffer of any length up to 2^46, at any address modulo every alignment up to 2^46
 fn any_storage() -> Storage {
@@ -50,20 +61,36 @@ fn small_storage() -> Storage {
 
 /// A buffer in an array of fixed size, for the real operations on memory
 fn tiny_storage() -> Storage {
-    let object = Box::leak(Box::new([MaybeUninit::uninit(); 16]));
+    let object = Box::leak(Box::new([MaybeUninit::<u8>::uninit(); 16]));
     let (start, end): (usize, usize) = (kani::any(), kani::any());
     kani::assume(start <= 4 && start <= end && end <= object.len());
-    &mut object[start..end]
+    Storage {
+        base: NonNull::from(&mut object[start..end]).cast(),
+        capacity: end - start,
+    }
+}
+
+/// A buffer of any length that Rust allows, at any address
+///
+/// Kani has no object with such an address. So this one only has its position, and it is for proofs
+/// that calculate with addresses and replace every access to memory, see `recorded`
+fn wide_storage(max: usize) -> Storage {
+    let address: NonZero<usize> = kani::any();
+    Storage {
+        base: NonNull::without_provenance(address),
+        // the end of an allocation fits into an address, see "Allocation" in `std::ptr`
+        capacity: kani::any_where(|&n| n <= max && n <= usize::MAX - address.get()),
+    }
 }
 
 fn storage(before: usize, max: usize) -> Storage {
     let capacity: usize = kani::any_where(|&n| n <= max);
     // SAFETY: the object is nonempty, large enough and never freed
-    unsafe {
+    let base = unsafe {
         let layout = Layout::from_size_align_unchecked(before + capacity + 1, 1);
-        let object = alloc(layout).add(before).cast();
-        std::slice::from_raw_parts_mut(object, capacity)
-    }
+        NonNull::new_unchecked(alloc(layout).add(before))
+    };
+    Storage { base, capacity }
 }
 
 /// Every layout, since an alignment is a power of two
@@ -224,6 +251,18 @@ impl<const N: usize> State<N> {
         }
     }
 
+    /// A live block can be at `start`
+    ///
+    /// It is below the cursor. If it is the last one, then the tracked padding is in front of it.
+    /// An earlier block can start before as many bytes as that padding has
+    fn allows(&self, start: usize, size: usize) -> bool {
+        self.live > 0
+            && size > 0
+            && size <= self.end
+            && start <= self.end - size
+            && (start + size < self.end || self.padding <= start)
+    }
+
     /// The reservations are in order above the cursor, and the counters fit
     ///
     /// The use of all descendants fits into the reservations, so it fits above the first one
@@ -240,11 +279,10 @@ impl<const N: usize> State<N> {
 
 /// Puts a new scope into an arbitrary state that satisfies the invariant
 fn any_scratch<'a, const N: usize>(
-    storage: &'a mut [MaybeUninit<u8>],
+    storage: Storage,
     parent: Option<&'a Scratch<'a, N>>,
 ) -> (ManuallyDrop<Scratch<'a, N>>, State<N>) {
-    let mut scratch = Scratch::with_slots(storage);
-    scratch.parent = parent;
+    let scratch = Scratch::empty(storage.base, storage.capacity, parent);
     scratch.blocks.set(Blocks {
         end: kani::any(),
         live: kani::any(),
@@ -274,10 +312,24 @@ macro_rules! prove {
                 kani::stub(std::ptr::copy_nonoverlapping, recorded::record_copy),
                 kani::stub(std::ptr::write_bytes, recorded::record_fill)
             )]
+            [small_storage(), any_storage()]
             $($proofs)*
         }
     };
-    ([$extra:meta] $($name:ident = $harness:expr, $loops:literal => $($claim:ident)*;)*) => {$(
+    // only addresses matter, and they are not limited to those of an object of Kani
+    (wide: $($proofs:tt)*) => {
+        prove! {
+            [cfg_attr(
+                kani,
+                kani::stub(std::ptr::copy_nonoverlapping, recorded::record_copy),
+                kani::stub(std::ptr::write_bytes, recorded::record_fill),
+                kani::stub(std::ptr::NonNull::add, recorded::add_address)
+            )]
+            [wide_storage(48), wide_storage(isize::MAX as usize)]
+            $($proofs)*
+        }
+    };
+    ([$extra:meta] [$small:expr, $any:expr] $($name:ident = $harness:expr, $loops:literal => $($claim:ident)*;)*) => {$(
         #[allow(non_snake_case)]
         mod $name {
             use super::*;
@@ -290,14 +342,14 @@ macro_rules! prove {
                     let reached = matches!(Claim::$claim, Claim::Reached);
                     $harness(
                         Claim::$claim,
-                        if reached { small_storage() } else { any_storage() },
+                        if reached { $small } else { $any },
                     );
                 }
             )*
         }
     )*};
     ($($proofs:tt)*) => {
-        prove! { [allow(non_snake_case)] $($proofs)* }
+        prove! { [allow(non_snake_case)] [small_storage(), any_storage()] $($proofs)* }
     };
 }
 use prove;

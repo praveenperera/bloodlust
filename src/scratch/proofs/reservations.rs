@@ -43,7 +43,7 @@ fn child<'a, const N: usize>(
 /// The new child is inside the buffer, above the cursor and apart from every other child. The
 /// parent records exactly this range, and otherwise nothing changes
 fn reserve<const N: usize>(claim: Claim, storage: Storage) {
-    let (address, capacity) = (storage.as_ptr().addr(), storage.len());
+    let (address, capacity) = (storage.address(), storage.capacity);
     let (parent, before) = any_scratch::<N>(storage, None);
     let limit: Option<usize> = kani::any();
     let result = child(&parent, limit);
@@ -105,8 +105,8 @@ fn reserve<const N: usize>(claim: Claim, storage: Storage) {
 
 /// Dropping any child gives back exactly its range and its use, whatever the others do
 fn release<const N: usize>(claim: Claim, storage: Storage) {
-    let base = NonNull::from(&mut *storage).cast::<u8>();
-    let capacity = storage.len();
+    let base = storage.base;
+    let capacity = storage.capacity;
     let (parent, before) = any_scratch::<N>(storage, None);
     let index: usize = kani::any_where(|&index| index < N);
     kani::assume(before.slots[index].is_some());

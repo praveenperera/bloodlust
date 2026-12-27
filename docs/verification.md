@@ -43,9 +43,9 @@ The model is a separate text, so it has to be tied to the code. A test records 3
 ### Limits of the scratch proofs
 
 - **Slots.** Kani proves which range a nested scope gets, and that releasing it is right, for up to four slots. Four is the default. The complete operations are proven with up to two slots. For more slots, only the model and the recorded operations cover it. Nothing else depends on the number of slots
-- **Bytes.** For buffers of any size, Kani proves that a move copies exactly the common part from the old block to the new one, that zeroed growth fills exactly the rest, and that nothing else is written. What a copy and a fill do is taken from the standard library. For buffers of up to 16 bytes, Kani runs the real copy and checks every byte
+- **Bytes.** For a buffer of any length at any address, Kani proves that a move copies exactly the common part from the old block to the new one, that zeroed growth fills exactly the rest, and that nothing else is copied or filled. For buffers of up to 2^46 bytes, it also proves that nothing else is written in any other way. What a copy and a fill do is taken from the standard library. For buffers of up to 16 bytes that start up to 4 bytes behind an aligned address, Kani runs the real copy and checks every byte
 - **Nesting.** Kani proves the counters for up to three outer scopes. The loop over them does the same at every level, and the model covers any depth
-- **Buffer size.** Kani covers buffers up to 2^46 bytes, or 64 TiB. The buffer can start at any distance from an aligned address
+- **Addresses.** Kani proves the position, alignment and padding of blocks, overflow, refusals and the counters of a scope for a buffer of any length that Rust allows at any address, with every alignment. Such a buffer is only an address and a length, because Kani has no memory there. Everything that needs real memory is proven for buffers of up to 2^46 bytes, or 64 TiB, that start less than 2^46 bytes behind an aligned address: that no other byte is written, nested scopes, counters of outer scopes, vectors and boxes
 - **Element types.** The growth of vectors is proven for elements of one byte, four bytes and no bytes, with any length and capacity. Boxes are proven for one, sixteen and no bytes
 - **Tested only.** `try_extend` and `try_collect` repeat `try_push`. Tests and Miri cover them, and so do destructors, unwinding and the lifetimes that stop you from keeping a value after `reset`
 
@@ -105,7 +105,7 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
-- **Scratch.** [24 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer or releasing the wrong scope. For 13 of them, the recorded operations must also differ from the model
+- **Scratch.** [25 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer or releasing the wrong scope. For 13 of them, the recorded operations must also differ from the model
 - **Checker.** [36 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

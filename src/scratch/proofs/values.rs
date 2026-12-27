@@ -56,8 +56,7 @@ fn any_vec<'a, T, const N: usize>(
     let len = kani::any_where(|&len| len <= capacity);
     let start: usize = kani::any();
     kani::assume(capacity <= state.end / size_of::<T>());
-    kani::assume(start <= state.end - capacity * size_of::<T>());
-    kani::assume(state.live > 0 && state.padding <= start);
+    kani::assume(state.allows(start, capacity * size_of::<T>()));
     // SAFETY: the position is inside the buffer, and a live block of this layout can be there
     unsafe {
         let ptr = scratch.base.add(start);
@@ -94,7 +93,12 @@ fn reserves<T>(claim: Claim, storage: Storage) {
             let doubled = list.capacity() == 2 * capacity && list.as_ptr() != ptr;
             assert!(list.capacity() == len + additional || doubled);
         }
-        Claim::Reached => kani::cover!(!sized || list.capacity() > len + additional),
+        Claim::Reached => {
+            kani::cover!(!sized || list.capacity() > len + additional);
+            // an earlier block, in front of more padding than it has bytes before it
+            let start = || ptr.addr() - scratch.base.addr().get();
+            kani::cover!(!sized || capacity > 0 && start() < before.padding);
+        }
         _ => {}
     }
 }

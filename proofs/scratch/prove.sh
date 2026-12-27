@@ -6,8 +6,8 @@ cd "$(dirname "$0")/../.."
 
 kani_version=0.68.0
 jobs=${PROVE_JOBS:-8}
-# a query takes seconds, so a longer one means that a harness has to be split
-timeout=${PROVE_TIMEOUT:-240}
+# a query takes seconds, a few take two minutes, and a longer one means that a harness has to be split
+timeout=${PROVE_TIMEOUT:-480}
 table=proofs/scratch/properties.json
 # the allocator does not depend on the other features of the library
 features=(--no-default-features --features scratch)

@@ -7,7 +7,11 @@
 // only the attribute that replaces a function names its replacement
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::{
+    num::NonZero,
+    ptr::NonNull,
+    sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed},
+};
 
 /// One kind of call: how often it happened, and the bytes of the last one
 pub(super) struct Calls {
@@ -67,4 +71,10 @@ pub(super) unsafe fn record_copy<T>(from: *const T, to: *mut T, count: usize) {
 
 pub(super) unsafe fn record_fill<T>(to: *mut T, value: u8, count: usize) {
     FILLS.record(0, to.addr(), count * size_of::<T>(), value);
+}
+
+/// Moves a pointer that has only an address, and fails when that leaves the address space
+pub(super) unsafe fn add_address<T>(start: NonNull<T>, count: usize) -> NonNull<T> {
+    let address = start.addr().get() + count * size_of::<T>();
+    NonNull::without_provenance(NonZero::new(address).unwrap())
 }

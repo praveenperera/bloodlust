@@ -122,12 +122,24 @@ prove! {
     move_1 = resize::<1, MOVE>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
 }
 
+// the same operations on a buffer at any address, which Kani has no object for
+prove! {
+    wide:
+    allocate_wide = allocate::<1>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
+    refuse_wide = refuse::<1>, 2 => Reached Failure;
+    free_wide = free::<1>, 2 => Reached Cursor Counters Holds Apart;
+    nothing_wide = nothing::<1>, 2 => Reached Shape Cursor Failure;
+    empty_wide = resize::<1, EMPTY>, 2 => Reached Shape Cursor Counters Holds Apart;
+    keep_wide = resize::<1, KEEP>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
+    move_wide = resize::<1, MOVE>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
+}
+
 fn aligned(address: usize, layout: Layout) -> bool {
     address & (layout.align() - 1) == 0
 }
 
 fn allocate<const N: usize>(claim: Claim, storage: Storage) {
-    let (address, capacity) = (storage.as_ptr().addr(), storage.len());
+    let (address, capacity) = (storage.address(), storage.capacity);
     let (scratch, before) = any_scratch::<N>(storage, None);
     let (other, top): (Option<Block>, _) = (kani::any(), kani::any());
     let occupied = other.is_some();
@@ -179,7 +191,7 @@ fn allocate<const N: usize>(claim: Claim, storage: Storage) {
 
 /// A refusal means that the request really does not fit
 fn refuse<const N: usize>(claim: Claim, storage: Storage) {
-    let (address, capacity) = (storage.as_ptr().addr(), storage.len());
+    let (address, capacity) = (storage.address(), storage.capacity);
     let (scratch, before) = any_scratch::<N>(storage, None);
     let layout = any_layout();
     if (&*scratch).allocate(layout).is_ok() {
@@ -206,8 +218,8 @@ fn any_old<const N: usize>(state: &State<N>, address: usize) -> (Block, Layout) 
 }
 
 fn free<const N: usize>(claim: Claim, storage: Storage) {
-    let base = NonNull::from(&mut *storage).cast::<u8>();
-    let capacity = storage.len();
+    let base = storage.base;
+    let capacity = storage.capacity;
     let (scratch, before) = any_scratch::<N>(storage, None);
     let (old, layout) = any_old(&before, base.addr().get());
     let (other, top): (Option<Block>, _) = (kani::any(), kani::any());
@@ -232,7 +244,7 @@ fn free<const N: usize>(claim: Claim, storage: Storage) {
 
 /// An empty block takes no space, so freeing it changes nothing and growing it allocates
 fn nothing<const N: usize>(claim: Claim, storage: Storage) {
-    let address = storage.as_ptr().addr();
+    let address = storage.address();
     let (scratch, before) = any_scratch::<N>(storage, None);
     let (old, layout) = (any_layout(), any_layout());
     kani::assume(old.size() == 0);
@@ -276,8 +288,8 @@ const MOVE: u8 = 2;
 
 /// Growing or shrinking, `contents` covers the bytes
 fn resize<const N: usize, const CASE: u8>(claim: Claim, storage: Storage) {
-    let base = NonNull::from(&mut *storage).cast::<u8>();
-    let (address, capacity) = (base.addr().get(), storage.len());
+    let base = storage.base;
+    let (address, capacity) = (base.addr().get(), storage.capacity);
     let (scratch, before) = any_scratch::<N>(storage, None);
     let (old, old_layout) = any_old(&before, address);
     let (other, top): (Option<Block>, _) = (kani::any(), kani::any());

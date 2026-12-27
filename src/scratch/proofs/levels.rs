@@ -6,8 +6,10 @@ use super::*;
 #[kani::unwind(6)]
 fn create() {
     let storage = any_storage();
-    let (address, capacity) = (storage.as_ptr().addr(), storage.len());
-    let scratch: Scratch<'_, 4> = Scratch::with_slots(storage);
+    let (address, capacity) = (storage.address(), storage.capacity);
+    // SAFETY: the storage is inside one object that nothing else uses
+    let bytes = unsafe { std::slice::from_raw_parts_mut(storage.base.cast().as_ptr(), capacity) };
+    let scratch: Scratch<'_, 4> = Scratch::with_slots(bytes);
     let state = State::of(&scratch);
     assert!(scratch.base.addr().get() == address && scratch.capacity() == capacity);
     assert!(state.holds(capacity) && state.used == 0 && state.end == 0 && state.live == 0);
@@ -20,7 +22,7 @@ fn create() {
 #[kani::unwind(6)]
 fn read() {
     let storage = any_storage();
-    let capacity = storage.len();
+    let capacity = storage.capacity;
     let (scratch, state) = any_scratch::<4>(storage, None);
     assert!(scratch.used() == state.used && scratch.peak() == state.peak);
     assert!(scratch.remaining() == state.ceiling(capacity) - state.end);
@@ -43,13 +45,15 @@ enum Claim {
 const ALLOCATE: u8 = 0;
 const FREE: u8 = 1;
 const GROW: u8 = 2;
-const RESET: u8 = 3;
-const DROP: u8 = 4;
+const SHRINK: u8 = 3;
+const RESET: u8 = 4;
+const DROP: u8 = 5;
 
 prove! {
     count_allocate = count::<ALLOCATE>, 5 => Reached Used Peak Apart;
     count_free = count::<FREE>, 5 => Reached Used Peak Apart;
     count_grow = count::<GROW>, 5 => Reached Used Peak Apart;
+    count_shrink = count::<SHRINK>, 5 => Reached Used Peak Apart;
     count_reset = count::<RESET>, 5 => Reached Used Peak Apart;
     count_drop = count::<DROP>, 5 => Reached Used Peak Apart;
 }
@@ -77,7 +81,7 @@ fn assume_includes(outer: &Scratch<'_, 1>, inner: &Scratch<'_, 1>) {
 /// An operation changes the total of every ancestor by the same amount as its own, and raises
 /// each peak to the new total
 fn count<const STEP: u8>(claim: Claim, storage: Storage) {
-    let base = NonNull::from(&mut *storage).cast::<u8>();
+    let base = storage.base;
     let depth: usize = kani::any_where(|&depth| depth <= 3);
     let far = above(base, None);
     let middle = above(base, (depth == 3).then_some(&*far));
@@ -92,11 +96,9 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
     let capacity = scratch.capacity;
     let layout = any_layout();
     let start: usize = kani::any();
-    if matches!(STEP, FREE | GROW) {
-        kani::assume(layout.size() > 0 && layout.size() <= before.end);
-        kani::assume(start <= before.end - layout.size() && before.padding <= start);
+    if matches!(STEP, FREE | GROW | SHRINK) {
+        kani::assume(before.allows(start, layout.size()));
         kani::assume((base.addr().get() + start) & (layout.align() - 1) == 0);
-        kani::assume(before.live > 0);
     }
     match STEP {
         ALLOCATE => {
@@ -104,13 +106,25 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
         }
         // SAFETY: a block with this layout is live at this position
         FREE => unsafe { (&*scratch).deallocate(base.add(start), layout) },
-        GROW => {
-            // the last block, so that it can grow in place
+        GROW | SHRINK => {
+            // the last block, so that it stays where it is. A move allocates and then frees
             kani::assume(start + layout.size() == before.end);
             let next = Layout::from_size_align(kani::any(), layout.align());
-            kani::assume(next.as_ref().is_ok_and(|next| next.size() >= layout.size()));
-            // SAFETY: a block with this layout is live at this position
-            let _ = unsafe { (&*scratch).grow(base.add(start), layout, next.unwrap()) };
+            kani::assume(next.as_ref().is_ok_and(|next| match STEP {
+                GROW => next.size() >= layout.size(),
+                _ => next.size() <= layout.size(),
+            }));
+            let next = next.unwrap();
+            // SAFETY: a block with this layout is live at this position, and the new size is on
+            // the right side of it
+            let _ = unsafe {
+                let ptr = base.add(start);
+                if STEP == GROW {
+                    (&*scratch).grow(ptr, layout, next)
+                } else {
+                    (&*scratch).shrink(ptr, layout, next)
+                }
+            };
         }
         RESET => {
             scratch.reset();
@@ -142,5 +156,6 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
     }
     if claim == Claim::Reached {
         kani::cover!(depth == 3 && now != before.used);
+        kani::cover!(STEP != FREE || before.padding > start);
     }
 }

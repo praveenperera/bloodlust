@@ -5,7 +5,7 @@
       "kani": [
         "blocks::allocate_"
       ],
-      "bounds": "any layout, buffer up to 2^46 bytes, checked with 1 and 4 slots",
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
       "assumes": "the caller lends a buffer that does not wrap around the address space",
       "lean": [
         "live_blocks_are_safe",
@@ -14,7 +14,8 @@
       "mutations": [
         "ignore-buffer-address",
         "ignore-children",
-        "wrap-size"
+        "wrap-size",
+        "ignore-high-address-bit"
       ]
     },
     {
@@ -22,7 +23,7 @@
       "kani": [
         "blocks::refuse_"
       ],
-      "bounds": "any layout, buffer up to 2^46 bytes, checked with 0 and 1 slots",
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 0 and 1 slots",
       "assumes": "nothing about the caller",
       "lean": [],
       "mutations": [
@@ -35,7 +36,7 @@
         "blocks::free_",
         "blocks::nothing_"
       ],
-      "bounds": "any layout, buffer up to 2^46 bytes, checked with 1 and 4 slots",
+      "bounds": "any layout, address and length of the buffer, checked with 1 slot, and on a real buffer of up to 2^46 bytes with 1 and 4 slots",
       "assumes": "the caller frees a live block with its own layout",
       "lean": [
         "live_blocks_are_safe",
@@ -57,7 +58,7 @@
         "blocks::move_",
         "multiples_of_powers"
       ],
-      "bounds": "any two layouts, buffer up to 2^46 bytes, checked with 1 slot",
+      "bounds": "any two layouts, any address and length of the buffer, checked with 1 slot",
       "assumes": "the caller resizes a live block with its own layout",
       "lean": [
         "Reachable.resize"
@@ -68,12 +69,12 @@
       ]
     },
     {
-      "name": "Growing and shrinking keep the common prefix, zeroed growth and zeroed blocks are zero, and no other byte changes",
+      "name": "Growing and shrinking keep the common prefix, zeroed growth and zeroed blocks are zero, and no other byte changes, also when a block is freed",
       "kani": [
         "contents::bytes_",
         "contents::tiny_"
       ],
-      "bounds": "the ranges of every copy and fill in any buffer up to 2^46 bytes, the resulting bytes in buffers up to 16 bytes, checked with 1 slot",
+      "bounds": "the ranges of every copy and fill for any address and length of the buffer, that nothing else is written in a buffer of up to 2^46 bytes, and the resulting bytes in buffers of up to 16 bytes that start up to 4 bytes behind an aligned address, checked with 1 slot",
       "assumes": "the caller resizes a live block with its own layout, and the copy and fill of the standard library do what they promise",
       "lean": [],
       "mutations": [
@@ -117,7 +118,7 @@
         "reservations::release_",
         "slots::remove_"
       ],
-      "bounds": "up to 4 slots for releasing a range, up to 2 for the whole operation, any ranges",
+      "bounds": "up to 4 slots for releasing a range, up to 2 for the whole operation in a buffer of up to 2^46 bytes, any ranges",
       "assumes": "the borrow checker ends all borrows of the child first",
       "lean": [
         "step_changes"
@@ -132,7 +133,7 @@
       "kani": [
         "levels::"
       ],
-      "bounds": "up to 3 ancestors, any counters",
+      "bounds": "up to 3 ancestors, any counters, buffer up to 2^46 bytes",
       "assumes": "the borrow checker ends all borrows before a reset",
       "lean": [
         "counters_are_exact",
@@ -167,7 +168,7 @@
       "kani": [
         "values::reserve_"
       ],
-      "bounds": "elements of 0, 1 and 4 bytes, any length, capacity and count",
+      "bounds": "elements of 0, 1 and 4 bytes, any length, capacity and count, buffer up to 2^46 bytes without slots",
       "assumes": "nothing about the caller",
       "lean": [],
       "mutations": [
@@ -180,7 +181,7 @@
         "values::push_",
         "values::box_"
       ],
-      "bounds": "pushed elements of 0, 1 and 4 bytes, boxed values of 0, 1 and 16 bytes",
+      "bounds": "pushed elements of 0, 1 and 4 bytes, boxed values of 0, 1 and 16 bytes, buffer up to 2^46 bytes without slots",
       "assumes": "nothing about the caller",
       "lean": [],
       "mutations": [
@@ -194,6 +195,12 @@
       "breaks": "blocks::allocate_1::Shape",
       "from": "let address = self.base.addr().get() + blocks.end;",
       "to": "let address = blocks.end;"
+    },
+    "ignore-high-address-bit": {
+      "file": "src/scratch.rs",
+      "breaks": "blocks::allocate_wide::Shape",
+      "from": "let padding = address.wrapping_neg() &",
+      "to": "let padding = (address & !(1 << 47)).wrapping_neg() &"
     },
     "ignore-children": {
       "file": "src/scratch.rs",
@@ -273,6 +280,12 @@
       "from": "old.start > span.start",
       "to": "old.start < span.start"
     },
+    "overbook-full-scope": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_4::Inside",
+      "from": "if size > gap.len() ||",
+      "to": "if size > gap.len().max(1) ||"
+    },
     "smallest-gap": {
       "file": "src/scratch/scopes.rs",
       "breaks": "slots::place_3::Largest",
@@ -280,12 +293,6 @@
       "to": "if best.len() == 0 {"
     },
     "release-wrong-slot": {
-    "overbook-full-scope": {
-      "file": "src/scratch/scopes.rs",
-      "breaks": "slots::place_4::Inside",
-      "from": "if size > gap.len() ||",
-      "to": "if size > gap.len().max(1) ||"
-    },
       "file": "src/scratch/scopes.rs",
       "breaks": "slots::remove_2::Slots",
       "replay": true,
