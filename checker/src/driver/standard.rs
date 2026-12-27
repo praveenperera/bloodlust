@@ -21,6 +21,15 @@ const REVIEWED: &[(&str, u128)] = &[
 
 /// Verify the libraries actually loaded before any rule can stop the walk
 pub(super) fn verify(tcx: TyCtxt<'_>) -> Result<(), DriverError> {
+    let sysroot = &tcx.sess.opts.sysroot;
+    if let Some(path) = &sysroot.explicit
+        && !matches!(
+            (path.canonicalize(), sysroot.default.canonicalize()),
+            (Ok(actual), Ok(default)) if actual == default
+        )
+    {
+        return Err(DriverError::Sysroot(tcx.sess.cfg_version));
+    }
     for &krate in tcx.crates(()) {
         let name = tcx.crate_name(krate);
         if let Some(&(_, expected)) = REVIEWED.iter().find(|&&(key, _)| key == name.as_str())

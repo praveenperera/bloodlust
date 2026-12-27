@@ -76,6 +76,10 @@ fn from_sysroot(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
 #[derive(Debug, Error)]
 enum DriverError {
     #[error(
+        "unreviewed sysroot for Rust {0}. Remove --sysroot and use the official rust-std component"
+    )]
+    Sysroot(&'static str),
+    #[error(
         "unreviewed {name} library ({hash}) for Rust {version}. Install the official rust-std component and a matching Bloodlust driver"
     )]
     StandardLibrary {

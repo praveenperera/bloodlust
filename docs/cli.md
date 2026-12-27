@@ -224,7 +224,7 @@ Keep the cache private to trusted builds. Cargo and the checker assume that regi
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |
 
-Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOODLUST_PIN_RUSTC` selects a compiler, optionally with `BLOODLUST_PIN_CARGO`. For an isolated toolchain, `BLOODLUST_PIN_HOME` selects the first installed compiler in registry order. The [release guide](driver-releases.md) explains the order and driver verification.
+Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOODLUST_PIN_RUSTC` selects a compiler, optionally with `BLOODLUST_PIN_CARGO`. For an isolated toolchain, `BLOODLUST_PIN_HOME` selects the first installed compiler in registry order. The [release guide](driver-releases.md) explains the order and driver verification. An alternate `--sysroot` is an error. Use the standard library installed with the compiler.
 
 ## Troubleshooting
 

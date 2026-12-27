@@ -57,3 +57,16 @@ printf '#!/bin/sh\nif [ "$1" = --print ]; then echo "%s/incomplete"; else exec "
 export BLOODLUST_PIN_RUSTC=$root/compiler
 unset LD_LIBRARY_PATH
 refuse "Rust $release"
+
+# even a sysroot with usable libraries must not redirect the reviewed rules
+ln -s "$sysroot/lib" incomplete/lib
+echo 'pub fn identity(x: u8) -> u8 { x }' >lib.rs
+jq -n --arg host "$host" --arg path "$root/report.json" \
+    '{schema:2,run_id:"sysroot-test",report_path:$path,package:"probe",target:{kind:"lib",name:"probe"},host:$host,profile:"dev"}' > request.json
+if LD_LIBRARY_PATH="$sysroot/lib" CARGO_PRIMARY_PACKAGE=1 CARGO_PKG_NAME=probe \
+    BLOODLUST_DRIVER_REQUEST="$root/request.json" "$driver" "$rustc" --crate-name probe \
+    --crate-type lib --target "$host" --sysroot "$root/incomplete" --emit metadata lib.rs >log 2>&1; then
+    exit 1
+fi
+grep -F 'unreviewed sysroot' log
+[[ ! -e report.json ]]

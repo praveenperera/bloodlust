@@ -47,6 +47,10 @@ impl Callbacks for Diagnostics {
     }
 
     fn after_analysis<'tcx>(&mut self, _: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        if let Err(error) = super::standard::verify(tcx) {
+            tcx.dcx().err(error.to_string());
+            return Compilation::Stop;
+        }
         if observed_features(tcx).as_ref().ok() != Some(&self.report.build().features) {
             tcx.dcx().err(
                 "Bloodlust: cargo check selected different features from the expectation file",
