@@ -106,7 +106,7 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 /// Only the runtime knows its features, so every guarded clause asks it for a guard
 fn instrument(
     clause: Option<AllocationClause>,
-    function: &Function,
+    function: &Function<'_>,
     runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
     // hides both locals from the body while other names still resolve at the call

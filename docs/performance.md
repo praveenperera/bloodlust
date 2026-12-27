@@ -1,16 +1,16 @@
 # Performance
 
-What contracts, work budgets and fixed storage cost at run time, and what a contract costs at build time. Measured on one machine on December 26, 2026, and the lists on December 27.
+The original studies compare Bloodlust with plain Rust. The follow-up tests compare two versions of Bloodlust. All runs used the same machine on December 26 or 27, 2026.
 
-- **A guard costs about 12 ns per call, and two nested guards about 23 ns.** On a function that takes 2 µs, that is too small to separate from noise. On a function that only copies a few hundred bytes, it is 2.5 times the original time.
+- **A call to an empty function takes about 11 ns with a guard and 17 ns with two,** and less than 1 ns without one. On a function that takes 2 µs, that is too small to separate from noise. A copy of a few hundred bytes took 32 ns with a guard and 17 ns without. In 0.3.0, an empty guard took 14 ns, two took 28 ns and the guarded copy took 38 ns ([paired guard tests](#guards-and-checks)).
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
-- **The `Counting` wrapper costs about 1.7 ns per allocation when nothing is measured,** and about 3 ns with four threads. On a program that does little except allocate, that is 14% and 25%. On the frame workload it is not measurable.
+- **The `Counting` wrapper costs too little to measure when nothing is counted.** With one or four threads, the difference from plain copies was within noise, and the intervals allow at most 0.9 ns per allocation. In 0.3.0 it cost about 3 ns with four threads ([copy test](#allocation-accounting-after-030)).
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as new lists on the heap.** This holds for the ordinary methods in a real program. `try_push` and `try_extend` take about 5% longer there, and 1.5 to 2.2 times as long when a program only fills one list. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Vectors that are cleared and used again are faster than `Scratch`** in every comparison.
-- **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
+- **A clean build took about 5 CPU seconds longer in dev and 7 in release** in the original study, mostly for the dependencies of the macro. [Fewer parser features](#macro-dependencies-after-030) have since cut about 0.9 seconds from a clean release build. After an edit, the difference is 0.01 to 0.04 CPU seconds.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
@@ -35,13 +35,126 @@ The contract comparisons use two programs from the same source and release profi
 
 **Checks.** Each process checks its results outside of the timed part. It compares all frames, copies and exports with an independent reference. It then changes one pixel or byte and requires that the comparison fails. Programs with a wrapper also prove that the wrapper and the guards are active. Copy counts must match exactly, and a limit that is one lower must be exceeded.
 
-**Samples.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
+**Samples in the original study.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
 
-**Main number.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
+**Main number in the original study.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
 
-**Reading the tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+**Reading the original tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+
+## Allocation accounting after 0.3.0
+
+The allocator can now test one byte to skip accounting on an idle thread.
+A scope and the thread use the same snapshot format. It stores the nesting
+depth with either the totals or the first reason they were lost. These
+measurements compare the changes with `9d386af` on December 27. The
+[original runtime study](#runtime) below compares contracts with plain code.
+
+The copy input and checks are the same as in the original study. Each open
+measurement covers 4,096 requests of 128 through 191 bytes, repeated in
+order. Ordinary allocations reserve a byte vector. Zeroed allocations
+create a vector of zeros. Growth reserves 64 bytes first and then grows to
+the requested size. **Growth includes both requests.** Each pass checks
+4,096 requests and 653,312 bytes, or 8,192 and 915,456 for growth. A
+separate run checks that a limit one request lower fails.
+
+One and four workers ran ten alternating pairs on the same cores, with
+the default release profile and stable Rust 1.101.0. The one-minute load
+average ranged from 20.8 to 22.7. Values are median thread CPU nanoseconds
+per operation, taking the mean of each worker's best of 96 chunks. Brackets
+give 95% bootstrap intervals for the median paired difference. A negative
+change means less time. Callgrind counts are per operation on one thread,
+subtracting a one-pass run from five passes to exclude setup and checks.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Idle copy against itself | 1 | 20.43 | 20.36 | −0.31 [−2.73, +1.17] | 249 → 249 |
+| Idle copy | 1 | 20.46 | 17.17 | −2.90 [−4.96, +0.36] | 249 → 221 |
+| Allocation | 1 | 12.09 | 9.58 | −2.57 [−3.31, −2.42] | 151 → 127 |
+| Zeroed | 1 | 15.17 | 11.11 | −4.23 [−5.18, −3.87] | 187 → 162 |
+| Growth | 1 | 30.24 | 25.51 | −5.11 [−6.61, −4.72] | 407 → 356 |
+| Idle copy against itself | 4 | 20.84 | 21.05 | +0.19 [−0.12, +0.90] | |
+| Idle copy | 4 | 21.56 | 17.85 | −3.61 [−4.57, −2.75] | |
+| Allocation | 4 | 12.16 | 9.11 | −2.92 [−3.30, −2.56] | |
+| Zeroed | 4 | 15.54 | 11.12 | −4.20 [−4.42, −3.55] | |
+| Growth | 4 | 29.99 | 24.87 | −5.20 [−6.02, −4.23] | |
+
+The first single-thread idle interval includes zero. In a separate 24-pair
+confirmation at load 11 to 14, idle copies fell from 12.74 to 11.21 ns.
+The paired change was −1.55 ns [−1.70, −1.41]. The original against
+itself changed by +0.03 ns [−0.07, +0.13]. Compared with plain copies,
+the remaining idle cost was too small to resolve on either one thread
+(−0.19 ns [−1.45, +0.88]) or four (−0.20 ns [−0.69, +0.19]).
+
+### Guards and checks
+
+The guard still closes the scope on every return and unwind. Only a failure
+needs to check whether reporting it would cause a second panic. With the
+new snapshot and this change together, the same runs as above gave the
+following results. A budget on an empty call allowed four requests and
+4,096 bytes. A budget on a copy allowed one request and 1,024 bytes.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Empty guard against itself | 1 | 14.30 | 14.38 | −0.06 [−0.33, +0.19] | 184 → 184 |
+| Empty `no_alloc` | 1 | 14.25 | 11.30 | −3.20 [−5.20, −2.51] | 184 → 155 |
+| Empty `budget` | 1 | 14.18 | 11.68 | −3.23 [−4.59, −2.10] | 183 → 154 |
+| Two empty guards | 1 | 28.19 | 17.40 | −10.89 [−11.76, −8.88] | 370 → 303 |
+| Empty `check` | 1 | 17.03 | 11.71 | −5.39 [−6.02, −4.53] | 164 → 138 |
+| Guarded copy | 1 | 38.12 | 32.28 | −7.21 [−7.89, −5.89] | 444 → 387 |
+| Nested copy | 1 | 39.97 | 32.20 | −8.35 [−9.11, −7.78] | 466 → 396 |
+| Guarded copy | 4 | 39.39 | 32.80 | −7.47 [−9.27, −5.07] | |
+| Nested copy | 4 | 40.36 | 32.43 | −8.22 [−10.86, −6.02] | |
+
+Deferring the panic check alone saved 1.57 ns [0.62, 2.32] on the empty
+guard. Its effect alone on guarded copies was unclear (−0.26 ns [−1.60,
++0.22]). Inlining guard entry and exit instead made the empty function
+510 bytes, up from 68. It added 8.75 ns [7.39, 9.95] to two guards.
+The shared guard leaves the empty function at 70 bytes.
+
+### Frame placement
+
+The compiler still inlined the inner guarded function in the nested frame.
+Both the plain and guarded pixel loops were scalar. The guarded loop kept
+one extra register copy per pixel. The function with the loop took 102 bytes
+plain and 167 with `no_alloc` (169 before). Moving the loop behind a call
+gave a 109-byte guarded function plus a shared 102-byte loop function.
+
+To test the effect of placement, the linker shuffled sections with seeds 1
+through 40. Both loops appeared at all four 16-byte offsets in a cache line.
+Each pair used the same seed and core, and each process checked all 4,096
+frames before timing 48 chunks of 512 frames. The load average was 26 to 31.
+This table uses **means** over placements and paired 95% t intervals, so
+both slow and fast placements contribute to the estimate.
+
+| One frame | Before, ns | After, ns | Change, ns [95% CI] |
+|---|---:|---:|---:|
+| Original inline loop against itself | 2,939 | 2,934 | −6 [−100, +89] |
+| Inline loop, original to new guard | 2,950 | 2,947 | −3 [−255, +249] |
+| Separate loop, original to new guard | 2,792 | 2,767 | −26 [−242, +191] |
+| New guard, inline to separate loop | 2,856 | 2,821 | −35 [−256, +185] |
+
+No form reliably avoided the [slow placements](#frame-with-the-loop-in-the-guarded-function).
+Measure the actual program before moving its loop.
+
+### First use
+
+Twelve alternating pairs showed no clear change. Each preparation sample
+is the median on 101 fresh threads. The thread CPU run had load 11 to 14.
+Its 10 ns saving was within the self comparison. Startup uses the process
+CPU time of 100 launches through `taskset`, divided by 100.
+
+| Work | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Preparation against itself, CPU ns | 622 | 621 | −0.5 [−15, +10] |
+| First `prepare_thread`, CPU ns | 621 | 611 | −10 [−15, −9.5] |
+| Preparation against itself, elapsed ns | 757 | 757 | −5 [−20, +6] |
+| First `prepare_thread`, elapsed ns | 757 | 772 | +11 [−10, +20] |
+| Startup against itself, µs | 980 | 1,000 | +15 [−210, +65] |
+| Start, prepare and exit, µs | 1,020 | 985 | −20 [−95, +720] |
 
 ## Runtime
+
+These are the original comparisons with plain Rust, before the [accounting changes](#allocation-accounting-after-030).
 
 ### Frame
 
@@ -174,6 +287,8 @@ Four threads:
 
 `linear::run` is not a way to make code faster. Both programs run the same record loop, and no state of the protocol remains in the machine code. The compiler arranges the branches around the loop differently. The conclusion is that the protocol adds no cost.
 
+In the later release build, both export functions were 564 bytes. Both had seven calls for vector growth, reservation and copying. There was no separate call or state for the scoped handle or receipt.
+
 The export writes to memory. With a real file, writing would hide a difference of this size.
 
 ### Empty call
@@ -194,20 +309,6 @@ The export writes to memory. With a real file, writing would hide a difference o
 | First `prepare_thread` on a new thread | 766 (531 to 1,022) ns |
 
 The start includes the `taskset` command that selects the core. The cost of `prepare_thread` is too small to see in it.
-
-## Where the runtime cost comes from
-
-These findings come from the machine code of the measured programs.
-
-**Idle wrapper.** Every allocation reads the state of the thread before it reaches the real allocator. It copies the whole 32-byte state and calls a function that then finds nothing to record. Freeing memory does not do this.
-
-**Guard.** Entering and leaving are two function calls. Both copy state of the thread and check whether the thread is panicking.
-
-**Possible improvements.** None of these has been tried.
-
-- Test in the inlined part of the wrapper whether a measurement is active, and call the function only then. This should remove most of the idle cost.
-- Store the depth, requests and bytes in separate fields, so that a guard copies less.
-- Allow the compiler to inline the usual path of entering and leaving a guard.
 
 ## Work budgets
 
@@ -253,6 +354,34 @@ Run just this part with the following command.
 ```sh
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --only steps --out target/steps
 ```
+
+### Charging a known number of items
+
+The compiler vectorized a sum of 4,096 `u32` values with and without a
+per-item tick. It processed four values per iteration with `tick`, and
+eight with no charge or one `tick_n(4096)` before the loop. Charging the
+batch through one loan or two nested loans also kept eight.
+
+The input was 0 through 4,095 and the required sum was 8,386,560. A
+budget of 4,095 must fail. Per-item ticks then spend 4,095 steps. The
+batch spends zero. Choose a batch only when that is the required behavior.
+
+Ten alternating pairs on one core used the ordinary release profile.
+Each sample used the fastest of 64 chunks of 768 sums. The load average
+was 18 to 19. Times are thread CPU nanoseconds per item. Instruction counts
+subtract one pass from 129 passes and divide by the extra items.
+
+| Charge | Plain, ns | Charged, ns | Change, ns [95% CI] | Instructions per item |
+|---|---:|---:|---:|---:|
+| Plain against itself | 0.0425 | 0.0421 | −0.0004 [−0.0015, +0.0014] | 0.884 |
+| One tick per item | 0.0427 | 0.0907 | +0.0478 [+0.0458, +0.0490] | 1.774 |
+| One batch | 0.0426 | 0.0441 | +0.0012 [−0.0003, +0.0021] | 0.891 |
+| Batch in a loan | 0.0443 | 0.0436 | −0.0001 [−0.0011, +0.0014] | 0.893 |
+| Batch in nested loans | 0.0422 | 0.0443 | +0.0021 [+0.0013, +0.0026] | 0.893 |
+
+Nested loans took 4.9% longer than the plain sum in this build.
+One loan and two loans had the same instruction count and the same
+190-byte function size. The timings do not isolate a cost for a second loan.
 
 ## Lists in fixed storage
 
@@ -434,9 +563,78 @@ This is the largest single process and not the sum of processes that run at the 
 
 ### Where the build cost comes from
 
-A clean build of Bloodlust alone takes about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
+In the original study a clean build of Bloodlust alone took about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
 
-A smaller way to find the name would remove up to 3 CPU seconds from a clean build. An example is an explicit path in the attribute. This has not been tried.
+The original cost of resolving the name puts the most a replacement could save at about 3 CPU seconds.
+
+### Macro dependencies after 0.3.0
+
+Borrowing the parsed attributes lets the macro use `syn` without its clone
+implementations. It also skips the extra traits and derive support.
+The largest clear gain was on a clean release build. The dev and edit
+comparisons were inconclusive.
+
+The same renderer and four helper edits as above ran in six alternating
+pairs per profile, with the original runtime on both sides. Each clean
+build had new target and build directories and both compiler caches were
+off. Cargo used four jobs on the same four cores. One-minute load was
+18 to 33. Values are median process-tree CPU seconds. Intervals resample
+whole pairs.
+
+| Build | Before, s | After, s | Change, s [95% CI] |
+|---|---:|---:|---:|
+| Clean dev against itself | 6.453 | 6.327 | −0.010 [−0.915, +0.494] |
+| Clean dev | 6.014 | 5.956 | −0.131 [−0.976, +0.137] |
+| Clean release against itself | 8.628 | 8.297 | +0.010 [−0.594, +0.311] |
+| Clean release | 8.699 | 7.057 | −0.927 [−1.925, −0.305] |
+| Dev edit against itself | 0.129 | 0.145 | +0.004 [−0.002, +0.020] |
+| Dev edit | 0.158 | 0.155 | +0.001 [−0.038, +0.033] |
+| Release edit against itself | 0.194 | 0.208 | +0.006 [−0.012, +0.032] |
+| Release edit | 0.194 | 0.175 | −0.004 [−0.029, +0.015] |
+
+The cost of finding a renamed dependency remains. Contracts without a
+runtime guard already skip the lookup. Those with a guard must also
+resolve inherited, target-specific and development dependencies. The
+existing resolver used 2.95 million of 541 million instructions when
+compiling metadata for 400 guarded functions with dependencies built.
+Replacing it would mainly affect clean builds.
+
+### Expanding 400 contracts
+
+The test crate calls 400 functions in order. Function number `i` adds
+`i` to its input. Each has `no_alloc`, none can inline, and the program
+must print 79,800. Each build recompiles the consumer with dependencies
+already built and incremental compilation off. The comparison uses four
+fixed cores for builds and one for metadata alone.
+
+Changing parser features alone gave no clear gain on this input. Over
+12 pairs, dev builds increased by 25 ms [−8, +43] and release builds
+changed by 0 ms [−22, +24]. The next test isolated the duplicate
+contract check. The macro now waits until it finds a possible attribute
+before it formats tokens for comparison. It still searches nested groups.
+
+| CPU ms for 400 functions | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Dev against itself | 135.5 | 133 | −1.5 [−5, +3] |
+| Dev | 134 | 132 | −4 [−7, −2] |
+| Release against itself | 183 | 182.5 | −1 [−2, +1] |
+| Release | 180 | 181 | −3 [−6, 0] |
+| Metadata against itself | 63.5 | 63 | 0 [−1, +1] |
+| Metadata | 63.5 | 60.5 | −4 [−7, −2.5] |
+
+There were 24 alternating pairs per build profile and 32 for metadata.
+Load was 9 to 13. Callgrind counted 47.6 million instructions for the
+duplicate check before and 13.1 million after. The whole metadata compile
+fell from 541 million to 507 million. The release build interval still
+includes no change.
+
+With all changes together, writing out the equivalent guards by hand
+gave a reference for the cost of the attribute itself. Over 12 pairs at
+load 11 to 14, the attribute added 32 ms [25.5, 41.5] in dev and 22 ms
+[16.5, 27] in release. That is **80 µs per function in dev and 55 µs in
+release**. The written-out version against itself changed by −1.5 ms
+[−14.5, +2.5] and +4 ms [−8.5, +16], respectively. This estimate includes
+the difference in parsing the two source forms.
 
 ### Checker
 
@@ -513,7 +711,9 @@ In dev and in release, the graph of this program has 42 nodes and 52 edges. All 
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --out target/measure
 ```
 
-The full study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
+The command runs the original workloads. The additional allocation, placement, sum and macro comparisons above used separate test programs.
+
+The original study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
 
 `--quick` checks the workers with short runs and skips instruction counts and build measurements. To measure one part, use `--only runtime`, `--only steps`, `--only storage` or `--only builds`. The steps and storage parts need `valgrind`.
 
