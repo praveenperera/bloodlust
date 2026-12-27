@@ -7,7 +7,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, Permissions},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -1115,11 +1115,10 @@ fn both_commands_explain_a_library_mismatch_before_building() {
         assert!(outcome.stderr.contains(&format!(
             "cargo update -p bloodlust@0.0.9 --precise {CHECKER_VERSION}"
         )));
-        assert!(
-            outcome
-                .stderr
-                .contains("https://crates.io/crates/bloodlust-checker/0.0.9")
-        );
+        // the other release can need another compiler, so only its own page has the command
+        assert!(outcome.stderr.contains(
+            "install checker 0.0.9 as described at https://crates.io/crates/bloodlust-checker/0.0.9"
+        ));
         assert!(outcome.stdout.is_empty());
     }
     assert!(!setup.calls().contains("cargo check"));
@@ -1147,8 +1146,8 @@ fn an_older_indirect_library_does_not_block_the_selected_package() {
 #[test]
 fn only_a_direct_runtime_dependency_on_the_package_counts() {
     let mut setup = Setup::new("no-library");
-    setup.dependency(PACKAGE_ID, "other", "0.1.0", "bloodlust", None);
-    setup.dependency(PACKAGE_ID, "bloodlust", "0.1.0", "tools", Some("build"));
+    setup.dependency(PACKAGE_ID, "other", "0.0.9", "bloodlust", None);
+    setup.dependency(PACKAGE_ID, "bloodlust", "0.0.9", "tools", Some("build"));
     setup.dependency(PACKAGE_ID, "bloodlust", "0.0.1", "tests", Some("dev"));
     assert_eq!(setup.check().complete(0).verdict(), Verdict::Pass);
 }
