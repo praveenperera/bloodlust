@@ -1,4 +1,4 @@
-# Upgrading the pinned compiler
+# Reviewing a stable compiler release
 
 The checker uses private interfaces of one exact stable compiler per driver. Its rules describe the standard library of that compiler. Move both together, in one commit, and state the reason in its message.
 
@@ -24,20 +24,20 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
 ## Steps
 
-1. **Choose a stable release** that has every component for `x86_64-unknown-linux-gnu`. The component `rustc-dev` is missing on some days.
+1. **Choose a stable release** that has every component for `x86_64-unknown-linux-gnu`. Confirm that the release manifest lists `rustc-dev` for the host.
 
    ```sh
    curl -s https://static.rust-lang.org/dist/channel-rust-1.101.0.toml \
      | grep -A3 '^\[pkg.rustc-dev.target.x86_64-unknown-linux-gnu\]'
    ```
 
-2. **Edit the pin.** Set `channel`, and set `commit` to the full `commit-hash` that `rustc -vV` of this release prints.
+2. **Edit the pin.** Add a registry entry or replace the primary development release. Set `channel`, and set `commit` to the full `commit-hash` that `rustc -vV` of this release prints.
 
 3. **Install it into a new private home.** Your own toolchains stay as they are, and you can return to the old pin at any time.
 
    ```sh
    export BLOODLUST_PIN_HOME="$PWD/_scratch/rustup-pin-next"
-   just pin-install
+   just driver-toolchains
    ```
 
    This fails when the commit differs from the pin.
@@ -55,6 +55,14 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
    ```sh
    RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 test --manifest-path checker/Cargo.toml \
      --all-features --locked every_rule_names_a_definition
+   ```
+
+   Review the compiler strict version hashes of `core`, `alloc` and `std` in `checker/src/driver/standard.rs`. The driver compares them to the loaded libraries before building the graph. For a new compiler, read `tcx.crate_hash(krate)` in a test compilation of an empty library. The hash identifies the reviewed crate in rustc metadata. It does not authenticate the distribution.
+
+   Compare complete records with the [release comparison tool](driver-releases.md#compare-releases).
+
+   ```sh
+   just driver-consumer
    ```
 
    Use the new channel in this command. Find where the definition moved, and read its body before you change the path. A matching name does not mean that the behavior is the same.

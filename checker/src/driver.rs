@@ -9,6 +9,8 @@ mod marker;
 mod rules;
 #[path = "driver/runtime.rs"]
 mod runtime;
+#[path = "driver/standard.rs"]
+mod standard;
 #[path = "driver/visit.rs"]
 mod visit;
 #[path = "driver/walk.rs"]
@@ -71,6 +73,14 @@ fn from_sysroot(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
 /// Failure that ends the driver with [`CheckStatus::ToolFailure`]
 #[derive(Debug, Error)]
 enum DriverError {
+    #[error(
+        "unreviewed {name} library ({hash}) for Rust {version}. Install the official rust-std component and a matching Bloodlust driver"
+    )]
+    StandardLibrary {
+        name: String,
+        version: &'static str,
+        hash: String,
+    },
     #[error(transparent)]
     Wrapper(#[from] WrapperError),
     #[error("cannot start the wrapped compiler")]
@@ -250,6 +260,7 @@ struct Analysis {
 
 /// Finds every contract in the local crate and walks everything it can reach
 fn build_graph(tcx: TyCtxt<'_>, limits: ExpansionLimits) -> Result<Analysis, DriverError> {
+    standard::verify(tcx)?;
     let contracts = marker::discover(tcx)?;
 
     Ok(Walker::new(tcx, limits).walk(contracts)?)

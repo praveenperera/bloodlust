@@ -202,8 +202,11 @@ impl Workspace {
 
     fn compile_runtime(&self, flags: &[String], inspect: impl FnOnce(TyCtxt<'_>) + Send) {
         let mut flags = flags.to_vec();
-        if !flags.iter().any(|flag|flag.starts_with("--cfg=feature=")) {
-            flags.extend(["--cfg=feature=\"contract\"".into(), "--cfg=feature=\"budget\"".into()]);
+        if !flags.iter().any(|flag| flag.starts_with("--cfg=feature=")) {
+            flags.extend([
+                "--cfg=feature=\"contract\"".into(),
+                "--cfg=feature=\"budget\"".into(),
+            ]);
         }
         let source = Source {
             name: "bloodlust",
@@ -219,9 +222,16 @@ impl Workspace {
     fn runtime(&self, features: &[&str]) {
         let mut flags = vec!["--edition=2024".into()];
         if features.contains(&"contract") {
-            flags.push(format!("--extern=bloodlust_macros={}", self.attribute().display()));
+            flags.push(format!(
+                "--extern=bloodlust_macros={}",
+                self.attribute().display()
+            ));
         }
-        flags.extend(features.iter().map(|feature| format!("--cfg=feature=\"{feature}\"")));
+        flags.extend(
+            features
+                .iter()
+                .map(|feature| format!("--cfg=feature=\"{feature}\"")),
+        );
         let metadata = self.metadata("bloodlust");
         self.compile_runtime(&flags, |_| {
             // a pipelined consumer must find the lock before rustc can announce metadata

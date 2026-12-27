@@ -59,7 +59,9 @@ fn reviewed(tcx: TyCtxt<'_>) -> Option<()> {
         || tcx.sess.config.contains(&(sym::test, None))
         || !tcx.sess.opts.unstable_opts.crate_attr.is_empty()
         || !root.ends_with("src/lib.rs")
-    { return None; }
+    {
+        return None;
+    }
     let base = root.parent()?;
     let mut found_root = false;
     for file in tcx.sess.source_map().files().iter() {
@@ -123,7 +125,6 @@ impl Callbacks for Candidate {
         Compilation::Continue
     }
 }
-
 
 /// Checks both the extern prelude and what rustc actually loaded through it
 fn reviewed_dependencies(tcx: TyCtxt<'_>) -> bool {
