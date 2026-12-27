@@ -21,13 +21,18 @@ One logical copy duplicates buffer contents and leaves the source usable. Each c
 |---|---|
 | Slice `copy_from_slice`, `clone_from_slice`, `copy_within`, vector `extend_from_slice`, `extend_from_within`, `extend` with borrowed elements, string `push_str` | One per call |
 | Slice `to_vec`, `to_vec_in`, slice or string `to_owned`, string slice `to_string` | One per call |
-| Cloning a vector, string or boxed slice | One per buffer |
+| Cloning a vector, string, boxed slice, deque, linked list, binary heap, B-tree map or B-tree set | One per buffer or collection |
+| Collecting or extending a library collection from `copied()` or `cloned()` | One per operation, plus any buffers cloned by the elements |
 | Explicit raw pointer copies in application code | One per call |
 | Moving a value, passing a scalar, cloning an `Rc` or `Arc`, formatting, reading a device | No logical copy for the operation itself |
 
-A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
+An iterator such as `a.iter().copied().rev().take(3)` still supplies copies. This also applies through `skip`, `filter`, `chain`, `step_by`, `peekable`, `fuse` and `inspect`. A `map` produces new values. The checker still follows calls in the mapping function.
 
-Every contract lists copy sites with a path from the root. Look for a buffer inside a derived clone, `Cow::into_owned`, `resize` with vector elements and `cloned().collect()`. The checker follows the compiler's control flow through ordinary calls. A rule that replaces code without a copy review gives an unknown copy count. This does not change service or allocation findings.
+The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice` also makes no copy.
+
+A relocation can move live contents when a block grows or shrinks, or shift contents on insert, removal or drain. A deque can also move elements across the end of its ring when it grows or changes shape. A binary heap shifts elements when it restores their order. These counts are separate. A possible move counts even if the allocator keeps the same address. Logical operations do not measure machine traffic. The compiler can eliminate a copy or lower a move to a memory copy.
+
+Every contract lists copy sites with a path from the root. Look for a buffer inside a derived clone, `Cow::into_owned`, `resize` with vector elements and `cloned().collect()`. The checker follows the compiler's control flow through ordinary calls. An unreviewed library clone, collection conversion or rule that replaces code gives an unknown copy count. This does not change service or allocation findings.
 
 For an explicit raw transfer the checker charges the application call. Inside the standard library it checks which operation owns the transfer. For example, the raw transfer inside slice `to_vec` is part of that copy. The shift inside vector `remove` is a relocation. A transfer without such a review, for example inside slice `repeat`, gives an unknown count. Extending a vector from another vector consumes the source. Extending it from borrowed elements leaves the source usable.
 

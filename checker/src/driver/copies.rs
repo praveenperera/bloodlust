@@ -1,6 +1,11 @@
 //! Logical operations at the call boundary, independent of the service rules
 
+#[path = "copies/collections.rs"]
+pub(super) mod collections;
+
 use std::collections::HashSet;
+
+use collections::Decision;
 
 use bloodlust_checker::{
     bounds::{Body, End, Event, Fact, Metric},
@@ -10,7 +15,7 @@ use bloodlust_checker::{
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{self, NonDivergingIntrinsic, SourceInfo, StatementKind},
-    ty::{self, Instance},
+    ty::Instance,
 };
 use rustc_span::def_id::DefId;
 
@@ -125,21 +130,6 @@ const SLICE_OWNED: &str = "<[] as alloc::borrow::ToOwned>::to_owned";
 const TO_VEC: &str = "alloc::slice::[]::to_vec";
 const PUSH_STR: &str = "alloc::string::String::push_str";
 
-const EXTEND: &str = "<alloc::vec::Vec as core::iter::traits::collect::Extend>::extend";
-
-/// Distinguish implementations with the same path before type substitution hides the difference
-pub(super) fn duplicates_buffer(book: &RuleBook<'_>, instance: Instance<'_>, key: &str) -> bool {
-    match key {
-        BOX_CLONE => book.implemented_trait(instance.def_id()).is_some_and(|tr| {
-            matches!(tr.self_ty().kind(), ty::Adt(_, args) if matches!(args.type_at(0).kind(),ty::Slice(_) | ty::Str))
-        }),
-        EXTEND => book.implemented_trait(instance.def_id()).is_some_and(|tr| {
-            matches!(tr.args.type_at(1).kind(), ty::Ref(..))
-        }),
-        _ => false,
-    }
-}
-
 /// Growth on custom storage can move contents without a heap request
 fn custom_resize(walker: &Walker<'_>, id: DefId) -> bool {
     if walker.tcx.def_kind(id) != DefKind::AssocFn {
@@ -150,14 +140,22 @@ fn custom_resize(walker: &Walker<'_>, id: DefId) -> bool {
         // library wrappers call the underlying allocator. Global and System have primitive rules
         return false;
     }
-    matches!(
-        walker.rules.trusted_key(method).as_deref(),
+    match walker.rules.trusted_key(method).as_deref() {
         Some(
-            "core::alloc::Allocator::grow"
-                | "core::alloc::Allocator::grow_zeroed"
-                | "core::alloc::Allocator::shrink"
-        )
-    )
+            "core::alloc::Allocator::allocate"
+            | "core::alloc::Allocator::allocate_zeroed"
+            | "core::alloc::Allocator::deallocate"
+            | "core::alloc::global::GlobalAlloc::alloc"
+            | "core::alloc::global::GlobalAlloc::alloc_zeroed"
+            | "core::alloc::global::GlobalAlloc::dealloc",
+        ) => false,
+        // grow, grow_zeroed, shrink, realloc and any new allocator method may move live data
+        Some(key) => {
+            key.starts_with("core::alloc::Allocator::")
+                || key.starts_with("core::alloc::global::GlobalAlloc::")
+        }
+        None => false,
+    }
 }
 
 enum Transfer {
@@ -185,11 +183,20 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
             | "<alloc::vec::Vec as alloc::vec::ExtendFromWithinSpec>::spec_extend_from_within"
             | "alloc::vec::Vec::append_elements_unreserved"
             // shifts and allocator transfers consume the previous contents
+            | "alloc::collections::vec_deque::VecDeque::copy"
+            | "alloc::collections::vec_deque::VecDeque::copy_nonoverlapping"
+            | "core::slice::rotate::ptr_rotate_memmove"
+            // specialization for borrowed input is charged at Extend, append consumes its source
+            | "alloc::collections::vec_deque::VecDeque::copy_slice"
             | "alloc::vec::Vec::insert_mut"
             | "alloc::vec::Vec::try_remove"
             | "<<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop::DropGuard as core::ops::drop::Drop>::drop"
             | "core::alloc::Allocator::grow"
             | "core::alloc::Allocator::shrink") => Transfer::Follow,
+        // moving a heap element leaves a hole. Drop fills that hole from the saved value
+        Some("alloc::collections::binary_heap::Hole::move_to"
+            | "<alloc::collections::binary_heap::Hole as core::ops::drop::Drop>::drop") =>
+            Transfer::Charge(Movement::Relocation),
         // the whole-table operation accounts for moving buckets or mirroring the tags
         Some("hashbrown::raw::RawTableInner::resize_inner"
             | "hashbrown::raw::RawTableInner::rehash_in_place"
@@ -202,9 +209,15 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
     }
 }
 
-fn movement(caller: Option<&str>, key: &str, duplicates: bool) -> Transfer {
+fn movement(caller: Option<&str>, key: &str, decision: Decision) -> Transfer {
     // do not charge a forwarding implementation twice. Element clones remain ordinary calls
     let buffer = match key {
+        // the initialized prefix and remaining tail belong to a single clone_into or clone_from
+        "core::slice::[]::clone_from_slice" | "alloc::vec::Vec::extend_from_slice"
+            if caller == Some("<[] as alloc::slice::SpecCloneIntoVec>::clone_into") =>
+        {
+            return Transfer::Follow;
+        }
         "core::slice::[]::copy_from_slice"
         | "core::slice::[]::clone_from_slice"
         | "core::slice::[]::copy_within" => "slice",
@@ -217,16 +230,16 @@ fn movement(caller: Option<&str>, key: &str, duplicates: bool) -> Transfer {
         {
             "slice"
         }
-        SLICE_OWNED if caller != Some(STR_OWNED) => "slice",
-        STR_OWNED => "str",
-        STRING_CLONE => "String",
-        VEC_CLONE if caller != Some(STRING_CLONE) => "Vec",
-        BOX_CLONE if duplicates => "boxed slice",
-        EXTEND if duplicates => "borrowed elements",
+        SLICE_OWNED if caller == Some(STR_OWNED) => return Transfer::Follow,
+        VEC_CLONE if caller == Some(STRING_CLONE) => return Transfer::Follow,
+        "alloc::collections::vec_deque::VecDeque::extend_from_within" => "VecDeque",
         "alloc::vec::Vec::try_extend_from_slice_of_bytes" => "slice",
         "hashbrown::raw::RawTableInner::prepare_rehash_in_place" => "table control bytes",
         "hashbrown::raw::RawTableInner::rehash_in_place"
         | "hashbrown::raw::RawTableInner::resize_inner"
+        | "alloc::collections::vec_deque::VecDeque::copy"
+        | "alloc::collections::vec_deque::VecDeque::copy_nonoverlapping"
+        | "core::slice::rotate::ptr_rotate_memmove"
         | "alloc::vec::Vec::insert"
         | "alloc::vec::Vec::remove"
         | "alloc::vec::Vec::drain"
@@ -249,8 +262,26 @@ fn movement(caller: Option<&str>, key: &str, duplicates: bool) -> Transfer {
         {
             return raw_transfer(caller);
         }
-        // ordinary calls have no summary here. Their own blocks and rules are still visited
-        _ => return Transfer::Follow,
+        _ => match decision {
+            Decision::Follow => return Transfer::Follow,
+            Decision::Unknown => return Transfer::Unreviewed,
+            Decision::Duplicate(buffer) => buffer,
+            Decision::Collect => {
+                // these implementations pass the same elements to the next collection layer
+                if matches!(
+                    caller,
+                    Some(
+                        "<alloc::collections::linked_list::LinkedList as core::clone::Clone>::clone"
+                            | "<alloc::collections::linked_list::LinkedList as core::clone::Clone>::clone_from"
+                            | "<alloc::collections::vec_deque::VecDeque as core::clone::Clone>::clone"
+                            | "<alloc::collections::vec_deque::VecDeque as core::clone::Clone>::clone_from"
+                    )
+                ) {
+                    return Transfer::Follow;
+                }
+                "borrowed elements"
+            }
+        },
     };
     Transfer::Charge(Movement::Copy {
         buffer: buffer.to_owned(),
@@ -262,11 +293,13 @@ pub(super) fn record<'tcx>(
     function: NodeId,
     mir: &mir::Body<'tcx>,
     body: &mut Body,
+    owner: Instance<'tcx>,
 ) -> Vec<Operation> {
     let mut operations = vec![];
     let caller = walker.input.key(function);
     let mut observed = HashSet::new();
-    for (bb, data) in mir.basic_blocks.iter_enumerated() {
+    // an inlined continuation can have a lower block number than its predecessor
+    for (bb, data) in mir::traversal::reverse_postorder(mir) {
         let current = &mut body.blocks[bb.as_usize()];
         let mut add = |transfer, name: &str, site| {
             let movement = match transfer {
@@ -334,7 +367,16 @@ pub(super) fn record<'tcx>(
                         );
                     } else if let Some(key) = key {
                         add(
-                            movement(outer, key, duplicates_buffer(&walker.rules, *instance, key)),
+                            movement(
+                                outer,
+                                key,
+                                super::visit::instantiate(walker.tcx, owner, *instance).map_or(
+                                    Decision::Unknown,
+                                    |resolved| {
+                                        collections::classify(walker.tcx, &walker.rules, resolved)
+                                    },
+                                ),
+                            ),
                             key,
                             walker.location(*span),
                         );
@@ -350,10 +392,10 @@ pub(super) fn record<'tcx>(
                 );
             }
             if let Some(callee) = callee
-                && let Some(key) = walker.input.key(callee)
+                && let Some((key, decision)) = walker.input.operation(callee)
             {
                 add(
-                    movement(outer, key, walker.input.duplicates.contains(&callee)),
+                    movement(outer, key, decision),
                     key,
                     walker.location(info.span),
                 );

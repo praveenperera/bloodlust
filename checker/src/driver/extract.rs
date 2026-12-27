@@ -405,7 +405,7 @@ impl Recording {
                 walker.input.boundaries.insert(self.function, self.library);
             }
         }
-        let operations = copies::record(walker, self.function, mir, &mut self.body);
+        let operations = copies::record(walker, self.function, mir, &mut self.body, instance);
         if !operations.is_empty() {
             walker.input.operations.insert(self.function, operations);
         }
@@ -426,23 +426,31 @@ pub(super) struct Input {
     pub(super) needs_steps: bool,
     pub(super) plans: HashMap<NodeId, charges::Plan>,
     boundaries: HashMap<NodeId, Vec<work::Boundary>>,
-    pub(super) duplicates: HashSet<NodeId>,
     operations: HashMap<NodeId, Vec<copies::Operation>>,
-    keys: HashMap<NodeId, String>,
+    keys: HashMap<NodeId, (String, copies::collections::Decision)>,
     pub(super) bodies: HashMap<NodeId, Body>,
     guards: HashMap<NodeId, Guard>,
     unmetered: HashSet<NodeId>,
 }
 
 impl Input {
-    pub(super) fn identify(&mut self, id: NodeId, key: Option<String>) {
-        if let Some(key) = key {
-            self.keys.insert(id, key);
-        }
+    pub(super) fn identify(
+        &mut self,
+        id: NodeId,
+        key: String,
+        decision: copies::collections::Decision,
+    ) {
+        self.keys.insert(id, (key, decision));
+    }
+
+    pub(super) fn operation(&self, id: NodeId) -> Option<(&str, copies::collections::Decision)> {
+        self.keys
+            .get(&id)
+            .map(|(key, decision)| (key.as_str(), *decision))
     }
 
     pub(super) fn key(&self, id: NodeId) -> Option<&str> {
-        self.keys.get(&id).map(String::as_str)
+        self.operation(id).map(|(key, _)| key)
     }
 
     pub(super) fn complete(&mut self, id: NodeId, node: &NodeBody, rule: Option<RuleMatch>) {

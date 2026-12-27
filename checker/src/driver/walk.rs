@@ -224,13 +224,11 @@ impl<'tcx> Walker<'tcx> {
                     _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
-                let key = self.rules.trusted_key(instance.def_id());
-                if let Some(key) = key.as_deref()
-                    && super::copies::duplicates_buffer(&self.rules, instance, key)
-                {
-                    self.input.duplicates.insert(node);
+                if let Some(key) = self.rules.trusted_key(instance.def_id()) {
+                    let decision =
+                        super::copies::collections::classify(self.tcx, &self.rules, instance);
+                    self.input.identify(node, key, decision);
                 }
-                self.input.identify(node, key);
                 self.queue.push_back((call, node));
                 *entry.insert(node)
             }

@@ -254,7 +254,7 @@ fn reviewed_macro(
         && macro_digest(dir.as_std_path()).is_ok_and(|digest| digest == REVIEWED)
 }
 
-const REVIEWED: &str = "843ac602c6a8b57a04f6e2b1e634bd6170e446fc9725ce0109404994507c8924";
+const REVIEWED: &str = "14d919e5ae17902fb34a790334c02394bfcef33f2589127f2d1a30e8731e35c7";
 
 fn macro_digest(dir: &Path) -> io::Result<String> {
     let mut hash = blake3::Hasher::new();

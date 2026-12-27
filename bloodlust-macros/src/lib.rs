@@ -26,6 +26,10 @@ mod policy;
 /// decimal integers. Leave the budget out to make no claim about allocation
 ///
 /// `no_copy` means `budget(copies = 0)`. Only `cargo bloodlust check` enforces logical copy limits.
+/// Cloning an owning collection or collecting `a.iter().copied()` counts as a copy. A loop with
+/// `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and `swap_with_slice` do not.
+/// Arrays are values, so cloning a `Box<[T; N]>` does not copy a buffer. Each element can still
+/// clone buffers of its own
 ///
 /// The function must be a synchronous, safe, free function with the Rust ABI and a body. It can
 /// borrow with named lifetimes, but it cannot have type or const parameters or `impl Trait`
