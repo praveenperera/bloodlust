@@ -135,7 +135,7 @@ impl Inputs {
     }
 }
 
-fn dep_info(path: &Path) -> Option<PathBuf> {
+pub(super) fn dep_info(path: &Path) -> Option<PathBuf> {
     let name = path.file_stem()?.to_str()?.strip_prefix("lib")?;
     Some(path.with_file_name(format!("{name}.d")))
 }

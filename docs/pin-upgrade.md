@@ -18,7 +18,7 @@ The library and macros require Rust 1.100 or later. Run `just check-install` onc
 | `checker/src/driver.rs`, `checker/src/driver/` | The only code that uses compiler interfaces |
 | `checker/src/driver/rules.rs` | How the checker matches definitions, types and layouts |
 | `checker/src/driver/rules/` | Standard library paths, service rules and reviewed intrinsics |
-| `checker/src/command/automatic/dependencies.rs` | The layout and format of Cargo's unit fingerprints |
+| `checker/src/command/unit.rs`, `checker/src/command/automatic/dependencies.rs` | Cargo arguments, unit fingerprints and rustc environment records |
 | `checker/tests/command_protocol.rs`, tests in `checker/src/command/toolchain.rs` and `checker/src/driver/tests.rs`, `checker/tests/golden/` | Fixed copies of the channel or commit |
 | [`cli.md`](cli.md), [`rules-and-limits.md`](rules-and-limits.md), [`README.md`](../README.md), [`checker/README.md`](../checker/README.md), [`fixtures/README.md`](../fixtures/README.md) | Install commands and the rule tables |
 
@@ -51,6 +51,8 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
    ```
 
    The driver matches every statement, value, call and shim kind by name. A kind that is new in the compiler is a build error. Decide whether it can run code. If it can and the checker cannot follow it, report it as unknown. Never add a catch-all arm.
+
+   Compare Cargo's `Fingerprint`, `DepFingerprint` and `LocalFingerprint` in `compiler/fingerprint/mod.rs`, the build directory layout and the trim-paths remaps. Review rustc's `escape_dep_env` in `rustc_interface/src/passes.rs`. Check which flags reach host tools with and without `--target`. Keep unknown compiler arguments in order and reject unknown fingerprint fields.
 
 5. **Bind the rules again.** Check that the rules still name real definitions and that the public API has no new gaps.
 

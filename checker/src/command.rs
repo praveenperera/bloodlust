@@ -315,11 +315,12 @@ struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn open(selection: &'a Selection) -> Result<Self, CommandError> {
+        environment::reject_flags()?;
         Self::open_for(selection, None)
     }
 
     fn open_for(selection: &'a Selection, compiler: Option<&Path>) -> Result<Self, CommandError> {
-        environment::reject_conflicts()?;
+        environment::reject_wrappers()?;
         let deadline = Deadline::after(selection.timeout);
         let run = RunDirectory::create()?;
         let toolchain = Toolchain::discover(&run, deadline, compiler)?;

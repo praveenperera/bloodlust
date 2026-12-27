@@ -79,10 +79,17 @@ impl Invocation {
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
         };
         let options = UnitOptions::parse(&args)?;
-        let unit = match options.target() {
-            Some(_) => Unit::classify(&options, &cargo, Some(read_request()?))?,
-            _ => Unit::Forward,
+        // without --target Cargo still checks the target crates but links the host tools
+        let unit = if options.target().is_some()
+            || (options.is_check() && env::var_os("CARGO_CRATE_NAME").is_some())
+        {
+            Unit::classify(&options, &cargo, Some(read_request()?))?
+        } else {
+            Unit::Forward
         };
+        if let Unit::Selected(request) = &unit {
+            options.record(&request.report_path)?;
+        }
 
         Ok((Self { rustc, args }, unit))
     }
@@ -113,11 +120,14 @@ impl Unit {
         cargo: &CargoUnit,
         request: Option<DriverRequest>,
     ) -> Result<Self, WrapperError> {
-        let Some(target) = options.target() else {
+        if options.target().is_none() && !options.is_check() {
             return Ok(Self::Forward);
-        };
+        }
         let request = request.ok_or(WrapperError::MissingRequest)?;
-        if target != request.host.as_str() {
+        if options
+            .target()
+            .is_some_and(|target| target != request.host.as_str())
+        {
             return Ok(Self::Forward);
         }
 

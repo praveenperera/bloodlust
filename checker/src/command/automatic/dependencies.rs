@@ -10,9 +10,12 @@ use std::{
 };
 
 use cargo_metadata::Artifact;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-use crate::{command::unit::UnitOptions, policy::Profile};
+use crate::{
+    command::{cache::dep_info, unit::UnitOptions},
+    policy::Profile,
+};
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent()
@@ -49,11 +52,66 @@ pub(super) fn profile(output: &Path) -> io::Result<Profile> {
 
 // Cargo's DepFingerprint serializes a package ID, extern name, visibility and fingerprint
 #[derive(Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Record {
+    rustc: u64,
     path: u64,
     target: u64,
     features: String,
+    declared_features: String,
+    profile: u64,
+    rustflags: Vec<String>,
+    config: u64,
+    compile_kind: u64,
+    local: Vec<LocalInput>,
     deps: Vec<(u64, String, bool, u64)>,
+}
+
+// LocalFingerprint stores output locations relative to different build directories.
+// Keep the inputs, including the value of every rerun-if-env-changed directive.
+#[derive(Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+enum LocalInput {
+    Precalculated(String),
+    CheckDepInfo {
+        #[serde(deserialize_with = "location")]
+        dep_info: (),
+        fingerprint: String,
+    },
+    RerunIfChanged {
+        #[serde(deserialize_with = "location")]
+        output: (),
+        paths: Vec<PathBuf>,
+    },
+    RerunIfEnvChanged {
+        var: String,
+        val: Option<String>,
+    },
+}
+
+fn location<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    PathBuf::deserialize(input).map(drop)
+}
+
+impl Record {
+    fn difference(&self, other: &Self) -> Option<&'static str> {
+        [
+            ("compiler", self.rustc != other.rustc),
+            ("source path", self.path != other.path),
+            ("target", self.target != other.target),
+            (
+                "declared features",
+                self.declared_features != other.declared_features,
+            ),
+            ("rustflags", self.rustflags != other.rustflags),
+            ("profile", self.profile != other.profile),
+            ("configuration", self.config != other.config),
+            ("compile kind", self.compile_kind != other.compile_kind),
+            ("local inputs", self.local != other.local),
+        ]
+        .into_iter()
+        .find_map(|(name, differs)| differs.then_some(name))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -182,11 +240,74 @@ fn adjacent(output: &Path) -> io::Result<PathBuf> {
     }
 }
 
+fn compare_arguments(outer: &[String], path: &Path) -> io::Result<()> {
+    let inner: Vec<String> = serde_json::from_slice(&fs::read(path)?)?;
+    let index = outer.iter().zip(&inner).take_while(|(a, b)| a == b).count();
+    if index != outer.len() || index != inner.len() {
+        let describe = |args: &[String]| {
+            match args.get(index) {
+                None => "end of arguments".into(),
+                Some(arg) if matches!(arg.as_str(), "-C" | "--cfg" | "--check-cfg")
+                    && index + 1 < args.len() => format!("{arg} {:?}", args[index + 1]),
+                Some(arg) => format!("{arg:?}"),
+            }
+        };
+        return Err(io::Error::other(format!(
+            "rustc argument {} differs: cargo check {}, analysis {}",
+            index + 1,
+            describe(outer),
+            describe(&inner)
+        )));
+    }
+    Ok(())
+}
+
+// Reverse rustc_interface::passes::escape_dep_env without conflating an empty
+// variable, a missing one, or a literal backslash followed by an n
+fn unescape(value: &str) -> io::Result<String> {
+    let mut decoded = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        decoded.push(if c == '\\' {
+            match chars.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('\\') => '\\',
+                _ => return Err(io::Error::other("invalid env-dep escape")),
+            }
+        } else {
+            c
+        });
+    }
+    Ok(decoded)
+}
+
+fn compare_environment(artifact: &Path) -> io::Result<()> {
+    let path = dep_info(artifact).ok_or_else(|| io::Error::other("missing rustc dep-info"))?;
+    let info = fs::read_to_string(path)?;
+    for line in info
+        .lines()
+        .filter_map(|line| line.strip_prefix("# env-dep:"))
+    {
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (unescape(key)?, Some(unescape(value)?)),
+            None => (unescape(line)?, None),
+        };
+        if env::var_os(&key) != value.map(Into::into) {
+            return Err(io::Error::other(format!(
+                "environment variable {key} differs"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::command) fn compare(
     options: &UnitOptions,
     artifact: &Artifact,
-    host: &str,
+    arguments: &Path,
 ) -> io::Result<()> {
+    compare_arguments(&options.arguments, arguments)?;
     let output = options
         .output
         .as_deref()
@@ -196,7 +317,8 @@ pub(in crate::command) fn compare(
         .first()
         .ok_or_else(|| io::Error::other("missing analysis artifact"))?;
     let inner_output = parent(file.as_std_path())?;
-    let inner = Graph::open(inner_output, Some(host))?;
+    compare_environment(file.as_std_path())?;
+    let inner = Graph::open(inner_output, options.target())?;
     let outer = Graph::open(output, options.target())?;
     let mut roots = BTreeMap::new();
     for arg in &options.externs {
@@ -238,14 +360,16 @@ pub(in crate::command) fn compare(
         }
         let a = outer.lookup(&name, actual)?;
         let b = inner.lookup(&name, analyzed)?;
-        if a.package != b.package
-            || a.record.path != b.record.path
-            || a.record.target != b.record.target
-            || a.features != b.features
-        {
+        if a.package != b.package || a.features != b.features {
             return Err(io::Error::other(format!(
                 "cargo check built {} with features {:?}, analysis built {} with features {:?}",
                 a.package, a.features, b.package, b.features
+            )));
+        }
+        if let Some(field) = a.record.difference(&b.record) {
+            return Err(io::Error::other(format!(
+                "different {field} for dependency {}",
+                a.package
             )));
         }
         if a.record.deps.len() != b.record.deps.len() {

@@ -213,11 +213,12 @@ impl Callbacks for SelectedUnit {
         marker::register(config);
         // only this unit depends on the unique request path. Cargo must always call us again
         config.track_state = Some(Box::new(|session| {
-            let key = REQUEST_ENV;
-            session.env_depinfo.borrow_mut().insert((
-                Symbol::intern(key),
-                env::var(key).ok().as_deref().map(Symbol::intern),
-            ));
+            if let Ok(path) = env::var(REQUEST_ENV) {
+                session
+                    .file_depinfo
+                    .borrow_mut()
+                    .insert(Symbol::intern(&path));
+            }
         }));
     }
 
@@ -332,6 +333,8 @@ fn utf8_env(name: &'static str) -> Result<Option<String>, WrapperError> {
 
 /// Preserve the bodies and calls needed for analysis without changing language feature gates
 fn configure_mir(config: &mut Config) {
+    // preserve Cargo's profile fingerprint but never reuse queries from a previous walk
+    config.opts.incremental = None;
     let options = &mut config.opts.unstable_opts;
     options.always_encode_mir = true;
     options.mir_opt_level = Some(0);

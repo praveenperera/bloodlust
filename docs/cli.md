@@ -35,9 +35,11 @@ cargo bloodlust disable
 
 Cargo can enable extra dependency features when it builds several workspace members together. The automatic check compares the dependency features of both builds, including transitive dependencies. If they differ or Cargo does not provide the records, the check stops. Select the package alone or run `cargo bloodlust check` for the exact package and features you want to review.
 
+The automatic check also compares compiler arguments, environment variables that rustc records for the selected crate, and Cargo's settings for dependencies, build scripts and procedural macros. Put shared settings in the workspace root configuration or environment. A member's own configuration or a command-line `--config` can affect only the outer build. If the inputs differ, the check stops and names the first difference. Use the explicit check for a crate that reads `env!("OUT_DIR")`. The two builds have different output directories.
+
 The command adds `build.rustc-workspace-wrapper` to the local `.cargo/config.toml` (or legacy `.cargo/config`), creates a local link to the installed command and saves the selection in `.cargo/bloodlust.json`. These files refer to this checkout and installation. Keep the changes local. `disable` removes the setting, selection and link, preserving other settings. It refuses to remove a replacement wrapper. Disable before moving a project or installation. Cargo reads project configuration from the current directory and its parents. Start Cargo and your editor there. An environment or command-line override that bypasses the wrapper also bypasses these checks.
 
-The mode starts off. It cannot share a compiler wrapper with sccache. Remove that setting before enabling or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. Test harnesses, cross-compilation and custom profiles are outside the scope of this mode.
+The mode starts off. It cannot share a compiler wrapper with sccache. Remove that setting before enabling or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. When `cargo check` requests the selected target's test harness, Bloodlust checks that compilation too. Use the compiler host and standard Cargo profiles.
 
 A violation or an unknown is an **error**. Rustc reports a separate error at each of the first eight places to change, with the exact total and the number omitted. For a generated call it uses the last known local caller when available. Generated code may have no source position. A change to the inventory, a missing driver or an unsupported compiler also fails the check. The editor can read the same diagnostics with `cargo check --message-format=json`. A passing check gives no runtime measurement of positive budgets.
 
@@ -254,7 +256,7 @@ Keep the cache private to trusted builds. Cargo and the checker assume that regi
 | Setting | Behavior |
 |---|---|
 | `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Status 2 when set and not empty |
-| `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Status 2 when set and not empty |
+| `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Kept and compared in automatic mode. Explicit checks and inventory return status 2 when set and not empty |
 | `rustc-wrapper`, `rustc-workspace-wrapper`, `target-dir` and `build-dir` in a Cargo configuration file | Replaced for this run |
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |

@@ -309,7 +309,7 @@ The command runs `cargo check` from the verified toolchain. Rustc writes depende
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
-| `CARGO_INCREMENTAL` | `0` |
+| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile and disable incremental queries in the analysis driver |
 | `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
@@ -320,7 +320,7 @@ Existing wrappers and flags are handled by where they come from.
 | Source | Behavior |
 |---|---|
 | Wrapper in the environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Refused with status 2. The caller asked for it in this command, and two wrappers cannot both run |
-| Flags in the environment: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Refused with status 2, because they could undo the MIR flags |
+| Flags in the environment: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Kept in automatic checks, which compare the actual compiler inputs. Refused with status 2 in explicit checks and inventory |
 | Wrapper, `target-dir` or `build-dir` in a Cargo configuration file | Replaced for this run. Such a file is often a setting of the whole machine, for example a compiler cache |
 | `rustflags` in a Cargo configuration file | Kept, because they can select which code is compiled |
 
@@ -342,14 +342,16 @@ The request file is a `DriverRequest`.
 
 It leaves out features and the compiler commit on purpose. The driver reports what it observed, and the command compares that with the expectation file and the pin.
 
-Cargo passes `--target <host>` explicitly, so units without `--target` are host units and are forwarded unchanged. The driver analyzes the one unit that satisfies all of these.
+Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo invocation because without `--target`, flags also apply to host tools. Linked host tools go to the original compiler. The driver analyzes the one unit that satisfies all of these.
 
-- It has `--target` equal to `host`
+- It has `--target` equal to `host` or is a Cargo metadata check on the implicit host
 - `CARGO_PRIMARY_PACKAGE` is set and `CARGO_PKG_NAME` equals `package`
 - The crate name equals the target name with dashes replaced by underscores
-- The crate type matches the target kind
+- The crate type matches the target kind or Cargo requested that target's test harness
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
+
+For automatic checks the wrapper compares the ordered arguments in the driver's `arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
 
 ### Driver report, schema 2
 

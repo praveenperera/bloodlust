@@ -63,9 +63,9 @@ pub enum AnalysisError {
     /// Cargo returned an invalid feature list
     #[error(transparent)]
     Features(#[from] FeatureListError),
-    /// Cargo selected other dependency features, or did not record enough to compare them
+    /// Cargo selected different compiler inputs, or did not record enough to compare them
     #[error(
-        "cannot verify dependency features for {package}: {reason}. Run cargo bloodlust check for the selected package"
+        "cannot verify compiler inputs for {package}: {reason}. Put settings in the workspace root configuration or environment, or run cargo bloodlust check for the selected package"
     )]
     Dependencies {
         /// Selected package
@@ -124,20 +124,32 @@ pub(super) fn analyze(
         .args(["check", "--locked", "--manifest-path"])
         .arg(&selection.manifest_path)
         // the full ID stays unambiguous when a dependency has the same name
-        .args(["-p", &unit.package_id.repr])
-        .args(["--target", toolchain.pin.host.as_str()])
+        .args(["-p", &unit.package_id.repr]);
+    // --target changes which flags reach host tools, even for the host triple
+    if outer.is_none_or(|options| options.target().is_some()) {
+        command.args(["--target", toolchain.pin.host.as_str()]);
+    }
+    if outer.is_none() {
+        command.env("CARGO_INCREMENTAL", "0");
+    }
+    command
         .arg("--message-format=json")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
         .env("RUSTC_WORKSPACE_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "0")
         // the driver requests markers for the selected unit only, so build scripts must not inherit it
         .env_remove(EMIT_MARKERS_ENV)
         .env(REQUEST_ENV, &request_path);
     selection.target.apply(&mut command);
     selection.features.apply(&mut command);
-    command.args(["--profile", profile_name(selection.profile)]);
+    let harness = outer.is_some_and(UnitOptions::harness);
+    let profile = match (harness, selection.profile) {
+        (true, Profile::Dev) => "test",
+        (true, Profile::Release) => "bench",
+        (false, profile) => profile_name(profile),
+    };
+    command.args(["--profile", profile]);
     let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
         Ok(build) => Some(build),
         Err(error)
@@ -162,7 +174,7 @@ pub(super) fn analyze(
         command.stderr(File::create(&log).map_err(at(&log))?);
     }
     let result = process::run("cargo check", &mut command, &messages_path, deadline);
-    let evidence = Evidence::read(unit, &messages_path, outer.is_none());
+    let evidence = Evidence::read(unit, &messages_path, outer.is_none(), harness);
     if let Err(error) = result {
         // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
         // complete stream before keeping any dependencies of an unsuccessful build
@@ -206,7 +218,7 @@ pub(super) fn analyze(
     // the private build stays locked until its dependency records have been read
     let comparison = outer
         .map(|options| {
-            super::automatic::compare(options, artifact, toolchain.pin.host.as_str()).map_err(
+            super::automatic::compare(options, artifact, &run.path("arguments.json")).map_err(
                 |error| AnalysisError::Dependencies {
                     package: unit.package.to_string(),
                     reason: error.to_string(),
@@ -228,7 +240,12 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn read(unit: &SelectedUnit, messages: &Path, render: bool) -> Result<Self, AnalysisError> {
+    fn read(
+        unit: &SelectedUnit,
+        messages: &Path,
+        render: bool,
+        harness: bool,
+    ) -> Result<Self, AnalysisError> {
         let file = File::open(messages).map_err(at(messages))?;
         let mut evidence = Self {
             finished: None,
@@ -249,7 +266,7 @@ impl Evidence {
                         _ => {}
                     }
                 }
-                Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
+                Message::CompilerArtifact(artifact) if is_selected(unit, &artifact, harness) => {
                     evidence.artifacts.push(artifact);
                 }
                 Message::CompilerArtifact(artifact) => {
@@ -294,7 +311,7 @@ impl Evidence {
     }
 }
 
-fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
+fn is_selected(unit: &SelectedUnit, artifact: &Artifact, harness: bool) -> bool {
     let expected = &unit.cargo_target;
     let target = &artifact.target;
 
@@ -302,7 +319,7 @@ fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
         && target.name == expected.name
         && target.kind == expected.kind
         && target.src_path == expected.src_path
-        && !artifact.profile.test
+        && artifact.profile.test == harness
 }
 
 fn verify_identity(expected: &BuildIdentity, found: &BuildIdentity) -> Result<(), AnalysisError> {

@@ -119,6 +119,63 @@ RS
     ;;
 esac
 case ${3:-all} in
+all|inputs)
+    cp Cargo.toml base
+    printf '\n[lints.rust]\nunexpected_cfgs="allow"\n[profile.test]\ndebug-assertions=false\n' >>Cargo.toml
+    source_file '#[cfg(any(fast,not(debug_assertions)))] let _ = std::time::Instant::now();'
+    cargo bloodlust enable
+    cargo check -q -p probe
+    cargo check -q -p probe
+    reject flags 'rustc argument.*fast.*workspace root' cargo check -p probe --config 'build.rustflags=["--cfg=fast"]'
+    reject profile 'rustc argument.*workspace root' cargo check -p probe --config 'profile.dev.debug-assertions=false'
+    reject harness BL101 cargo check -p probe --profile test
+    reject inherited BL101 env CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo check -p probe
+    mkdir -p helper/.cargo
+    printf '[build]\nrustflags=["--cfg=fast"]\n' >helper/.cargo/config.toml
+    (cd helper && reject member 'rustc argument.*fast.*workspace root' cargo check -p probe)
+    rm helper/.cargo/config.toml
+    cp helper/src/lib.rs helper.orig
+    echo 'pub fn work() { #[cfg(not(debug_assertions))] let _ = std::time::Instant::now(); }' >helper/src/lib.rs
+    source_file 'helper::work();'
+    cargo check -q -p probe
+    reject dependency 'profile for dependency helper' cargo check -p probe --config 'profile.dev.package.helper.debug-assertions=false'
+    mv helper.orig helper/src/lib.rs
+    source_file 'let _ = option_env!("FLAG");'
+    FLAG=$'a=b\\n\r\n' cargo check -q -p probe
+    source_file 'let _ = option_env!("BLOODLUST_DRIVER_REQUEST");'
+    reject environment 'environment variable BLOODLUST_DRIVER_REQUEST differs' cargo check -p probe
+    cat >build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    if cfg!(fast) || !cfg!(debug_assertions) { println!("cargo::rustc-cfg=from_build"); }
+}
+RS
+    source_file '#[cfg(from_build)] let _ = std::time::Instant::now();'
+    reject script-profile 'rustc argument.*from_build' cargo check -p probe --config 'profile.dev.build-override.debug-assertions=false'
+    reject script BL101 env RUSTFLAGS=--cfg=fast cargo check -p probe
+    host=x86_64-unknown-linux-gnu
+    RUSTFLAGS=--cfg=fast cargo check -q -p probe --target "$host"
+    source_file ''
+    for mode in environment root; do
+        if [[ $mode == environment ]]; then
+            export RUSTFLAGS=--cfg=fast
+        else
+            unset RUSTFLAGS
+            echo 'rustflags=["--cfg=fast"]' >>.cargo/config.toml
+        fi
+        for target in native explicit; do
+            args=()
+            if [[ $target == explicit ]]; then args=(--target "$host"); fi
+            cargo check -q -p probe "${args[@]}"
+            cargo check -q -p probe "${args[@]}"
+        done
+    done
+    cargo bloodlust disable
+    rm build.rs .cargo/config.toml
+    mv base Cargo.toml
+    ;;
+esac
+case ${3:-all} in
 all|features)
     source_file 'helper::work();'
     cargo bloodlust enable

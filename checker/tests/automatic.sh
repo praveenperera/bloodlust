@@ -84,16 +84,26 @@ sed -i 's/crate::gone/crate::run/' expect.json
 cat >build.rs <<'RS'
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(clock)");
     let code = std::fs::read_to_string("input").unwrap();
+    if code.contains("Instant") { println!("cargo::rustc-cfg=clock"); }
     std::fs::write(std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("body.rs"), code).unwrap();
 }
 RS
 printf '#[bloodlust::contract(effects())]\npub fn run() { include!(concat!(env!("OUT_DIR"), "/body.rs")); }\n' >src/lib.rs
 echo '{}' >input
+refuse "environment variable OUT_DIR differs" cargo check
+explicit=(cargo bloodlust check --manifest-path Cargo.toml -p probe --lib --expect expect.json --json result.json)
+"${explicit[@]}"
+echo '{ let _ = std::time::Instant::now(); }' >input
+refuse 'BL101' "${explicit[@]}"
+printf '#[bloodlust::contract(effects())]\npub fn run() { #[cfg(clock)] let _ = std::time::Instant::now(); }\n' >src/lib.rs
+echo '{}' >input
 cargo check
 echo '{ let _ = std::time::Instant::now(); }' >input
-if cargo check --message-format=json >messages; then exit 1; fi
-jq -es 'any(.[]; .reason=="compiler-message" and (.message.message|contains("BL101")))' messages
+refuse 'rustc argument' cargo check
+touch build.rs
+finding BL101
 echo 'incremental = false' >>.cargo/config.toml
 cargo bloodlust disable
 echo 'incremental = false' >>original

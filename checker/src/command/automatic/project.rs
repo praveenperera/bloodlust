@@ -124,7 +124,7 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
     conflicts(&root).map_err(settings)?;
     let reviewed = read_expectation(&expect)?;
     let selection = Selection::automatic(&root, &reviewed);
-    let session = Session::open(&selection)?;
+    let session = Session::open_for(&selection, None)?;
     super::require_same(
         "target",
         super::describe_target(reviewed.target()),
