@@ -1238,9 +1238,7 @@ impl Root {
                 .iter()
                 .find(|report| describe(report) == (finding.code.into(), finding.subject.into()))
                 .unwrap();
-            finding
-                .path
-                .assert_witness(path, &report["witnesses"][0], fixtures);
+            finding.path.assert_witness(path, report, fixtures);
         }
         let exhaustion = &report["exhaustion"];
         match &self.shortage {
@@ -1248,29 +1246,36 @@ impl Root {
             Some(Shortage::Handled) => assert!(exhaustion.is_null(), "{path}: {exhaustion:#}"),
             Some(Shortage::Aborts) => assert!(!exhaustion.is_null(), "{path}"),
             Some(Shortage::AbortsAt(abort)) => {
-                abort.assert_witness(path, &exhaustion["witnesses"][0], fixtures);
+                abort.assert_witness(path, exhaustion, fixtures);
             }
         }
     }
 }
 
 impl Path {
-    /// Follows a shortest path through the first place
-    fn assert_witness(&self, root: &str, witness: &Value, fixtures: &path::Path) {
+    /// An earlier call can now appear before the destructor that the control checks
+    fn assert_witness(&self, root: &str, evidence: &Value, fixtures: &path::Path) {
+        let witnesses = evidence["witnesses"].as_array().unwrap();
+        assert!(
+            witnesses.iter().any(|w| self.matches(w, fixtures)),
+            "{root}: missing path via {:?} to {} at {:?}\n{evidence:#}",
+            self.via,
+            self.operation,
+            self.source
+        );
+    }
+
+    fn matches(&self, witness: &Value, fixtures: &path::Path) -> bool {
         let steps = witness["steps"].as_array().unwrap();
         let mut callees = steps.iter().map(|step| text(&step["callee"]));
         for part in self.via {
-            assert!(
-                callees.any(|callee| callee.contains(part)),
-                "{root}: no {part} in order\n{witness:#}"
-            );
+            if !callees.any(|callee| callee.contains(part)) {
+                return false;
+            }
         }
-        let operation = text(&witness["operation"]);
-        assert!(
-            operation.starts_with(self.operation),
-            "{root}: {operation} instead of {}",
-            self.operation
-        );
+        if !text(&witness["operation"]).starts_with(self.operation) {
+            return false;
+        }
 
         // library positions are absolute, those of a consumer are relative to its workspace
         let sites = steps.iter().map(|step| &step["site"]);
@@ -1278,15 +1283,14 @@ impl Path {
             .chain([&witness["site"]])
             .rfind(|site| !site.is_null() && !text(&site["file"]).starts_with('/'));
         match (self.source, last) {
-            (None, None) => {}
-            (Some((file, expected)), Some(site)) => {
-                assert_eq!(site["file"], file, "{root}\n{witness:#}");
+            (None, None) => true,
+            (Some((file, expected)), Some(site)) if site["file"] == file => {
                 let number = usize::try_from(site["line"].as_u64().unwrap()).unwrap();
                 let source = fs::read_to_string(fixtures.join(file)).unwrap();
                 let line = source.lines().nth(number - 1).unwrap();
-                assert!(line.contains(expected), "{root}: {file}:{number}: {line}");
+                line.contains(expected)
             }
-            (expected, last) => panic!("{root}: source {last:?} instead of {expected:?}"),
+            _ => false,
         }
     }
 }
