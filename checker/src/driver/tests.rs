@@ -2237,3 +2237,37 @@ fn service_rules_keep_path_code_and_separate_numbers_from_names() {
         custom.dump()
     );
 }
+
+#[test]
+fn assembly_outputs_invalidate_a_constant_function_pointer() {
+    let checked = analyze(&marked(
+        r#"
+        use std::arch::asm;
+        fn quiet() -> u64 { 1 }
+        fn noisy() -> u64 { std::time::Instant::now(); *Box::new(2) }
+        const QUIET: fn() -> u64 = quiet;
+        #[root] fn overwrite(other: fn() -> u64) -> u64 {
+            let mut chosen = QUIET;
+            unsafe { asm!("mov {}, {}", inout(reg) chosen, in(reg) other, options(pure, nomem)) }
+            chosen()
+        }
+        #[root] fn output(other: fn() -> u64) -> u64 {
+            let mut chosen = QUIET;
+            unsafe { asm!("mov {}, {}", out(reg) chosen, in(reg) other, options(pure, readonly)) }
+            chosen()
+        }
+        #[root] fn select(which: u64) -> u64 {
+            let mut chosen = QUIET;
+            let other: fn() -> u64 = noisy;
+            unsafe {
+                asm!("test {0}, {0}", "cmovnz {1}, {2}",
+                     in(reg) which, inout(reg) chosen, in(reg) other, options(pure, nomem))
+            }
+            chosen()
+        }
+        "#,
+    ));
+    let actual = ["overwrite", "output", "select"]
+        .map(|name| checked.root(&format!("crate::{name}")).unknowns());
+    assert_eq!(actual, [[UnknownReason::FunctionPointer]; 3]);
+}

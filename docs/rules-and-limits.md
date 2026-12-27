@@ -276,7 +276,7 @@ A result lists the boundaries that it relied on.
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The global allocator uses no service itself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
-| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects. The checker relies on the same promise |
+| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects. The checker relies on the same promise. A function pointer written by assembly has an unknown target |
 
 These hold for every result.
 

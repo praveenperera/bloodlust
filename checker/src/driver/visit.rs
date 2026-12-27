@@ -17,8 +17,10 @@ use bloodlust_checker::{
 use rustc_ast::InlineAsmOptions;
 use rustc_middle::{
     mir::{
-        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
-        SourceScope, StatementKind, Terminator, TerminatorKind, interpret::GlobalAlloc,
+        BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Location, Operand, Place,
+        ProjectionElem, Rvalue, SourceInfo, SourceScope, StatementKind, Terminator, TerminatorKind,
+        interpret::GlobalAlloc,
+        visit::{MutatingUseContext, PlaceContext, Visitor},
     },
     ty::{
         self, EarlyBinder, Instance, TyCtxt, TypeFoldable, TypingEnv, adjustment::PointerCoercion,
@@ -553,55 +555,58 @@ fn trace<'a, 'tcx>(
     None
 }
 
-/// Finds the single definition of a local
-///
-/// Returns nothing when the local has several, another kind, or can change through a pointer
-fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition<'a, 'tcx>> {
-    let mut definitions = Vec::new();
-    for data in body.basic_blocks.iter() {
-        for statement in &data.statements {
-            let StatementKind::Assign(assignment) = &statement.kind else {
-                continue;
-            };
-            let (target, value) = &**assignment;
-            if let Rvalue::Ref(_, BorrowKind::Mut { .. }, place) | Rvalue::RawPtr(_, place) = value
-                && place.local == local
-            {
-                return None;
-            }
-            if target.local == local {
-                definitions.push(match value {
-                    Rvalue::Use(Operand::Constant(constant), _) if target.as_local().is_some() => {
-                        Definition::Constant(constant)
-                    }
-                    Rvalue::Ref(_, BorrowKind::Shared, place)
-                        if target.as_local().is_some()
-                            && matches!(
-                                place.projection.as_ref(),
-                                [rustc_middle::mir::ProjectionElem::Deref]
-                            ) =>
-                    {
-                        Definition::Copy(place.local)
-                    }
-                    Rvalue::Use(source, _) if target.as_local().is_some() => {
-                        Definition::Copy(source.place()?.as_local()?)
-                    }
-                    _ => return None,
-                });
-            }
-        }
-        if let TerminatorKind::Call {
-            func, destination, ..
-        } = &data.terminator().kind
-            && destination.local == local
-        {
-            destination.as_local()?;
-            definitions.push(Definition::Call(func));
+/// All potential writes, including outputs of assembly and writes through an alias
+struct LocalWrites {
+    local: Local,
+    sites: Vec<(PlaceContext, Location)>,
+}
+
+impl<'tcx> Visitor<'tcx> for LocalWrites {
+    fn visit_place(&mut self, place: &Place<'tcx>, context: PlaceContext, location: Location) {
+        // keep raw borrows of a field visible before super_place changes them to projections
+        if context.is_address_of() && place.local == self.local {
+            self.sites.push((context, location));
+        } else {
+            self.super_place(place, context, location);
         }
     }
 
-    match definitions.len() {
-        1 => definitions.pop(),
+    fn visit_local(&mut self, local: Local, context: PlaceContext, location: Location) {
+        if local == self.local && context.is_mutating_use() {
+            self.sites.push((context, location));
+        }
+    }
+}
+
+/// Only a single direct store or call result can establish an origin
+fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition<'a, 'tcx>> {
+    let mut writes = LocalWrites {
+        local,
+        sites: Vec::new(),
+    };
+    writes.visit_body(body);
+    match writes.sites.as_slice() {
+        [(PlaceContext::MutatingUse(MutatingUseContext::Store), location)] => {
+            let StatementKind::Assign(assignment) = &body.stmt_at(*location).left()?.kind else {
+                return None;
+            };
+            match &assignment.1 {
+                Rvalue::Use(Operand::Constant(constant), _) => Some(Definition::Constant(constant)),
+                Rvalue::Ref(_, BorrowKind::Shared, place)
+                    if matches!(place.projection.as_ref(), [ProjectionElem::Deref]) =>
+                {
+                    Some(Definition::Copy(place.local))
+                }
+                Rvalue::Use(source, _) => Some(Definition::Copy(source.place()?.as_local()?)),
+                _ => None,
+            }
+        }
+        [(PlaceContext::MutatingUse(MutatingUseContext::Call), location)] => {
+            let TerminatorKind::Call { func, .. } = &body.stmt_at(*location).right()?.kind else {
+                return None;
+            };
+            Some(Definition::Call(func))
+        }
         _ => None,
     }
 }
