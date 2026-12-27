@@ -373,7 +373,7 @@
     },
     "forget-peak": {
       "file": "src/scratch.rs",
-      "breaks": "levels::count_free::Peak",
+      "breaks": "levels::count_allocate::Peak",
       "replay": true,
       "from": "scope.peak.set(scope.peak().max(used));",
       "to": "scope.peak.set(used);"
