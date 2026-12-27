@@ -156,12 +156,16 @@ fn fills<T: kani::Arbitrary + Copy + PartialEq>(claim: Claim, storage: Storage) 
     let read = || unsafe { base.add(position).read() };
     let old = if kept { read() } else { 0 };
 
-    fill(&mut list, &mut source);
-    let added = source.total.min(capacity - len);
+    let count: usize = kani::any_where(|&count| count <= capacity - len);
+    // SAFETY: the list has at least `count` free slots
+    let filled = unsafe { fill(&mut list, &mut source, count) };
+    let added = source.total.min(count);
     match claim {
         Claim::Counted => {
             assert!((list.as_ptr(), list.capacity()) == (ptr, capacity));
             assert!(list.len() == len + added && source.given == added);
+            // it ends early only when there is no value left
+            assert!(filled == (added == count));
         }
         Claim::Added => {
             let index: usize = kani::any_where(|&index| index < MOST);
@@ -173,8 +177,8 @@ fn fills<T: kani::Arbitrary + Copy + PartialEq>(claim: Claim, storage: Storage) 
             assert!(offset < added * size_of::<T>() || read() == old);
         }
         Claim::Reached => {
-            kani::cover!(added == MOST && added < capacity - len);
-            kani::cover!(size_of::<T>() == 0 || added == 1 && source.total == MOST);
+            kani::cover!(added == MOST && added < count && count < capacity - len);
+            kani::cover!(filled && added == 1 && source.total == MOST);
             kani::cover!(size_of::<T>() == 0 || capacity == 0);
         }
         _ => {}

@@ -1,16 +1,17 @@
 # Performance
 
-What contracts, work budgets and fixed storage cost at run time, and what a contract costs at build time. Measured on one machine on December 26, 2026, and the lists on December 27.
+The original studies compare Bloodlust with plain Rust. The follow-up tests compare two versions of Bloodlust. All runs used the same machine on December 26 or 27, 2026.
 
-- **A guard costs about 12 ns per call, and two nested guards about 23 ns.** On a function that takes 2 µs, that is too small to separate from noise. On a function that only copies a few hundred bytes, it is 2.5 times the original time.
+- **A call to an empty function takes about 11 ns with a guard and 17 ns with two,** and less than 1 ns without one. On a function that takes 2 µs, that is too small to separate from noise. A copy of a few hundred bytes took 32 ns with a guard and 17 ns without. In 0.3.1, an empty guard took 14 ns, two took 28 ns and the guarded copy took 38 ns ([paired guard tests](#guards-and-checks)).
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
-- **The `Counting` wrapper costs about 1.7 ns per allocation when nothing is measured,** and about 3 ns with four threads. On a program that does little except allocate, that is 14% and 25%. On the frame workload it is not measurable.
+- **The `Counting` wrapper costs too little to measure when nothing is counted.** With one or four threads, the difference from plain copies was within noise, and the intervals allow at most 0.9 ns per allocation. In 0.3.1 it cost about 3 ns with four threads ([copy test](#allocation-accounting-after-031)).
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
-- **Lists in `Scratch` cost about as much as new lists on the heap.** This holds for the ordinary methods in a real program. `try_push` and `try_extend` take about 5% longer there, and 1.5 to 2.2 times as long when a program only fills one list. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
-- **Vectors that are cleared and used again are faster than `Scratch`** in every comparison.
-- **A clean build takes about 5 CPU seconds longer in dev and 7 in release,** mostly for the dependencies of the macro. After an edit, the difference is 0.01 to 0.04 CPU seconds.
+- **Lists in `Scratch` cost about as much as lists on the heap.** For real cache keys, new lists take about 3% longer than new lists on the heap. Lists that are kept and used again take about 1% longer than the same lists on the heap. A program that only fills one list with `try_push` takes 1.7 times as long as with `push` on the heap. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
+- **Keeping a list saves more than choosing its storage.** Lists that are cleared and used again beat new lists in every comparison, on the heap and in `Scratch`.
+- **The first version after 0.3.1 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.1](#what-changed-after-031) lists both.
+- **A clean build took about 5 CPU seconds longer in dev and 7 in release** in the original study, mostly for the dependencies of the macro. [Fewer parser features](#macro-dependencies-after-031) have since cut about 0.9 seconds from a clean release build. After an edit, the difference is 0.01 to 0.04 CPU seconds.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
 ## Method
@@ -35,13 +36,126 @@ The contract comparisons use two programs from the same source and release profi
 
 **Checks.** Each process checks its results outside of the timed part. It compares all frames, copies and exports with an independent reference. It then changes one pixel or byte and requires that the comparison fails. Programs with a wrapper also prove that the wrapper and the guards are active. Copy counts must match exactly, and a limit that is one lower must be exceeded.
 
-**Samples.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
+**Samples in the original study.** One process gives one value, because repeated calls in one process are not independent. A runtime comparison has 10 pairs of processes and a build comparison has 5. The order alternates within the pairs. Both runs of a runtime pair use the same CPU cores.
 
-**Main number.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
+**Main number in the original study.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
 
-**Reading the tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+**Reading the original tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+
+## Allocation accounting after 0.3.1
+
+The allocator can now test one byte to skip accounting on an idle thread.
+A scope and the thread use the same snapshot format. It stores the nesting
+depth with either the totals or the first reason they were lost. These
+measurements compare the changes with `9d386af` on December 27. The
+[original runtime study](#runtime) below compares contracts with plain code.
+
+The copy input and checks are the same as in the original study. Each open
+measurement covers 4,096 requests of 128 through 191 bytes, repeated in
+order. Ordinary allocations reserve a byte vector. Zeroed allocations
+create a vector of zeros. Growth reserves 64 bytes first and then grows to
+the requested size. **Growth includes both requests.** Each pass checks
+4,096 requests and 653,312 bytes, or 8,192 and 915,456 for growth. A
+separate run checks that a limit one request lower fails.
+
+One and four workers ran ten alternating pairs on the same cores, with
+the default release profile and stable Rust 1.101.0. The one-minute load
+average ranged from 20.8 to 22.7. Values are median thread CPU nanoseconds
+per operation, taking the mean of each worker's best of 96 chunks. Brackets
+give 95% bootstrap intervals for the median paired difference. A negative
+change means less time. Callgrind counts are per operation on one thread,
+subtracting a one-pass run from five passes to exclude setup and checks.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Idle copy against itself | 1 | 20.43 | 20.36 | −0.31 [−2.73, +1.17] | 249 → 249 |
+| Idle copy | 1 | 20.46 | 17.17 | −2.90 [−4.96, +0.36] | 249 → 221 |
+| Allocation | 1 | 12.09 | 9.58 | −2.57 [−3.31, −2.42] | 151 → 127 |
+| Zeroed | 1 | 15.17 | 11.11 | −4.23 [−5.18, −3.87] | 187 → 162 |
+| Growth | 1 | 30.24 | 25.51 | −5.11 [−6.61, −4.72] | 407 → 356 |
+| Idle copy against itself | 4 | 20.84 | 21.05 | +0.19 [−0.12, +0.90] | |
+| Idle copy | 4 | 21.56 | 17.85 | −3.61 [−4.57, −2.75] | |
+| Allocation | 4 | 12.16 | 9.11 | −2.92 [−3.30, −2.56] | |
+| Zeroed | 4 | 15.54 | 11.12 | −4.20 [−4.42, −3.55] | |
+| Growth | 4 | 29.99 | 24.87 | −5.20 [−6.02, −4.23] | |
+
+The first single-thread idle interval includes zero. In a separate 24-pair
+confirmation at load 11 to 14, idle copies fell from 12.74 to 11.21 ns.
+The paired change was −1.55 ns [−1.70, −1.41]. The original against
+itself changed by +0.03 ns [−0.07, +0.13]. Compared with plain copies,
+the remaining idle cost was too small to resolve on either one thread
+(−0.19 ns [−1.45, +0.88]) or four (−0.20 ns [−0.69, +0.19]).
+
+### Guards and checks
+
+The guard still closes the scope on every return and unwind. Only a failure
+needs to check whether reporting it would cause a second panic. With the
+new snapshot and this change together, the same runs as above gave the
+following results. A budget on an empty call allowed four requests and
+4,096 bytes. A budget on a copy allowed one request and 1,024 bytes.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Empty guard against itself | 1 | 14.30 | 14.38 | −0.06 [−0.33, +0.19] | 184 → 184 |
+| Empty `no_alloc` | 1 | 14.25 | 11.30 | −3.20 [−5.20, −2.51] | 184 → 155 |
+| Empty `budget` | 1 | 14.18 | 11.68 | −3.23 [−4.59, −2.10] | 183 → 154 |
+| Two empty guards | 1 | 28.19 | 17.40 | −10.89 [−11.76, −8.88] | 370 → 303 |
+| Empty `check` | 1 | 17.03 | 11.71 | −5.39 [−6.02, −4.53] | 164 → 138 |
+| Guarded copy | 1 | 38.12 | 32.28 | −7.21 [−7.89, −5.89] | 444 → 387 |
+| Nested copy | 1 | 39.97 | 32.20 | −8.35 [−9.11, −7.78] | 466 → 396 |
+| Guarded copy | 4 | 39.39 | 32.80 | −7.47 [−9.27, −5.07] | |
+| Nested copy | 4 | 40.36 | 32.43 | −8.22 [−10.86, −6.02] | |
+
+Deferring the panic check alone saved 1.57 ns [0.62, 2.32] on the empty
+guard. Its effect alone on guarded copies was unclear (−0.26 ns [−1.60,
++0.22]). Inlining guard entry and exit instead made the empty function
+510 bytes, up from 68. It added 8.75 ns [7.39, 9.95] to two guards.
+The shared guard leaves the empty function at 70 bytes.
+
+### Frame placement
+
+The compiler still inlined the inner guarded function in the nested frame.
+Both the plain and guarded pixel loops were scalar. The guarded loop kept
+one extra register copy per pixel. The function with the loop took 102 bytes
+plain and 167 with `no_alloc` (169 before). Moving the loop behind a call
+gave a 109-byte guarded function plus a shared 102-byte loop function.
+
+To test the effect of placement, the linker shuffled sections with seeds 1
+through 40. Both loops appeared at all four 16-byte offsets in a cache line.
+Each pair used the same seed and core, and each process checked all 4,096
+frames before timing 48 chunks of 512 frames. The load average was 26 to 31.
+This table uses **means** over placements and paired 95% t intervals, so
+both slow and fast placements contribute to the estimate.
+
+| One frame | Before, ns | After, ns | Change, ns [95% CI] |
+|---|---:|---:|---:|
+| Original inline loop against itself | 2,939 | 2,934 | −6 [−100, +89] |
+| Inline loop, original to new guard | 2,950 | 2,947 | −3 [−255, +249] |
+| Separate loop, original to new guard | 2,792 | 2,767 | −26 [−242, +191] |
+| New guard, inline to separate loop | 2,856 | 2,821 | −35 [−256, +185] |
+
+No form reliably avoided the [slow placements](#frame-with-the-loop-in-the-guarded-function).
+Measure the actual program before moving its loop.
+
+### First use
+
+Twelve alternating pairs showed no clear change. Each preparation sample
+is the median on 101 fresh threads. The thread CPU run had load 11 to 14.
+Its 10 ns saving was within the self comparison. Startup uses the process
+CPU time of 100 launches through `taskset`, divided by 100.
+
+| Work | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Preparation against itself, CPU ns | 622 | 621 | −0.5 [−15, +10] |
+| First `prepare_thread`, CPU ns | 621 | 611 | −10 [−15, −9.5] |
+| Preparation against itself, elapsed ns | 757 | 757 | −5 [−20, +6] |
+| First `prepare_thread`, elapsed ns | 757 | 772 | +11 [−10, +20] |
+| Startup against itself, µs | 980 | 1,000 | +15 [−210, +65] |
+| Start, prepare and exit, µs | 1,020 | 985 | −20 [−95, +720] |
 
 ## Runtime
+
+These are the original comparisons with plain Rust, before the [accounting changes](#allocation-accounting-after-031).
 
 ### Frame
 
@@ -174,6 +288,8 @@ Four threads:
 
 `linear::run` is not a way to make code faster. Both programs run the same record loop, and no state of the protocol remains in the machine code. The compiler arranges the branches around the loop differently. The conclusion is that the protocol adds no cost.
 
+In the later release build, both export functions were 564 bytes. Both had seven calls for vector growth, reservation and copying. There was no separate call or state for the scoped handle or receipt.
+
 The export writes to memory. With a real file, writing would hide a difference of this size.
 
 ### Empty call
@@ -194,20 +310,6 @@ The export writes to memory. With a real file, writing would hide a difference o
 | First `prepare_thread` on a new thread | 766 (531 to 1,022) ns |
 
 The start includes the `taskset` command that selects the core. The cost of `prepare_thread` is too small to see in it.
-
-## Where the runtime cost comes from
-
-These findings come from the machine code of the measured programs.
-
-**Idle wrapper.** Every allocation reads the state of the thread before it reaches the real allocator. It copies the whole 32-byte state and calls a function that then finds nothing to record. Freeing memory does not do this.
-
-**Guard.** Entering and leaving are two function calls. Both copy state of the thread and check whether the thread is panicking.
-
-**Possible improvements.** None of these has been tried.
-
-- Test in the inlined part of the wrapper whether a measurement is active, and call the function only then. This should remove most of the idle cost.
-- Store the depth, requests and bytes in separate fields, so that a guard copies less.
-- Allow the compiler to inline the usual path of entering and leaving a guard.
 
 ## Work budgets
 
@@ -254,18 +356,46 @@ Run just this part with the following command.
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --only steps --out target/steps
 ```
 
+### Charging a known number of items
+
+The compiler vectorized a sum of 4,096 `u32` values with and without a
+per-item tick. It processed four values per iteration with `tick`, and
+eight with no charge or one `tick_n(4096)` before the loop. Charging the
+batch through one loan or two nested loans also kept eight.
+
+The input was 0 through 4,095 and the required sum was 8,386,560. A
+budget of 4,095 must fail. Per-item ticks then spend 4,095 steps. The
+batch spends zero. Choose a batch only when that is the required behavior.
+
+Ten alternating pairs on one core used the ordinary release profile.
+Each sample used the fastest of 64 chunks of 768 sums. The load average
+was 18 to 19. Times are thread CPU nanoseconds per item. Instruction counts
+subtract one pass from 129 passes and divide by the extra items.
+
+| Charge | Plain, ns | Charged, ns | Change, ns [95% CI] | Instructions per item |
+|---|---:|---:|---:|---:|
+| Plain against itself | 0.0425 | 0.0421 | −0.0004 [−0.0015, +0.0014] | 0.884 |
+| One tick per item | 0.0427 | 0.0907 | +0.0478 [+0.0458, +0.0490] | 1.774 |
+| One batch | 0.0426 | 0.0441 | +0.0012 [−0.0003, +0.0021] | 0.891 |
+| Batch in a loan | 0.0443 | 0.0436 | −0.0001 [−0.0011, +0.0014] | 0.893 |
+| Batch in nested loans | 0.0422 | 0.0443 | +0.0021 [+0.0013, +0.0026] | 0.893 |
+
+Nested loans took 4.9% longer than the plain sum in this build.
+One loan and two loans had the same instruction count and the same
+190-byte function size. The timings do not isolate a cost for a second loan.
+
 ## Lists in fixed storage
 
 What [`Scratch`](scratch-memory.md) costs compared with other places for the same lists. None of these programs has a contract or the `Counting` wrapper, so the tables show the storage alone.
 
 **In short**
 
-- With the ordinary methods, `Scratch` is about as fast as new lists on the heap for real cache keys. It is a third faster for one long list.
-- `try_push` and `try_extend` cost a little more. The cache keys take about 5% longer with them than on the heap, and many lists that grow in turn 20% longer. One long list takes 2.2 times as long, and a list with a known length 1.5 times.
-- Lists on the heap that are cleared and used again win every comparison. `Scratch` takes 15% to 31% longer than they do, and 4 times as long for many lists that grow in turn.
-- `bump-scope` is about 5% faster than `Scratch` for the keys and 14% faster for many lists. It continues on the heap when a chunk is full.
+- With the ordinary methods, `Scratch` takes 2% to 3% longer than new lists on the heap for real cache keys. It is 31% faster for one long list and 17% faster for many lists that grow in turn.
+- With `try_push` and `try_extend`, the cache keys take 3% longer than new lists on the heap, and many lists the same time. One long list takes 1.7 times as long as with `push` on the heap, and a list with a known length 1.4 times.
+- Kept lists win every comparison with new lists. In `Scratch` they are as fast as on the heap with the ordinary methods, with at most 1% more time for the cache keys. The `try_` methods add 7% for the keys, 3% for one long list and nothing for many lists. A list with a known length takes 2.4 times as long with them, 37 instead of 15 ns.
+- `bump-scope` is about 6% faster than `Scratch` for the keys and for many lists. `Scratch` is faster for one list. `bump-scope` continues on the heap when a chunk is full.
 
-Choose `Scratch` for its fixed limit and for `no_alloc`, not for speed.
+Keep the lists when you can. Choose `Scratch` for its fixed limit and for `no_alloc`, not for speed.
 
 | Workload | One operation |
 |---|---|
@@ -276,72 +406,120 @@ Choose `Scratch` for its fixed limit and for `no_alloc`, not for speed.
 
 | Storage | How it is used |
 |---|---|
-| New lists | `Vec::new()` for every list, on `mimalloc` or on the allocator of the system (glibc) |
-| Lists cleared and used again | The same vectors for all operations. They keep the capacity of the largest input |
+| New lists | `Vec::new()` for every list, on `mimalloc` or on the allocator of the system (glibc), `push` and `extend` |
+| New lists, `try_reserve` before each value | The same lists, with `try_reserve(1)` before each `push` and one `try_reserve` before a known length |
+| Lists cleared and used again | The same vectors for all operations. They start empty, grow and keep the capacity of the largest input |
 | `Scratch`, ordinary methods | A buffer of 128 KiB, `push` and `extend` |
 | `Scratch`, `try_` methods | The same buffer, `try_push` and `try_collect`. The keys use the functions of the fixture |
 | `bump-scope` | One `Bump` that is reset after every operation or batch, `push` and `extend` |
+| Kept lists on the heap and in `Scratch` | The same vectors for all operations, with room for the largest input from the start. Both places run the same code. The program fails if a vector grows, moves or requests memory |
 
-Every process compares its keys and lists with an independent reference first, so all storage gives the same output. Overhead is relative to new lists on `mimalloc`. The buffers fit in the processor cache and are warm.
+**What the `try_` rows are compared with.** Every overhead is relative to `push` and `extend` on the heap, which end the program when memory runs out. That is what you replace in most programs. The rows with `try_reserve` show the closest thing that standard vectors on the heap can do: ask first and get an error.
+
+Every process compares its keys and lists with an independent reference first, so all storage gives the same output. Overhead is relative to new lists on `mimalloc`, and for kept lists to kept lists on `mimalloc`. The buffers fit in the processor cache and are warm.
 
 The whole part ran twice, to see which small differences come back. The tables show the second run and repeat the overhead of the first. **Instructions** are counted by `callgrind` in three more processes, without the start and the checks. They do not depend on other work on the machine.
 
 ### Cache keys
 
-One thread:
+New lists, one thread:
 
 | Storage | New lists, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
 |---|---|---|---|---|---|
-| New lists against themselves | 414.2 (411.7 to 426.6) | 411.8 (407.0 to 430.3) | -0.6% [-0.8, +0.1] | +0.2% [-0.3, +0.9] | 6,360 |
-| New lists on the system allocator | 417.5 (414.1 to 427.7) | 432.7 (426.8 to 501.9) | +3.1% [+1.8, +6.2] | +2.4% [+1.2, +2.7] | 6,575 |
-| Lists cleared and used again | 424.4 (412.7 to 428.4) | 370.6 (359.8 to 492.0) | -12.5% [-13.5, -11.8] | -12.9% [-13.3, -12.5] | 5,714 |
-| `Scratch`, ordinary methods | 422.8 (415.5 to 431.3) | 427.2 (417.8 to 529.6) | +0.7% [-0.2, +2.0] | +1.4% [+0.8, +1.5] | 6,681 |
-| `Scratch`, `try_` methods | 424.1 (415.8 to 427.8) | 446.0 (436.8 to 453.7) | +5.4% [+4.9, +5.8] | +4.9% [+4.2, +5.3] | 7,149 |
-| `bump-scope` | 420.3 (413.5 to 432.5) | 405.3 (399.7 to 410.1) | -4.0% [-4.4, -3.0] | -4.5% [-5.0, -3.8] | 6,056 |
+| New lists against themselves | 428.9 (410.3 to 434.3) | 428.7 (409.0 to 438.2) | +0.3% [-0.3, +0.9] | -0.0% [-1.1, +0.8] | 6,360 |
+| New lists on the system allocator | 420.8 (409.2 to 437.8) | 441.8 (426.2 to 448.1) | +3.9% [+3.2, +4.1] | +3.2% [+2.7, +3.7] | 6,617 |
+| New lists, `try_reserve` before each value | 429.1 (409.3 to 438.8) | 444.6 (428.0 to 447.9) | +3.8% [+3.1, +4.4] | +2.9% [+2.6, +3.4] | 6,846 |
+| Lists cleared and used again | 427.7 (414.6 to 437.7) | 373.7 (358.8 to 380.0) | -13.1% [-13.5, -11.9] | -13.0% [-13.2, -12.8] | 5,714 |
+| `Scratch`, ordinary methods | 425.1 (412.6 to 435.8) | 433.7 (425.8 to 604.3) | +2.6% [+1.8, +3.6] | +2.5% [+2.1, +6.6] | 6,615 |
+| `Scratch`, `try_` methods | 418.4 (413.7 to 432.2) | 431.1 (427.5 to 449.7) | +3.0% [+2.8, +3.8] | +2.5% [+1.7, +4.1] | 6,872 |
+| `bump-scope` | 426.9 (414.7 to 444.2) | 412.3 (401.4 to 430.6) | -3.1% [-4.0, -3.0] | -3.7% [-4.0, -3.2] | 6,054 |
 
-Four threads, each with its own storage:
+Kept lists, one thread. They leave out the scope with a limit that each request has in the fixture, because a list cannot outlive its scope:
+
+| Storage | Kept on the heap, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
+|---|---|---|---|---|---|
+| Kept lists on the heap against themselves | 380.8 (363.1 to 549.6) | 380.9 (365.5 to 500.6) | +0.3% [-0.7, +1.0] | +0.0% [-0.6, +0.6] | 5,742 |
+| Kept lists on the heap, `try_reserve` before each value | 373.2 (360.1 to 380.4) | 386.6 (375.2 to 395.8) | +4.0% [+3.3, +4.3] | +2.0% [-0.2, +5.3] | 6,106 |
+| Kept lists in `Scratch`, ordinary methods | 376.4 (371.9 to 378.7) | 379.1 (376.1 to 381.0) | +0.8% [+0.5, +1.0] | +1.4% [+0.5, +3.7] | 5,732 |
+| Kept lists in `Scratch`, `try_` methods | 371.7 (361.6 to 378.4) | 401.0 (384.4 to 407.3) | +6.8% [+6.0, +8.1] | +6.8% [+5.7, +7.5] | 6,170 |
+
+New lists, four threads, each with its own storage:
 
 | Storage | New lists, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Throughput [95% CI] |
 |---|---|---|---|---|---|
-| New lists against themselves | 426.1 (420.0 to 438.5) | 427.8 (421.9 to 449.6) | +0.1% [-0.5, +1.4] | -0.1% [-2.8, +0.6] | -0.5% [-13.4, +0.8] |
-| New lists on the system allocator | 426.3 (420.1 to 440.2) | 436.1 (432.3 to 443.4) | +1.8% [+0.6, +3.0] | +2.7% [+2.1, +3.1] | -2.0% [-3.1, +11.9] |
-| Lists cleared and used again | 424.7 (419.7 to 440.9) | 370.0 (362.5 to 374.6) | -12.8% [-13.2, -12.2] | -13.1% [-13.3, -12.3] | +13.7% [+4.8, +17.8] |
-| `Scratch`, ordinary methods | 430.9 (421.8 to 468.3) | 433.7 (421.9 to 468.9) | +0.5% [+0.3, +0.9] | +0.4% [+0.1, +0.9] | +3.3% [-7.2, +13.6] |
-| `Scratch`, `try_` methods | 431.0 (425.6 to 457.5) | 454.8 (446.6 to 458.9) | +5.0% [+3.5, +5.8] | +5.2% [+5.1, +6.4] | -1.7% [-11.8, +5.0] |
-| `bump-scope` | 428.7 (421.7 to 475.8) | 410.5 (403.5 to 448.0) | -4.4% [-6.8, -3.1] | -3.4% [-4.8, -2.9] | +4.6% [-20.3, +18.1] |
+| New lists against themselves | 437.9 (428.0 to 463.5) | 437.0 (430.6 to 486.7) | +0.1% [-0.5, +1.0] | -0.3% [-1.1, +0.2] | +1.0% [-3.5, +6.3] |
+| New lists on the system allocator | 433.7 (428.5 to 489.3) | 445.1 (440.3 to 505.3) | +3.0% [+2.1, +3.5] | +2.4% [-4.8, +3.2] | +0.9% [-3.2, +4.3] |
+| New lists, `try_reserve` before each value | 429.6 (424.5 to 502.1) | 439.8 (437.5 to 492.8) | +2.7% [+2.0, +3.1] | +2.8% [-2.2, +3.9] | -4.1% [-7.0, -1.4] |
+| Lists cleared and used again | 428.2 (417.8 to 439.3) | 376.4 (365.7 to 401.2) | -12.6% [-13.3, -11.9] | -13.3% [-16.7, -12.9] | +13.9% [-6.6, +16.7] |
+| `Scratch`, ordinary methods | 425.7 (423.5 to 433.6) | 433.1 (430.4 to 441.9) | +1.9% [+1.2, +2.1] | +2.0% [-1.4, +2.5] | -1.7% [-11.8, +5.2] |
+| `Scratch`, `try_` methods | 425.9 (423.6 to 463.0) | 438.1 (428.2 to 480.5) | +2.9% [-0.9, +3.5] | +3.3% [+2.7, +3.7] | -4.8% [-9.4, -3.2] |
+| `bump-scope` | 425.4 (418.0 to 435.5) | 408.5 (403.2 to 442.5) | -3.6% [-4.3, -3.0] | -4.1% [-4.4, +3.3] | +4.5% [+0.8, +13.2] |
+
+Kept lists, four threads:
+
+| Storage | Kept on the heap, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Throughput [95% CI] |
+|---|---|---|---|---|---|
+| Kept lists on the heap against themselves | 372.9 (363.8 to 379.7) | 372.6 (362.8 to 382.6) | -0.4% [-0.6, +0.5] | +0.0% [-0.8, +3.1] | +0.1% [-11.6, +8.7] |
+| Kept lists on the heap, `try_reserve` before each value | 372.8 (364.4 to 411.6) | 384.0 (379.1 to 391.1) | +3.3% [+2.7, +4.0] | +3.2% [-1.1, +3.6] | +0.4% [-6.8, +8.4] |
+| Kept lists in `Scratch`, ordinary methods | 380.8 (366.0 to 425.0) | 385.4 (374.7 to 446.2) | +1.1% [-0.1, +10.2] | +0.5% [-0.9, +11.0] | -0.6% [-9.3, +4.2] |
+| Kept lists in `Scratch`, `try_` methods | 379.9 (376.8 to 413.7) | 404.7 (397.3 to 442.1) | +6.2% [+2.1, +11.2] | +6.2% [+4.8, +12.8] | -3.0% [-13.8, +8.5] |
 
 ### One list
 
 | Storage | New lists, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
 |---|---|---|---|---|---|
-| New lists against themselves | 283.1 (269.3 to 317.3) | 281.3 (272.9 to 285.9) | -0.8% [-2.3, +1.1] | +0.6% [-2.1, +2.7] | 6,971 |
-| New lists on the system allocator | 278.2 (269.0 to 290.5) | 251.5 (249.9 to 253.6) | -9.5% [-11.6, -8.2] | -10.7% [-12.5, -8.6] | 7,148 |
-| Lists cleared and used again | 280.0 (274.5 to 303.1) | 142.4 (139.9 to 147.2) | -49.2% [-50.0, -48.8] | -49.9% [-50.7, -49.0] | 4,854 |
-| `Scratch`, ordinary methods | 280.0 (268.6 to 337.7) | 186.1 (183.0 to 190.7) | -33.4% [-35.2, -32.6] | -34.0% [-35.5, -33.0] | 5,979 |
-| `Scratch`, `try_` methods | 287.1 (276.7 to 294.4) | 623.3 (619.4 to 1,092) | +121.3% [+116.7, +123.2] | +121.7% [+118.2, +131.1] | 24,765 |
-| `bump-scope` | 284.2 (277.3 to 292.5) | 244.4 (240.7 to 249.3) | -14.2% [-14.8, -13.1] | -13.9% [-14.6, -12.5] | 5,539 |
+| New lists against themselves | 273.2 (260.4 to 281.9) | 276.1 (263.2 to 280.9) | +0.4% [-1.2, +2.8] | -1.2% [-3.1, +1.3] | 6,955 |
+| New lists on the system allocator | 268.9 (263.1 to 278.1) | 253.1 (250.0 to 260.5) | -6.2% [-6.5, -5.0] | -6.9% [-7.9, -5.9] | 7,146 |
+| New lists, `try_reserve` before each value | 266.4 (260.5 to 291.2) | 241.9 (237.2 to 249.4) | -8.6% [-10.5, -7.9] | -10.2% [-11.0, -8.6] | 7,426 |
+| Lists cleared and used again | 266.3 (261.9 to 272.2) | 141.6 (140.4 to 203.8) | -46.4% [-47.3, -45.7] | -46.7% [-47.2, -46.2] | 4,854 |
+| `Scratch`, ordinary methods | 270.8 (267.4 to 278.8) | 187.2 (183.6 to 190.6) | -31.0% [-31.7, -30.7] | -31.9% [-32.4, -30.3] | 5,727 |
+| `Scratch`, `try_` methods | 273.8 (262.0 to 284.9) | 456.8 (446.9 to 462.5) | +65.7% [+64.3, +67.8] | +66.7% [+65.0, +71.0] | 16,703 |
+| `bump-scope` | 277.1 (271.1 to 295.9) | 257.4 (241.7 to 262.9) | -9.1% [-10.8, -6.9] | -7.4% [-9.2, -6.2] | 5,539 |
+
+| Storage | Kept on the heap, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
+|---|---|---|---|---|---|
+| Kept lists on the heap against themselves | 147.8 (141.6 to 150.3) | 148.0 (143.0 to 219.6) | +0.7% [-0.6, +1.1] | -0.1% [-0.7, +0.3] | 4,854 |
+| Kept lists on the heap, `try_reserve` before each value | 146.7 (142.0 to 149.2) | 148.1 (145.3 to 228.5) | +1.1% [+0.7, +2.5] | +1.0% [+0.6, +1.6] | 5,390 |
+| Kept lists in `Scratch`, ordinary methods | 146.3 (145.5 to 147.3) | 147.4 (145.6 to 148.8) | +0.8% [+0.0, +1.2] | +0.0% [-0.4, +0.5] | 4,854 |
+| Kept lists in `Scratch`, `try_` methods | 146.2 (140.7 to 148.3) | 149.5 (146.1 to 152.5) | +2.8% [+1.9, +3.4] | +3.1% [+2.2, +3.7] | 5,386 |
 
 ### Known length
 
 | Storage | New lists, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
 |---|---|---|---|---|---|
-| New lists against themselves | 28.66 (28.08 to 29.22) | 28.81 (26.76 to 29.58) | -0.2% [-2.8, +2.2] | +0.2% [-2.2, +2.4] | 582 |
-| New lists on the system allocator | 28.24 (27.63 to 28.99) | 29.63 (29.00 to 30.15) | +5.2% [+3.9, +6.4] | +3.0% [+0.1, +3.7] | 655 |
-| Lists cleared and used again | 28.50 (27.45 to 46.77) | 13.88 (13.34 to 19.54) | -51.8% [-52.7, -49.3] | -48.8% [-51.3, -46.8] | 275 |
-| `Scratch`, ordinary methods | 28.26 (27.23 to 31.62) | 16.27 (15.74 to 17.52) | -42.3% [-43.4, -40.7] | -40.3% [-43.0, -37.1] | 434 |
-| `Scratch`, `try_` methods | 27.99 (26.88 to 29.10) | 42.58 (42.07 to 43.37) | +52.2% [+50.7, +55.6] | +47.6% [+42.5, +50.1] | 995 |
-| `bump-scope` | 28.03 (27.41 to 29.68) | 19.87 (19.52 to 20.93) | -28.8% [-30.2, -27.8] | -28.8% [-30.3, -27.4] | 399 |
+| New lists against themselves | 29.83 (28.46 to 30.52) | 29.48 (28.99 to 30.27) | -0.5% [-2.1, +1.1] | -1.4% [-18.1, +2.1] | 582 |
+| New lists on the system allocator | 29.91 (29.26 to 47.87) | 30.08 (29.93 to 31.76) | +0.9% [-1.7, +1.7] | +2.3% [+1.4, +6.2] | 655 |
+| New lists, `try_reserve` before each value | 29.96 (28.88 to 49.12) | 28.43 (27.05 to 45.62) | -5.5% [-7.0, -3.6] | -5.8% [-8.2, -1.9] | 549 |
+| Lists cleared and used again | 28.57 (27.89 to 29.32) | 15.50 (14.43 to 15.73) | -46.4% [-48.2, -44.3] | -47.7% [-48.7, -46.7] | 275 |
+| `Scratch`, ordinary methods | 29.08 (27.86 to 29.65) | 17.65 (16.22 to 18.53) | -38.6% [-43.8, -36.4] | -39.5% [-42.8, -38.4] | 424 |
+| `Scratch`, `try_` methods | 29.03 (27.07 to 30.03) | 41.22 (40.70 to 42.32) | +41.7% [+39.3, +47.5] | +41.0% [+38.2, +43.6] | 934 |
+| `bump-scope` | 29.03 (28.03 to 30.16) | 20.54 (20.27 to 21.45) | -28.7% [-31.3, -27.5] | -29.4% [-32.7, -26.8] | 399 |
+
+| Storage | Kept on the heap, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
+|---|---|---|---|---|---|
+| Kept lists on the heap against themselves | 14.99 (14.38 to 15.11) | 15.00 (14.53 to 15.13) | +0.3% [-1.4, +1.9] | -1.0% [-6.8, +0.1] | 275 |
+| Kept lists on the heap, `try_reserve` before each value | 14.72 (13.72 to 16.33) | 15.17 (14.16 to 20.65) | +3.5% [-0.4, +8.9] | -1.5% [-3.6, +1.0] | 277 |
+| Kept lists in `Scratch`, ordinary methods | 14.86 (13.83 to 15.71) | 14.76 (14.40 to 16.39) | -0.6% [-2.2, +6.3] | +2.5% [-2.9, +5.1] | 277 |
+| Kept lists in `Scratch`, `try_` methods | 15.22 (14.41 to 18.35) | 36.85 (36.21 to 54.04) | +144.3% [+138.1, +151.4] | +148.1% [+137.0, +153.0] | 823 |
 
 ### Many lists
 
 | Storage | New lists, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
 |---|---|---|---|---|---|
-| New lists against themselves | 1,315 (1,303 to 1,350) | 1,314 (1,300 to 1,363) | -0.1% [-0.5, +0.6] | +0.1% [-0.1, +0.9] | 21,473 |
-| New lists on the system allocator | 1,327 (1,311 to 1,358) | 2,262 (2,233 to 2,328) | +70.7% [+70.2, +71.4] | +70.1% [+68.9, +71.9] | 37,115 |
-| Lists cleared and used again | 1,311 (1,298 to 1,321) | 301.9 (295.1 to 309.4) | -77.0% [-77.4, -76.5] | -76.9% [-77.2, -76.8] | 8,106 |
-| `Scratch`, ordinary methods | 1,317 (1,293 to 1,353) | 1,200 (1,186 to 1,386) | -8.9% [-9.3, -8.2] | -9.3% [-9.8, -8.9] | 19,902 |
-| `Scratch`, `try_` methods | 1,306 (1,301 to 1,339) | 1,576 (1,567 to 1,599) | +19.9% [+19.5, +20.5] | +19.3% [+8.3, +20.4] | 25,718 |
-| `bump-scope` | 1,305 (1,300 to 1,341) | 1,034 (1,008 to 1,048) | -21.2% [-22.1, -20.4] | -21.0% [-21.7, -19.7] | 15,377 |
+| New lists against themselves | 1,364 (1,317 to 1,382) | 1,357 (1,316 to 1,377) | -0.2% [-0.7, -0.0] | -0.4% [-1.4, +0.3] | 21,473 |
+| New lists on the system allocator | 1,353 (1,315 to 1,372) | 2,298 (2,208 to 2,321) | +69.8% [+68.2, +70.5] | +69.1% [+67.2, +70.2] | 37,115 |
+| New lists, `try_reserve` before each value | 1,334 (1,306 to 1,382) | 1,257 (1,226 to 1,728) | -5.9% [-6.5, -4.8] | -6.5% [-7.1, -5.7] | 21,077 |
+| Lists cleared and used again | 1,380 (1,323 to 1,401) | 315.7 (300.3 to 412.7) | -77.1% [-77.2, -76.9] | -77.1% [-77.3, -76.9] | 8,106 |
+| `Scratch`, ordinary methods | 1,339 (1,315 to 1,743) | 1,123 (1,095 to 1,161) | -17.0% [-18.1, -16.0] | -15.8% [-16.3, -15.5] | 17,137 |
+| `Scratch`, `try_` methods | 1,361 (1,308 to 1,388) | 1,343 (1,291 to 1,357) | -1.4% [-2.1, -0.8] | -1.6% [-2.0, -0.8] | 16,840 |
+| `bump-scope` | 1,384 (1,351 to 1,395) | 1,078 (1,020 to 1,111) | -22.1% [-23.0, -21.6] | -21.5% [-21.9, -21.2] | 15,377 |
+
+| Storage | Kept on the heap, ns | This storage, ns | Overhead [95% CI] | First run [95% CI] | Instructions |
+|---|---|---|---|---|---|
+| Kept lists on the heap against themselves | 311.0 (302.3 to 321.5) | 310.6 (304.3 to 316.7) | -0.2% [-1.4, +0.9] | +0.3% [-1.2, +0.7] | 8,106 |
+| Kept lists on the heap, `try_reserve` before each value | 310.1 (303.2 to 316.1) | 313.0 (303.3 to 424.9) | +0.2% [-0.4, +1.3] | +0.8% [+0.5, +1.8] | 8,105 |
+| Kept lists in `Scratch`, ordinary methods | 305.7 (300.6 to 314.2) | 306.1 (300.7 to 314.6) | +0.3% [-1.4, +1.1] | +1.0% [-0.7, +1.6] | 8,136 |
+| Kept lists in `Scratch`, `try_` methods | 304.9 (300.7 to 417.5) | 304.7 (301.4 to 403.5) | +0.3% [-0.1, +14.4] | -0.0% [-0.7, +0.8] | 8,133 |
 
 ### Ordinary build
 
@@ -349,22 +527,54 @@ The same comparisons with one thread and without aligned functions:
 
 | Storage | Cache keys | One list | Known length | Many lists |
 |---|---|---|---|---|
-| New lists against themselves | +0.1% [-0.3, +1.0] | -1.1% [-2.4, +1.1] | -1.0% [-3.2, +2.8] | +0.3% [-0.4, +0.8] |
-| New lists on the system allocator | +0.5% [-0.1, +0.6] | -24.9% [-25.5, -23.9] | +1.3% [-1.4, +4.2] | +67.1% [+65.2, +68.5] |
-| Lists cleared and used again | -12.4% [-12.6, -12.0] | -57.4% [-58.1, -56.6] | -48.1% [-51.1, -45.8] | -77.4% [-77.5, -77.2] |
-| `Scratch`, ordinary methods | +0.6% [+0.2, +1.0] | -23.1% [-24.2, -21.0] | -41.8% [-45.2, -37.0] | -10.7% [-11.4, -10.1] |
-| `Scratch`, `try_` methods | +6.0% [+4.0, +8.4] | +86.6% [+83.0, +88.8] | +45.8% [+40.6, +49.3] | +20.9% [+20.6, +21.2] |
-| `bump-scope` | -5.5% [-5.9, -4.8] | -45.5% [-46.4, -45.1] | -29.9% [-32.1, -28.7] | -22.4% [-23.0, -22.0] |
+| New lists against themselves | +0.7% [-1.1, +2.6] | +0.6% [-14.5, +2.2] | +0.8% [-0.4, +3.0] | +0.2% [-0.0, +1.4] |
+| New lists on the system allocator | +5.7% [+5.2, +7.2] | +20.1% [+17.8, +22.6] | +1.7% [-0.1, +3.8] | +72.5% [+71.2, +73.5] |
+| New lists, `try_reserve` before each value | +0.7% [+0.1, +1.7] | -9.3% [-10.8, -8.1] | -4.9% [-9.1, -2.1] | -4.2% [-4.7, -4.0] |
+| Lists cleared and used again | -12.2% [-12.8, -4.7] | -46.5% [-47.1, -46.1] | -50.3% [-53.2, -47.6] | -77.3% [-77.5, -77.1] |
+| `Scratch`, ordinary methods | +0.3% [+0.0, +1.3] | -8.6% [-10.7, -6.7] | -41.2% [-44.1, -37.4] | -15.3% [-16.2, -14.9] |
+| `Scratch`, `try_` methods | -0.1% [-0.4, +1.2] | +86.4% [+75.7, +88.9] | +42.2% [+37.7, +44.4] | +0.3% [-3.5, +1.5] |
+| `bump-scope` | -5.1% [-6.0, -4.6] | -33.0% [-34.0, -32.7] | -27.8% [-29.3, -24.8] | -21.3% [-22.1, -20.8] |
 
-The results for one list differ most. `bump-scope` is 14% faster than the heap with aligned functions and 46% faster here. `Scratch` is 33% and 23% faster. The machine code has another address in this build, which can have the same effect as in the [frame loop](#frame-with-the-loop-in-the-guarded-function). So one list has no clear winner between the two.
+| Storage | Cache keys | One list | Known length | Many lists |
+|---|---|---|---|---|
+| Kept lists on the heap against themselves | -0.4% [-0.6, +0.5] | -0.2% [-0.7, +0.5] | -0.2% [-3.6, +5.0] | +0.6% [-0.5, +2.1] |
+| Kept lists on the heap, `try_reserve` before each value | +2.4% [+1.9, +2.8] | +42.8% [+41.8, +44.0] | -1.8% [-8.0, +5.1] | +0.1% [-0.5, +0.7] |
+| Kept lists in `Scratch`, ordinary methods | +2.1% [+0.4, +5.4] | +1.0% [+0.1, +3.2] | +6.7% [+0.9, +17.0] | +0.6% [-0.4, +1.6] |
+| Kept lists in `Scratch`, `try_` methods | +6.9% [+6.4, +20.7] | +3.1% [+2.7, +3.6] | +142.6% [+139.7, +156.6] | -0.2% [-1.8, +0.5] |
+
+The results for one list differ most. `bump-scope` is 9% faster than the heap with aligned functions and 33% faster here. `Scratch` is 31% and 9% faster. Kept lists on the heap with `try_reserve` are 1% and 43% slower. The machine code has another address in this build, which can have the same effect as in the [frame loop](#frame-with-the-loop-in-the-guarded-function). So one list has no clear winner between `Scratch` and `bump-scope`.
 
 ### What the `try_` methods cost
 
-`try_push` takes exactly one more slot when the list is at the end of the used space. It then moves the end and counts the new bytes, for each value. `push` doubles the capacity instead and mostly only writes the value.
+`try_push` takes exactly one more slot when the list is at the end of the used space. For each value it checks the room, moves the end and changes the capacity of the list. `push` doubles the capacity instead and mostly only writes the value.
 
-`try_extend` and `try_collect` reserve a known length once and copy the values in one loop. With an unknown length, each value costs about as much as with `try_push`.
+`try_extend` and `try_collect` reserve a known length once and copy the values in one loop. The loop also checks for each value that a slot is left, so the compiler does not turn it into one copy of memory. That is most of the difference for a kept list with a known length. With an unknown length, each value costs about as much as with `try_push`.
 
-The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`.
+Against new lists on the heap with `try_reserve` before each value, the cache keys take the same time. Many lists take about 5% longer in `Scratch`, a known length 1.5 times as long, and one long list 1.8 to 1.9 times.
+
+The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`. A list that keeps its capacity costs almost the same with `try_push` as with `push`.
+
+### What changed after 0.3.1
+
+The first version after 0.3.1 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
+
+| Lists | Before, ns | After, ns | Change |
+|---|---|---|---|
+| One list, `try_push` | 648 | 485 | -25.2% ± 1.3 |
+| Many lists, `try_push` | 1,641 | 1,390 | -15.2% ± 0.4 |
+| Many lists, `push` | 1,226 | 1,120 | -8.8% ± 0.2 |
+| One kept list, `try_push` | 179 | 153 | -14.2% ± 1.9 |
+| Many kept lists, `try_push` | 348 | 314 | -8.6% ± 0.2 |
+| Known length, `try_collect` | 45.6 | 44.2 | -3.3% ± 1.2 |
+| Known length, `extend` | 17.5 | 17.7 | +0.4% ± 1.0 |
+| Cache keys, `try_` methods | 453 | 448 | -1.0% ± 0.6 |
+| **Cache keys, `push` and `extend`** | 428 | 434 | **+1.3% ± 0.6** |
+| **Cache keys in kept lists, `try_` methods** | 402 | 408 | **+1.5% ± 0.4** |
+| **One list, `push`** | 194 | 205 | **+5.7% ± 4.3** |
+
+**Some cache keys are slower.** The last two rows for the keys are 1% to 2% slower than before, which is 4 to 9 ns per key over all runs of this comparison. For new lists, the likely reason is the peak. `Scratch` no longer updates it when a list grows. It settles the peak when bytes are given back, in the scope and in every scope around it, and each key gives back a scope with three lists. Kept lists give nothing back. They run the same number of instructions as before, and we did not find the reason for their 6 ns.
+
+**One list with `push` can land on a slow address.** In 9 of the 12 orders it was 1% to 5% faster than before. In the other three it was about 30% slower, 255 instead of 195 ns. These were the three orders in which the function starts 48 bytes into a cache line. The old version had no slow order among its 12, which covered three of the four possible addresses. New lists on the heap have them as well, 2 of 12 in one program and 3 of 12 in the other. Even in a slow order, `Scratch` was faster than the heap in the ordinary build above.
 
 ### Bytes in use
 
@@ -434,9 +644,78 @@ This is the largest single process and not the sum of processes that run at the 
 
 ### Where the build cost comes from
 
-A clean build of Bloodlust alone takes about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
+In the original study a clean build of Bloodlust alone took about 7 CPU seconds, the median of three builds. The `syn` parser takes about two fifths of it. Another two fifths go to `proc-macro-crate` and the TOML parser it needs. The macro uses them to find the name under which a package depends on Bloodlust. Cargo builds all of this once for each target directory and profile, so an edit does not repeat it.
 
-A smaller way to find the name would remove up to 3 CPU seconds from a clean build. An example is an explicit path in the attribute. This has not been tried.
+The original cost of resolving the name puts the most a replacement could save at about 3 CPU seconds.
+
+### Macro dependencies after 0.3.1
+
+Borrowing the parsed attributes lets the macro use `syn` without its clone
+implementations. It also skips the extra traits and derive support.
+The largest clear gain was on a clean release build. The dev and edit
+comparisons were inconclusive.
+
+The same renderer and four helper edits as above ran in six alternating
+pairs per profile, with the original runtime on both sides. Each clean
+build had new target and build directories and both compiler caches were
+off. Cargo used four jobs on the same four cores. One-minute load was
+18 to 33. Values are median process-tree CPU seconds. Intervals resample
+whole pairs.
+
+| Build | Before, s | After, s | Change, s [95% CI] |
+|---|---:|---:|---:|
+| Clean dev against itself | 6.453 | 6.327 | −0.010 [−0.915, +0.494] |
+| Clean dev | 6.014 | 5.956 | −0.131 [−0.976, +0.137] |
+| Clean release against itself | 8.628 | 8.297 | +0.010 [−0.594, +0.311] |
+| Clean release | 8.699 | 7.057 | −0.927 [−1.925, −0.305] |
+| Dev edit against itself | 0.129 | 0.145 | +0.004 [−0.002, +0.020] |
+| Dev edit | 0.158 | 0.155 | +0.001 [−0.038, +0.033] |
+| Release edit against itself | 0.194 | 0.208 | +0.006 [−0.012, +0.032] |
+| Release edit | 0.194 | 0.175 | −0.004 [−0.029, +0.015] |
+
+The cost of finding a renamed dependency remains. Contracts without a
+runtime guard already skip the lookup. Those with a guard must also
+resolve inherited, target-specific and development dependencies. The
+existing resolver used 2.95 million of 541 million instructions when
+compiling metadata for 400 guarded functions with dependencies built.
+Replacing it would mainly affect clean builds.
+
+### Expanding 400 contracts
+
+The test crate calls 400 functions in order. Function number `i` adds
+`i` to its input. Each has `no_alloc`, none can inline, and the program
+must print 79,800. Each build recompiles the consumer with dependencies
+already built and incremental compilation off. The comparison uses four
+fixed cores for builds and one for metadata alone.
+
+Changing parser features alone gave no clear gain on this input. Over
+12 pairs, dev builds increased by 25 ms [−8, +43] and release builds
+changed by 0 ms [−22, +24]. The next test isolated the duplicate
+contract check. The macro now waits until it finds a possible attribute
+before it formats tokens for comparison. It still searches nested groups.
+
+| CPU ms for 400 functions | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Dev against itself | 135.5 | 133 | −1.5 [−5, +3] |
+| Dev | 134 | 132 | −4 [−7, −2] |
+| Release against itself | 183 | 182.5 | −1 [−2, +1] |
+| Release | 180 | 181 | −3 [−6, 0] |
+| Metadata against itself | 63.5 | 63 | 0 [−1, +1] |
+| Metadata | 63.5 | 60.5 | −4 [−7, −2.5] |
+
+There were 24 alternating pairs per build profile and 32 for metadata.
+Load was 9 to 13. Callgrind counted 47.6 million instructions for the
+duplicate check before and 13.1 million after. The whole metadata compile
+fell from 541 million to 507 million. The release build interval still
+includes no change.
+
+With all changes together, writing out the equivalent guards by hand
+gave a reference for the cost of the attribute itself. Over 12 pairs at
+load 11 to 14, the attribute added 32 ms [25.5, 41.5] in dev and 22 ms
+[16.5, 27] in release. That is **80 µs per function in dev and 55 µs in
+release**. The written-out version against itself changed by −1.5 ms
+[−14.5, +2.5] and +4 ms [−8.5, +16], respectively. This estimate includes
+the difference in parsing the two source forms.
 
 ### Checker
 
@@ -703,13 +982,13 @@ CPU milliseconds with the observed range of paired differences.
 | Frequency | `powersave` governor, boost on |
 | Memory | 59 GiB |
 | System | Linux 7.0.0-44-generic |
-| Load average | 14 to 44 in the runtime part, 17 to 63 in the build part, 9 to 28 in both runs of the storage part |
+| Load average | 14 to 44 in the runtime part, 17 to 63 in the build part, 12 to 27 in the storage part |
 | Stable compiler | `rustc 1.101.0`, commit `4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25`, LLVM 23.1.8 |
 | Pinned compiler | `rustc 1.102.0-nightly`, commit `ac8310ba643a3796cbe77d2e06944d7c8513999f`, LLVM 23.1.5 |
 | Allocator | `mimalloc` 0.1 in every program, inside `Counting` where the program has a wrapper |
 | Flags | Release profile. `-Cllvm-args=-align-all-functions=6` except where a table says otherwise |
 | Source | `381e8c90205d30da45eaa8e86a85615413d4284a`, nothing uncommitted |
-| Source of the storage part | `686b28f178d3009ce1e8f95f588ef7afde20c8b7`, nothing uncommitted |
+| Source of the storage part | `729f49e4f58a53d6accbfe87e08440b3f95a71bd`, nothing uncommitted. [What changed after 0.3.1](#what-changed-after-031) compares the library of `bf1f18ea206c2c7011ef0b7148629ca5f49a794c` and `3a8658c6ba6e636038a40149830e0fb701b67452` in the programs of the first one |
 | Source of the steps part | `89ba7cee906665ec35b225ea3f90b5ceaddd45dc`, nothing uncommitted, load average 36.03 at the start |
 | Arena | `bump-scope` 3.0.4 |
 | Instruction counts | `valgrind` 3.26.0 |
@@ -720,8 +999,8 @@ CPU milliseconds with the observed range of paired differences.
 | `checker/Cargo.lock` | `a7f85a0129f08d2f0eef3142b108101ca0a8dc393881ba086d9070038d2fdf73` |
 | `fixtures/Cargo.lock` | `057c8bee6111b50fd0ef1c21d6cc6cba0e1955bfca40f486cd6bb9e14435ff30` |
 | `measure/Cargo.lock` | `3829a625300e5577b71b4ed819305febf0595d1bbc2df811292dd781f78a67da` |
-| `fixtures/Cargo.lock`, storage part | `1f628bdc565f5004b9a513c1195a70fec1fadc185a00c48d391cd0bee84fd9a1` |
-| `measure/Cargo.lock`, storage part | `785257e0cf2e5e850c8a9b1d015bbb35e37ed6473831c0e56b2936fd9e825f4f` |
+| `fixtures/Cargo.lock`, storage part | `871e7bcbb646a0ec06c19cf5e61c620a10acc1e0fd64a7bc9c8ca2b8e6227d4c` |
+| `measure/Cargo.lock`, storage part | `4fe28e288c82f8dcc50867a5758b3d4991bc3f64b0dcdbfdb1b467842d050db2` |
 | `fixtures/Cargo.lock`, steps part | `1f628bdc565f5004b9a513c1195a70fec1fadc185a00c48d391cd0bee84fd9a1` |
 | `measure/Cargo.lock`, steps part | `785257e0cf2e5e850c8a9b1d015bbb35e37ed6473831c0e56b2936fd9e825f4f` |
 
@@ -741,7 +1020,9 @@ CPU milliseconds with the observed range of paired differences.
 cargo run --manifest-path measure/Cargo.toml --release --locked -- --out target/measure
 ```
 
-The full study takes about 17 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
+The command runs the original workloads. The additional allocation, placement, sum and macro comparisons above used separate test programs.
+
+The command takes about 20 minutes and needs Linux, `taskset`, `valgrind`, and the [pinned toolchain](cli.md#requirements). Set `BLOODLUST_PIN_HOME` if the toolchain is in its own rustup home.
 
 `--quick` checks the workers with short runs and skips instruction counts and build measurements. To measure one part, use `--only runtime`, `--only steps`, `--only storage` or `--only builds`. The steps and storage parts need `valgrind`.
 

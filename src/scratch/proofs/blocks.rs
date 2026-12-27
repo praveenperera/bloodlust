@@ -255,9 +255,9 @@ fn extend<const N: usize>(claim: Claim, storage: Storage) {
     let (other, top): (Option<Block>, _) = (kani::any(), kani::any());
     let shared = other.is_some();
     kani::assume(before.covers(Some(old), other, top));
-    let bytes: usize = kani::any();
+    let bytes: usize = kani::any_where(|&bytes| bytes <= isize::MAX as usize);
     let last = old.end() == before.end;
-    let extended = scratch.extend_last(address + old.end(), bytes);
+    let extended = scratch.extend_last(old.end(), bytes);
     let after = State::of(&scratch);
     if claim == Claim::Reached {
         kani::cover!(shared && extended && after.end == before.ceiling(capacity) && bytes > 0);

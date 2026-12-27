@@ -335,7 +335,7 @@ A result lists the boundaries that it relied on.
 |---|---|
 | `panic-machinery` | When a panic leaves the contract, the checker excludes its message and the unwinder. A panic caught inside the contract can allocate. The check excludes panic hooks and their output in both cases. It follows your destructors during unwinding |
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
-| `allocator-internals` | The global allocator uses no service itself |
+| `allocator-internals` | The checker does not look inside the global allocator or `System`. It assumes that they use no service, that every request ends, and that they copy nothing except the contents of a block they resize. If your program installs its own `GlobalAlloc`, review that code yourself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
 | `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects. The checker relies on the same promise. A function pointer written by assembly has an unknown target |
 

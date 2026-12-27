@@ -67,27 +67,27 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "meter.rs",
-        "sha256=0177ad50c8c79ee5889396c2323017a0fa5ea422289c3af13d970a7a9753fb59",
+        "sha256=f3b729e1ed8563ab76dc949ff9bd4ac6ffbefde586fa55828b894fabcc253263",
     ),
     (
         "meter/state.rs",
-        "sha256=da2da67d459ea29ad6a4c30d8d7917b92a8ff4b9704760f5f434bc981d35a8a8",
+        "sha256=2ef06c1dab0d4934aadb9805cb59c7d0838b26c6b276401bd3c3922414fb7ec5",
     ),
     (
         "scratch.rs",
-        "sha256=0ae12bfbc068788879e18972e4f625ef1c2c2e1e5ec6a20b55fef988572d1959",
+        "sha256=5fed75b23d74c1624ed6ee1cc2b7f83cce494b41145c09b6e87ef22602a3e63c",
     ),
     (
         "scratch/fallible.rs",
-        "sha256=d91c27f19a72b270d3aa9c87d72c91d1c397ffa9b2b4eec49ef50c9f57580bcc",
+        "sha256=50f5bd2cf52a9135e6fd364bcf1b3783b5cdd0b212d16a9b844691160c6a38db",
     ),
     (
         "scratch/proofs.rs",
-        "sha256=87d881888c0ac0d7a06cc1e0eee9f5c1ac71b5a705c4bcc3101d4805bdf68457",
+        "sha256=8ffe2cc86476339f1b75105ad71e1da337bd8883baa2f04cd846e487b8425263",
     ),
     (
         "scratch/proofs/blocks.rs",
-        "sha256=976479bc9b569e1299d959ad6f51caddaf24080d319dd3845a142b86b5ff1476",
+        "sha256=e9cd22084ab51b00dec979515697e19df23232368e9cea11e95b03c027f3a5ed",
     ),
     (
         "scratch/proofs/contents.rs",
@@ -95,11 +95,11 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch/proofs/levels.rs",
-        "sha256=bf96257331f37347e72d1212e05c21317d4ad9bcffb37159bc63b92edb271213",
+        "sha256=283180757882767715150f641722706ddd8638ec22f0f08714b1b8eb0227dc52",
     ),
     (
         "scratch/proofs/lists.rs",
-        "sha256=677fafc8311e452bcf4afdbadc929a4e1ec2040da46b8969748ac1784e1e1cc1",
+        "sha256=f50c92de21f73e1fe9b3774061d9a9128cb14169ba4082671890cd5e1085758b",
     ),
     (
         "scratch/proofs/recorded.rs",
@@ -107,11 +107,11 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch/proofs/reservations.rs",
-        "sha256=d8534f38cb760c3ed6b3bbabfab302aa657b4610b624117e0e22101a034fc6d7",
+        "sha256=e763aa66f3ad685adb30299b0df5b4483ceb24e4699b8ddd69c0a08572d8ddc6",
     ),
     (
         "scratch/proofs/slots.rs",
-        "sha256=e75d010569c86e8c4b2850e0c053976067d148c4329bfee999b825825c96a32f",
+        "sha256=3ee0da3f08f6adfd43c639476c342bbd1ac28bc074ac30ea7139cb15946d7efa",
     ),
     (
         "scratch/proofs/values.rs",
@@ -119,7 +119,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "scratch/scopes.rs",
-        "sha256=9b64f578d963f728130a744016f39840177f20cfd83749c82eee1c06e9f5a5fc",
+        "sha256=91cd25b6c6720f0c6374bf09a7dcc56d8db95dc302f33ef0c1e9fad6ddc24f64",
     ),
     (
         "steps.rs",

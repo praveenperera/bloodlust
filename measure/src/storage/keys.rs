@@ -5,17 +5,23 @@ use std::{alloc::Allocator, hint::black_box, iter, marker::PhantomData};
 use cache_key::Request;
 use color_eyre::eyre::{Result, ensure};
 
-use super::Store;
+use super::{Method, Store};
 use crate::{noise, worker::Workload};
 
 /// Requests in one pass
 const REQUESTS: usize = 1024;
 
 /// Requests in one batch
-const BATCH: usize = 16;
+pub const BATCH: usize = 16;
 
 /// Targets of one batch
 pub type Targets = [String; BATCH];
+
+/// Bytes that hold the decoded text of any request here, or any key
+pub const LONGEST: usize = 512;
+
+/// Segments or parameters of any request here
+const MOST_PARTS: usize = 8;
 
 const HOST: &str = "Example.ORG";
 const WORDS: [&str; 8] = [
@@ -77,6 +83,13 @@ fn target(index: usize) -> String {
     target
 }
 
+/// Returns the targets of every batch in one pass
+pub fn batches() -> Vec<Targets> {
+    (0..REQUESTS / BATCH)
+        .map(|batch| std::array::from_fn(|index| target(batch * BATCH + index)))
+        .collect()
+}
+
 /// Range of the decoded text
 #[derive(Clone, Copy)]
 pub struct Span {
@@ -93,9 +106,9 @@ pub struct Parameter {
 
 /// Lists behind one key, in the storage of `A`
 pub struct Lists<A: Allocator> {
-    text: Vec<u8, A>,
-    segments: Vec<Span, A>,
-    parameters: Vec<Parameter, A>,
+    pub text: Vec<u8, A>,
+    pub segments: Vec<Span, A>,
+    pub parameters: Vec<Parameter, A>,
 }
 
 impl<A: Allocator + Copy> Lists<A> {
@@ -105,6 +118,15 @@ impl<A: Allocator + Copy> Lists<A> {
             text: Vec::new_in(storage),
             segments: Vec::new_in(storage),
             parameters: Vec::new_in(storage),
+        }
+    }
+
+    /// Creates empty lists with room for the largest request of this workload
+    pub fn with_room_in(storage: A) -> Self {
+        Self {
+            text: Vec::with_capacity_in(LONGEST, storage),
+            segments: Vec::with_capacity_in(MOST_PARTS, storage),
+            parameters: Vec::with_capacity_in(MOST_PARTS, storage),
         }
     }
 }
@@ -118,11 +140,11 @@ impl<A: Allocator> Lists<A> {
     }
 }
 
-/// Builds the same key as the fixture with `push`, which cannot report that storage ran out
+/// Builds the same key as the fixture, and adds every value with `M`
 ///
 /// `lists` must be empty. Returns nothing for a malformed request
 #[inline(always)]
-pub fn build_key<L: Allocator, K: Allocator>(
+pub fn build_key<M: Method<L> + Method<K>, L: Allocator, K: Allocator>(
     lists: &mut Lists<L>,
     key: &mut Vec<u8, K>,
     request: Request<'_>,
@@ -139,7 +161,7 @@ pub fn build_key<L: Allocator, K: Allocator>(
 
     let mut rest = path.split('/').peekable();
     while let Some(part) = rest.next() {
-        let mut span = decode(text, part, b'+')?;
+        let mut span = decode::<M, L>(text, part, b'+')?;
         let name = &text[span.start..span.end];
         if name == b"." || name == b".." {
             if name == b".." {
@@ -150,14 +172,14 @@ pub fn build_key<L: Allocator, K: Allocator>(
             }
             span.start = span.end;
         }
-        segments.push(span);
+        M::push(segments, span);
     }
 
     for part in query.split('&').filter(|part| !part.is_empty()) {
         let (name, value) = part.split_once('=').unwrap_or((part, ""));
-        let name = decode(text, name, b' ')?;
-        let value = decode(text, value, b' ')?;
-        parameters.push(Parameter { name, value });
+        let name = decode::<M, L>(text, name, b' ')?;
+        let value = decode::<M, L>(text, value, b' ')?;
+        M::push(parameters, Parameter { name, value });
     }
     parameters.retain(|parameter| !is_tracking(&text[parameter.name.start..parameter.name.end]));
     parameters.sort_unstable_by(|left, right| {
@@ -170,12 +192,12 @@ pub fn build_key<L: Allocator, K: Allocator>(
     let mut length = 0;
     write(host, text, segments, parameters, |_| length += 1);
     key.reserve_exact(length);
-    write(host, text, segments, parameters, |byte| key.push(byte));
+    write(host, text, segments, parameters, |byte| M::push(key, byte));
 
     Some(())
 }
 
-fn decode<L: Allocator>(text: &mut Vec<u8, L>, part: &str, plus: u8) -> Option<Span> {
+fn decode<M: Method<L>, L: Allocator>(text: &mut Vec<u8, L>, part: &str, plus: u8) -> Option<Span> {
     let start = text.len();
     let mut bytes = part.bytes();
     while let Some(byte) = bytes.next() {
@@ -191,7 +213,7 @@ fn decode<L: Allocator>(text: &mut Vec<u8, L>, part: &str, plus: u8) -> Option<S
             b'+' => plus,
             byte => byte,
         };
-        text.push(byte);
+        M::push(text, byte);
     }
 
     Some(Span {
@@ -332,13 +354,11 @@ impl<S: Store> Workload for KeysWorkload<S> {
     type State = KeysState<S>;
 
     fn state() -> Self::State {
-        let batches = (0..REQUESTS / BATCH)
-            .map(|batch| std::array::from_fn(|index| target(batch * BATCH + index)));
         let expected = (0..REQUESTS).map(|index| reference(&target(index)));
 
         KeysState {
             store: S::state(),
-            batches: batches.collect(),
+            batches: batches(),
             expected: expected.collect(),
         }
     }
@@ -380,8 +400,8 @@ impl<S: Store> Workload for KeysWorkload<S> {
         state.check()
     }
 
-    fn verify_last(_: &Self::State) -> Result<()> {
+    fn verify_last(state: &Self::State) -> Result<()> {
         // a batch is gone when it was read, and every pass repeats the verified batches
-        Ok(())
+        S::verify_storage(&state.store)
     }
 }

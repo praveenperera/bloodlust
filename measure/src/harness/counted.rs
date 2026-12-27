@@ -23,13 +23,22 @@ const LAYOUTS: &[Layout] = &[Layout::Aligned, Layout::Default];
 const COUNTS: usize = 3;
 
 /// Every program and storage that is compared with the first one
-const CANDIDATES: [(Variant, Kind); 6] = [
+const CANDIDATES: [(Variant, Kind); 7] = [
     (Variant::Plain, Kind::Fresh),
     (Variant::System, Kind::Fresh),
+    (Variant::Plain, Kind::FreshTry),
     (Variant::Plain, Kind::Reused),
     (Variant::Plain, Kind::FixedOrdinary),
     (Variant::Plain, Kind::FixedTry),
     (Variant::Plain, Kind::BumpScope),
+];
+
+/// Vectors that every operation uses again, compared with those on the heap
+const RETAINED: [Kind; 4] = [
+    Kind::RetainedHeap,
+    Kind::RetainedHeapTry,
+    Kind::RetainedFixed,
+    Kind::RetainedFixedTry,
 ];
 
 /// Instructions of one operation
@@ -82,6 +91,12 @@ pub fn storage(host: &Host, effort: Effort, out: &Path) -> Result<CountedResults
             matchups.extend(CANDIDATES.map(|(variant, kind)| Matchup {
                 baseline: (Variant::Plain, Job::Storage(load, Kind::Fresh)),
                 candidate: (variant, Job::Storage(load, kind)),
+                workers,
+                layout: *layout,
+            }));
+            matchups.extend(RETAINED.map(|kind| Matchup {
+                baseline: (Variant::Plain, Job::Storage(load, Kind::RetainedHeap)),
+                candidate: (Variant::Plain, Job::Storage(load, kind)),
                 workers,
                 layout: *layout,
             }));

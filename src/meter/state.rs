@@ -47,13 +47,15 @@ impl Request {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// consecutive idle tags let the allocator skip both with a single comparison
+#[repr(u8)]
 enum Phase {
     /// No probe has succeeded on this thread
     Unprepared,
-    /// The probe request is on its way through the global allocator
-    Probing(Probe),
     /// Measured calls can start
     Ready,
+    /// The probe request is on its way through the global allocator
+    Probing(Probe),
     /// At least one scope is open
     Measuring(Window),
 }
@@ -66,23 +68,6 @@ enum Probe {
     Observed,
     /// Another request, or the probe request more than once
     Ambiguous,
-}
-
-/// Everything between entering and leaving the outermost scope
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Window {
-    /// Number of open scopes
-    depth: NonZeroU32,
-    accounting: Accounting,
-}
-
-/// Running totals, or the first reason they were lost
-///
-/// The lost state holds no totals, so nothing can compare them with a limit
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Accounting {
-    Complete(Usage),
-    Lost(IncompleteReason),
 }
 
 /// What [`begin_probe`] found
@@ -100,48 +85,72 @@ pub(super) enum Preparation {
 /// leaves the window too deep, which every enclosing scope then reports as corrupt nesting
 #[derive(Debug)]
 pub(super) struct Scope {
-    depth: NonZeroU32,
-    start: Accounting,
+    start: Window,
     /// The snapshot is only meaningful on the thread that took it
     _thread: PhantomData<*mut ()>,
 }
 
-impl Accounting {
-    const EMPTY: Self = Self::Complete(Usage {
-        requests: 0,
-        bytes: 0,
-    });
+/// A live window needs its depth even after the first accounting failure
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Complete {
+        depth: NonZeroU32,
+        usage: Usage,
+    },
+    Lost {
+        reason: IncompleteReason,
+        depth: NonZeroU32,
+    },
+}
+
+impl Window {
+    const EMPTY: Self = Self::Complete {
+        depth: NonZeroU32::MIN,
+        usage: Usage {
+            requests: 0,
+            bytes: 0,
+        },
+    };
+
+    fn depth(self) -> NonZeroU32 {
+        match self {
+            Self::Complete { depth, .. } | Self::Lost { depth, .. } => depth,
+        }
+    }
+
+    fn with_depth(self, depth: NonZeroU32) -> Self {
+        match self {
+            Self::Complete { usage, .. } => Self::Complete { depth, usage },
+            Self::Lost { reason, .. } => Self::Lost { depth, reason },
+        }
+    }
 
     /// Adds one request, or loses the totals for good when a counter would overflow
     fn charge(self, size: usize) -> Self {
-        let Self::Complete(usage) = self else {
+        let Self::Complete { depth, usage } = self else {
             return self;
         };
-
         let requests = usage.requests.checked_add(1);
         let bytes = u64::try_from(size)
             .ok()
             .and_then(|size| usage.bytes.checked_add(size));
-
         match (requests, bytes) {
-            (Some(requests), Some(bytes)) => Self::Complete(Usage { requests, bytes }),
-            _ => Self::Lost(IncompleteReason::CounterOverflow),
-        }
-    }
-
-    /// Discards the totals, keeping an earlier reason
-    fn lose(self, reason: IncompleteReason) -> Self {
-        match self {
-            Self::Complete(_) => Self::Lost(reason),
-            Self::Lost(_) => self,
+            (Some(requests), Some(bytes)) => Self::Complete {
+                depth,
+                usage: Usage { requests, bytes },
+            },
+            _ => Self::Lost {
+                reason: IncompleteReason::CounterOverflow,
+                depth,
+            },
         }
     }
 
     /// Computes what was requested after `start`
     fn since(self, start: Self) -> Result<Usage, IncompleteReason> {
         match (start, self) {
-            (_, Self::Lost(reason)) | (Self::Lost(reason), _) => Err(reason),
-            (Self::Complete(start), Self::Complete(end)) => {
+            (_, Self::Lost { reason, .. }) | (Self::Lost { reason, .. }, _) => Err(reason),
+            (Self::Complete { usage: start, .. }, Self::Complete { usage: end, .. }) => {
                 let requests = end.requests.checked_sub(start.requests);
                 let bytes = end.bytes.checked_sub(start.bytes);
 
@@ -153,33 +162,31 @@ impl Accounting {
             }
         }
     }
-}
 
-impl Window {
-    /// Closes `scope`, which is the innermost one unless scopes were forgotten or reordered
+    /// Closes the innermost scope, keeping the first loss if scopes closed out of order
     fn close(self, scope: &Scope) -> (Phase, Result<Usage, IncompleteReason>) {
-        let accounting = if self.depth == scope.depth {
-            self.accounting
-        } else {
-            self.accounting.lose(IncompleteReason::CorruptNesting)
+        let depth = scope.start.depth();
+        let end = match self {
+            Self::Complete { depth: current, .. } if depth != current => Self::Lost {
+                reason: IncompleteReason::CorruptNesting,
+                depth: current,
+            },
+            _ => self,
         };
-
-        let phase = match NonZeroU32::new(scope.depth.get() - 1) {
+        let phase = match NonZeroU32::new(depth.get() - 1) {
             // the outermost scope ends the window even when inner scopes never closed
             None => Phase::Ready,
             // a scope that outlived its parent must not reopen that parent
-            Some(enclosing) => Phase::Measuring(Self {
-                depth: self.depth.min(enclosing),
-                accounting,
-            }),
+            Some(enclosing) => Phase::Measuring(end.with_depth(end.depth().min(enclosing))),
         };
 
-        (phase, accounting.since(scope.start))
+        (phase, end.since(scope.start))
     }
 }
 
 impl Phase {
     /// Returns the next phase, or `None` when the request changes nothing
+    #[inline]
     fn observe(self, request: Request) -> Option<Self> {
         match self {
             Self::Unprepared | Self::Ready => None,
@@ -187,38 +194,27 @@ impl Phase {
                 Some(Self::Probing(Probe::Observed))
             }
             Self::Probing(_) => Some(Self::Probing(Probe::Ambiguous)),
-            Self::Measuring(window) => Some(Self::Measuring(Window {
-                accounting: window.accounting.charge(request.size),
-                ..window
-            })),
+            Self::Measuring(window) => Some(Self::Measuring(window.charge(request.size))),
         }
     }
 
     fn open(self) -> Result<(Self, Scope), SetupError> {
-        let (depth, start) = match self {
+        let start = match self {
             Self::Unprepared | Self::Probing(_) => return Err(SetupError::Unprepared),
-            Self::Ready => (NonZeroU32::MIN, Accounting::EMPTY),
+            Self::Ready => Window::EMPTY,
             Self::Measuring(window) => {
                 let depth = window
-                    .depth
+                    .depth()
                     .checked_add(1)
                     .ok_or(SetupError::InvalidNesting)?;
-
-                (depth, window.accounting)
+                window.with_depth(depth)
             }
         };
-
-        let window = Window {
-            depth,
-            accounting: start,
-        };
         let scope = Scope {
-            depth,
             start,
             _thread: PhantomData,
         };
-
-        Ok((Self::Measuring(window), scope))
+        Ok((Self::Measuring(start), scope))
     }
 
     fn close(self, scope: &Scope) -> (Self, Result<Usage, IncompleteReason>) {
@@ -325,9 +321,7 @@ mod tests {
         num::NonZeroU32,
     };
 
-    use super::{
-        Accounting, PHASE, PROBE_SIZE, Phase, Preparation, Window, begin_probe, finish_probe,
-    };
+    use super::{PHASE, PROBE_SIZE, Phase, Preparation, Window, begin_probe, finish_probe};
     use crate::meter::{
         Counting, IncompleteReason, Limits, Run, SetupError, Usage, check, prepare_thread,
     };
@@ -347,9 +341,9 @@ mod tests {
     }
 
     fn start_from(depth: u32, requests: u64, bytes: u64) {
-        PHASE.set(Phase::Measuring(Window {
+        PHASE.set(Phase::Measuring(Window::Complete {
             depth: NonZeroU32::new(depth).unwrap(),
-            accounting: Accounting::Complete(Usage { requests, bytes }),
+            usage: Usage { requests, bytes },
         }));
     }
 

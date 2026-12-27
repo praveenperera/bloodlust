@@ -2,7 +2,7 @@
 
 use bloodlust_checker::{
     quantities::{Count, Quantities},
-    report::RootReport,
+    report::{Assumption, RootReport, Verdict},
 };
 
 use super::{Checked, Workspace, analyze, analyze_with, marked};
@@ -468,6 +468,52 @@ fn caller_operations_have_no_fixed_execution_count() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn work_inside_the_global_allocator_is_an_assumption_of_the_result() {
+    let text = r#"
+        use std::{alloc::{GlobalAlloc,Layout,System},hint::black_box};
+        struct Heap;
+        fn work() {
+            let mut out = [0u8;4];
+            out.copy_from_slice(&[1,2,3,4]);
+            black_box(out);
+            for n in 0..1000 { black_box(n); }
+        }
+        unsafe impl GlobalAlloc for Heap {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 { work(); unsafe { System.alloc(layout) } }
+            unsafe fn dealloc(&self, p: *mut u8, layout: Layout) { work(); unsafe { System.dealloc(p,layout) } }
+        }
+        #[global_allocator] static HEAP: Heap = Heap;
+        #[root] fn ROOT
+    "#;
+    for (root, verdict, assumed) in [
+        (
+            "request() -> Box<u128> { Box::new(17) }",
+            Verdict::Pass,
+            true,
+        ),
+        ("release(_block: Box<u128>) {}", Verdict::Pass, true),
+        ("neither(a: u32) -> u32 { a & 1 }", Verdict::Pass, false),
+        ("direct() { work(); }", Verdict::Fail, false),
+    ] {
+        let checked = analyze(&text.replace("ROOT", root).replace(
+            "#[root]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0,steps)]"#,
+        ));
+        assert_eq!(
+            checked
+                .0
+                .assumptions
+                .contains(&Assumption::AllocatorInternals),
+            assumed,
+            "{root}"
+        );
+        let roots = reports(checked);
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].verdict(), verdict, "{root}");
     }
 }
 

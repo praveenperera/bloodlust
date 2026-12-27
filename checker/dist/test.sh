@@ -22,7 +22,7 @@ tar -xzf "$out/$archive" -C "$root/consumer"
 if [[ $channel == "$(jq -er .channel checker/toolchain-pin.json)" ]]; then
     bash checker/dist/mismatches.sh "$root/consumer"
 fi
-tar --exclude=target -cf - Cargo.toml Cargo.lock src examples bloodlust-macros fixtures | tar -xf - -C "$root/consumer"
+tar --exclude=target -cf - README.md Cargo.toml Cargo.lock src examples bloodlust-macros fixtures | tar -xf - -C "$root/consumer"
 cp checker/tests/automatic{,-regressions}.sh "$root/"
 clean=(env -i HOME="$root/home" CARGO_HOME="$root/cargo" RUSTUP_HOME="$root/rustup"
     RUSTUP_AUTO_INSTALL=0 CUDA_VISIBLE_DEVICES="" TMPDIR="$root/tmp" PATH=/usr/bin:/bin)

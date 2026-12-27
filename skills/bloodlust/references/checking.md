@@ -10,10 +10,10 @@ The checker must have the version of `bloodlust` in `Cargo.lock`, so put that ve
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.0 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.1 --all-features --locked
 ```
 
-The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
+The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
@@ -78,7 +78,7 @@ The path of a contract includes its modules, as in `crate::video::fade`.
 
 The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
-The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.0 the checker also prints the six count lines shown below. Earlier versions omit them.
+The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
 
 ```sh
 cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --expect expect.json --json target/bloodlust.json
@@ -100,7 +100,7 @@ result: pass, 1 contract holds
 
 In this build, no path from `fade` reaches a service or a heap request under the listed assumptions. This says nothing about other builds, correct output or freedom from panics.
 
-Since 0.3.0 the first three counts cover normal returns. The next three include unwinding and unfinished calls. A logical copy duplicates a buffer and leaves the source usable. A relocation moves its contents. Neither count measures machine instructions. If the checker cannot prove a positive request limit, the runtime still checks it. Only the runtime checks byte limits.
+Since 0.3.1 the first three counts cover normal returns. The next three include unwinding and unfinished calls. A logical copy duplicates a buffer and leaves the source usable. A relocation moves its contents. Neither count measures machine instructions. If the checker cannot prove a positive request limit, the runtime still checks it. Only the runtime checks byte limits.
 
 Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches.
 
@@ -147,7 +147,7 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 `BL101` is an undeclared service, and `BL102` a possible allocation under a limit of zero. Both mean that a path exists in the code. They don't mean that a run takes it.
 
-Since 0.3.0, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
+Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 ## Unknown and unsupported
 
@@ -254,4 +254,4 @@ Install the checker as above on an `x86_64` Linux runner, and run one `check` fo
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/rules-and-limits.md) lists the operations that the checker knows.

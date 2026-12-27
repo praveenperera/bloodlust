@@ -5,7 +5,7 @@ The checker reports two upper bounds on heap requests in the checked build. A fi
 - **On return** counts work up to a normal return. A caller can rely on a callee's runtime limit for the part of the call inside its guard. If the callee exceeds the limit, its guard panics. The callee's own report shows what its body could do before this check.
 - **All prefixes** includes work before a panic, during cleanup and in calls that never finish. A guard that checks only on return cannot reduce this number.
 
-A parameter's destructor runs outside the guard. It counts on both paths where it can run. The checker uses a guard only when it sees the runtime entry with a constant limit and can isolate the guarded region. A direct request to `System` bypasses the global meter, so it prevents this reduction. The meter itself, panic machinery and panic hooks are outside these counts.
+A parameter's destructor runs outside the guard. It counts on both paths where it can run. The checker uses a guard only when it sees the runtime entry with a constant limit and can isolate the guarded region. A direct request to `System` bypasses the global meter, so it prevents this reduction. The meter itself, panic machinery and panic hooks are outside these counts. So is the work inside the global allocator.
 
 The checker adds sequential requests and takes the largest alternative at a branch. Each possible growth counts even when the capacity is sufficient. For example, reserving 128 bytes for a string and appending two short strings normally costs one request. The upper bound is three. The checker makes no claim about the number of bytes.
 
@@ -101,3 +101,5 @@ The budget must come from a parameter or a loan through `Steps::lend`. The check
 The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
 
 The report lists exceptions for reviewed library code. The byte and UTF-8 scans advance over a finite slice. Substring search advances a position in the needle or the search window. Integer conversion and arithmetic helpers have a fixed word width. Bulk memory operations have an explicit length. These operations can run between charges, so one step can do more work on longer inputs. A callback or an iterator written by the caller has no such exception.
+
+A heap request or a release calls the global allocator, which the checker does not look into. Copy limits and `steps` rely on the [assumption](rules-and-limits.md#trust-assumptions) `allocator-internals`: every request ends, and the allocator copies nothing except the contents of a block it resizes. A `GlobalAlloc` of your own that loops without an end or copies other buffers breaks the assumption, and the check still passes. A result that relies on it lists it under `assumes`. The checker does follow an allocator that you pass to a `Vec` or `Box`.
