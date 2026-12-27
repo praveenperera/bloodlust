@@ -2,9 +2,9 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
-## 0.3.0
+## 0.3.1
 
-Generic functions, and limits on copies and steps.
+Generic functions, and limits on copies and steps. This is the first published 0.3 version. The tag `v0.3.0` exists, but its release stopped before publication because of an error in a release test.
 
 - Contracts on generic functions and methods use the bounds on the function and its `impl`. The checker lists caller operations and checks callbacks passed to them. With `T` as a type parameter, some library functions such as `collect`, `to_vec` and `extend_from_slice` [still give an unknown](docs/rules-and-limits.md#library-code-chosen-by-element-type)
 - The checker [bounds heap requests and logical copies](docs/counts.md) on normal returns and on all paths, including unwinding. It lists buffer moves separately. Positive heap limits remain run-time checks

@@ -29,11 +29,11 @@ Prefer zero when it's possible, because it's the only heap limit that the checke
 
 ## Copy and step limits
 
-Since 0.3.0, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
+Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
 
-Since 0.3.0, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
+Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 
-Since 0.3.0, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
+Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
 The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
 
@@ -41,7 +41,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use `effects` and `no_alloc(static)`.
 
-A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. With an open `T`, some library functions such as `collect`, `to_vec`, `extend_from_slice` and `==` on slices give `BL201` even under `effects()`. See the [full list](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/rules-and-limits.md#library-code-chosen-by-element-type). Use a loop with `push`, or a contract on a concrete caller.
+A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. With an open `T`, some library functions such as `collect`, `to_vec`, `extend_from_slice` and `==` on slices give `BL201` even under `effects()`. See the [full list](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/rules-and-limits.md#library-code-chosen-by-element-type). Use a loop with `push`, or a contract on a concrete caller.
 
 ## Set up the allocator and threads
 
