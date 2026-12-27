@@ -152,6 +152,13 @@ impl<'tcx> RuleBook<'tcx> {
             InstanceKind::Item(def_id) => self.find_item(def_id, instance),
             InstanceKind::Intrinsic(def_id) => self.find_intrinsic(def_id),
             InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => self.find_drop(ty),
+            InstanceKind::LlvmIntrinsic(id) if self.origin(id.krate) == Origin::Standard => {
+                let symbol = self.tcx.codegen_fn_attrs(id).symbol_name?;
+                intrinsics::X86
+                    .binary_search(&symbol.as_str())
+                    .is_ok()
+                    .then(|| matched(&inert("", INTRINSIC_RULE), symbol.to_string(), &[]))
+            }
             InstanceKind::LlvmIntrinsic(_) | InstanceKind::Virtual(..) | InstanceKind::Shim(_) => {
                 None
             }

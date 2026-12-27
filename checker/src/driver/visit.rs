@@ -12,6 +12,7 @@ use bloodlust_checker::{
     },
     report::Assumption,
 };
+use rustc_ast::InlineAsmOptions;
 use rustc_middle::{
     mir::{
         BasicBlock, Body, BorrowKind, CastKind, ConstOperand, Local, Operand, Rvalue, SourceInfo,
@@ -268,6 +269,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     "suspension point".to_owned(),
                     site,
                 );
+                Ok(())
+            }
+            TerminatorKind::InlineAsm { options, .. }
+                if options.contains(InlineAsmOptions::PURE)
+                    && options.intersects(InlineAsmOptions::NOMEM | InlineAsmOptions::READONLY) =>
+            {
+                self.walker.assumptions.insert(Assumption::PureAssembly);
                 Ok(())
             }
             TerminatorKind::InlineAsm { .. } => {

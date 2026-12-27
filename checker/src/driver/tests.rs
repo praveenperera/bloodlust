@@ -2005,3 +2005,39 @@ fn constant_function_pointers_are_resolved() {
     }
     assert_eq!(checked.paths().len(), 9);
 }
+
+#[test]
+fn arithmetic_has_no_service_but_cpu_state_is_unknown() {
+    let checked = analyze(&marked(
+        r#"
+    use core::arch::{asm,x86_64::*};
+    #[root] fn carry(a:u64,b:u64,r:&mut u64)->u8 { _addcarry_u64(0,a,b,r) }
+    #[root] fn borrow(a:u64,b:u64,r:&mut u64)->u8 { _subborrow_u64(0,a,b,r) }
+    #[root] fn lanes(a:__m128,b:__m128)->__m128 { unsafe { _mm_max_ps(a,b) } }
+    #[root] fn packed(a:__m256i,b:__m256i)->__m256i { unsafe { _mm256_madd_epi16(a,b) } }
+    #[root] fn cycles()->u64 { unsafe { _rdtsc() } }
+    #[root] fn counted(aux:&mut u32)->u64 { unsafe { __rdtscp(aux) } }
+    #[root] fn random(r:&mut u64)->i32 { unsafe { _rdrand64_step(r) } }
+    #[root] fn seed(r:&mut u64)->i32 { unsafe { _rdseed64_step(r) } }
+    #[root] fn pure(mut x:u64)->u64 { unsafe {asm!("inc {}", inout(reg) x, options(pure, nomem))}; x }
+    #[root] fn reads(x:&u64)->u64 { let y; unsafe {asm!("mov {}, [{}]", out(reg) y, in(reg) x, options(pure, readonly))}; y }
+    #[root] fn impure() { unsafe {asm!("nop",options(nomem))} }
+    "#,
+    ));
+    for name in ["carry", "borrow", "lanes", "packed", "pure", "reads"] {
+        checked
+            .root(&format!("crate::{name}"))
+            .assert(&[], false, &[]);
+    }
+    for name in ["cycles", "counted", "random", "seed"] {
+        checked.root(&format!("crate::{name}")).assert(
+            &[],
+            false,
+            &[UnknownReason::UnmodeledIntrinsic],
+        );
+    }
+    checked
+        .root("crate::impure")
+        .assert(&[], false, &[UnknownReason::InlineAssembly]);
+    assert!(checked.0.assumptions.contains(&Assumption::PureAssembly));
+}

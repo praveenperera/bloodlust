@@ -44,7 +44,7 @@ pub const REPORT_SCHEMA: u32 = 2;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
-pub const RULES_VERSION: u32 = 3;
+pub const RULES_VERSION: u32 = 5;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -655,6 +655,8 @@ pub enum Assumption {
     AllocatorInternals,
     /// The bloodlust runtime itself was reviewed instead of analyzed
     MeterInstrumentation,
+    /// The assembly honors its pure and memory options
+    PureAssembly,
 }
 
 /// Identity of one analyzed build
@@ -1184,6 +1186,7 @@ mod tests {
     fn contradictory_reports_are_rejected() {
         rejected(|v| v["schema"] = json!(1), "schema 1");
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
+        rejected(|v| v["rules_version"] = json!(4), "rules version 4");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");

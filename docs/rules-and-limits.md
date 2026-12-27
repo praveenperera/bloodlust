@@ -31,7 +31,7 @@ A frame that only allocates for some inputs passes at run time until such an inp
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 3, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 5, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 A rule names one definition in `core`, `alloc` or `std`, loaded from the sysroot of that compiler. A function, module or crate of your own with the same name never matches. An operation without a rule is followed into its body. When there is no body to follow, the result is unknown.
 
@@ -221,7 +221,7 @@ These use no service and no heap storage, so they can appear in every contract.
 | Rule | Why it is complete |
 |---|---|
 | `support::time-arithmetic` | Adds, subtracts and compares two supplied `Instant` or `SystemTime` values |
-| `support::memory-intrinsic` | A fixed list of compiler intrinsics that compute, or touch memory that the caller already has. Any other intrinsic is unknown |
+| `support::memory-intrinsic` | [Listed compiler operations](../checker/src/driver/rules/intrinsics.rs) compute or use existing memory. The x86 list covers carry and borrow, bit operations, SSE, AVX, AVX2, AVX-512, conversions and vector round operations. Unlisted operations, including `rdtsc`, `rdtscp`, `rdrand` and `rdseed`, stay unknown |
 | `support::text-scan` | Searches or validates bytes in its arguments |
 | `support::number-text` | Writes the digits of an integer into a buffer on the stack |
 | `support::integer-arithmetic` | Computes with its arguments |
@@ -242,6 +242,7 @@ A result lists the boundaries that it relied on.
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The global allocator uses no service itself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
+| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects. The checker relies on the same promise |
 
 These hold for every result.
 
@@ -300,7 +301,7 @@ Put a small concrete function around the code that you want to check. It can cal
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
-| `inline-assembly` | `BL202` | `asm!` | Call it outside of the contract |
+| `inline-assembly` | `BL202` | Assembly without the pure and memory promises | Call it outside of the contract |
 | `coroutine` | `BL202` | Polling or dropping a future | Await in the caller |
 | `task-spawn` | `BL202` | Starting a thread | Create workers before the contract |
 | `tls-init` | `BL202` | A thread local | Pass the value in |
