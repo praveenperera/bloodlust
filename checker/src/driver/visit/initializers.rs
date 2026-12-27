@@ -49,9 +49,11 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
             GlobalAlloc::Memory(memory) => memory,
             // a shared static LazyLock changes state, but its initializer cannot be replaced
             GlobalAlloc::Static(id)
-                if !tcx.is_mutable_static(id)
+                if !tcx.is_foreign_item(id)
+                    && !tcx.is_mutable_static(id)
                     && offset.bytes() == 0
-                    && tcx.type_of(id).skip_binder() == ty =>
+                    && tcx.erase_and_anonymize_regions(tcx.type_of(id).skip_binder())
+                        == tcx.erase_and_anonymize_regions(ty) =>
             {
                 tcx.eval_static_initializer(id).ok()?
             }

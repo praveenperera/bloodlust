@@ -2285,3 +2285,36 @@ fn home_lookup_can_read_the_user_database() {
     let services = ["crate::home", "crate::xdg"].map(|path| checked.root(path).services());
     assert_eq!(services, [[Service::Fs, Service::Env]; 2]);
 }
+
+#[test]
+fn foreign_lazy_static_leaves_the_other_contract_intact() {
+    let checked = analyze(&marked(
+        r#"
+        unsafe extern "Rust" { static ELSEWHERE: std::sync::LazyLock<u32>; }
+        #[root] fn foreign() -> u32 { unsafe { *ELSEWHERE } }
+        #[root] fn local() -> u32 { 1 }
+        "#,
+    ));
+    checked
+        .root("crate::foreign")
+        .assert(&[], false, &[UnknownReason::FunctionPointer]);
+    checked.root("crate::local").assert(&[], false, &[]);
+}
+
+#[test]
+fn borrowed_lazy_values_keep_their_own_initializers() {
+    let checked = analyze(&marked(
+        r#"
+        use std::sync::LazyLock;
+        static TEXT: LazyLock<&'static str> = LazyLock::new(|| "x");
+        static TIMED: LazyLock<&'static str> = LazyLock::new(|| { std::time::Instant::now(); "y" });
+        #[root] fn text() -> usize { TEXT.len() }
+        #[root] fn timed() -> usize { TIMED.len() }
+        "#,
+    ));
+    let actual = ["crate::text", "crate::timed"].map(|path| {
+        let root = checked.root(path);
+        (root.services(), root.unknowns())
+    });
+    assert_eq!(actual, [(vec![], vec![]), (vec![Service::Clock], vec![])]);
+}
