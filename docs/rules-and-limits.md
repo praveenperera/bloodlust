@@ -46,7 +46,7 @@ For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick`
 
 The function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
 
-The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Sorting a generic slice can still give an unknown because the standard library uses private traits and a function pointer that depends on the element type.
+The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Some library functions [choose their code by element type](#library-code-chosen-by-element-type), which gives an unknown.
 
 The checker follows function pointers and trait objects in constants, statics and thread-local storage, including nested fields and references. It checks associated constants available through a bound, including default values and their destructors. When the caller selects the constant, the checker still checks drops of known types. It checks the initial value of each static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
 
@@ -383,6 +383,19 @@ A contract needs a synchronous, safe function with the Rust ABI and a body. The 
 - More than one contract on a function, under whatever name the attribute was imported
 
 Put a contract on the implementation. A trait method with a default body looks like an implementation to the attribute macro. The checker rejects a contract there with `BL202` because an override can replace the body.
+
+### Library code chosen by element type
+
+Some library functions choose their code through private traits. While the choice depends on a type parameter, the checker cannot follow it. The result is an unknown, even under `effects()`. A contract on a concrete caller checks the selected code.
+
+| With `T` as a type parameter | Result |
+|---|---|
+| `collect` into a vector, deque or B-tree set, `extend`, `extend_from_slice`, `to_vec`, `vec![x; n]`, `resize`, `concat` | Unknown |
+| Cloning a `Vec<T>`, `Box<[T]>` or `[T; N]`, `fill`, `clone_from_slice` | Unknown |
+| Comparing slices with `==` or `<`, `contains`, `sort`, `sort_unstable` | Unknown |
+| `into_iter` on a `Vec<T>`, `drain`, `map` on an array, `to_string` | Unknown |
+| `with_capacity`, `reserve`, `push`, `insert`, `append`, `retain`, `dedup`, `truncate`, `Vec::from` an array, `Box::new`, `Rc::new` | Checked |
+| `iter` with `map`, `zip`, `sum`, `max` or `chunks`, `copy_from_slice`, `reverse`, `binary_search`, inserting into a B-tree set | Checked |
 
 ### Code that a contract reaches
 

@@ -18,7 +18,7 @@ Use the version from `Cargo.lock` in place of the example version. With a curren
 
 ```sh
 set -e
-version=0.2.1
+version=0.3.0
 repo=praveenperera/bloodlust
 archive="bloodlust-$version-x86_64-unknown-linux-gnu.tar.gz"
 gh release download "v$version" --repo "$repo" -p "$archive" -p "$archive.sha256"
@@ -38,10 +38,10 @@ Install the compiler's development files and LLVM linker support first. Use the 
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.1 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.0 --all-features --locked
 ```
 
-For a checkout, replace `bloodlust-checker --version 0.2.1` with `--path checker`. The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
+For a checkout, replace `bloodlust-checker --version 0.3.0` with `--path checker`. The build command opens private interfaces only for the driver crate. Do not export `RUSTC_BOOTSTRAP` or set it in the project. Neither the library nor a project under analysis needs it.
 
 ## Automatic checks
 
