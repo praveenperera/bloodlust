@@ -1,6 +1,6 @@
 # Reviewing a stable compiler release
 
-The checker uses private interfaces of one exact stable compiler per driver. Its rules describe the standard library of that compiler. Move both together, in one commit, and state the reason in its message.
+The checker uses private interfaces of one exact stable compiler per driver. Its rules describe the standard library of that compiler. Review both together. The [binary release guide](driver-releases.md) describes packaging and support for multiple releases.
 
 The library and the macro are not affected. They build on stable Rust.
 
@@ -65,7 +65,7 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
    just driver-consumer
    ```
 
-   Use the new channel in this command. Find where the definition moved, and read its body before you change the path. A matching name does not mean that the behavior is the same.
+   Use the new channel in the driver test. Find where the definition moved, and read its body before you change the path. A matching name does not mean that the behavior is the same.
 
    - Read each function whose rule is not followed into its body, because nothing else checks that rule
    - Check that every function of `core` and `alloc` that returns `!` still ends in a panic, an abort or undefined behavior. One rule covers all of them

@@ -23,7 +23,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 
 Each `expect.json` is the reviewed inventory of one target. [`checker/tests/e2e_matrix/controls.rs`](../checker/tests/e2e_matrix/controls.rs) states which contracts must fail, with which code and through which calls.
 
-Run these from the repository root. The second one needs the pinned toolchain described in [`docs/cli.md`](../docs/cli.md#requirements), and an installed stable toolchain.
+Run these from the repository root. The second one needs the [development installation](../docs/pin-upgrade.md#steps) in `BLOODLUST_PIN_HOME` and an installed stable toolchain.
 
 ```sh
 cargo test --manifest-path fixtures/Cargo.toml --workspace --locked

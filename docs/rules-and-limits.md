@@ -31,7 +31,7 @@ A frame that only allocates for some inputs passes at run time until such an inp
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 5, for the compiler in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 5, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 Rules for the standard library apply only to definitions in `core`, `alloc` or `std` loaded from the pinned compiler’s sysroot.
 
@@ -249,8 +249,8 @@ A result lists the boundaries that it relied on.
 
 These hold for every result.
 
-- The pinned compiler gives correct bodies for the build that was checked. Your release compiler can be another one
-- The rules describe the pinned standard library correctly. A test fails when a rule names nothing in it
+- The selected compiler gives correct bodies for the build that was checked. Use that same compiler for the release build
+- The rules describe the selected standard library correctly. A test fails when a rule names nothing in it
 - Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
 - Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 - Unsafe code keeps its promises. Undefined behavior can do anything
