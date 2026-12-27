@@ -599,6 +599,43 @@ existing resolver used 2.95 million of 541 million instructions when
 compiling metadata for 400 guarded functions with dependencies built.
 Replacing it would mainly affect clean builds.
 
+### Expanding 400 contracts
+
+The test crate calls 400 functions in order. Function number `i` adds
+`i` to its input. Each has `no_alloc`, none can inline, and the program
+must print 79,800. Each build recompiles the consumer with dependencies
+already built and incremental compilation off. The comparison uses four
+fixed cores for builds and one for metadata alone.
+
+Changing parser features alone gave no clear gain on this input. Over
+12 pairs, dev builds increased by 25 ms [−8, +43] and release builds
+changed by 0 ms [−22, +24]. The next test isolated the duplicate
+contract check. The macro now waits until it finds a possible attribute
+before it formats tokens for comparison. It still searches nested groups.
+
+| CPU ms for 400 functions | Before | After | Change [95% CI] |
+|---|---:|---:|---:|
+| Dev against itself | 135.5 | 133 | −1.5 [−5, +3] |
+| Dev | 134 | 132 | −4 [−7, −2] |
+| Release against itself | 183 | 182.5 | −1 [−2, +1] |
+| Release | 180 | 181 | −3 [−6, 0] |
+| Metadata against itself | 63.5 | 63 | 0 [−1, +1] |
+| Metadata | 63.5 | 60.5 | −4 [−7, −2.5] |
+
+There were 24 alternating pairs per build profile and 32 for metadata.
+Load was 9 to 13. Callgrind counted 47.6 million instructions for the
+duplicate check before and 13.1 million after. The whole metadata compile
+fell from 541 million to 507 million. The release build interval still
+includes no change.
+
+With all changes together, writing out the equivalent guards by hand
+gave a reference for the cost of the attribute itself. Over 12 pairs at
+load 11 to 14, the attribute added 32 ms [25.5, 41.5] in dev and 22 ms
+[16.5, 27] in release. That is **80 µs per function in dev and 55 µs in
+release**. The written-out version against itself changed by −1.5 ms
+[−14.5, +2.5] and +4 ms [−8.5, +16], respectively. This estimate includes
+the difference in parsing the two source forms.
+
 ### Checker
 
 | Build | CPU s | Elapsed s | Largest process, MiB |

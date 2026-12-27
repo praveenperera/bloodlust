@@ -219,17 +219,33 @@ fn note() -> TokenStream {
 fn has_note(tokens: TokenStream) -> bool {
     // the compiler spaces tokens differently once it has parsed them
     let compact = |token: &TokenTree| -> String { token.to_string().split_whitespace().collect() };
-    let note: Vec<_> = note().into_iter().map(|token| compact(&token)).collect();
+    let mut expected = None;
     let mut pending = vec![tokens];
 
     while let Some(tokens) = pending.pop() {
         let tokens: Vec<_> = tokens.into_iter().collect();
-        let is_note = |window: &[TokenTree]| {
-            let mut pairs = window.iter().zip(&note);
-            pairs.all(|(token, expected)| compact(token) == *expected)
-        };
-        if tokens.windows(note.len()).any(is_note) {
-            return true;
+        for (index, token) in tokens.iter().enumerate() {
+            // only a # or an invisible group around it can start the note
+            match token {
+                TokenTree::Punct(punct) if punct.as_char() == '#' => {}
+                TokenTree::Group(group) if group.delimiter() == Delimiter::None => {}
+                _ => continue,
+            }
+
+            let pattern = expected.get_or_insert_with(|| {
+                note()
+                    .into_iter()
+                    .map(|token| compact(&token))
+                    .collect::<Vec<_>>()
+            });
+            if let Some(window) = tokens.get(index..index + pattern.len())
+                && window
+                    .iter()
+                    .zip(pattern.iter())
+                    .all(|(token, part)| compact(token) == *part)
+            {
+                return true;
+            }
         }
         pending.extend(tokens.into_iter().filter_map(|token| match token {
             TokenTree::Group(group) => Some(group.stream()),
@@ -346,5 +362,23 @@ impl Errors {
 
     fn finish(self) -> Result<()> {
         self.0.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proc_macro2::{Delimiter, Group, TokenTree};
+
+    use super::{has_note, note};
+
+    #[test]
+    fn an_invisible_group_can_wrap_the_attribute_sign() {
+        let mut tokens = note().into_iter();
+        let sign = tokens.next().unwrap();
+        let group = Group::new(Delimiter::None, sign.into());
+        let wrapped = std::iter::once(TokenTree::Group(group))
+            .chain(tokens)
+            .collect();
+        assert!(has_note(wrapped));
     }
 }

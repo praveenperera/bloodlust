@@ -7,6 +7,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - `Counting` skips idle requests with one phase test. Open measurements use fewer instructions for allocations, zeroed allocations and growth. See [performance](docs/performance.md)
 - When a guard closes, it checks for an existing panic only if the budget failed or accounting was incomplete. It still refuses to open while the thread unwinds
 - The macro borrows attributes and builds fewer `syn` features, reducing the cost of clean release builds
+- The macro skips token formatting until it finds a possible duplicate contract
 
 ## 0.3.0
 
