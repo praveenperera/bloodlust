@@ -20,7 +20,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `static-matrix/clean` | Contracts that hold |
 | `static-matrix/effects` | Contracts that each reach one forbidden operation |
 | `static-matrix/incomplete` | Contracts that cannot be judged completely |
-| `static-matrix/rust-101` | Foreign calling conventions, optimization attributes and library operations in Rust 1.101 |
+| `static-matrix/rust-101` | Hash map and set lookups, calls through trait objects, foreign calling conventions, optimization attributes and library operations in Rust 1.101 |
 
 Each `expect.json` is the reviewed inventory of one target. [`checker/tests/e2e_matrix/controls.rs`](../checker/tests/e2e_matrix/controls.rs) states which contracts must fail, with which code and through which calls.
 

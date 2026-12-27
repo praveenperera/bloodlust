@@ -206,6 +206,41 @@
       "allocation": {
         "kind": "none"
       }
+    },
+    {
+      "path": "crate::pass_lookup",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      }
+    },
+    {
+      "path": "crate::bad_lookup",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      }
+    },
+    {
+      "path": "crate::pass_dyn",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      }
+    },
+    {
+      "path": "crate::bad_dyn",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      }
+    },
+    {
+      "path": "crate::either_dyn",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      }
     }
   ]
 }
