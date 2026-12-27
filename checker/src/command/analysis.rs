@@ -189,7 +189,7 @@ pub(super) fn analyze(
             && evidence.finished == Some(false)
             && evidence.compiler_error
         {
-            evidence.publish(cache, &plan.workspace);
+            evidence.publish(cache, plan);
         }
         return Err(AnalysisError::Build {
             source: error,
@@ -202,7 +202,7 @@ pub(super) fn analyze(
         .zip(&plan.units)
         .map(|(request, unit)| read_report(request, evidence.built_features(unit)?, toolchain))
         .collect::<Result<Vec<_>, AnalysisError>>()?;
-    evidence.publish(cache, &plan.workspace);
+    evidence.publish(cache, plan);
     Ok(reports)
 }
 
@@ -306,9 +306,9 @@ impl Evidence {
         Ok(parse_features(artifact.features.clone())?)
     }
 
-    fn publish(&self, cache: Option<Build>, workspace: &Path) {
+    fn publish(&self, cache: Option<Build>, plan: &BuildPlan) {
         if let (Some(cache), Some(deps)) = (cache, &self.reusable)
-            && let Err(error) = cache.publish(workspace, deps, &self.artifacts, &self.scripts)
+            && let Err(error) = cache.publish(plan, deps, &self.artifacts, &self.scripts)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }

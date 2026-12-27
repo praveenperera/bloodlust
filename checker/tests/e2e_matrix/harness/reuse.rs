@@ -39,6 +39,10 @@ fn check(root: &Path, cache: &str, level: &str, status: i32, reason: &str) -> Va
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(status), "{stderr}");
     assert!(stderr.contains(reason), "{stderr}");
+    if reason == "Checking middle " && status == 1 {
+        assert!(!stderr.contains("Checking bloodlust "), "{stderr}");
+        assert!(!stderr.contains("Checking other "), "{stderr}");
+    }
     if reason == "Checking app " {
         let builds = stderr
             .lines()
@@ -136,7 +140,7 @@ fn cache_checks_vendored_sources_and_cargo_checksums() {
 fn cache_rebuilds_users_of_a_reexported_local_macro() {
     let project = local("macro-reader");
     let root = project.fixtures();
-    for name in ["mac", "export"] {
+    for name in ["mac", "export", "other"] {
         fs::create_dir_all(root.join(name).join("src")).unwrap();
     }
     project.write(
@@ -155,6 +159,21 @@ fn cache_rebuilds_users_of_a_reexported_local_macro() {
     );
     project.write("export/Cargo.toml","[package]\nname='export'\nversion='0.0.0'\nedition='2024'\n[dependencies]\nmac={path='../mac'}\n");
     project.write("export/src/lib.rs", "pub use mac::generate;");
+    project.write("other/Cargo.toml","[package]\nname='other'\nversion='0.0.0'\nedition='2024'\n[dependencies]\nbloodlust={path='../..'}\n");
+    project.write(
+        "other/src/lib.rs",
+        "#[bloodlust::contract(effects())] pub fn id(x:u8)->u8 {x}",
+    );
+    project.edit(
+        "Cargo.toml",
+        "[dependencies]",
+        "[dependencies]\nother={path='other'}",
+    );
+    project.edit(
+        "src/lib.rs",
+        "middle::value()",
+        "other::id(middle::value())",
+    );
     project.edit(
         "middle/Cargo.toml",
         "edition='2024'",
@@ -166,7 +185,7 @@ fn cache_rebuilds_users_of_a_reexported_local_macro() {
     check(&root, "kept", "0", 0, "result: pass");
     project.write("middle/code.txt", CLOCK);
     let cold = check(&root, "cold", "0", 1, "BL101");
-    assert_eq!(check(&root, "kept", "0", 1, "BL101"), cold);
+    assert_eq!(check(&root, "kept", "0", 1, "Checking middle "), cold);
 }
 
 #[test]

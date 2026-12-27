@@ -18,8 +18,8 @@ use cargo_metadata::Artifact;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    environment, output, process::Deadline, run_directory::RunDirectory, sources::Reuse,
-    toolchain::Toolchain,
+    environment, output, process::Deadline, run_directory::RunDirectory, selection::BuildPlan,
+    sources::Reuse, toolchain::Toolchain,
 };
 use crate::policy::RunId;
 
@@ -62,8 +62,14 @@ fn build_setting(name: &OsStr) -> bool {
 /// Cargo can leave more than one profile's artifacts in a single directory
 #[derive(Default, Serialize, Deserialize)]
 struct Inventory {
-    outputs: BTreeMap<PathBuf, Inputs>,
+    outputs: BTreeMap<PathBuf, Dependency>,
     scripts: BTreeSet<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Dependency {
+    inputs: Inputs,
+    supplies_runtime: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -161,7 +167,9 @@ impl Inventory {
         }
         let mut changed = BTreeSet::new();
         let mut records = Vec::new();
-        for (path, inputs) in &inventory.outputs {
+        let mut invalidate_runtime = !inventory.scripts.is_empty();
+        for (path, dep) in &inventory.outputs {
+            let inputs = &dep.inputs;
             check_output(root, path)?;
             let record = path.with_added_extension("bloodlust");
             if record.try_exists()? {
@@ -170,20 +178,21 @@ impl Inventory {
             if (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))
                 || inputs.stale()?
             {
+                invalidate_runtime |= dep.supplies_runtime;
                 changed.insert(path.clone());
             }
         }
-        if !changed.is_empty() {
+        if invalidate_runtime {
             // a changed crate may itself supply code to the reviewed runtime
             for (record, path) in records {
                 fs::remove_file(record)?;
                 changed.insert(path);
             }
-            // missing outputs invalidate downstream units even with a restored timestamp
-            for path in changed {
-                inventory.outputs.remove(&path);
-                fs::remove_file(path)?;
-            }
+        }
+        // missing outputs invalidate downstream units even with a restored timestamp
+        for path in changed {
+            inventory.outputs.remove(&path);
+            fs::remove_file(path)?;
         }
         Ok(inventory)
     }
@@ -191,7 +200,7 @@ impl Inventory {
     fn register(
         &mut self,
         root: &Path,
-        workspace: &Path,
+        plan: &BuildPlan,
         artifact: &Artifact,
         reuse: Option<Reuse>,
     ) -> io::Result<()> {
@@ -199,10 +208,16 @@ impl Inventory {
             let path = output.as_std_path();
             check_output(root, path)?;
             let inputs = match reuse {
-                Some(policy) => Inputs::capture(workspace, artifact, path, policy)?,
+                Some(policy) => Inputs::capture(&plan.workspace, artifact, path, policy)?,
                 None => Inputs::Selected,
             };
-            self.outputs.insert(path.to_owned(), inputs);
+            self.outputs.insert(
+                path.to_owned(),
+                Dependency {
+                    inputs,
+                    supplies_runtime: plan.sources.supplies_runtime(&artifact.package_id),
+                },
+            );
         }
         Ok(())
     }
@@ -372,7 +387,7 @@ impl Build {
     /// Retain every surviving artifact even if this run chose another profile override
     pub(super) fn publish(
         mut self,
-        workspace: &Path,
+        plan: &BuildPlan,
         artifacts: &[(Artifact, Reuse)],
         targets: &[Artifact],
         scripts: &[PathBuf],
@@ -390,10 +405,10 @@ impl Build {
                 *policy
             };
             self.inventory
-                .register(&root, workspace, artifact, Some(policy))?;
+                .register(&root, plan, artifact, Some(policy))?;
         }
         for target in targets {
-            self.inventory.register(&root, workspace, target, None)?;
+            self.inventory.register(&root, plan, target, None)?;
         }
         fs::write(
             root.join("inputs.json"),
