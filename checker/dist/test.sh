@@ -43,4 +43,5 @@ printf '[build]\njobs = 6\n' > "$root/cargo/config.toml"
 "${clean[@]}" BLOODLUST_TEST_COMMIT="$commit" BLOODLUST_TEST_CONSUMER="$root/consumer" BLOODLUST_TEST_REPORTS="$root/reports" \
     BLOODLUST_PIN_HOME="$root/rustup" ./matrix --show-output
 cd consumer
-"${clean[@]}" bash ../automatic.sh "$root/consumer/bin" "$sysroot"
+# a test project below the builder's home would inherit its ancestor .cargo/config.toml
+"${clean[@]}" TMPDIR=/tmp bash ../automatic.sh "$root/consumer/bin" "$sysroot"

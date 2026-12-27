@@ -16,7 +16,7 @@ while read -r file old new; do
     fi
 done < "$2"
 normalize() {
-    jq -seS --argjson count "$1" --rawfile moves "$2" --arg lib "$4/" --arg root "$5/" '
+    jq -seS --argjson count "$1" --rawfile moves "$2" --arg lib "$(realpath "$4")/" --arg root "$(realpath "$5")/" '
       if length != $count or $count < 1 or any(.result == null)
         then error("missing results") else . end |
       ($moves | split("\n") | map(select(length>0) | split(" ")) |
@@ -25,7 +25,8 @@ normalize() {
           walk(if type=="object" and (.file|type)=="string" then
             .file |= (if startswith($lib) then "/library/"+ltrimstr($lib)
                       elif startswith($root) then "/project/"+ltrimstr($root)
-                      else sub("^/rustc/[a-f0-9]{40}/library/";"/library/") end) |
+                      else sub("^/rustc/[a-f0-9]{40}/library/";"/library/")
+                         | sub("^/.*/matrix-vendor-[0-9]+-[0-9]+/consumer/fixtures/vendor/";"/vendor/") end) |
             .line = ($lines[.file+":"+(.line|tostring)] // .line)
           else . end)) | sort' "$3"/*.json
 }

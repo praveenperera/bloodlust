@@ -27,12 +27,12 @@ The release build uses the host GCC with glibc 2.17 headers and libraries from t
 Set `BLOODLUST_TEST_REPORTS` to a new directory for each matrix run. Use the same inputs and require every control to run. Include the same project reports in both directories. Run
 
 ```sh
-bash checker/dist/compare.sh 62 checker/dist/nightly-to-1.101.moves \
+bash checker/dist/compare.sh 105 checker/dist/nightly-to-1.101.moves \
     "$old_reports" "$old_library" "$old_project" \
     "$new_reports" "$new_library" "$new_project"
 ```
 
-Supply the expected number of records, both absolute `rust-src` library directories and both absolute project roots. Each row in the moves file gives a library path, the old line and the new line separated by spaces. Start with an empty file on a new release. Review each move in context. The tool requires the two lines to have identical text. It compares complete records including duplicates, except for run and compiler IDs, installation paths, project roots and those reviewed moves. Check the compiler IDs against the release manifest separately. A changed finding, unknown, graph size, column or witness still fails the comparison.
+Supply the expected number of records, both absolute `rust-src` library directories and both absolute project roots. Each row in the moves file gives a library path, the old line and the new line separated by spaces. Start with an empty file on a new release. Review each move in context. The tool requires the two lines to have identical text. It compares complete records including duplicates, except for run and compiler IDs, installation paths, project roots, the matrix's temporary vendor directory and those reviewed moves. Check the compiler IDs against the release manifest separately. A changed finding, unknown, graph size, column or witness still fails the comparison.
 
 ## Match the project
 
@@ -66,7 +66,7 @@ Keep the current stable release and one previous reviewed release on x86-64 Linu
 
 For planning, allow half a day to a day of engineering review per compiler on this host. This is an estimate, with extra time for compiler API or rule changes. There is no guaranteed release-day update. Rust builds Clippy in the same tree and can change both sides of an interface together. Only the Rust project can add official rustup components or provide its host build fleet. A separate project must track beta, maintain its adapters, test each host and distribute its own archives.
 
-A two-release build with local caches took 26 and 18 seconds for the drivers and 24 seconds for the command on a shared Ryzen 9 9950X. The drivers were about 1.3 MB each and the command 3.5 MB. The archive including licenses was about 2.3 MB. A minimal Rust 1.101.0 installation used 582 MiB. The 248-control matrix alone took about 2–5 minutes per compiler on that machine. Allow additional time and disk for toolchains, development components, cold builds and the other tests. Store one archive and its authenticated manifest per checker version and host.
+A two-release build with local caches took 26 and 18 seconds for the drivers and 24 seconds for the command on a shared Ryzen 9 9950X. The drivers were about 1.3 MB each and the command 3.5 MB. The archive including licenses was about 2.3 MB. A minimal Rust 1.101.0 installation used 582 MiB. The 258-control matrix took about 65 seconds per stable compiler on that machine. Allow additional time and disk for toolchains, development components, cold builds and the other tests. Store one archive and its authenticated manifest per checker version and host.
 
 Each additional host needs a native job for every supported compiler, reviewed standard crate hashes, host-specific rules and a minimal consumer. Linux AArch64 needs its own linker baseline and platform code review. Apple Silicon needs Mach-O library lookup, a deployment target, Developer ID signing and notarization for distribution. Windows needs a port of the Unix process, filesystem and signal handling, DLL discovery and a Windows installer. Only `x86_64-unknown-linux-gnu` has been tested. The glibc floor is checked from ELF requirements, without a test on a glibc 2.17 system.
 
@@ -76,7 +76,7 @@ Include Bloodlust's Apache-2.0 license, applicable copyright and attribution not
 
 **Stable compiler through private interfaces.** The official stable distributions include `rustc-dev` for this host. The driver configures MIR encoding, optimization and inlining through compiler callbacks. It does not enable unstable syntax for the project. For example, the ordinary and analyzed builds of `proc-macro2` 1.0.112 produced identical build script output. The driver tests also require the compiler to reject a project feature gate.
 
-The move from `nightly-2026-11-10` to 1.101.0 required no compiler API adapter. All 248 controls passed on both. The comparison of 62 records, including two external library checks, matched after accounting for compiler and run identities, source roots and [five moved lines](../checker/dist/nightly-to-1.101.moves). Changes to the Unix socket poll descriptor initialization and the process status implementation preserve the same network and process operations.
+The move from `nightly-2026-11-10` to 1.101.0 required no compiler API adapter. All 258 controls and 43 driver tests passed on both. The comparison of 105 records, including two external library checks, matched after accounting for compiler and run identities, source roots and [five moved lines](../checker/dist/nightly-to-1.101.moves). Changes to the Unix socket poll descriptor initialization and the process status implementation preserve the same network and process operations.
 
 Rust 1.100.1 needs four adapters for compiler entry, tool attributes, generic arguments and caller bounds. The abort, floor and square root intrinsics have different names. The reference-count overflow panic moved from `alloc::sync` to `alloc::rcs::arc`. In the same inputs, verdicts, unknowns, allocations and services matched. The [vector helper](https://github.com/rust-lang/rust/blob/1.101.0/library/alloc/src/vec/mod.rs#L3962) became `from_elem_global`, changing 24 witness names. The [panic macros](https://github.com/rust-lang/rust/blob/1.101.0/library/core/src/panic.rs#L72) call [a new helper](https://github.com/rust-lang/rust/blob/1.101.0/library/core/src/panicking.rs#L472), adding one panic node in three records. Standard library positions moved too.
 
