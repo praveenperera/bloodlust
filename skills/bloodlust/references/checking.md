@@ -6,12 +6,14 @@
 
 It runs on `x86_64-unknown-linux-gnu` with stable Rust 1.101.0 through its private compiler interfaces. Select that release for your project. Keep the unstable feature setting local to the driver build. Ask before you install a toolchain on someone's machine.
 
-The checker must have the version of `bloodlust` in `Cargo.lock`, so put that version after `--version` below. `cargo bloodlust --version` prints the installed version and the compiler that it needs. Before 0.1.2, the command doesn't have this option. `cargo install --list` shows every version, as `bloodlust-checker`.
+The checker must have the version of `bloodlust` in `Cargo.lock`, so put that version after `--version` below. `cargo bloodlust --version` prints the installed version and the compiler that it needs.
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.1.2 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.2.0 --all-features --locked
 ```
+
+The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.2.0/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
@@ -74,7 +76,7 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 
 The path of a contract includes its modules, as in `crate::video::fade`.
 
-The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
+The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
 The result goes to standard error, after Cargo's progress, and to the JSON file.
 
@@ -92,7 +94,7 @@ result: pass, 1 contract holds
 
 **Established:** in this build, no path from `fade` reaches a service or a heap request, given the listed assumptions and the checker's rules for the standard library. **Not established:** another target, profile, feature set, or compiler, correct results, freedom from panics, or a positive budget. The output marks a positive budget as checked only when the code runs.
 
-Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches. Before 0.1.2, the command built the whole program, and its output had no `scope` line.
+Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches.
 
 Use `--lib` for a library. Add `--features`, `--no-default-features`, or `--all-features` for other builds, and keep one expectation file for each. Contracts in dependencies aren't listed, so check each package that declares some.
 
@@ -200,7 +202,7 @@ result: not judged, the contracts differ from the expectation file
 
 ## Repeated checks
 
-The first check compiles all dependencies. Since 0.1.2, later ones reuse them and only analyze the selected target, which happens on every run. Each working directory, package, target, profile, and feature set has its own build, so run the command from the same directory every time.
+The first check compiles all dependencies. Later ones reuse them and only analyze the selected target, which happens on every run. Each working directory, package, target, profile, and feature set has its own build, so run the command from the same directory every time.
 
 | In your project | Compiled again, besides the selected target |
 |---|---|
@@ -217,12 +219,10 @@ With all dependencies vendored, a build script can cause a full rebuild.
 - When the default directory can't be used, the command prints a warning, compiles everything, and still judges the contracts
 - Don't edit source files while a check runs
 
-Before 0.1.2, every check compiles everything.
-
 ## CI
 
-Install the checker with the two commands above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts, next to your normal `cargo build` and tests. Fail the job on every status except 0. Never run `inventory` in CI to create the file that `check` reads.
+Install the checker as above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts, next to your normal `cargo build` and tests. Fail the job on every status except 0. Never run `inventory` in CI to create the file that `check` reads.
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.1.2/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.1.2/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.2.0/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.2.0/docs/rules-and-limits.md) lists the operations that the checker knows.
