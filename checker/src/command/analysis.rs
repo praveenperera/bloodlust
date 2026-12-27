@@ -206,11 +206,12 @@ pub(super) fn analyze(
     // the private build stays locked until its dependency records have been read
     let comparison = outer
         .map(|options| {
-            super::automatic::compare(options, artifact, toolchain.pin.host.as_str())
-                .map_err(|error| AnalysisError::Dependencies {
+            super::automatic::compare(options, artifact, toolchain.pin.host.as_str()).map_err(
+                |error| AnalysisError::Dependencies {
                     package: unit.package.to_string(),
                     reason: error.to_string(),
-                })
+                },
+            )
         })
         .transpose();
     evidence.publish(cache, &unit.workspace);

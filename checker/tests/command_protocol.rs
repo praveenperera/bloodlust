@@ -1237,7 +1237,11 @@ fn libraries_are_selected_by_kind() {
     use_library(&mut setup, json!(["cdylib", "rlib"]));
     let report = setup.run(&args).complete(0);
     assert_eq!(report.build().target.name.as_str(), "frame_lib");
-    assert!(setup.calls().contains("--lib --all-features --profile dev\n"));
+    assert!(
+        setup
+            .calls()
+            .contains("--lib --all-features --profile dev\n")
+    );
 
     use_library(&mut setup, json!(["proc-macro"]));
     setup.run(&args).tool_failure("is not a Rust library");

@@ -67,6 +67,30 @@ all|types)
     ;;
 esac
 case ${3:-all} in
+all|trim)
+    cp Cargo.toml base
+    printf '\n[profile.dev]\ntrim-paths="all"\n' >>Cargo.toml
+    sed -i 's/"unlimited"/"none"/' expect.json
+    printf '#[bloodlust::contract(effects(), no_alloc)]\npub fn run() { helper::work(); }\n' >src/lib.rs
+    "${check[@]}" 2>cold || { cat cold; exit 1; }
+    grep 'Checking helper ' cold
+    "${check[@]}" 2>warm || { cat warm; exit 1; }
+    if grep 'Checking helper ' warm; then exit 1; fi
+    jq -e '.report.roots[0].rule_hits | .["meter::enter-budget"] > 0 and .["meter::budget-guard-drop"] > 0' result.json
+    cargo bloodlust enable
+    cargo check -p probe
+    cp helper/src/lib.rs original
+    echo 'pub fn work() { let _ = std::time::Instant::now(); }' >helper/src/lib.rs
+    if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
+    jq -es 'any(.[]; .message.level=="error" and (.message.message|contains("BL101"))
+        and any(.message.spans[]; .is_primary and .file_name=="src/lib.rs" and .line_start==2))' out || { cat err out; exit 1; }
+    cargo bloodlust disable
+    mv original helper/src/lib.rs
+    mv base Cargo.toml
+    sed -i 's/"none"/"unlimited"/' expect.json
+    ;;
+esac
+case ${3:-all} in
 all|features)
     source_file 'helper::work();'
     cargo bloodlust enable
@@ -104,7 +128,7 @@ case ${3:-all} in
 all|editor)
     source_file 'let _x: u32 = true;'
     cargo bloodlust enable
-    if cargo check -p probe --message-format=json >out 2>err; then exit 1; fi
+    if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
     jq -es 'any(.[]; .message.code.code=="E0308" and any(.message.spans[]; .is_primary and .line_start==2))' out
     source_file 'let unused = 3;'
     cargo check -p probe --message-format=json >out 2>err
@@ -112,7 +136,7 @@ all|editor)
     if grep -F 'unused variable' err; then exit 1; fi
     source_file ''
     sed -i 's/crate::run/crate::missing/' expect.json
-    if cargo check -p probe --message-format=json >out 2>err; then exit 1; fi
+    if cargo check -p probe --message-format=json >out 2>err; then cat err; exit 1; fi
     for code in BL301 BL302; do
         jq -es --arg code "$code" 'any(.[]; .message.level=="error" and (.message.message | contains($code)))' out
     done
