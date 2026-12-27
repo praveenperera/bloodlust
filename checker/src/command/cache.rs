@@ -122,6 +122,7 @@ impl Inputs {
             let mut file = Hasher::new();
             file.update_reader(File::open(path)?)?;
             hash.update(file.finalize().as_bytes());
+            hash.update(&[u8::from(has_rival(path)?)]);
         }
         Ok(hash.finalize().to_hex().to_string())
     }
@@ -130,8 +131,34 @@ impl Inputs {
         match self {
             Self::Registry | Self::Selected => Ok(false),
             Self::ExpandAgain => Ok(true),
-            Self::Tracked { paths, digest } => Ok(Self::hash(paths)? != *digest),
+            Self::Tracked { paths, digest } => match Self::hash(paths) {
+                Ok(current) => Ok(current != *digest),
+                // a moved or deleted file changes only the crate that read it
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(error) => Err(error),
+            },
         }
+    }
+}
+
+/// Looks for the second file that `mod name;` could mean, which makes the compiler refuse both
+///
+/// Nothing else reports a new one, because a build lists only the files that it has read
+fn has_rival(source: &Path) -> io::Result<bool> {
+    if source.extension() != Some(OsStr::new("rs")) {
+        return Ok(false);
+    }
+    let rival = if source.file_name() == Some(OsStr::new("mod.rs")) {
+        source
+            .parent()
+            .map(|module| module.with_added_extension("rs"))
+    } else {
+        Some(source.with_extension("").join("mod.rs"))
+    };
+    match rival.map(|path| path.try_exists()).transpose() {
+        // a file has the name of the module directory
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => Ok(false),
+        exists => Ok(exists?.unwrap_or(false)),
     }
 }
 
