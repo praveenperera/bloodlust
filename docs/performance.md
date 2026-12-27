@@ -10,7 +10,7 @@ The original studies compare Bloodlust with plain Rust. The follow-up tests comp
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as lists on the heap.** For real cache keys, new lists take about 3% longer than new lists on the heap. Lists that are kept and used again take about 1% longer than the same lists on the heap. A program that only fills one list with `try_push` takes 1.7 times as long as with `push` on the heap. [Lists in fixed storage](#lists-in-fixed-storage) has the details.
 - **Keeping a list saves more than choosing its storage.** Lists that are cleared and used again beat new lists in every comparison, on the heap and in `Scratch`.
-- **The first version after 0.3.1 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.1](#what-changed-after-031) lists both.
+- **Version 0.3.2 makes `try_push` faster and cache keys slightly slower.** One long list takes 25% less time with `try_push`. Cache keys take 1% to 2% longer in some of the comparisons, which is 4 to 9 ns per key. [What changed after 0.3.1](#what-changed-after-031) lists both.
 - **A clean build took about 5 CPU seconds longer in dev and 7 in release** in the original study, mostly for the dependencies of the macro. [Fewer parser features](#macro-dependencies-after-031) have since cut about 0.9 seconds from a clean release build. After an edit, the difference is 0.01 to 0.04 CPU seconds.
 - **A `cargo bloodlust check` from scratch costs about as much as a clean build with the same compiler.** The difference was too small to measure with five pairs. The intervals still allow up to about a fifth more CPU time. Since 0.1.2, later checks [reuse dependencies](cli.md#dependency-cache), which these measurements do not cover.
 
@@ -556,7 +556,7 @@ The price buys two things. A full buffer is an error instead of an abort, and a 
 
 ### What changed after 0.3.1
 
-The first version after 0.3.1 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
+Version 0.3.2 does less work for each value that `try_push` adds. The table compares the library before and after that change in the same programs. The address of a loop can change its time by more than the change itself, so both versions were linked in 12 random orders of their functions, with 5 pairs of processes for each order. Every value is the mean over the orders, and ± is its standard error.
 
 | Lists | Before, ns | After, ns | Change |
 |---|---|---|---|

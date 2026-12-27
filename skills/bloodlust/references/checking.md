@@ -10,10 +10,10 @@ The checker must have the version of `bloodlust` in `Cargo.lock`, so put that ve
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.1 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.2 --all-features --locked
 ```
 
-The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
+The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.2/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
@@ -254,4 +254,4 @@ Install the checker as above on an `x86_64` Linux runner, and run one `check` fo
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.3.1/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.3.2/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.3.2/docs/rules-and-limits.md) lists the operations that the checker knows.

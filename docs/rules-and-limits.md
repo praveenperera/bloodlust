@@ -341,7 +341,7 @@ A result lists the boundaries that it relied on.
 
 These hold for every result.
 
-- The selected compiler gives correct bodies for the build that was checked. Use that same compiler for the release build
+- The selected compiler gives correct bodies for the build that was checked, also when it reuses its own results from an earlier check. Use that same compiler for the release build
 - The rules describe the selected standard library correctly. A test fails when a rule names nothing in it
 - Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
 - Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
