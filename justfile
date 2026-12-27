@@ -678,10 +678,7 @@ release-check $tag:
             exit 1
         fi
     done
-    if ! grep -qxF -- "## $version" CHANGELOG.md; then
-        echo "error: CHANGELOG.md has no entry for $version" >&2
-        exit 1
-    fi
+    awk -v version="$version" -f .github/release-notes.awk CHANGELOG.md >/dev/null
     just _skill-version
     echo "$tag: {{ published }}"
 
@@ -713,9 +710,14 @@ driver-sysroot:
 driver-archive: _pin-check
     {{ pin_env }} BLOODLUST_GLIBC_SYSROOT="$PWD/_scratch/driver-glibc/x86_64-conda-linux-gnu/sysroot" bash checker/dist/build.sh
 
-# verify the archive with only a fresh minimal toolchain
+# verify the archive with only a fresh minimal toolchain, building it unless already staged
 [script]
-driver-consumer: driver-archive
+driver-consumer $source="build": _pin-check
+    case "$source" in
+        build) just driver-archive ;;
+        existing) ;;
+        *) echo "expected build or existing" >&2; exit 1 ;;
+    esac
     test_home=$(mktemp -d)
     trap 'rm -rf "$test_home"' EXIT
     for release in $(jq -r '.channel,.additional[].channel' checker/toolchain-pin.json); do

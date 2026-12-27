@@ -83,3 +83,9 @@ The move from `nightly-2026-11-10` to 1.101.0 required no compiler API adapter. 
 **Source analysis without rustc.** Editor resolution is useful for hints. It does not establish which implementation, generated code and drop glue the actual compilation selected. In Rust 1.101.0, rust-analyzer can report a [missing procedural macro expander](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/rust-analyzer/crates/hir-expand/src/proc_macro.rs#L286). Its [MIR lowering](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/rust-analyzer/crates/hir-ty/src/mir/lower.rs#L852) explicitly rejects forms including `await` and inline assembly. An unresolved expansion can contain an entire contract or an effect. A source-only pass cannot replace the compiler-backed result.
 
 **Other tools.** [Dylint](https://github.com/trailofbits/dylint#readme) manages drivers and caches by toolchain. [Marker](https://github.com/rust-marker/marker#readme) automates installation of its nightly dependency. [Miri](https://github.com/rust-lang/miri#readme) ships as a nightly rustup component. [Kani](https://github.com/model-checking/kani#readme) has a setup step and [selects compiler components](https://github.com/model-checking/kani/blob/main/rust-toolchain.toml). [Creusot](https://github.com/creusot-rs/creusot#readme) uses rustup and a separate installer. Those installation patterns cannot make rustc's private interfaces stable.
+
+## Rehearse a release
+
+Run **Check driver archive** from the Actions tab on the commit you want to test. The workflow saves the archive and checksum in the `bloodlust-driver` artifact. A retry uses the saved files. The manual run has read access and cannot publish a release.
+
+To test that archive locally, copy both files to `checker/target` in a checkout of the same commit. Run `just driver-toolchains`, then `just driver-consumer existing`. This form skips the archive build and tests the saved files with a fresh minimal Rust installation.

@@ -1,14 +1,80 @@
 name: Check driver archive
+
 on:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact:
+        value: ${{ jobs.linux.outputs.artifact }}
+      archive:
+        value: ${{ jobs.linux.outputs.archive }}
+      sha256:
+        value: ${{ jobs.linux.outputs.sha256 }}
+
 permissions:
   contents: read
+  actions: read
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.previous.outputs.id || steps.store.outputs.artifact-id }}
+      archive: ${{ steps.verify.outputs.archive }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just
       - run: just driver-toolchains
-      - run: just driver-sysroot
-      - run: just driver-consumer
+
+      # the run ID survives retries. Keep the first archive even if the consumer test failed
+      - name: Find the archive from an earlier attempt
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=bloodlust-driver" |
+            jq -er 'if .total_count == 0 then "id="
+                    elif .total_count == 1 and .artifacts[0].expired == false then "id=\(.artifacts[0].id)"
+                    else error("missing or ambiguous driver archive") end' >> "$GITHUB_OUTPUT"
+      - name: Build the archive
+        if: steps.previous.outputs.id == ''
+        run: |
+          just driver-sysroot
+          just driver-archive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: store
+        if: steps.previous.outputs.id == ''
+        with:
+          name: bloodlust-driver
+          path: |
+            checker/target/bloodlust-*.tar.gz
+            checker/target/bloodlust-*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.previous.outputs.id != ''
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ steps.previous.outputs.id }}
+          merge-multiple: true
+          path: checker/target
+      - name: Check the saved archive in a clean home
+        id: verify
+        run: |
+          cd checker/target
+          files=(bloodlust-*.tar.gz)
+          [[ ${#files[@]} == 1 ]]
+          archive=${files[0]}
+          sha256sum "$archive" | cmp - "$archive.sha256"
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          cd ../..
+          just driver-consumer existing
+          echo "$digest  checker/target/$archive" | sha256sum -c -
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
