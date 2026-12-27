@@ -52,6 +52,13 @@ fn cycles_need_fresh_successes_from_the_current_argument() {
     #[root] fn swapped(s:&mut Steps<'static>,other:&mut Option<Steps<'static>>) {
         loop {std::mem::swap(s,other.as_mut().unwrap()); charge(s);}
     }
+    #[root] fn raw_swap(s:&mut Steps<'static>, other:&mut Option<Steps<'static>>) {
+        loop {unsafe {std::ptr::swap(s,other.as_mut().unwrap())}; charge(s);}
+    }
+    fn exchange<T>(s:&mut T, other:&mut T) {std::mem::swap(other,s);}
+    #[root] fn indirect_swap(s:&mut Steps<'static>,other:&mut Option<Steps<'static>>) {
+        loop {exchange(s,other.as_mut().unwrap()); charge(s);}
+    }
     #[root] fn through_helper(s:&mut Steps<'_>, n:u32) {
         for _ in 0..n { let _ = helper(s,n); }
     }
@@ -93,6 +100,6 @@ fn cycles_need_fresh_successes_from_the_current_argument() {
             );
         }
     }
-    assert_eq!(roots.len(), 26);
+    assert_eq!(roots.len(), 28);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

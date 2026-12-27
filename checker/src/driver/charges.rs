@@ -11,7 +11,7 @@ use rustc_middle::{
         self, BasicBlock, Local, Operand, Place, ProjectionElem, Rvalue, StatementKind,
         TerminatorKind,
     },
-    ty::Ty,
+    ty::{self, Instance, Ty},
 };
 
 use super::{
@@ -137,10 +137,14 @@ impl Plan {
         function: NodeId,
         mir: &mir::Body<'tcx>,
         body: &mut Body,
+        instance: Instance<'tcx>,
     ) -> Self {
+        let concrete = |ty| super::visit::instantiate(walker.tcx, instance, ty);
         let parameters = mir
             .args_iter()
-            .filter(|&local| budget(walker, mir.local_decls[local].ty))
+            .filter(|&local| {
+                concrete(mir.local_decls[local].ty).is_some_and(|ty| budget(walker, ty))
+            })
             .map(Local::as_usize)
             .collect::<Vec<_>>();
         let mut plan = Self {
@@ -153,8 +157,15 @@ impl Plan {
             let at = bb.as_usize();
             // a reference passed to a helper can outlive a write through a different reborrow
             if data.statements.iter().any(|s| {
-                matches!(&s.kind, StatementKind::Assign(pair)
-                if pair.0.is_indirect() && budget(walker,pair.0.ty(&mir.local_decls,walker.tcx).ty))
+                let StatementKind::Assign(pair) = &s.kind else {
+                    return false;
+                };
+                let could_be_budget = |place: Place<'tcx>| {
+                    concrete(place.ty(&mir.local_decls, walker.tcx).ty)
+                        .is_none_or(|ty| budget(walker, ty))
+                };
+                (pair.0.is_indirect() && could_be_budget(pair.0))
+                    || matches!(pair.1, Rvalue::RawPtr(_,place) if could_be_budget(place))
             }) {
                 body.blocks[at].events.push(Event::Unknown(
                     Fact::Steps,
@@ -187,12 +198,20 @@ impl Plan {
                 arguments = vec![(2, 1)];
             }
             let operation = walker.input.key(callee);
-            if matches!(
-                operation,
-                Some("core::mem::swap" | "core::mem::replace" | "core::mem::take")
-            ) && args
-                .first()
-                .is_some_and(|a| budget(walker, a.node.ty(&mir.local_decls, walker.tcx)))
+            // any library call with write access could replace the budget, even through
+            // a second argument. User helpers have their writes checked in their own MIR
+            if operation.is_some()
+                && !matches!(operation, Some(TICK | MANY | LEND))
+                && args.iter().any(|a| {
+                    let Some(ty) = concrete(a.node.ty(&mir.local_decls, walker.tcx)) else {
+                        return true;
+                    };
+                    match ty.kind() {
+                        ty::Ref(_, inner, mir::Mutability::Mut)
+                        | ty::RawPtr(inner, mir::Mutability::Mut) => budget(walker, *inner),
+                        _ => false,
+                    }
+                })
             {
                 body.blocks[at].events.push(Event::Unknown(
                     Fact::Steps,

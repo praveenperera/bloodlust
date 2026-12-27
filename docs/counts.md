@@ -74,7 +74,7 @@ fn skip(input: &mut &[u8], steps: &mut Steps<'_>) -> Result<(), StepsExhausted> 
 
 One unit means what the author chooses. It does not measure time or instructions. A successful `tick` or a `tick_n` with a known positive amount can cover a loop. A failed charge cannot. For example, `let _ = steps.tick();` permits an infinite loop after exhaustion. Returning an error with `?`, leaving the loop on `Err`, or panicking on error makes that difference visible to the checker.
 
-The budget must come from a parameter or a loan through `Steps::lend`. The checker follows moves and reborrows for each call. A tick on an unrelated value cannot establish the claim. Creating a new budget is a separate finding even in straight-line code. The checker can reject a valid loop if it loses track of a reference, an amount or the result of the charge. Use a direct reborrow and test the result immediately.
+The budget must come from a parameter or a loan through `Steps::lend`. The checker follows moves and reborrows for each call. A tick on an unrelated value cannot establish the claim. Swapping budgets, taking a raw pointer to a budget or giving a library function unreviewed write access can prevent a proof. Creating a new budget is a separate finding even in straight-line code. The checker can reject a valid loop if it loses track of a reference, an amount or the result of the charge. Use a direct reborrow and test the result immediately.
 
 The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
 

@@ -163,7 +163,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             );
         }
 
-        recording.finish(self.walker, body);
+        recording.finish(self.walker, body, self.instance);
         Ok(())
     }
 
@@ -685,16 +685,23 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     where
         T: TypeFoldable<TyCtxt<'tcx>>,
     {
-        let tcx = self.walker.tcx;
-
-        self.instance
-            .try_instantiate_mir_and_normalize_erasing_regions(
-                tcx,
-                TypingEnv::fully_monomorphized(),
-                EarlyBinder::bind(tcx, value),
-            )
-            .ok()
+        instantiate(self.walker.tcx, self.instance, value)
     }
+}
+
+/// Use the walk's substitutions for inlined scopes and local types in the same body
+pub(super) fn instantiate<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
+    tcx: TyCtxt<'tcx>,
+    owner: Instance<'tcx>,
+    value: T,
+) -> Option<T> {
+    owner
+        .try_instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            TypingEnv::fully_monomorphized(),
+            EarlyBinder::bind(tcx, value),
+        )
+        .ok()
 }
 
 /// The only assignment of a local

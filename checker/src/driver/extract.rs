@@ -382,9 +382,14 @@ impl Recording {
         });
     }
 
-    pub(super) fn finish<'tcx>(mut self, walker: &mut Walker<'tcx>, mir: &mir::Body<'tcx>) {
+    pub(super) fn finish<'tcx>(
+        mut self,
+        walker: &mut Walker<'tcx>,
+        mir: &mir::Body<'tcx>,
+        instance: rustc_middle::ty::Instance<'tcx>,
+    ) {
         if walker.input.needs_steps {
-            let plan = charges::Plan::read(walker, self.function, mir, &mut self.body);
+            let plan = charges::Plan::read(walker, self.function, mir, &mut self.body, instance);
             walker.input.plans.insert(self.function, plan);
             for scope in &mir.source_scopes {
                 if let Some((instance, span)) = scope.inlined
