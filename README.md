@@ -10,7 +10,7 @@
 Bloodlust checks contracts on Rust functions.
 
 - `effects(...)` declares which host services a function can reach (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
-- `no_alloc` and `budget(...)` cap heap requests for a call
+- `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
 Runtime budgets and scoped resources work on stable Rust. Static service and `no_alloc` checks use a separate command, `cargo bloodlust check`, which needs one pinned nightly compiler.
@@ -40,8 +40,8 @@ cargo +nightly-2026-11-10 install bloodlust-checker --all-features --locked
 
 | Feature | Gives you | Also builds |
 |---|---|---|
-| `contract` | `#[contract(effects(...))]` | `bloodlust-macros` and its dependencies, such as `syn` |
-| `budget` | `Counting`, `prepare_thread`, `check` and `Limits`, and the limits of a contract | nothing |
+| `contract` | `#[contract(effects(...))]` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
+| `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
 | `linear` | `linear::run` and its types | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
 
@@ -59,7 +59,7 @@ To pick individual features, turn the defaults off. This builds only scoped reso
 bloodlust = { version = "0.2", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile, and the error names the missing feature, so a limit is never accepted without the code that enforces it.
+No feature turns another one on. A contract with plain `no_alloc` or `budget(...)` needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -104,6 +104,30 @@ fn main() {
 ```
 
 `draw` panics on return if it allocated, and `copy_frame` panics on return if it went over its budget. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs).
+
+### Choosing a heap check
+
+Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature. If another crate re-exports `contract`, you can use this form without a direct dependency on `bloodlust`.
+
+```toml
+[dependencies]
+bloodlust = { version = "0.2", default-features = false, features = ["contract"] }
+```
+
+```rust
+#[bloodlust::contract(effects(), no_alloc(static))]
+fn draw(sample: u8, pixels: &mut [u8; 4]) {
+    *pixels = [sample ^ 0x55, 7, 3, 255];
+}
+
+let mut pixels = [0; 4];
+draw(2, &mut pixels);
+assert_eq!(pixels, [87, 7, 3, 255]);
+```
+
+Both forms of `no_alloc` get the same static check. A possible heap request breaks the contract. An unresolved call leaves it undecided. Either result fails the check.
+
+Choose **`no_alloc`** if you also want a guard on each call, including in builds you don't run through the checker. With `no_alloc(static)`, a normal Cargo build checks syntax only. There's no guard, even when `budget` is enabled. Switching forms changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 
@@ -226,14 +250,14 @@ The two commands under [Install](#install) set up a CI runner too.
 
 ## Allocators and threads
 
-The final binary wraps its existing global allocator once. Libraries shouldn't install one.
+For run-time budgets, the final binary wraps its existing global allocator once. Libraries shouldn't install one.
 
 ```rust,ignore
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)` or `linear` needs neither.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, or `linear` needs neither step.
 
 ## What a result means
 

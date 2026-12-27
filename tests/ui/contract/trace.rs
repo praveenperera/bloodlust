@@ -23,6 +23,27 @@ fn plain_tail(_argument: Noisy) -> u8 {
     Noisy("temporary").value()
 }
 
+#[contract(effects(), no_alloc(static))]
+fn unguarded_tail(_argument: Noisy) -> u8 {
+    let _local = Noisy("local");
+    Noisy("temporary").value()
+}
+
+#[contract(effects(), no_alloc(static))]
+fn unguarded_outer() -> u8 {
+    #[contract(effects(), no_alloc)]
+    fn guarded() -> u8 {
+        #[contract(effects(), no_alloc(static))]
+        fn unguarded_inner() -> u8 {
+            record("inner");
+            8
+        }
+        unguarded_inner()
+    }
+    record("outer");
+    guarded()
+}
+
 #[contract(effects(), budget(allocations = 4))]
 fn tail(_argument: Noisy) -> u8 {
     let _local = Noisy("local");
@@ -115,6 +136,10 @@ fn main() {
     };
     assert_eq!(plain_tail(Noisy("argument")), 1);
     assert_events(&[order[0], order[1], "argument"]);
+    assert_eq!(unguarded_tail(Noisy("argument")), 1);
+    assert_events(&[order[0], order[1], "argument"]);
+    assert_eq!(unguarded_outer(), 8);
+    assert_events(&["outer", "open crate::guarded WINDOW", "inner", "close"]);
     assert_eq!(tail(Noisy("argument")), 1);
     assert_events(&[
         "open crate::tail Requests(4)",

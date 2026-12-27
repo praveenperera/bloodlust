@@ -42,7 +42,7 @@ const EXPECTED: [(Area, usize); 13] = [
     (Area::Allocator, 17),
     (Area::Scratch, 7),
     (Area::Integration, 12),
-    (Area::Features, 11),
+    (Area::Features, 23),
 ];
 
 /// Cargo builds that run at the same time

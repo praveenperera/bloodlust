@@ -43,7 +43,8 @@ diff proofs/checker/trusted.txt "$work/trusted" || {
 
 # prints the summary line of the prover, which is missing when the code did not even compile
 verify() { # package directory, target directory, threads, log
-    (cd "$1" && CARGO_TARGET_DIR=$2 cargo verus focus --locked -- --num-threads "$3") > "$4" 2>&1 || true
+    # the breadth-first search invariant can exceed the default solver budget
+    (cd "$1" && CARGO_TARGET_DIR=$2 cargo verus focus --locked -- --num-threads "$3" --rlimit 30) > "$4" 2>&1 || true
     sed -n 's/^verification results:: //p' "$4"
 }
 

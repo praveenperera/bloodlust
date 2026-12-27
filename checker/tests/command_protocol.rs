@@ -631,6 +631,45 @@ fn different_roots_are_an_inventory_mismatch() {
 }
 
 #[test]
+fn dropping_the_guard_requires_review_and_changes_the_summary() {
+    let mut setup = Setup::new("static-only");
+    let allocation = json!({"kind": "none-static-only"});
+    setup.report["roots"][0]["declared"]["allocation"] = allocation.clone();
+    // a guard in the report would contradict the declaration
+    setup.check().tool_failure("a derived field does not match");
+    setup.report["roots"][0]["check_mode"] = json!("static-zero-only");
+    let changed = setup.check();
+    assert!(matches!(
+        changed.mismatches().as_slice(),
+        [InventoryMismatch::Changed { .. }]
+    ));
+    assert!(changed.stderr.contains("reviewed: effects(), no_alloc\n"));
+    assert!(
+        changed
+            .stderr
+            .contains("found:    effects(), no_alloc(static) (checker only, no run-time guard)")
+    );
+
+    let printed = setup.run(&INVENTORY);
+    assert_eq!(printed.code, Some(0), "{}", printed.stderr);
+    setup.expect["roots"][0]["allocation"] = allocation;
+    assert_eq!(from_str::<Value>(&printed.stdout).unwrap(), setup.expect);
+    let checked = setup.check();
+    checked.complete(0);
+    assert!(
+        checked
+            .stderr
+            .contains("only the checker enforces `no_alloc(static)`")
+    );
+    assert!(checked.stderr.contains("There is no run-time guard."));
+    let result: Value = from_str(&checked.result).unwrap();
+    assert_eq!(
+        result["report"]["roots"][0]["check_mode"],
+        "static-zero-only"
+    );
+}
+
+#[test]
 fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
     let limited =
         |allocations: u64| json!({"kind": "limited", "allocations": allocations, "bytes": 4096});
