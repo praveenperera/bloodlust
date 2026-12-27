@@ -42,6 +42,11 @@ finding() {
         and (.message.message|contains($code)) and any(.message.spans[];
         .is_primary and .file_name=="src/lib.rs" and .line_start==2))' messages
 }
+status=0
+cargo bloodlust disable >log 2>&1 || status=$?
+[[ $status == 2 ]]
+grep -F 'automatic checks are not enabled in this directory. Missing .cargo/bloodlust.json' log
+cmp original .cargo/config.toml
 refuse 'wrapper conflict' env RUSTC_WRAPPER=sccache cargo-bloodlust enable
 echo 'rustc-wrapper = "sccache"' >>.cargo/config.toml
 cp .cargo/config.toml with-wrapper

@@ -184,15 +184,21 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
 
 pub(in crate::command) fn disable() -> Result<CheckStatus, CommandError> {
     let dir = Path::new(".cargo");
+    let state = dir.join(STATE);
+    let bytes = fs::read(&state).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => settings(format!(
+            "automatic checks are not enabled in this directory. Missing {}",
+            state.display()
+        )),
+        _ => settings(format!("cannot read {}: {error}", state.display())),
+    })?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(settings)?;
     let path = config(dir);
     if path.is_symlink() {
         return Err(settings(
             "restore the project Cargo configuration before disabling Bloodlust",
         ));
     }
-    let state = dir.join(STATE);
-    let project: Project =
-        serde_json::from_slice(&fs::read(&state).map_err(settings)?).map_err(settings)?;
     let mut doc = document(&path).map_err(settings)?;
     if let Some(build) = doc.get_mut("build").and_then(Item::as_table_like_mut)
         && build.get(WRAPPER).and_then(Item::as_str).map(Path::new) == Some(&project.wrapper)
