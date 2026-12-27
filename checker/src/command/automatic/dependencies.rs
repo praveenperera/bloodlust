@@ -3,6 +3,8 @@
 //! Cargo metadata unifies features across workspace members. Only the fingerprints of
 //! the artifacts selected by this compilation describe the units that rustc received.
 
+mod native;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,
@@ -155,8 +157,10 @@ impl Node {
             if let [LocalInput::Precalculated(value)] = record.local.as_slice()
                 && package_mtime(value)
             {
-                let stdout = parent(parent(path)?)?.join("run/stdout");
-                record.local[0] = LocalInput::ScriptOutput(blake3::hash(&fs::read(stdout)?));
+                let unit = parent(parent(path)?)?;
+                let stdout = fs::read(unit.join("run/stdout"))?;
+                record.local[0] =
+                    LocalInput::ScriptOutput(native::script_output(&stdout, &unit.join("out")));
             }
             Vec::new()
         } else {
@@ -267,10 +271,27 @@ fn adjacent(output: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn compare_arguments(outer: &[String], path: &Path) -> io::Result<()> {
+fn compare_arguments(
+    outer: &[String],
+    path: &Path,
+    outer_output: &Path,
+    inner_output: &Path,
+) -> io::Result<BTreeSet<(u64, u64)>> {
     let inner: Vec<String> = serde_json::from_slice(&fs::read(path)?)?;
-    let index = outer.iter().zip(&inner).take_while(|(a, b)| a == b).count();
-    if index != outer.len() || index != inner.len() {
+    let mut scripts = BTreeSet::new();
+    for index in 0..outer.len().max(inner.len()) {
+        if let (Some(left), Some(right)) = (outer.get(index), inner.get(index)) {
+            if left == right {
+                continue;
+            }
+            if index > 0
+                && outer[index - 1] == "-L"
+                && let Some(pair) = native::Search::pair(left, right, outer_output, inner_output)
+            {
+                scripts.insert(pair);
+                continue;
+            }
+        }
         let describe = |args: &[String]| match args.get(index) {
             None => "end of arguments".into(),
             Some(arg)
@@ -288,7 +309,7 @@ fn compare_arguments(outer: &[String], path: &Path) -> io::Result<()> {
             describe(&inner)
         )));
     }
-    Ok(())
+    Ok(scripts)
 }
 
 // Reverse rustc_interface::passes::escape_dep_env without conflating an empty
@@ -336,7 +357,6 @@ pub(in crate::command) fn compare(
     artifact: &Artifact,
     arguments: &Path,
 ) -> io::Result<()> {
-    compare_arguments(&options.arguments, arguments)?;
     let output = options
         .output
         .as_deref()
@@ -346,6 +366,7 @@ pub(in crate::command) fn compare(
         .first()
         .ok_or_else(|| io::Error::other("missing analysis artifact"))?;
     let inner_output = parent(file.as_std_path())?;
+    let mut scripts = compare_arguments(&options.arguments, arguments, output, inner_output)?;
     compare_environment(file.as_std_path())?;
     let inner = Graph::open(inner_output, options.target())?;
     let outer = Graph::open(output, options.target())?;
@@ -404,6 +425,9 @@ pub(in crate::command) fn compare(
                 a.package
             )));
         }
+        if a.record.script_execution() && b.record.script_execution() {
+            scripts.remove(&(actual, analyzed));
+        }
         if a.record.deps.len() != b.record.deps.len() {
             return Err(io::Error::other(format!(
                 "different dependencies of {}",
@@ -421,6 +445,11 @@ pub(in crate::command) fn compare(
             }
             work.push((alias, left, right));
         }
+    }
+    if !scripts.is_empty() {
+        return Err(io::Error::other(
+            "native search paths do not refer to matching build scripts in these builds",
+        ));
     }
     Ok(())
 }

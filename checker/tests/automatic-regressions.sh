@@ -166,6 +166,75 @@ all|scripts)
     ;;
 esac
 case ${3:-all} in
+all|native)
+    cp Cargo.toml base
+    echo 'mimalloc="0.1"' >>Cargo.toml
+    cp "$repo/Cargo.lock" .
+    source_file 'helper::work();'
+    echo '#[global_allocator] static HEAP: bloodlust::Counting<mimalloc::MiMalloc> = bloodlust::Counting::new(mimalloc::MiMalloc);' >>src/lib.rs
+    cargo check -q -p probe
+    cargo bloodlust enable
+    cargo check -p probe
+    cargo check --release -p probe
+    sed -i 's/helper::work();/let _ = std::time::Instant::now();/' src/lib.rs
+    reject mimalloc BL101 cargo check -p probe
+    cargo bloodlust disable
+    mv base Cargo.toml
+
+    # no rerun directives, so Cargo stores a package timestamp and we compare stdout
+    source_file 'helper::work();'
+    cat >helper/build.rs <<'RS'
+use std::env;
+fn main() {
+    let inner = env::var_os("BLOODLUST_DRIVER_REQUEST").is_some();
+    let out = env::var("OUT_DIR").unwrap();
+    let mode = include_str!("mode").trim();
+    let search = |path: &str| println!("cargo::rustc-link-search=native={out}/{path}");
+    match mode {
+        "outside" => println!("cargo::rustc-link-search=native=/tmp/{inner}/debug/build/helper/1234567890abcdef/out"),
+        "external" => println!("cargo::rustc-link-search=native=/opt/{inner}"),
+        "parent" => search("../elsewhere"),
+        "other" => println!("cargo::rustc-link-search={out}"),
+        "all" | "crate" | "framework" => println!("cargo::rustc-link-search={mode}={out}"),
+        "suffix" if inner => search("b"),
+        "extra" if inner => { search("a"); search("b"); }
+        "missing" | "package" if inner => (),
+        "order" if inner => { search("b"); search("a"); }
+        "order" => { search("a"); search("b"); }
+        "stdout" => { search("a"); println!("keep this path: {out}"); }
+        _ => search("a"),
+    }
+}
+RS
+    echo pass >helper/mode
+    cargo check -q -p probe
+    cargo bloodlust enable
+    cargo check -p probe
+    cargo check --release -p probe
+    cargo check -p probe --target "$("$sysroot/bin/rustc" -vV | sed -n 's/^host: //p')"
+    source_file 'let _ = std::time::Instant::now();'
+    reject local-native BL101 cargo check -p probe
+    source_file 'helper::work();'
+    echo stdout >helper/mode
+    reject stdout 'different local inputs for dependency helper' cargo check -p probe
+    for mode in outside external parent other all crate framework suffix extra missing order; do
+        echo "$mode" >helper/mode
+        reject "$mode" 'rustc argument .* differs' cargo check -p probe
+    done
+    echo package >helper/mode
+    cat >build.rs <<'RS'
+fn main() {
+    if std::env::var_os("BLOODLUST_DRIVER_REQUEST").is_some() {
+        println!("cargo::rustc-link-search=native={}/a", std::env::var("OUT_DIR").unwrap());
+    }
+}
+RS
+    reject package 'rustc argument .* differs' cargo check -p probe
+    cargo bloodlust disable
+    rm helper/build.rs helper/mode build.rs
+    ;;
+esac
+case ${3:-all} in
 all|workspace)
     source_file '#[cfg(fast)] let _ = std::time::Instant::now();'
     cargo bloodlust inventory --manifest-path Cargo.toml --workspace --out workspace.json

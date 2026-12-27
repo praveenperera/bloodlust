@@ -354,6 +354,8 @@ The driver creates `report_path` only after analysis, and fails when it already 
 
 For automatic checks the wrapper compares the ordered arguments in the driver’s `report.arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
 
+Cargo gives each build script a private output directory. For a differing `-L native=` argument, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in `cargo::rustc-link-search=native=` and `cargo:rustc-link-search=native=` lines. Other output must match byte for byte.
+
 ### Driver report, schema 2
 
 [`checker/tests/golden/driver-report-v2.json`](../checker/tests/golden/driver-report-v2.json) is the reference.
