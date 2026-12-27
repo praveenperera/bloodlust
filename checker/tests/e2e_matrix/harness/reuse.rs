@@ -284,6 +284,55 @@ fn cache_keeps_inputs_for_earlier_profile_overrides() {
 }
 
 #[test]
+fn selected_queries_do_not_hide_a_changed_step_charge() {
+    fn has_queries(dir: &Path) -> bool {
+        fs::read_dir(dir).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                has_queries(&entry.path())
+            } else {
+                entry.file_name() == "dep-graph.bin" && entry.metadata().unwrap().len() > 0
+            }
+        })
+    }
+
+    let project = project("step-charge");
+    let root = project.fixtures();
+    project.edit(
+        "review.json",
+        r#""effects":[]"#,
+        r#""effects":[],"steps":true"#,
+    );
+    project.write(
+        "src/lib.rs",
+        r#"#[bloodlust::contract(effects(), steps)]
+pub fn read(mut n: u32, steps: &mut bloodlust::Steps<'_>) -> Result<(), bloodlust::StepsExhausted> {
+    while n > 0 {
+        steps.tick_n(1)?;
+        n -= 1;
+    }
+    Ok(())
+}"#,
+    );
+    cargo(&root, &["generate-lockfile"]);
+    let good = check(&root, "kept", "0", 0, "result: pass");
+    assert!(has_queries(&root.join("kept")));
+    let source = fs::File::open(root.join("src/lib.rs")).unwrap();
+    let modified = source.metadata().unwrap().modified().unwrap();
+    // neither the file size nor its modification time reveals the change
+    let original = project.edit("src/lib.rs", "tick_n(1)", "tick_n(0)");
+    source.set_modified(modified).unwrap();
+    let warm = check(&root, "kept", "0", 1, "BL105");
+    assert_eq!(warm.built, ["app"]);
+    assert_eq!(warm.result, check(&root, "cold", "0", 1, "BL105").result);
+    project.write("src/lib.rs", &original);
+    source.set_modified(modified).unwrap();
+    let restored = check(&root, "kept", "0", 0, "result: pass");
+    assert_eq!(restored.built, ["app"]);
+    assert_eq!(restored.result, good.result);
+}
+
+#[test]
 fn cache_recovers_from_a_target_compile_error() {
     let project = local("typo");
     let root = project.fixtures();

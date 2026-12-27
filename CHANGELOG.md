@@ -6,6 +6,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 - Generic contracts can check [collection operations](docs/rules-and-limits.md#library-code-chosen-by-element-type) such as collecting from a slice, `to_vec`, `extend_from_slice`, slice comparisons and sorting. The checker follows the possible library implementations and lists the work that the caller supplies
 - Reports use rules version 8 with schema 3
+- Repeated checks reuse compiler queries and still analyze every contract. On the largest library, [an unchanged check](docs/performance.md#repeated-checks-after-031) used about 70% less CPU time. The dev cache grew from 99 to 277 MiB
 
 ## 0.3.0
 

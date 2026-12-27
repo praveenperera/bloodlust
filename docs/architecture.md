@@ -367,11 +367,18 @@ The command runs `cargo check` from the verified toolchain. Rustc writes depende
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
-| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile and disable incremental queries in the analysis driver |
+| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile |
 | `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
-It also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.
+The analysis driver sets its own incremental directory for the selected unit.
+It keeps rustc queries under that unit's output directory in the verified
+build cache. For dependencies it disables incremental compilation because
+Cargo can reuse the whole artifact. The selected unit tracks a different
+request file on each run. Cargo must invoke the driver again, and the driver
+walks the contracts after compiler analysis and writes a new report.
+
+The command also passes `--config build.rustc-workspace-wrapper=""` to Cargo, because an empty variable does not remove a wrapper that a configuration file names.
 
 Existing wrappers and flags are handled by where they come from.
 

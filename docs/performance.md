@@ -467,6 +467,166 @@ A smaller way to find the name would remove up to 3 CPU seconds from a clean bui
 
 In dev and in release, the graph of this program has 42 nodes and 52 edges. All 3 contracts are known and none is unknown. The numbers do not show how the check scales to a much larger graph.
 
+### Repeated checks after 0.3.1
+
+On the largest library, a second check used about **70% less CPU time**.
+The saving held after editing either the target or a dependency. The
+[private cache](cli.md#dependency-cache) grew from 99 to 277 MiB in dev
+and from 154 to 331 MiB in release. The first check took 9% more CPU in
+dev and 7% more in release by paired median. Both intervals include zero.
+Peak memory of the largest process rose by 44 MiB on that first check.
+On an unchanged dev check it fell from 1,071 to 915 MiB.
+
+The renderer showed no clear saving. After a target edit its median rose
+from 0.18 to 0.24 CPU seconds in dev and from 0.22 to 0.29 in release.
+Its dev cache grew from 45 to 46 MiB. Axum's grew from 82 to 112 MiB
+and library A's from 106 to 119 MiB.
+
+#### What the comparisons measure
+
+Each check used a release checker, Rust 1.101.0 on Linux x86-64, one Cargo
+job and the same logical CPU on a shared Ryzen 9 9950X. The one-minute
+load ranged from 8 to 87 in dev and 10 to 25 in release. The profile in
+the table is the **consumer's**. Each run checked a fixed inventory and
+wrote a new JSON result. The renderer passed all three contracts. Axum
+0.8.9 passed one added `effects(), no_alloc` contract that calls
+`StatusCode::as_u16`. Library A failed 16 of 29 and B failed one of two.
+The two libraries are private. A finding counts as the expected outcome
+on these inputs.
+
+Five blocks alternated the order of the programs. Each started with a
+separate empty cache, repeated the check, added `const _: u32 = 10;` to
+the target and then added it to a local dependency. In order of the
+inputs above the dependencies were the palette crate, axum-core 0.5.6,
+bytemuck 1.25.2 and a trigonometry library. The target edit stayed in place.
+
+- **Reuse** compares the same rules (version 8) with and without rustc
+  incremental queries for the selected target. Both already reuse
+  dependencies. Times list the original first. The checker reads a
+  fresh request and checks the full contract graph each time.
+- **Self** repeats the original binary in the same block to show noise.
+- **Versions** compares 0.2.1 with the checker and runtime code published
+  in 0.3.1, before query reuse. The measurement used the 0.3.0 tag,
+  which had the same executable code. Each checker used its matching
+  library and macro. This comparison includes the new generic, copy and
+  step rules together. It cannot price each rule separately.
+
+Times are median user plus system CPU seconds for the process tree.
+Each percentage is the median of the five paired changes, so it can
+differ from a ratio of medians. Brackets give 95% percentile bootstrap
+intervals with whole pairs resampled. With five pairs these are the two
+extreme paired changes. A negative value means less CPU time.
+
+| Profile | Input | Check | CPU comparison, s | Reuse, % | Self, % | 0.2.1 → 0.3.1, s | Versions, % |
+|---|---|---|---:|---:|---:|---:|---:|
+| dev | B against itself | Warm | 7.97 → 8.10 | — | −2 [−6, +2] | — | — |
+| dev | Axum | Cold | 10.97 → 11.14 | +2 [−25, +15] | −1 [−8, +2] | 11.15 → 10.96 | 0 [−3, +11] |
+| dev | Axum | Warm | 1.4 → 0.52 | −63 [−78, −60] | +1 [−1, +18] | 1.4 → 1.49 | +3 [−10, +10] |
+| dev | Axum | Target | 1.4 → 0.52 | −63 [−75, −45] | +1 [−5, +38] | 1.43 → 1.44 | −1 [−28, +8] |
+| dev | Axum | Dependency | 1.89 → 0.99 | −47 [−64, −26] | −1 [−7, +34] | 1.83 → 1.91 | −1 [−19, +8] |
+| dev | B | Cold | 15.69 → 17.26 | +9 [−9, +19] | 0 [−14, +46] | 15.69 → 15.59 | −2 [−5, +41] |
+| dev | B | Warm | 7.97 → 2.53 | −69 [−73, −67] | −2 [−6, +2] | 7.86 → 7.87 | 0 [−2, +24] |
+| dev | B | Target | 8.37 → 2.49 | −71 [−79, −67] | −5 [−33, 0] | 7.8 → 8.13 | +3 [+3, +5] |
+| dev | B | Dependency | 7.83 → 2.49 | −68 [−71, −68] | +1 [0, +18] | 7.78 → 7.98 | +2 [−12, +9] |
+| dev | Renderer | Cold | 5.07 → 4.93 | −3 [−5, +4] | −1 [−7, +5] | 4.89 → 4.98 | +3 [−2, +8] |
+| dev | Renderer | Warm | 0.19 → 0.22 | 0 [−29, +36] | −6 [−26, +12] | 0.18 → 0.18 | +13 [−6, +18] |
+| dev | Renderer | Target | 0.18 → 0.24 | +33 [0, +68] | +11 [0, +22] | 0.19 → 0.17 | −9 [−16, 0] |
+| dev | Renderer | Dependency | 0.22 → 0.22 | −5 [−34, +16] | −5 [−29, +16] | 0.21 → 0.21 | 0 [−6, +5] |
+| dev | A | Cold | 13.57 → 13.59 | 0 [−3, +3] | +1 [−4, +19] | 13.28 → 13.39 | 0 [0, +42] |
+| dev | A | Warm | 0.66 → 0.42 | −38 [−59, −18] | −5 [−33, +2] | 0.67 → 0.65 | −2 [−14, +112] |
+| dev | A | Target | 0.67 → 0.45 | −36 [−50, −30] | −2 [−22, +1] | 0.64 → 0.65 | 0 [−3, +54] |
+| dev | A | Dependency | 0.85 → 0.6 | −28 [−43, −27] | −6 [−22, 0] | 0.8 → 0.79 | 0 [−2, +73] |
+| release | B against itself | Warm | 8.68 → 8.84 | — | +1 [−27, +9] | — | — |
+| release | Axum | Cold | 12.39 → 12.38 | 0 [−2, +72] | +6 [+4, +18] | 12.02 → 12.63 | +2 [−8, +14] |
+| release | Axum | Warm | 1.72 → 0.61 | −66 [−70, −62] | +10 [−45, +19] | 1.52 → 1.61 | +1 [−7, +9] |
+| release | Axum | Target | 1.65 → 0.6 | −63 [−66, −62] | +5 [−42, +20] | 1.51 → 1.67 | +2 [−6, +11] |
+| release | Axum | Dependency | 2.27 → 1.19 | −48 [−56, −37] | +1 [−41, +14] | 2.07 → 2.04 | −2 [−5, +7] |
+| release | B | Cold | 18.04 → 19.38 | +7 [−17, +8] | −2 [−17, +4] | 17.71 → 18.27 | 0 [−6, +4] |
+| release | B | Warm | 8.68 → 2.62 | −70 [−72, −69] | +1 [−27, +9] | 8.67 → 8.82 | −2 [−5, +7] |
+| release | B | Target | 9.68 → 2.7 | −69 [−74, −66] | −9 [−31, +2] | 8.91 → 9.15 | +3 [−19, +28] |
+| release | B | Dependency | 8.47 → 2.84 | −67 [−68, −61] | +4 [−32, +13] | 8.66 → 9.48 | +6 [−22, +27] |
+| release | Renderer | Cold | 7.2 → 6.99 | −1 [−9, +8] | 0 [−9, +6] | 7.39 → 6.99 | +9 [−8, +26] |
+| release | Renderer | Warm | 0.22 → 0.26 | −11 [−26, +50] | −5 [−24, +5] | 0.26 → 0.21 | −19 [−46, +6] |
+| release | Renderer | Target | 0.22 → 0.29 | +6 [−5, +105] | +10 [−20, +32] | 0.2 → 0.21 | 0 [−42, +18] |
+| release | Renderer | Dependency | 0.23 → 0.24 | +5 [−14, +35] | +17 [−31, +48] | 0.24 → 0.22 | 0 [−31, +11] |
+| release | A | Cold | 15.33 → 14.96 | +1 [−3, +3] | −6 [−10, +5] | 14.84 → 15.05 | +2 [−4, +8] |
+| release | A | Warm | 0.73 → 0.5 | −36 [−47, −12] | −6 [−13, +1] | 0.76 → 0.78 | 0 [−9, +5] |
+| release | A | Target | 0.73 → 0.5 | −34 [−38, −24] | −7 [−9, −1] | 0.74 → 0.71 | −1 [−5, +3] |
+| release | A | Dependency | 0.88 → 0.68 | −22 [−26, −20] | −1 [−10, 0] | 0.98 → 0.82 | −15 [−22, −1] |
+
+The version comparison shows no consistent change across inputs. The
+target edit on B in dev rose 3.4% [2.6, 4.6] and the dependency edit on A
+in release fell 14.7% [−21.6, −1.3]. Neither repeated in the other profile.
+In separate dev samples, analysis on A went from 8.8 to 28.2 ms, including
+7.2 ms in the new solver. B went from 13.8 to 13.5 ms.
+
+All 800 checks had distinct run IDs within each profile and matched their
+respective reference reports apart from that ID. Across the control suite
+both checkers ran all 562 controls. All 88 JSON files matched byte for byte
+after excluding only the run ID, including the two build errors. A further
+test changed a loop charge from one to zero without changing the file size
+or modification time. The warm check reported the same failure as a clean
+check and passed again when the charge was restored.
+
+#### What still takes time
+
+In a separate sample, CPU clocks measured the selected driver process,
+including rustc, and the analysis inside it. On B in dev, a warm check went
+from 7.75 to 2.42 s. Of that, rustc outside the analysis went from 7.43 to
+2.07 s, analysis from 14 to 16 ms and the rest of the command, including
+Cargo, from 308 to 334 ms. In release the same parts went from 11.13 to
+2.17 s, 24 to 16 ms and 500 to 403 ms. The one-minute load was 11 to 22.
+These individual samples locate costs. Use the paired times above for gains.
+
+Callgrind 3.26 counted instructions in the selected driver, including rustc,
+on unchanged dev inputs. Axum went from 9.70 to 2.16 billion, A from
+2.56 to 1.25 billion and B from 39.02 to 12.78 billion. Running the Axum
+control twice gave 9.7009 and 9.7007 billion. The renderer fell from 117 to
+96 million, but the driver accounted for only 21 ms of a 190 ms check.
+
+On B in dev, opening and publishing the cache went from 57 to 150 ms.
+Hashing the build directory before and after the check accounted for
+47 and 140 ms of those totals. Hashing tracked input files took 0.25 ms.
+Writing the driver report, reading it back and writing the result took
+0.18, 0.11 and 0.20 ms with reuse. Skipping verification would lose the
+check for modified artifacts. Changing the report format would save
+little here.
+
+#### How analysis grows
+
+These are medians of three warm dev runs before query reuse, with process
+CPU timers in the checker and a one-minute load of 24 to 31. Arithmetic
+contracts each add a constant. Each metered loop calls `Steps::tick` once
+per iteration. The generic input has one root and a chain of calls that
+pass a type parameter along. Each binary target has one empty contract.
+All roots passed. Memory is the largest process's peak resident size.
+
+All times are CPU milliseconds. Analysis includes discovery, the walk,
+the bounds solver and report creation. Counts and the step index are
+parts of the solver. Counts cover allocations, copies and relocations.
+Times for several targets sum across drivers. Columns overlap.
+
+| Input | Size | Whole check | Analysis | Walk | Solver | Counts | Step index | MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Same 512 loops, range | 512 | 340–410 | 38.5–51.4 | 13.2–15.3 | 21.7–30.9 | 13.9–19.6 | 2.50–3.71 | 117–118 |
+| Arithmetic | 32 | 140 | 0.94 | 0.47 | 0.17 | 0.11 | 0.02 | 77 |
+| Arithmetic | 128 | 150 | 2.09 | 0.97 | 0.56 | 0.37 | 0.06 | 79 |
+| Arithmetic | 512 | 240 | 6.69 | 3.01 | 2.31 | 1.47 | 0.24 | 85 |
+| Metered loops | 32 | 290 | 5.07 | 2.21 | 2.24 | 1.43 | 0.27 | 84 |
+| Metered loops | 128 | 230 | 10.67 | 4.04 | 5.54 | 3.60 | 0.65 | 90 |
+| Metered loops | 512 | 340 | 43.72 | 15.06 | 24.32 | 15.73 | 2.94 | 117 |
+| Generic depth | 16 | 210 | 0.92 | 0.51 | 0.16 | 0.10 | 0.02 | 70 |
+| Generic depth | 64 | 210 | 1.91 | 1.00 | 0.56 | 0.36 | 0.06 | 70 |
+| Generic depth | 256 | 230 | 5.89 | 2.99 | 2.21 | 1.44 | 0.26 | 74 |
+| Binary targets | 2 | 150 | 0.74 | 0.41 | 0.03 | 0.01 | 0.01 | 68 |
+| Binary targets | 8 | 220 | 2.71 | 1.50 | 0.11 | 0.04 | 0.02 | 66 |
+| Binary targets | 16 | 370 | 5.31 | 3.01 | 0.21 | 0.08 | 0.04 | 66 |
+
+At 512 loops the checker also spent 0.71 ms resolving step charges.
+Reading and decoding that report varied from 1.55 to 93.45 ms. Three
+samples cannot establish a stable saving on that input. Even removing
+the entire solver would save only 1.8 ms on B's warm dev check.
+
 ## Environment
 
 | Part | Value |

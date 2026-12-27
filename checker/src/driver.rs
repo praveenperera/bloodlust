@@ -227,8 +227,13 @@ impl Callbacks for TargetCallbacks {
     fn config(&mut self, config: &mut Config) {
         configure_mir(config);
         if self.selected.is_none() {
+            // Cargo can reuse the complete dependency instead
+            config.opts.incremental = None;
             return;
         }
+        // keep rustc's queries inside the verified generation for this unit
+        // after_analysis still walks every contract and writes a new report
+        config.opts.incremental = config.output_dir.as_ref().map(|dir| dir.join("queries"));
         marker::register(config);
         // only this unit depends on the unique request path. Cargo must always call us again
         config.track_state = Some(Box::new(|session| {
@@ -376,8 +381,6 @@ fn utf8_env(name: &'static str) -> Result<Option<String>, WrapperError> {
 
 /// Preserve the bodies and calls needed for analysis without changing language feature gates
 fn configure_mir(config: &mut Config) {
-    // preserve Cargo's profile fingerprint but never reuse queries from a previous walk
-    config.opts.incremental = None;
     let options = &mut config.opts.unstable_opts;
     options.always_encode_mir = true;
     options.mir_opt_level = Some(0);

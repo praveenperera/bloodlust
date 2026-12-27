@@ -307,13 +307,13 @@ The request and reports for one run stay under `TMPDIR`. If interrupted, the com
 
 ## Dependency cache
 
-The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. The command analyzes that target on every run. A second check of the same selection waits for the first. Both have their own report and timeout.
+The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. For that target, rustc can reuse results of compiler queries. Bloodlust checks every contract again and writes a new report. A second check of the same selection waits for the first. Both have their own report and timeout.
 
 The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.
 
 If the default directory cannot be determined or created, for example in a CI job without `HOME`, the command prints a warning and uses a temporary build. It does the same for any location that is read-only or denies access. Any other problem with `BLOODLUST_CACHE_DIR`, such as a file in its path, is an error with status 2.
 
-Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. For example, the renderer fixture uses about 37 MiB in the dev profile. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
+Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. In [measurements of repeated checks](performance.md#repeated-checks-after-031), the dev cache used 46 MiB for the renderer and 277 MiB for a large library. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
 
 ```sh
 rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
