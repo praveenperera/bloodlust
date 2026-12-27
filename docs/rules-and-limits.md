@@ -47,6 +47,14 @@ The meter rules require a [verified build](architecture.md#driver) of the matchi
 - **Yes** under Allocation means that the operation can request heap storage, not that it always does
 - **Followed** means that the rule states what is known and the body is visited as well, because it can run your code, such as a path conversion, a clone or a destructor
 
+### Trait objects and hash tables
+
+The checker can follow a call through `&dyn Trait` or `&mut dyn Trait` when it can trace the reference to one conversion from a concrete type. It follows copies and reborrows. A direct helper call can carry the concrete type of one such argument. The checker follows the selected method, including a closure that implements `Fn` or `FnMut`.
+
+For example, `HashMap::get` and `HashSet::contains` can pass `effects(), no_alloc` with integer keys. The checker follows the key's hashing and equality checks. It reports a clock read or allocation in either one.
+
+Build the table outside the contract and pass it in for lookups. Creating a table with the default hasher needs a random seed from code the checker cannot inspect. Growing a table stays unknown even under `effects()` alone. The compiler omits the bodies of two error handlers, and cleanup during rehashing can call a destructor through a stored function pointer. Keep operations that can grow the table, including `insert` and `entry`, outside the contract.
+
 ### Clock
 
 | Rule | Operations | Service | Allocation | Followed |
@@ -343,7 +351,7 @@ Put a small concrete function around the code that you want to check. It can cal
 
 | Reason | Code | Typical cause | What to do |
 |---|---|---|---|
-| `dynamic-dispatch` | `BL201` | A call or drop through `dyn Trait` | Use a generic helper and a concrete type |
+| `dynamic-dispatch` | `BL201` | A drop through `dyn Trait` or a call with no single known method table | Use a concrete type or a [traceable reference](#trait-objects-and-hash-tables) |
 | `function-pointer` | `BL201` | A call through a `fn(...)` whose target is unknown | Pass a closure to a generic helper |
 | `raw-ffi` | `BL201` | A foreign function, or a [bare descriptor](#bare-descriptors) | Call it outside of the contract. Pass and drop a `File` or socket instead of an `OwnedFd` |
 | `opaque-dependency` | `BL201` | A library function without a body or a rule, such as `thread::yield_now` | Call it outside of the contract |
