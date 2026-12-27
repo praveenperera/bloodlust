@@ -1,25 +1,29 @@
 //! Code that a caller-selected implementation can use through its arguments
+//!
+//! | Route | Collected by | Control |
+//! |---|---|---|
+//! | Value, field, borrow or capture | `handed` and `recipient_drops` | `oracle_lent_values_include_the_destructors_run_by_replacement` |
+//! | Trait argument, supertrait or associated type | `interfaces` | `handed_interfaces_follow_gats_supertraits_and_cycles` |
+//! | Method, closure or callback result | `callback` and `callback_result` | `handed_callback_results_can_lend_storage_without_a_capture` |
+//! | Function pointer or trait object coercion | `BodyVisit::rvalue` | `oracle_generic_contracts_cover_the_work_of_their_inputs` |
+//! | Constant operand, static or vtable | `Constants` and `allocation` | `handed_storage_follows_allocations_and_detects_mutable_slots` |
+//! | Associated constant or default | `associated_constant` | `handed_constants_follow_inheritance_and_caller_ownership` |
+//! | Thread-local storage | `BodyVisit::rvalue` and `allocation` | `oracle_constants_and_thread_locals_expose_stored_callbacks` |
 
 #[path = "lent.rs"]
 mod lent;
 
 use std::collections::{HashSet, VecDeque};
 
-use bloodlust_checker::graph::{EdgeKind, UnknownReason};
-use rustc_middle::ty::{self, GenericArgs, Instance, TraitRef, Ty, TyCtxt};
+use bloodlust_checker::graph::EdgeKind;
+use rustc_middle::{
+    mir::Const,
+    ty::{self, AssocKind, GenericArgs, Instance, TraitRef, Ty, TyCtxt},
+};
 use rustc_span::def_id::DefId;
 
-use super::{Callee, Context, Walker, printed_path};
+use super::{Callee, Context, Links, Walker, missing, printed_path};
 use crate::driver::caller::inherited;
-
-type Links<'tcx> = Vec<(EdgeKind, Callee<'tcx>)>;
-
-fn missing<'tcx>(operation: String) -> (EdgeKind, Callee<'tcx>) {
-    (
-        EdgeKind::Call,
-        Callee::Unresolved(UnknownReason::HandedOver, operation),
-    )
-}
 
 impl<'tcx> Walker<'tcx> {
     /// Covers both the method's parameters and the parameters of the trait itself
@@ -122,21 +126,16 @@ impl<'tcx> Walker<'tcx> {
                 let traversal = self.rules.slice_traversal(env, reference);
                 for item in tcx.associated_items(reference.def_id).in_definition_order() {
                     let id = item.def_id;
-                    if item.is_fn() {
-                        if traversal && Some(id) != tcx.lang_items().next_fn() {
-                            continue;
-                        }
-                        if supplied && access == Access::Bound {
-                            continue;
-                        }
-                        if access == Access::Object
-                            && !tcx
-                                .own_existential_vtable_entries(reference.def_id)
-                                .contains(&id)
-                        {
-                            continue;
-                        }
-                    } else if !item.is_type() {
+                    let caller_bound = supplied && access == Access::Bound;
+                    // a vtable exposes only its slots. The slice rule checks the stored mapper via next
+                    if item.is_fn()
+                        && (caller_bound
+                            || (traversal && Some(id) != tcx.lang_items().next_fn())
+                            || (access == Access::Object
+                                && !tcx
+                                    .own_existential_vtable_entries(reference.def_id)
+                                    .contains(&id)))
+                    {
                         continue;
                     }
                     let args = match context {
@@ -153,14 +152,24 @@ impl<'tcx> Walker<'tcx> {
                             .args
                             .extend_to(tcx, id, |_, _| tcx.lifetimes.re_erased.into()),
                     };
-                    if item.is_fn() {
-                        self.callback(context, reference, id, args, links);
-                        continue;
+                    match item.kind {
+                        AssocKind::Fn { .. } => {
+                            self.callback(context, reference, id, args, links);
+                            continue;
+                        }
+                        AssocKind::Const { .. } => {
+                            // associated constants have no slot in a trait object's vtable
+                            if access == Access::Bound {
+                                self.associated_constant(context, id, args, caller_bound, links);
+                            }
+                            continue;
+                        }
+                        AssocKind::Type { .. } => {}
                     }
                     let env = self.env(context);
                     // the recipient can obtain a known item even when the caller
                     // supplies the producer itself, as with I: Iterator<Item = &mut X>
-                    if supplied && access == Access::Bound {
+                    if caller_bound {
                         let projected =
                             Ty::new_projection_from_args(tcx, ty::IsRigid::No, id, args);
                         match tcx.try_normalize_erasing_regions(
@@ -188,6 +197,27 @@ impl<'tcx> Walker<'tcx> {
                     }
                 }
             }
+        }
+    }
+
+    /// Reading an associated constant produces a new value even without a MIR operand here
+    fn associated_constant(
+        &self,
+        context: Context,
+        id: DefId,
+        args: GenericArgs<'tcx>,
+        caller_bound: bool,
+        links: &mut Links<'tcx>,
+    ) {
+        let tcx = self.tcx;
+        let raw = Const::from_unevaluated(tcx, id).instantiate(tcx, args);
+        let Ok(value) = tcx.try_normalize_erasing_regions(self.env(context), raw) else {
+            links.push(missing(format!("constant {}", printed_path(tcx, id))));
+            return;
+        };
+        links.extend(self.recipient_drops(context, value.ty()));
+        if !caller_bound {
+            links.extend(self.stored_constant(context, Some(value), value, tcx.def_span(id)));
         }
     }
 

@@ -3328,3 +3328,80 @@ fn handed_recursive_storage_distinguishes_cycles_from_unbounded_growth() {
         .root("crate::growing<S>")
         .assert(&[], false, &[UnknownReason::HandedOver]);
 }
+
+#[test]
+fn handed_constants_follow_inheritance_and_caller_ownership() {
+    let checked = analyze(&marked(
+        r#"
+        fn host() { std::time::Instant::now(); }
+        struct Token;
+        impl Drop for Token { fn drop(&mut self) { host(); } }
+        trait Task { const OPS: &'static [fn()]; }
+        trait Child: Task {}
+        trait Parent { type Next: Child; }
+        trait Data { const TOKEN: Token; }
+        struct Job;
+        impl Task for Job { const OPS: &'static [fn()] = &[host]; }
+        impl Child for Job {}
+        impl Parent for () { type Next = Job; }
+        struct Wrap<T>(T);
+        impl<T: Task> Task for Wrap<T> { const OPS: &'static [fn()] = T::OPS; }
+        trait Sink {
+            fn child<T: Child>(&self, x: T);
+            fn parent<T: Parent>(&self, x: T);
+            fn task<T: Task>(&self, x: T);
+            fn data<T: Data>(&self, x: T);
+        }
+        #[root] fn inherited<S: Sink>(s: &S) { s.child(Job); }
+        #[root] fn nested<S: Sink>(s: &S) { s.parent(()); }
+        #[root] fn given<S: Sink, T: Task>(s: &S, t: T) { s.task(t); }
+        #[root] fn borrowed<S: Sink, T: Data>(s: &S, t: T) { s.data(t); }
+        #[root] fn opaque<S: Sink, T: Task>(s: &S, t: T) { s.task(Wrap(t)); }
+        "#,
+    ));
+    for path in [
+        "crate::inherited<S>",
+        "crate::nested<S>",
+        "crate::borrowed<S, T>",
+    ] {
+        checked.root(path).assert(&[Service::Clock], false, &[]);
+    }
+    checked.root("crate::given<S, T>").assert(&[], false, &[]);
+    checked
+        .root("crate::opaque<S, T>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn handed_thread_local_data_distinguishes_bytes_from_code() {
+    let checked = analyze(&marked(
+        r#"
+        use std::{cell::{Cell, RefCell}, sync::Mutex};
+        static BYTES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        static POINTERS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+        struct Deferred(u32);
+        impl Drop for Deferred { fn drop(&mut self) { let _ = std::time::Instant::now(); } }
+        thread_local! {
+            static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+            static NUMBER: Cell<u32> = const { Cell::new(1) };
+            static READ_ONLY: fn() = const { pure };
+            static DEFERRED: Deferred = const { Deferred(0) };
+        }
+        fn pure() {}
+        trait Sink { fn take<T>(&self, x: T); }
+        #[root] fn data<S: Sink>(s: &S) {
+            s.take(&BYTES);
+            BUFFER.with(|b| s.take(b));
+            NUMBER.with(|n| s.take(n.get()));
+            DEFERRED.with(|d| s.take(d.0));
+        }
+        #[root] fn read_only<S: Sink>(s: &S) { READ_ONLY.with(|f| s.take(*f)); }
+        #[root] fn mutable<S: Sink>(s: &S) { s.take(&POINTERS); }
+        "#,
+    ));
+    checked.root("crate::data<S>").assert(&[], true, &[]);
+    checked.root("crate::read_only<S>").assert(&[], false, &[]);
+    checked
+        .root("crate::mutable<S>")
+        .assert(&[], false, &[UnknownReason::HandedOver]);
+}

@@ -130,6 +130,17 @@ pub enum Operation<'tcx> {
     Assembly,
 }
 
+/// Calls and destructors that a recipient can run at one site
+pub(super) type Links<'tcx> = Vec<(EdgeKind, Callee<'tcx>)>;
+
+/// A possible callback or drop has no known target
+pub(super) fn missing<'tcx>(operation: String) -> (EdgeKind, Callee<'tcx>) {
+    (
+        EdgeKind::Call,
+        Callee::Unresolved(UnknownReason::HandedOver, operation),
+    )
+}
+
 /// What a call operand or a destructor resolves to
 pub enum Callee<'tcx> {
     /// Instance that gets its own node

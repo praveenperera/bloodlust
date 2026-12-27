@@ -46,7 +46,7 @@ The function remains responsible for the code it gives to the caller. A value le
 
 The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Sorting a generic slice can still give an unknown because the standard library uses private traits and a function pointer that depends on the element type.
 
-The checker follows function pointers and trait objects inside constants and statics, including nested fields and references. It checks the initial value of a static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
+The checker follows function pointers and trait objects in constants, statics and thread-local storage, including nested fields and references. It checks associated constants available through a bound, including default values and their destructors. When the caller selects the constant, the checker still checks drops of known types. It checks the initial value of each static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
 
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 

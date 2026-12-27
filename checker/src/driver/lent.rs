@@ -81,12 +81,31 @@ impl<'tcx> Walker<'tcx> {
                         }
                     }
                 }
-                ty::Param(_) | ty::FnDef(..) | ty::FnPtr(..) | ty::Str | ty::Never => {}
+                // parameters have caller drops. Pointers to code have no replaceable fields
+                ty::Param(_)
+                | ty::FnDef(..)
+                | ty::FnPtr(..)
+                | ty::Str
+                | ty::Never
+                | ty::Dynamic(..)
+                | ty::Bool
+                | ty::Char
+                | ty::Int(_)
+                | ty::Uint(_)
+                | ty::Float(_) => {}
                 ty::Alias(..)
                     if matches!(context, Context::Generic(root)
                     if self.callers[&root].projection(tcx, env, ty).is_some()) => {}
-                _ if ty.is_primitive() => {}
-                _ => links.push(missing(format!("borrowed storage of {ty}"))),
+                ty::Foreign(..)
+                | ty::UnsafeBinder(..)
+                | ty::Coroutine(..)
+                | ty::CoroutineClosure(..)
+                | ty::CoroutineWitness(..)
+                | ty::Alias(..)
+                | ty::Bound(..)
+                | ty::Placeholder(..)
+                | ty::Infer(..)
+                | ty::Error(..) => links.push(missing(format!("borrowed storage of {ty}"))),
             }
         }
         links

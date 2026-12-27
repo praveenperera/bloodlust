@@ -37,7 +37,8 @@ use super::{
     caller::Context,
     rules::{Coverage, UNKNOWN_DIMENSION},
     walk::{
-        Binding, Callee, CapReached, Inputs, Operation, Walker, facts, label, printed, printed_path,
+        Binding, Callee, CapReached, Inputs, Links, Operation, Walker, facts, label, printed,
+        printed_path,
     },
 };
 
@@ -257,13 +258,17 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Result<(), CapReached> {
         match value {
             Rvalue::ThreadLocalRef(def_id) => {
+                let site = self
+                    .walker
+                    .locate(info.span, Operation::ThreadLocal(*def_id));
+                if self.context != Context::Concrete {
+                    let id = self.walker.tcx.reserve_and_set_static_alloc(*def_id);
+                    self.link_all(self.walker.allocation(self.context, id), path, site.clone())?;
+                }
                 if self.walker.rules.native_tls(*def_id) {
                     return Ok(());
                 }
                 let operation = format!("thread local {}", printed_path(self.walker.tcx, *def_id));
-                let site = self
-                    .walker
-                    .locate(info.span, Operation::ThreadLocal(*def_id));
                 self.unknown(UnknownReason::TlsInit, operation, site);
                 Ok(())
             }
@@ -291,7 +296,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     let result = self
                         .instantiate(*target)
                         .map(|ptr| ptr.fn_sig(self.walker.tcx));
-                    self.callback_result(result, path, site.clone())?;
+                    self.link_all(
+                        self.walker.callback_result(self.context, result, None),
+                        path,
+                        site.clone(),
+                    )?;
                 }
                 self.link(callee, EdgeKind::Call, path, site)
             }
@@ -316,11 +325,19 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 }
                 Ok(())
             }
-            // a concrete root judges the pointer where it is called
+            // concrete roots judge callbacks at calls. Other casts preserve a source or change data
             Rvalue::Cast(
                 CastKind::PointerExposeProvenance
                 | CastKind::PointerWithExposedProvenance
-                | CastKind::PointerCoercion(..)
+                | CastKind::PointerCoercion(
+                    PointerCoercion::ReifyFnPointer(_)
+                    | PointerCoercion::ClosureFnPointer(_)
+                    | PointerCoercion::Unsize
+                    | PointerCoercion::UnsafeFnPointer
+                    | PointerCoercion::MutToConstPointer
+                    | PointerCoercion::ArrayToPointer,
+                    _,
+                )
                 | CastKind::IntToInt
                 | CastKind::FloatToInt
                 | CastKind::FloatToFloat
@@ -332,6 +349,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 | CastKind::Subtype,
                 ..,
             ) => Ok(()),
+            // these build or move data. The operand visitor checks their constant inputs
             Rvalue::Use(..)
             | Rvalue::Repeat(..)
             | Rvalue::Aggregate(..)
@@ -630,31 +648,23 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
             GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
-            _ => None,
+            // only the start of a function proves a direct call target
+            GlobalAlloc::Function { .. }
+            | GlobalAlloc::Static(_)
+            | GlobalAlloc::Memory(_)
+            | GlobalAlloc::VTable(..)
+            | GlobalAlloc::TypeId { .. } => None,
         }
     }
 
-    /// A recipient can discard the result of a pointer or vtable call
-    fn callback_result(
+    /// Attributes all work exposed by a value to its original site
+    fn link_all(
         &mut self,
-        signature: Option<ty::PolyFnSig<'tcx>>,
+        links: Links<'tcx>,
         path: EdgePath,
         site: Option<Site>,
     ) -> Result<(), CapReached> {
-        let Some(signature) = signature else {
-            self.unknown(
-                UnknownReason::HandedOver,
-                "callback result".to_owned(),
-                site,
-            );
-            return Ok(());
-        };
-        let output = self
-            .walker
-            .tcx
-            .instantiate_bound_regions_with_erased(signature)
-            .output();
-        for (kind, callee) in self.walker.recipient_drops(self.context, output) {
+        for (kind, callee) in links {
             self.link(callee, kind, path, site.clone())?;
         }
         Ok(())
@@ -780,10 +790,11 @@ fn trace<'a, 'tcx>(
     body: &'a Body<'tcx>,
     operand: &'a Operand<'tcx>,
 ) -> Option<Definition<'a, 'tcx>> {
-    if let Operand::Constant(constant) = operand {
-        return Some(Definition::Constant(constant));
-    }
-    let mut local = operand.place()?.as_local()?;
+    let mut local = match operand {
+        Operand::Constant(constant) => return Some(Definition::Constant(constant)),
+        Operand::Copy(place) | Operand::Move(place) => place.as_local()?,
+        Operand::RuntimeChecks(_) => return None,
+    };
     let mut seen = HashSet::new();
     while seen.insert(local) && local.as_usize() != 0 {
         match definition(body, local)? {
@@ -865,7 +876,19 @@ fn definition<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<Definition
                     Some(Definition::Copy(place.local))
                 }
                 Rvalue::Use(source, _) => Some(Definition::Copy(source.place()?.as_local()?)),
-                _ => None,
+                // other producers cannot prove a unique unchanged argument
+                Rvalue::Ref(..)
+                | Rvalue::Cast(..)
+                | Rvalue::ThreadLocalRef(_)
+                | Rvalue::Repeat(..)
+                | Rvalue::Aggregate(..)
+                | Rvalue::RawPtr(..)
+                | Rvalue::BinaryOp(..)
+                | Rvalue::UnaryOp(..)
+                | Rvalue::Discriminant(_)
+                | Rvalue::CopyForDeref(_)
+                | Rvalue::WrapUnsafeBinder(..)
+                | Rvalue::Reborrow(..) => None,
             }
         }
         [(PlaceContext::MutatingUse(MutatingUseContext::Call), location)] => {

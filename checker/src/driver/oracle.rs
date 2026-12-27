@@ -275,3 +275,95 @@ fn oracle_lent_values_include_the_destructors_run_by_replacement() {
     }
     assert_eq!(count, 60);
 }
+
+/// The recipient can read a constant without the generic body mentioning its value.
+/// Each module exposes only one route, so a different constant cannot cover a miss
+const CONSTANTS: [(&str, &str, &str, &str); 6] = [
+    ("pointer", "fn()", "action", "(T::VALUE)()"),
+    ("closure", "fn()", "|| action()", "(T::VALUE)()"),
+    ("object", "&'static dyn Fn()", "&action", "(T::VALUE)()"),
+    ("destructor", "Token", "Token", "drop(T::VALUE)"),
+    ("field", "Holder", "Holder { f: action }", "(T::VALUE.f)()"),
+    ("defaulted", "fn()", "action", "(T::VALUE)()"),
+];
+
+#[test]
+fn oracle_constants_and_thread_locals_expose_stored_callbacks() {
+    let mut count = 0;
+    for (action, services, allocates) in [
+        ("", &[][..], false),
+        ("std::time::Instant::now();", &[Service::Clock][..], false),
+        ("std::hint::black_box(Box::new(1u8));", &[][..], true),
+    ] {
+        let mut source = String::new();
+        for (route, ty, value, read) in CONSTANTS {
+            let (declaration, implementation) = if route == "defaulted" {
+                (format!(" = {value}"), String::new())
+            } else {
+                (String::new(), format!("const VALUE: {ty} = {value};"))
+            };
+            writeln!(
+                source,
+                "
+                mod {route} {{
+                    fn action() {{ {action} }}
+                    struct Token;
+                    impl Drop for Token {{ fn drop(&mut self) {{ action(); }} }}
+                    struct Holder {{ f: fn() }}
+                    trait Source {{ const VALUE: {ty}{declaration}; }}
+                    struct Job;
+                    impl Source for Job {{ {implementation} }}
+                    trait Sink {{ fn take<T: Source>(&self, x: T); }}
+                    struct Recipient;
+                    impl Sink for Recipient {{ fn take<T: Source>(&self, _: T) {{ {read}; }} }}
+                    #[root] fn generic<R: Sink>(r: &R) {{ r.take(Job); }}
+                    #[root] fn concrete() {{ generic(&Recipient); }}
+                }}
+            "
+            )
+            .unwrap();
+        }
+        for (route, init) in [
+            ("eager", "const { Cell::new(action) }"),
+            ("lazy", "Cell::new(action)"),
+        ] {
+            writeln!(
+                source,
+                "
+                mod {route} {{
+                    use std::cell::Cell;
+                    fn action() {{ {action} }}
+                    thread_local! {{ static SLOT: Cell<fn()> = {init}; }}
+                    trait Sink {{ fn call(&self, f: fn()); }}
+                    struct Recipient;
+                    impl Sink for Recipient {{ fn call(&self, f: fn()) {{ f(); }} }}
+                    #[root] fn generic<R: Sink>(r: &R) {{ SLOT.with(|s| r.call(s.get())); }}
+                    #[root] fn concrete() {{ generic(&Recipient); }}
+                }}
+            "
+            )
+            .unwrap();
+        }
+        let checked = analyze(&marked(&source));
+        for (route, ..) in CONSTANTS {
+            let definition = checked.root(&format!("crate::{route}::generic<R>"));
+            let concrete = checked.root(&format!("crate::{route}::concrete"));
+            definition.assert(services, allocates, &[]);
+            match route {
+                "object" => concrete.assert(&[], false, &[UnknownReason::DynamicDispatch]),
+                "field" => concrete.assert(&[], false, &[UnknownReason::FunctionPointer]),
+                _ => concrete.assert(services, allocates, &[]),
+            }
+            count += 1;
+        }
+        for route in ["eager", "lazy"] {
+            let definition = checked.root(&format!("crate::{route}::generic<R>"));
+            let concrete = checked.root(&format!("crate::{route}::concrete"));
+            // a mutable slot can have changed since initialization, even for the clean action
+            definition.assert(services, allocates, &[UnknownReason::HandedOver]);
+            concrete.assert(&[], false, &[UnknownReason::FunctionPointer]);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 24);
+}

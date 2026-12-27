@@ -1,26 +1,37 @@
-//! Finds executable code in constant operands before it escapes through a caller's method
+//! Finds executable code in constant operands, associated constants and static storage
 
 use std::collections::HashSet;
 
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{
-        ConstOperand, ConstValue, Location,
+        Const, ConstOperand, ConstValue, Location, Operand,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::Visitor,
     },
     ty::{self, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv},
 };
+use rustc_span::Span;
 
 use super::{
-    BodyVisit, Callee, CapReached, EdgeKind, EdgePath, Operation, UnknownReason, printed_path,
+    BodyVisit, Callee, CapReached, Context, EdgeKind, EdgePath, Links, Operation, Walker,
+    printed_path,
 };
+use crate::driver::walk::missing;
 
 /// The compiler's visitor covers every operand position, including aggregate fields
 #[derive(Default)]
 pub(super) struct Constants<'tcx>(Vec<ConstOperand<'tcx>>);
 
 impl<'tcx> Visitor<'tcx> for Constants<'tcx> {
+    fn visit_operand(&mut self, operand: &Operand<'tcx>, location: Location) {
+        match operand {
+            Operand::Constant(_) => self.super_operand(operand, location),
+            // places have a producer elsewhere, runtime checks produce only booleans
+            Operand::Copy(_) | Operand::Move(_) | Operand::RuntimeChecks(_) => {}
+        }
+    }
+
     fn visit_const_operand(&mut self, constant: &ConstOperand<'tcx>, _: Location) {
         self.0.push(*constant);
     }
@@ -32,54 +43,66 @@ impl<'tcx> Constants<'tcx> {
         visit: &mut BodyVisit<'_, 'tcx>,
         path: EdgePath,
     ) -> Result<(), CapReached> {
-        let tcx = visit.walker.tcx;
-        let env = visit.walker.env(visit.context);
         for operand in self.0.drain(..) {
             let raw = operand.const_;
-            // function items are zero-sized and are checked at calls or coercions
+            // function items are zero-sized and checked at calls or coercions
             if raw.ty().is_primitive() || matches!(raw.ty().kind(), ty::FnDef(..)) {
                 continue;
             }
-            let value = visit.instantiate(raw);
             let site = visit
                 .walker
-                .locate(operand.span, Operation::Constant(operand.const_.ty()));
-            let Some(value) = value.and_then(|c| c.eval(tcx, env, operand.span).ok()) else {
-                let ty = value.map_or(raw.ty(), |c| c.ty());
-                if can_hold_code(tcx, env, ty) {
-                    visit.unknown(
-                        UnknownReason::HandedOver,
-                        format!("constant {raw} of type {ty}"),
-                        site,
-                    );
-                }
-                continue;
-            };
-            let id = match value {
-                ConstValue::Scalar(Scalar::Ptr(ptr, _)) => ptr.provenance.alloc_id(),
-                ConstValue::Indirect { alloc_id, .. } | ConstValue::Slice { alloc_id, .. } => {
-                    alloc_id
-                }
-                ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_)) => continue,
-            };
-            visit.allocation(id, operand, path)?;
+                .locate(operand.span, Operation::Constant(raw.ty()));
+            let links = visit.walker.stored_constant(
+                visit.context,
+                visit.instantiate(raw),
+                raw,
+                operand.span,
+            );
+            visit.link_all(links, path, site)?;
         }
         Ok(())
     }
 }
 
-impl<'tcx> BodyVisit<'_, 'tcx> {
+impl<'tcx> Walker<'tcx> {
+    /// A scalar pointer and a pointer in an aggregate must reach the same check
+    pub(in crate::driver) fn stored_constant(
+        &self,
+        context: Context,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+        span: Span,
+    ) -> Links<'tcx> {
+        let tcx = self.tcx;
+        let env = self.env(context);
+        let evaluated = value.and_then(|constant| match constant {
+            Const::Val(value, _) => Some(value),
+            Const::Ty(..) | Const::Unevaluated(..) => constant.eval(tcx, env, span).ok(),
+        });
+        match evaluated {
+            Some(ConstValue::Scalar(Scalar::Ptr(ptr, _))) => {
+                self.allocation(context, ptr.provenance.alloc_id())
+            }
+            Some(ConstValue::Indirect { alloc_id, .. } | ConstValue::Slice { alloc_id, .. }) => {
+                self.allocation(context, alloc_id)
+            }
+            // no pointer provenance. The interface checks methods and drops separately
+            Some(ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_))) => Vec::new(),
+            None => {
+                let ty = value.unwrap_or(raw).ty();
+                if can_hold_code(tcx, env, ty) {
+                    vec![missing(format!("constant {raw} of type {ty}"))]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
     /// Follows provenance rather than interpreting addresses. Statics may refer to each other
-    fn allocation(
-        &mut self,
-        first: AllocId,
-        operand: ConstOperand<'tcx>,
-        path: EdgePath,
-    ) -> Result<(), CapReached> {
-        let tcx = self.walker.tcx;
-        let site = self
-            .walker
-            .locate(operand.span, Operation::Constant(operand.const_.ty()));
+    pub(super) fn allocation(&self, context: Context, first: AllocId) -> Links<'tcx> {
+        let tcx = self.tcx;
+        let mut links = Vec::new();
         let mut seen = HashSet::new();
         let mut pending = vec![first];
         while let Some(id) = pending.pop() {
@@ -92,7 +115,7 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                     {
                         EdgeKind::Drop
                     } else {
-                        let env = self.walker.env(self.context);
+                        let env = self.env(context);
                         let ty = instance.ty(tcx, env);
                         let signature = match *ty.kind() {
                             ty::Closure(_, args) => Some(args.as_closure().sig()),
@@ -101,10 +124,10 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                                 .ok(),
                             _ => None,
                         };
-                        self.callback_result(signature, path, site.clone())?;
+                        links.extend(self.callback_result(context, signature, Some(instance.def)));
                         EdgeKind::Call
                     };
-                    self.link(Callee::Known(instance), kind, path, site.clone())?;
+                    links.push((kind, Callee::Known(instance)));
                     continue;
                 }
                 GlobalAlloc::VTable(ty, predicates) => {
@@ -115,23 +138,19 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                     pending.push(tcx.vtable_allocation((ty, principal)));
                     continue;
                 }
+                // type identifiers do not store callbacks
                 GlobalAlloc::TypeId { .. } => continue,
                 GlobalAlloc::Memory(allocation) => allocation,
                 GlobalAlloc::Static(def) => {
-                    if tcx.is_foreign_item(def) || tcx.is_thread_local_static(def) {
-                        self.unknown(
-                            UnknownReason::HandedOver,
-                            format!("static {}", printed_path(tcx, def)),
-                            site.clone(),
-                        );
+                    if tcx.is_foreign_item(def) {
+                        links.push(missing(format!("static {}", printed_path(tcx, def))));
                         continue;
                     }
                     let Ok(memory) = tcx.eval_static_initializer(def) else {
-                        self.unknown(
-                            UnknownReason::HandedOver,
-                            format!("initializer of {}", printed_path(tcx, def)),
-                            site.clone(),
-                        );
+                        links.push(missing(format!(
+                            "initializer of {}",
+                            printed_path(tcx, def)
+                        )));
                         continue;
                     };
                     // a mutable slot can hold a different callback after initialization
@@ -140,11 +159,10 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                         if matches!(tcx.def_kind(def), DefKind::Static { nested: true, .. })
                             || can_hold_code(tcx, env, ty::Instance::mono(tcx, def).ty(tcx, env))
                         {
-                            self.unknown(
-                                UnknownReason::HandedOver,
-                                format!("mutable static {}", printed_path(tcx, def)),
-                                site.clone(),
-                            );
+                            links.push(missing(format!(
+                                "mutable static {}",
+                                printed_path(tcx, def)
+                            )));
                         }
                     }
                     memory
@@ -159,11 +177,37 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
                     .map(|p| p.alloc_id()),
             );
         }
-        Ok(())
+        links
+    }
+
+    /// A recipient can discard or replace the result of a pointer or vtable call
+    pub(super) fn callback_result(
+        &self,
+        context: Context,
+        signature: Option<ty::PolyFnSig<'tcx>>,
+        target: Option<InstanceKind<'tcx>>,
+    ) -> Links<'tcx> {
+        let Some(signature) = signature else {
+            return vec![missing("callback result".to_owned())];
+        };
+        let output = self
+            .tcx
+            .instantiate_bound_regions_with_erased(signature)
+            .output();
+        // LocalKey lends its slot as &T. Its private accessor uses a raw pointer
+        // because the reference is valid only until thread destruction
+        if let Some(InstanceKind::Shim(ShimKind::ClosureOnce { closure, .. })) = target
+            && self.rules.native_tls(closure)
+            && let ty::RawPtr(inner, _) = *output.kind()
+        {
+            let shared = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, inner);
+            return self.recipient_drops(context, shared);
+        }
+        self.recipient_drops(context, output)
     }
 }
 
-/// Only used when the value is unknown. Look through fields, not phantom type arguments
+/// A value of unknown contents may contain a pointer even in a nested field
 fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     let mut pending = vec![ty];
     let mut seen = HashSet::new();
@@ -176,6 +220,10 @@ fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) ->
         }
         match *ty.kind() {
             ty::Adt(adt, args) => {
+                // the element type of an erased buffer may survive only in a marker
+                if adt.is_phantom_data() {
+                    pending.push(args.type_at(0));
+                }
                 for field in adt.all_fields() {
                     let Ok(ty) = tcx.try_normalize_erasing_regions(env, field.ty(tcx, args)) else {
                         return true;
@@ -187,12 +235,33 @@ fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) ->
             // the closure body is known at the call or coercion, its captures can vary
             ty::Closure(_, args) => pending.extend(args.as_closure().upvar_tys().iter()),
             ty::Array(inner, _)
+            | ty::Pat(inner, _)
             | ty::Slice(inner)
             | ty::Ref(_, inner, _)
             | ty::RawPtr(inner, _) => pending.push(inner),
-            ty::Str | ty::Never | ty::FnDef(..) => {}
-            _ if ty.is_primitive() => {}
-            _ => return true,
+            // a function item has a fixed target and no stored address
+            ty::Str
+            | ty::Never
+            | ty::FnDef(..)
+            | ty::Bool
+            | ty::Char
+            | ty::Int(_)
+            | ty::Uint(_)
+            | ty::Float(_) => {}
+            // opaque types and executable pointers cannot exclude a changed target
+            ty::FnPtr(..)
+            | ty::Dynamic(..)
+            | ty::Foreign(..)
+            | ty::UnsafeBinder(..)
+            | ty::Coroutine(..)
+            | ty::CoroutineClosure(..)
+            | ty::CoroutineWitness(..)
+            | ty::Alias(..)
+            | ty::Param(..)
+            | ty::Bound(..)
+            | ty::Placeholder(..)
+            | ty::Infer(..)
+            | ty::Error(..) => return true,
         }
     }
     false
