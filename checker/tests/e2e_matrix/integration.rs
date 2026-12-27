@@ -123,7 +123,44 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
         "    sample ^ texel\n",
         "    sample ^ texel ^ (std::time::Instant::now().elapsed().as_secs() / u64::MAX) as u8\n",
     );
-    is_new_run(&RENDERER_WITH_CLOCK.run_copy(&consumer, profile).result);
+    let clock = RENDERER_WITH_CLOCK.run_copy(&consumer, profile);
+    is_new_run(&clock.result);
+    assert!(
+        clock.stderr.contains(
+            "FAIL crate::draw\n  \
+             BL101: can use the undeclared service `clock`, in 1 place\n    \
+             calls scene::paint at frame-renderer/src/main.rs:35:5\n      \
+             reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)\n"
+        ),
+        "{}",
+        clock.stderr
+    );
+
+    consumer.write(
+        PALETTE,
+        r#"pub fn shade(sample: u8, texel: u8) -> u8 {
+    apply(u8::reverse_bits, sample ^ texel)
+}
+
+#[inline(never)]
+fn apply(transform: fn(u8) -> u8, value: u8) -> u8 {
+    transform(value)
+}
+"#,
+    );
+    let unknown = consumer.check(RENDERER.selection, profile);
+    is_new_run(&unknown.result);
+    assert_eq!(unknown.status, Some(1), "{}", unknown.stderr);
+    assert!(
+        unknown.stderr.contains(
+            "UNKNOWN crate::draw\n  \
+             BL201: services and allocation unknown because of `function-pointer`, in 1 place\n    \
+             calls scene::paint at frame-renderer/src/main.rs:35:5\n      \
+             cannot follow call through fn(u8) -> u8 at palette/src/lib.rs:7:5\n"
+        ),
+        "{}",
+        unknown.stderr
+    );
 
     consumer.write(PALETTE, &original);
     is_new_run(&RENDERER.run_copy(&consumer, profile).result);
@@ -132,6 +169,7 @@ fn edited_palette(profile: Profile) -> Vec<Control> {
         "unrelated directory with two binaries",
         "unchanged renderer again",
         "renderer with an edited palette",
+        "renderer with an indirect call in its palette",
         "renderer with a restored palette",
     ]
     .map(|name| control(profile, name))
@@ -147,7 +185,16 @@ fn edited_example(profile: Profile) -> Vec<Control> {
         "    t ^ 0x55\n",
         "    t ^ 0x55 ^ (Instant::now().elapsed().as_secs() / u64::MAX) as u8\n",
     );
-    DEMO_WITH_CLOCK.run_copy(&consumer, profile);
+    let clock = DEMO_WITH_CLOCK.run_copy(&consumer, profile);
+    assert!(
+        clock.stderr.contains(
+            "  BL101: can use the undeclared service `clock`, in 2 places\n    \
+             calls std::time::Instant::now at frame-demo/src/main.rs:20:17\n    \
+             calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17\n    help:"
+        ),
+        "{}",
+        clock.stderr
+    );
 
     consumer.write(EXAMPLE, &original);
     consumer.edit(

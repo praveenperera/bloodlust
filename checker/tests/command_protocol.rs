@@ -659,6 +659,69 @@ fn generated_places_name_the_owner_and_the_operation() {
 }
 
 #[test]
+fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
+    let mut setup = Setup::new("inside-std");
+    let unknown = json!({"reason":"dynamic-dispatch","dimension":"both"});
+    fail_draw(
+        &mut setup.report,
+        "BL201",
+        json!({"kind":"unknown","unknown":unknown}),
+        json!({"effects":[], "may_allocate":false, "unknowns":[unknown]}),
+    );
+    let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
+    witness["steps"][0]["callee"] = json!("alloc::vec::Vec::push");
+    witness["operation"] = json!("dynamic call of Allocator::allocate");
+    witness["site"] = Value::Null;
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome.stderr.contains(
+            "    calls alloc::vec::Vec::push at src/main.rs:13:17\n      \
+         cannot follow dynamic call of Allocator::allocate (last known call at src/main.rs:13:17)\n"
+        ),
+        "{}",
+        outcome.stderr
+    );
+
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+    );
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    let mut direct = finding["witnesses"][0].clone();
+    direct["steps"].as_array_mut().unwrap().truncate(1);
+    direct["operation"] = json!("scene::shade");
+    direct["site"] = Value::Null;
+    let mut paths = vec![direct];
+    for (line, callee) in [
+        (14, "std::fs::read"),
+        (15, "alloc::vec::Vec::push"),
+        (16, "core::slice::sort"),
+    ] {
+        let mut path = finding["witnesses"][0].clone();
+        path["steps"][0]["callee"] = json!(callee);
+        path["steps"][0]["site"]["line"] = json!(line);
+        paths.push(path);
+    }
+    finding["sources"] = json!(paths.len());
+    finding["witnesses"] = json!(paths);
+    let outcome = setup.check();
+    outcome.complete(1);
+    assert!(
+        outcome.stderr.contains(
+            "    calls scene::shade at src/main.rs:13:17\n    \
+         calls std::fs::read at src/main.rs:14:17\n    \
+         calls alloc::vec::Vec::push at src/main.rs:15:17\n    \
+         calls core::slice::sort at src/main.rs:16:17\n    help:"
+        ),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
 fn both_limits_state_the_number_omitted() {
     let mut setup = Setup::new("many");
     fail_draw(
@@ -682,6 +745,13 @@ fn both_limits_state_the_number_omitted() {
     let report = outcome.complete(1);
     assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 16);
     assert_eq!(outcome.stderr.matches("calls scene::shade").count(), 8);
+    assert_eq!(
+        outcome
+            .stderr
+            .matches("reaches the operation at src/scene.rs:20:5")
+            .count(),
+        8
+    );
     assert!(outcome.stderr.contains("in 40 places"));
     assert!(outcome.stderr.contains("32 more places omitted"));
 }

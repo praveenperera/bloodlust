@@ -150,10 +150,13 @@ A result from an earlier run is removed before a new check starts, so an interru
 
 ## Reading a call path
 
+In this example, `Instant::now().elapsed()` reads the clock twice. Both calls start at the same position.
+
 ```text
 FAIL crate::draw
-  BL101: can use the undeclared service `clock`, in 1 place
-    calls std::time::Instant::now at frame-demo/src/main.rs:20:20
+  BL101: can use the undeclared service `clock`, in 2 places
+    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
@@ -164,6 +167,24 @@ result: fail, 1 of 3 contracts violated, 0 could not be decided
 ```
 
 Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
+
+When a helper crate does the work, the next line names the operation. If the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
+
+```text
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      reaches std::time::Instant::now (last known call at palette/src/lib.rs:26:23)
+```
+
+An unknown names the operation the checker could not follow, even inside the standard library. For example, if `palette` calls a function pointer instead, the checker can point to the call itself.
+
+```text
+UNKNOWN crate::draw
+  BL201: services and allocation unknown because of `function-pointer`, in 1 place
+    calls scene::paint at frame-renderer/src/main.rs:35:5
+      cannot follow call through fn(u8) -> u8 at palette/src/lib.rs:7:5
+```
+
+There is no extra line when the call already names the operation, for a storage exhaustion note, or for a known service or allocation in a call to `std`, `core` or `alloc`.
 
 The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-2) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 

@@ -11,7 +11,7 @@ use crate::{
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     report::{
         CheckReport, DriverReport, Evidence, Finding, InventoryMismatch, RootReport, Verdict,
-        Violation,
+        Violation, Witness,
     },
 };
 
@@ -118,7 +118,7 @@ fn write_exhaustion(out: &mut String, root: &RootReport, exhaustion: &Evidence) 
         out,
         "  note: aborts when an allocator has no storage left, in {sources}"
     )?;
-    write_places(out, root, exhaustion)?;
+    write_places(out, root, exhaustion, None)?;
 
     writeln!(
         out,
@@ -164,13 +164,18 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
     let code = finding.violation().code().as_str();
     let sources = describe_sources(finding.evidence());
     writeln!(out, "  {code}: {problem}, in {sources}")?;
-    write_places(out, root, finding.evidence())?;
+    write_places(out, root, finding.evidence(), Some(finding.violation()))?;
 
     writeln!(out, "    help: {advice}")
 }
 
-/// Keep each edit on one line. The report carries the full path and concrete types
-fn write_places(out: &mut String, root: &RootReport, evidence: &Evidence) -> fmt::Result {
+/// Only findings need an explanation of the operation behind the call
+fn write_places(
+    out: &mut String,
+    root: &RootReport,
+    evidence: &Evidence,
+    violation: Option<Violation>,
+) -> fmt::Result {
     const TEXT_LIMIT: usize = 8;
     let places = evidence.witnesses().iter().take(TEXT_LIMIT);
     let omitted = evidence.sources().get() - places.len() as u64;
@@ -204,12 +209,53 @@ fn write_places(out: &mut String, root: &RootReport, evidence: &Evidence) -> fmt
             write!(out, " ({caller})")?;
         }
         writeln!(out)?;
+        if let (Some(violation), Some(step)) = (violation, step) {
+            write_operation(out, witness, &step.callee, violation)?;
+        }
     }
     if omitted != 0 {
         let noun = if omitted == 1 { "place" } else { "places" };
         writeln!(out, "    {omitted} more {noun} omitted")?;
     }
     Ok(())
+}
+
+/// Show what a dependency does without repeating the call or expanding ordinary library calls
+fn write_operation(
+    out: &mut String,
+    witness: &Witness,
+    callee: &str,
+    violation: Violation,
+) -> fmt::Result {
+    let operation = &witness.operation;
+    if witness.place + 1 == witness.steps.len()
+        && (callee == operation || short_name(callee) == *operation)
+    {
+        return Ok(());
+    }
+    let path = callee.strip_prefix("drop of ").unwrap_or(callee);
+    let verb = match violation {
+        Violation::Unknown { .. } => "cannot follow",
+        _ if path.starts_with("std::")
+            || path.starts_with("core::")
+            || path.starts_with("alloc::") =>
+        {
+            return Ok(());
+        }
+        _ => "reaches",
+    };
+    write!(out, "      {verb} {operation}")?;
+    if let Some(site) = &witness.site {
+        write!(out, "{}", position(site))?;
+    } else if let Some(site) = witness
+        .steps
+        .iter()
+        .rev()
+        .find_map(|step| step.site.as_ref())
+    {
+        write!(out, " (last known call{})", position(site))?;
+    }
+    writeln!(out)
 }
 
 /// A collection method stays recognizable without its concrete allocator and element type
@@ -230,10 +276,11 @@ fn short_name(name: &str) -> String {
 }
 
 fn describe_site(site: Option<&SourceLocation>) -> String {
-    match site {
-        Some(SourceLocation { file, line, column }) => format!(" at {file}:{line}:{column}"),
-        None => " in generated code".to_owned(),
-    }
+    site.map_or_else(|| " in generated code".to_owned(), position)
+}
+
+fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
+    format!(" at {file}:{line}:{column}")
 }
 
 fn write_mismatches(
