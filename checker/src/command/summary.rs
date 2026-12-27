@@ -123,11 +123,13 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 match counts.allocations {
                     Count::Finite { maximum } if maximum <= limit => writeln!(
                         out,
-                        "  proven: at most {maximum} heap requests, {limit} allowed"
+                        "  proven: at most {maximum} heap {}, {limit} allowed",
+                        if maximum == 1 { "request" } else { "requests" }
                     )?,
                     _ => writeln!(
                         out,
-                        "  note: the limit of {limit} requests still needs the runtime check"
+                        "  note: the limit of {limit} {} still needs the runtime check",
+                        if limit == 1 { "request" } else { "requests" }
                     )?,
                 }
             }
@@ -146,14 +148,19 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         )?;
         write_count(out, "relocations on all paths", &prefixes.relocations)?;
         if let Some(limit) = root.declared().copies {
+            let unit = if limit == 1 {
+                "logical copy"
+            } else {
+                "logical copies"
+            };
             if let Some(code) = root.bounds().findings(root.declared()).copies {
                 writeln!(
                     out,
-                    "  {} cannot prove the limit of {limit} logical copies",
+                    "  {} cannot prove the limit of {limit} {unit}",
                     code.as_str()
                 )?;
             } else {
-                writeln!(out, "  proven: within {limit} logical copies")?;
+                writeln!(out, "  proven: within {limit} {unit}")?;
             }
         }
         if let Some(work) = steps {

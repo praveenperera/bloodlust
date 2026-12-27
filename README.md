@@ -220,11 +220,31 @@ After Cargo finishes checking, it prints this and exits 0.
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
 pass crate::draw
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::host_time
+  allocation requests on return: at most 0
+  logical copies on return: at most 0
+  relocations on return: at most 0
+  allocation requests including unwind and unfinished calls: at most 0
+  logical copies on all paths (independent of machine traffic): at most 0
+  relocations on all paths: at most 0
 pass crate::copy_frame
-  proven: at most 1 allocation requests, 4 allowed
+  allocation requests on return: at most 1
+  logical copies on return: at most 1
+  relocations on return: at most 0
+  proven: at most 1 heap request, 4 allowed
+  allocation requests including unwind and unfinished calls: at most 1
+  logical copies on all paths (independent of machine traffic): at most 1
+  relocations on all paths: at most 0
+  copies slice via alloc::slice::[]::to_vec
+    frame_demo::copy_frame at frame-demo/src/main.rs:30:5
   note: only the runtime checks the byte limit
-assumes: panic-machinery, allocator-internals, meter-instrumentation
+assumes: panic-machinery, process-termination, allocator-internals, meter-instrumentation
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```

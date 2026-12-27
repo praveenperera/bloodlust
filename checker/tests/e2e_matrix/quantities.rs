@@ -18,6 +18,11 @@ fn proven_limits_cover_the_observed_calls() {
     for profile in [Profile::Dev, Profile::Release] {
         let checked = check_fixture(selection, profile);
         assert_eq!(checked.status, Some(0), "{}", checked.stderr);
+        assert!(
+            checked.stderr.contains("proven: within 1 logical copy\n"),
+            "{}",
+            checked.stderr
+        );
         let roots = checked.result["report"]["roots"].as_array().unwrap();
         let cargo = pinned_cargo();
         let output = clean_command(&cargo)
