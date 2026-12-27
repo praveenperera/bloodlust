@@ -87,7 +87,7 @@
         "reservations::reserve_",
         "slots::place_"
       ],
-      "bounds": "up to 4 slots for choosing a range, up to 2 for the whole operation, any limit and any ranges",
+      "bounds": "up to 4 slots for choosing a range, up to 2 for the whole operation in a buffer of up to 2^46 bytes, any limit and any ranges, also when no byte is free",
       "assumes": "nothing about the caller",
       "lean": [
         "live_blocks_are_safe",
@@ -95,7 +95,8 @@
       ],
       "mutations": [
         "overlap-siblings",
-        "unordered-slots"
+        "unordered-slots",
+        "overbook-full-scope"
       ]
     },
     {
@@ -103,7 +104,7 @@
       "kani": [
         "slots::place_"
       ],
-      "bounds": "up to 4 slots, any limit and any ranges",
+      "bounds": "up to 4 slots, any limit and any ranges, also when no byte is free",
       "assumes": "nothing about the caller",
       "lean": [],
       "mutations": [
@@ -279,6 +280,12 @@
       "to": "if best.len() == 0 {"
     },
     "release-wrong-slot": {
+    "overbook-full-scope": {
+      "file": "src/scratch/scopes.rs",
+      "breaks": "slots::place_4::Inside",
+      "from": "if size > gap.len() ||",
+      "to": "if size > gap.len().max(1) ||"
+    },
       "file": "src/scratch/scopes.rs",
       "breaks": "slots::remove_2::Slots",
       "replay": true,

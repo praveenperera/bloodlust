@@ -13,7 +13,7 @@ enum Claim {
     Apart,
     /// Exactly this range is added or removed, and the order stays
     Slots,
-    /// Without a limit the child gets the largest range
+    /// Without a limit the child gets the largest range, and an empty one if no byte is free
     Largest,
     /// A refusal means that no slot is free or the limit fits nowhere, and it changes nothing
     Refusal,
@@ -41,26 +41,49 @@ fn any_slots<const N: usize>() -> (Scopes<N>, Slots<N>, usize, usize) {
     (scopes, slots, cursor, capacity)
 }
 
+/// The cursor, the children and the end touch each other, so no byte is free
+fn full<const N: usize>(slots: &Slots<N>, cursor: usize, capacity: usize) -> bool {
+    let (mut end, mut full) = (cursor, true);
+    let mut i = 0;
+    while i < N {
+        if let Some(slot) = slots[i] {
+            full &= slot.0 == end;
+            end = slot.1;
+        }
+        i += 1;
+    }
+    full && end == capacity
+}
+
 fn place<const N: usize>(claim: Claim, _: Storage) {
     let (scopes, before, cursor, capacity) = any_slots::<N>();
     let limit: Option<usize> = kani::any();
-    // any free range
-    let free: Range = kani::any();
-    kani::assume(cursor <= free.0 && free.0 < free.1 && free.1 <= capacity);
-    let mut i = 0;
-    while i < N {
-        kani::assume(before[i].is_none_or(|slot| free.1 <= slot.0 || slot.1 <= free.0));
-        i += 1;
+    // any free range or none, so that no state is left out
+    let free: Option<Range> = kani::any();
+    if let Some(free) = free {
+        kani::assume(cursor <= free.0 && free.0 < free.1 && free.1 <= capacity);
+        let mut i = 0;
+        while i < N {
+            kani::assume(before[i].is_none_or(|slot| free.1 <= slot.0 || slot.1 <= free.0));
+            i += 1;
+        }
     }
+    let room = free.map_or(0, len);
+    let full = full(&before, cursor, capacity);
     let slot = N > 0 && before[N - 1].is_none();
 
     let Ok(span) = scopes.reserve(cursor, limit) else {
         match claim {
             Claim::Refusal => {
-                assert!(!slot || limit.is_some_and(|bytes| bytes > len(free)));
+                assert!(!slot || limit.is_some_and(|bytes| bytes > room));
                 assert!(same(&ranges(&scopes), &before));
             }
-            Claim::Reached => kani::cover!(true),
+            Claim::Reached => {
+                // a slot is free, but children or blocks have every byte
+                let reserved = full && slot && before[0].is_some();
+                kani::cover!(N < 2 || reserved && cursor == 0);
+                kani::cover!(N < 1 || full && slot && cursor == capacity && capacity > 0);
+            }
             _ => {}
         }
         return;
@@ -88,11 +111,14 @@ fn place<const N: usize>(claim: Claim, _: Storage) {
             });
         }
         Claim::Largest => {
-            assert!(limit.is_some() || len(range) >= len(free));
-            assert!(slot || empty);
+            assert!(limit.is_some() || len(range) >= room);
+            assert!(slot && !full || empty);
+            // the two ways to describe a free byte agree
+            assert!(!full || free.is_none());
         }
         Claim::Reached => {
             kani::cover!(empty);
+            kani::cover!(empty && full && limit.is_none());
             kani::cover!(N == 0 || !empty && after[N - 1].is_some());
         }
         Claim::Refusal => {}
