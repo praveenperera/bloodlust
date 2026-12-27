@@ -41,7 +41,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use `effects` and `no_alloc(static)`.
 
-A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. With an open `T`, some library functions such as `collect`, `to_vec`, `extend_from_slice` and `==` on slices give `BL201` even under `effects()`. See the [full list](https://github.com/praveenperera/bloodlust/blob/v0.3.0/docs/rules-and-limits.md#library-code-chosen-by-element-type). Use a loop with `push`, or a contract on a concrete caller.
+A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. The checker follows the possible library implementations of `to_vec`, `extend_from_slice`, slice comparisons, sorting and collecting from a slice. A `Copy` type can still have a hand-written `Clone`, so `to_vec` can give an unknown copy count. To copy elements directly, use `slice.iter().copied().collect::<Vec<_>>()`. For `to_string` on a generic `Display` or `collect` on an arbitrary iterator, a concrete caller can resolve an unknown.
 
 ## Set up the allocator and threads
 

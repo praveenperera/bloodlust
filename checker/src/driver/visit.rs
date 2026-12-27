@@ -3,6 +3,8 @@
 //! Every statement, value and terminator kind is matched by name. A kind that a later compiler
 //! adds therefore breaks this build instead of passing unseen
 
+#[path = "visit/constant_returns.rs"]
+mod constant_returns;
 #[path = "constants.rs"]
 mod constants;
 
@@ -46,6 +48,7 @@ use super::{
 
 enum Transfer {
     Once,
+    Alternatives,
     LocalKey,
     RehashBuckets,
 }
@@ -191,6 +194,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 &self.edges[calls..]
             };
             let (initializer, targets) = match (&transfer, calls_at_site) {
+                (Transfer::Alternatives, [first, ..]) => (None, std::slice::from_ref(first)),
                 (Transfer::LocalKey, [init, key]) => (Some(init), std::slice::from_ref(key)),
                 _ => (None, calls_at_site),
             };
@@ -204,6 +208,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             );
             if let Some(init) = initializer {
                 recording.local_key(block, init.callee);
+            }
+            if let Transfer::Alternatives = transfer
+                && calls_at_site.len() > 1
+            {
+                recording.alternatives(block, calls_at_site);
             }
             if let Transfer::RehashBuckets = transfer {
                 recording.rehash_cleanup(block);
@@ -305,6 +314,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         path: EdgePath,
     ) -> Result<(), CapReached> {
         match kind {
+            // an erased argument used only by reviewed panic machinery cannot
+            // hand its vtable to an implementation selected by the caller
+            StatementKind::Assign(assignment)
+                if self.context != Context::Concrete
+                    && matches!(assignment.1, Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::Unsize, _), _, target) if matches!(target.kind(), ty::Ref(_, obj, _) if obj.is_trait()))
+                    && self.only_panic_argument(body, assignment.0) =>
+            {
+                Ok(())
+            }
             StatementKind::Assign(assignment) => self.rvalue(body, &assignment.1, info, path),
             // markers for the borrow checker, storage, coverage and memory that is already owned
             StatementKind::FakeRead(_)
@@ -319,6 +337,45 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             | StatementKind::Nop
             | StatementKind::BackwardIncompatibleDropHint { .. } => Ok(()),
         }
+    }
+
+    fn only_panic_argument(&self, body: &Body<'tcx>, place: Place<'tcx>) -> bool {
+        let Some(local) = place.as_local() else {
+            return false;
+        };
+        if local.as_usize() <= body.arg_count {
+            return false;
+        }
+        let mut uses = Uses {
+            local,
+            sites: vec![],
+        };
+        uses.visit_body(body);
+        let [a, b] = uses.sites.as_slice() else {
+            return false;
+        };
+        let read = if a.0.is_place_assignment() { b } else { a };
+        let block = &body.basic_blocks[read.1.block];
+        if block.statements.len() != read.1.statement_index {
+            return false;
+        }
+        let TerminatorKind::Call {
+            func,
+            args,
+            target: None,
+            ..
+        } = &block.terminator().kind
+        else {
+            return false;
+        };
+        let Callee::Known(target) = self.callee(body, func) else {
+            return false;
+        };
+        args.iter().any(|arg| arg.node.place() == Some(place))
+            && self.walker.rules.find(target).is_some_and(|r| {
+                r.assumptions.contains(&Assumption::PanicMachinery)
+                    && r.coverage == Coverage::Complete
+            })
     }
 
     fn rvalue(
@@ -619,8 +676,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         {
             return Ok(Transfer::Once);
         }
+        let transfer = if matches!(callee, Callee::Alternatives(_)) {
+            Transfer::Alternatives
+        } else {
+            Transfer::Once
+        };
         self.link(callee, kind, path, site)?;
-        Ok(Transfer::Once)
+        Ok(transfer)
     }
 
     /// Returns whether a `fmt::Arguments` was built in this body
@@ -643,6 +705,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         match self.instantiate(ty) {
             Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func) {
                 Some(instance) => Callee::Known(instance),
+                None if let Some(Definition::Constant(c)) = trace(body, func)
+                    && let Some(value) = self.instantiate(c.const_)
+                    && let Some(targets) = self.walker.constant_returns(self.context, value)
+                    && !targets.is_empty() =>
+                {
+                    Callee::pointers(targets)
+                }
                 None => self.walker.resolve_type(self.context, ty),
             },
             Some(ty) => self.walker.resolve_type(self.context, ty),
@@ -799,6 +868,21 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         site: Option<Site>,
     ) -> Result<(), CapReached> {
         let instance = match callee {
+            Callee::Alternatives(targets) => {
+                for target in targets {
+                    let context = self.walker.branch(self.context, target.assumptions);
+                    let callee =
+                        self.walker
+                            .connect(context, target.instance, Inputs::default())?;
+                    self.edges.push(Edge {
+                        callee,
+                        kind,
+                        path,
+                        site: site.clone(),
+                    });
+                }
+                return Ok(());
+            }
             Callee::Known(instance) => instance,
             Callee::Nothing => return Ok(()),
             Callee::CallerMethod {
@@ -809,7 +893,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             } => {
                 self.through_caller = true;
                 self.walker.record(root, CallerOperation::Call(operation));
-                for (kind, callee) in self.walker.handed(root, method, args) {
+                for (kind, callee) in self.walker.handed(self.context, method, args) {
                     self.link(callee, kind, path, site.clone())?;
                 }
                 return Ok(());
@@ -944,6 +1028,19 @@ pub(super) fn trace<'a, 'tcx>(
         origin = definition(body, local)?;
     }
     Some(origin)
+}
+
+struct Uses {
+    local: Local,
+    sites: Vec<(PlaceContext, Location)>,
+}
+
+impl<'tcx> Visitor<'tcx> for Uses {
+    fn visit_local(&mut self, local: Local, context: PlaceContext, location: Location) {
+        if local == self.local && context.is_use() {
+            self.sites.push((context, location));
+        }
+    }
 }
 
 /// All potential writes, including outputs of assembly and writes through an alias

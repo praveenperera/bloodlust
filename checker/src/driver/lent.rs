@@ -94,8 +94,8 @@ impl<'tcx> Walker<'tcx> {
                 | ty::Uint(_)
                 | ty::Float(_) => {}
                 ty::Alias(..)
-                    if matches!(context, Context::Generic(root)
-                    if self.callers[&root].projection(tcx, env, ty).is_some()) => {}
+                    if matches!(context, Context::Generic(root, _)
+                    if self.callers[&root].projection(tcx, ty).is_some()) => {}
                 ty::Foreign(..)
                 | ty::UnsafeBinder(..)
                 | ty::Coroutine(..)

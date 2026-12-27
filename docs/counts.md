@@ -15,6 +15,8 @@ A loop or recursive call that can repeat a request gives no numeric bound, even 
 
 Counts and step coverage include the work of the caller's implementations. A generic function can prove a limit when it only borrows a parameter. If it calls a method selected by the caller, the method can run a callback any number of times. A caller-selected destructor can also do unknown work. The checker reports `handed-over` at the call or drop. Copy limits and `steps` then fail. A positive heap limit still applies at run time.
 
+When the standard library chooses between implementations, the checker takes the largest count across the possible paths. For example, `slice.to_vec()` can call a hand-written `Clone::clone` even with `T: Copy`. The generic copy count is unknown. For `slice.iter().copied().collect::<Vec<_>>()`, the iterator copies the elements directly and the checker counts one buffer copy.
+
 In [the callback example](../fixtures/clock-control/src/limits.rs), `through` gives a receiver a closure that copies a slice and makes one request. The report lists the copy site but gives no total. The concrete function `once` proves one copy and one request. The function `twice` has two of each and breaks the one-copy limit.
 
 ## Copies and relocations

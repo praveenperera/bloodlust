@@ -90,6 +90,22 @@ impl<'tcx> Walker<'tcx> {
             Some(ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_))) => Vec::new(),
             None => {
                 let ty = value.unwrap_or(raw).ty();
+                if let Some(value) = value
+                    && let Some(targets) = self.constant_returns(context, value)
+                {
+                    let mut links = vec![];
+                    for target in targets {
+                        let signature = tcx
+                            .try_normalize_erasing_regions(
+                                env,
+                                target.ty(tcx, env).unnormalized_fn_sig(tcx),
+                            )
+                            .ok();
+                        links.extend(self.callback_result(context, signature, Some(target.def)));
+                        links.push((EdgeKind::Call, Callee::Known(target)));
+                    }
+                    return links;
+                }
                 if can_hold_code(tcx, env, ty) {
                     vec![missing(format!("constant {raw} of type {ty}"))]
                 } else {

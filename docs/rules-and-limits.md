@@ -42,11 +42,11 @@ For a generic function, `effects()` says the function uses no service of its own
 - A call through a bound on an associated type or on `impl Trait` returned by a trait method. The caller must supply the trait that owns the type, directly or through a supertrait. For example, with `C: Clock` and `type Instant: Sub` in `Clock`, subtraction on `C::Instant` uses the caller's implementation. If the type is known, the checker follows it.
 - Dropping a type parameter such as `T` or a type supplied by that parameter as above. Dropping `Wrapper<T>` still checks the wrapper's destructor and fields.
 
-For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type. A private specialization inside the standard library can still cause an unknown.
+For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type.
 
 The function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
 
-The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. Some library functions [choose their code by element type](#library-code-chosen-by-element-type), which gives an unknown.
+The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. The checker can follow several implementations when a library function [chooses its code by element type](#library-code-chosen-by-element-type).
 
 The checker follows function pointers and trait objects in constants, statics and thread-local storage, including nested fields and references. It checks associated constants available through a bound, including default values and their destructors. When the caller selects the constant, the checker still checks drops of known types. It checks the initial value of each static. A mutable slot such as `Mutex<fn()>` can later hold different code, so it also gives `handed-over`. A constant that cannot be evaluated without a concrete type gives the same unknown if it can contain code.
 
@@ -62,7 +62,7 @@ The choice applies to one function. A guarded caller counts requests made inside
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 7, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 8, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std`, `std_detect` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
@@ -386,16 +386,23 @@ Put a contract on the implementation. A trait method with a default body looks l
 
 ### Library code chosen by element type
 
-Some library functions choose their code through private traits. While the choice depends on a type parameter, the checker cannot follow it. The result is an unknown, even under `effects()`. A contract on a concrete caller checks the selected code.
+The standard library can use different implementations for different element types. For a private trait in the reviewed library, the checker follows every possible implementation, including the default. A service or allocation in any of them counts. A bound used only inside the library cannot move work to the caller.
+
+The table shows what the checker can follow under `effects()`. A checked operation can still allocate, call a method through a bound or run a destructor. For example, `to_vec` can allocate and use the caller's `Clone` implementation, even with `T: Copy`. See [generic counts](counts.md#generic-calls).
 
 | With `T` as a type parameter | Result |
 |---|---|
-| `collect` into a vector, deque or B-tree set, `extend`, `extend_from_slice`, `to_vec`, `vec![x; n]`, `resize`, `concat` | Unknown |
-| Cloning a `Vec<T>`, `Box<[T]>` or `[T; N]`, `fill`, `clone_from_slice` | Unknown |
-| Comparing slices with `==` or `<`, `contains`, `sort`, `sort_unstable` | Unknown |
-| `into_iter` on a `Vec<T>`, `drain`, `map` on an array, `to_string` | Unknown |
+| Collecting from a slice into a vector, deque or B-tree set, `extend`, `extend_from_slice`, `to_vec`, `vec![x; n]`, `resize`, `concat` | Checked |
+| Cloning a `Vec<T>`, `Box<[T]>` or `[T; N]`, `fill`, `clone_from_slice` | Checked |
+| Comparing slices with `==` or `<`, `contains`, `sort`, `sort_unstable` | Checked |
+| `into_iter` on a `Vec<T>`, `drain`, `map` on an array | Checked |
 | `with_capacity`, `reserve`, `push`, `insert`, `append`, `retain`, `dedup`, `truncate`, `Vec::from` an array, `Box::new`, `Rc::new` | Checked |
 | `iter` with `map`, `zip`, `sum`, `max` or `chunks`, `copy_from_slice`, `reverse`, `binary_search`, inserting into a B-tree set | Checked |
+| `insert` and `contains` on `HashSet<T, S>` with a generic hash builder | Unknown. The checker cannot resolve the hasher that a callback supplies |
+| `to_string` on `T: Display` | Unknown. Some specialized bodies and formatting callbacks are unavailable |
+| `collect::<Vec<u8>>()` on an arbitrary `I: Iterator<Item = u8>` | Unknown. The caller's `collect` can invoke the collector with an iterator of its own choice |
+
+For an unknown, put a contract on a concrete caller to check the selected code.
 
 ### Code that a contract reaches
 

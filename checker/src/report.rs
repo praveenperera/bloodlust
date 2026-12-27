@@ -44,7 +44,7 @@ pub const REPORT_SCHEMA: u32 = 3;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
-pub const RULES_VERSION: u32 = 7;
+pub const RULES_VERSION: u32 = 8;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";

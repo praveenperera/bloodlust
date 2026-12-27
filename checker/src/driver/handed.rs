@@ -27,9 +27,13 @@ use crate::driver::caller::inherited;
 
 impl<'tcx> Walker<'tcx> {
     /// Covers both the method's parameters and the parameters of the trait itself
-    pub fn handed(&mut self, root: DefId, method: DefId, args: GenericArgs<'tcx>) -> Links<'tcx> {
+    pub fn handed(
+        &mut self,
+        context: Context,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+    ) -> Links<'tcx> {
         let tcx = self.tcx;
-        let context = Context::Generic(root);
         let env = self.env(context);
         let mut links = Vec::new();
         let signature = tcx.fn_sig(method).instantiate(tcx, args);
@@ -122,7 +126,7 @@ impl<'tcx> Walker<'tcx> {
                     )));
                     return;
                 }
-                let supplied = matches!(context, Context::Generic(root) if self.callers[&root].supplies(tcx, env, reference));
+                let supplied = matches!(context, Context::Generic(root, _) if self.callers[&root].supplies(tcx, reference));
                 let traversal = self.rules.slice_traversal(env, reference);
                 for item in tcx.associated_items(reference.def_id).in_definition_order() {
                     let id = item.def_id;
@@ -139,7 +143,7 @@ impl<'tcx> Walker<'tcx> {
                         continue;
                     }
                     let args = match context {
-                        Context::Generic(root) => self
+                        Context::Generic(root, _) => self
                             .callers
                             .get_mut(&root)
                             .unwrap()

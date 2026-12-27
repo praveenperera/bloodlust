@@ -149,6 +149,7 @@ pub(super) struct Recording {
     ret: BlockId,
     unmetered: bool,
     library: Vec<work::Boundary>,
+    choices: HashMap<BasicBlock, std::ops::Range<usize>>,
 }
 
 impl Recording {
@@ -167,6 +168,7 @@ impl Recording {
             ret: at(size + 2),
             unmetered: false,
             library: vec![],
+            choices: HashMap::new(),
         }
     }
 
@@ -305,6 +307,35 @@ impl Recording {
         };
     }
 
+    /// Exactly one body runs, with the same continuation on return and on panic
+    pub(super) fn alternatives(&mut self, bb: BasicBlock, calls: &[graph::Edge]) {
+        let first = self.body.blocks.len();
+        let current = &mut self.body.blocks[bb.as_usize()];
+        let End::Call { normal, unwind, .. } = current.end else {
+            current
+                .events
+                .extend(unknown(UnknownReason::UnresolvedGeneric));
+            return;
+        };
+        let site = current.site.clone();
+        current.end = branch((first..first + calls.len()).map(|index| {
+            Edge::Normal(BlockId {
+                function: self.function,
+                index,
+            })
+        }));
+        self.choices.insert(bb, first..first + calls.len());
+        self.body.blocks.extend(calls.iter().map(|edge| Block {
+            events: vec![],
+            site: site.clone(),
+            end: End::Call {
+                callee: edge.callee,
+                normal,
+                unwind,
+            },
+        }));
+    }
+
     /// A first access can run the initializer before the method. On a panic the method's
     /// cleanup can still drop the user's closure, so include its cost on that path too
     pub(super) fn local_key(&mut self, bb: BasicBlock, init: NodeId) {
@@ -415,7 +446,15 @@ impl Recording {
                 walker.input.boundaries.insert(self.function, self.library);
             }
         }
-        let operations = copies::record(walker, self.function, mir, &mut self.body, instance, env);
+        let operations = copies::record(
+            walker,
+            self.function,
+            mir,
+            &mut self.body,
+            instance,
+            env,
+            self.choices,
+        );
         if !operations.is_empty() {
             walker.input.operations.insert(self.function, operations);
         }
@@ -855,6 +894,80 @@ impl Sources<'_> {
             allocations: self.count(&counts.allocations),
             copies: self.count(&counts.copies),
             relocations: self.count(&counts.relocations),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bloodlust_checker::{
+        bounds::{self, Body, Bound, End, Event, Metric, Program, Returns},
+        graph::{Edge, EdgeKind, EdgePath, GraphBuilder, NodeBody, Owner},
+    };
+    use rustc_middle::mir::START_BLOCK;
+
+    use super::{Recording, block};
+
+    #[test]
+    fn a_library_choice_takes_the_largest_path_and_its_continuation() {
+        let mut builder = GraphBuilder::new();
+        let [root, short, long, panic] = ["root", "short", "long", "panic"].map(|name| {
+            let id = builder.intern(name, Owner::Local);
+            builder
+                .describe(
+                    id,
+                    NodeBody::Analyzed {
+                        observations: vec![],
+                        edges: vec![],
+                    },
+                )
+                .unwrap();
+            id
+        });
+        let graph = builder.finish().unwrap();
+        let copies = |count, end| {
+            let mut leaf = block(end);
+            leaf.events = vec![Event::Count(Metric::Copy); count];
+            Body {
+                blocks: vec![leaf],
+                return_budget: None,
+            }
+        };
+        for targets in [[short, long, panic], [panic, long, short]] {
+            let mut recording = Recording::new(root, 1);
+            recording.body.blocks[0].end = End::Call {
+                callee: targets[0],
+                normal: Some(recording.ret),
+                unwind: recording.resume,
+            };
+            recording.body.blocks[recording.ret.index].events = vec![Event::Count(Metric::Copy)];
+            recording.body.blocks[recording.resume.index].events =
+                vec![Event::Count(Metric::Copy); 2];
+            recording.alternatives(
+                START_BLOCK,
+                &targets.map(|callee| Edge {
+                    callee,
+                    kind: EdgeKind::Call,
+                    path: EdgePath::Normal,
+                    site: None,
+                }),
+            );
+            let program = Program::new(
+                &graph,
+                [
+                    (root, recording.body),
+                    (short, copies(1, End::Return)),
+                    (long, copies(3, End::Return)),
+                    (panic, copies(5, End::Unwind)),
+                ],
+            )
+            .unwrap();
+            let summary = bounds::analyze(&program).summary(root);
+            let Returns::Possible(returns) = summary.returns else {
+                panic!()
+            };
+            assert_eq!(returns.copies, Bound::Finite(4));
+            assert_eq!(summary.prefixes.copies, Bound::Finite(7));
         }
     }
 }

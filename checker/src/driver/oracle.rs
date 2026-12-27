@@ -1,5 +1,7 @@
 //! Compares the generic judgment with concrete recipients that only use their inputs
 
+#[path = "oracle/collections.rs"]
+mod collections;
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use bloodlust_checker::{graph::UnknownReason, policy::Service, report::Verdict};
