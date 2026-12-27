@@ -6,11 +6,11 @@
 
 It runs on `x86_64-unknown-linux-gnu` only, and needs one pinned nightly compiler. Your project and your default toolchain stay as they are. Ask before you install a toolchain on someone's machine.
 
-The checker must have the version of `bloodlust` in `Cargo.lock`. `cargo install --list` shows the version that is installed, as `bloodlust-checker`.
+The checker must have the version of `bloodlust` in `Cargo.lock`, so put that version after `--version` below. `cargo bloodlust --version` prints the installed version and the compiler that it needs. Before 0.1.2, the command doesn't have this option. `cargo install --list` shows every version, as `bloodlust-checker`.
 
 ```sh
 rustup toolchain install nightly-2026-11-10 --profile minimal --component rustc-dev,llvm-tools
-cargo +nightly-2026-11-10 install bloodlust-checker --version 0.1.1 --all-features --locked
+cargo +nightly-2026-11-10 install bloodlust-checker --version 0.1.2 --all-features --locked
 ```
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
@@ -81,10 +81,13 @@ cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --
 bloodlust: package `demo`, bin `demo`, release profile, features []
 pass crate::fade
 assumes: panic-machinery, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 1 contracts hold
 ```
 
 **Established:** in this build, no path from `fade` reaches a service or a heap request, given the listed assumptions and the checker's rules for the standard library. **Not established:** another target, profile, feature set, or compiler, correct results, freedom from panics, or a positive budget. The output marks a positive budget as checked only when the code runs.
+
+Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches. Before 0.1.2, the command built the whole program, and its output had no `scope` line.
 
 Use `--lib` for a library. Add `--features`, `--no-default-features`, or `--all-features` for other builds, and keep one expectation file for each. Contracts in dependencies aren't listed, so check each package that declares some.
 
@@ -114,6 +117,7 @@ FAIL crate::fade
       reaches std::time::Instant::now in generated code [clock::instant-now]
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 assumes: panic-machinery, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 1 of 1 contracts do not hold
 ```
 
@@ -144,6 +148,7 @@ FAIL crate::fade
       reaches dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:12:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
 assumes: panic-machinery, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 1 of 1 contracts do not hold
 ```
 
@@ -186,12 +191,33 @@ result: not judged, the contracts differ from the expectation file
 - When the library and the checker have different versions, the error says how to match them. Prefer to install the checker again
 - For `wrapper conflict` or `flag conflict`, unset the variable for this command, as in `env -u RUSTC_WRAPPER cargo bloodlust ...`
 - The build uses `--locked`, so `Cargo.lock` has to exist and be current
-- Every run builds all dependencies again. Raise `--timeout` above its 1800 seconds for a large workspace
+- Raise `--timeout` above its 1800 seconds when the first check of a large workspace needs longer
+
+## Repeated checks
+
+The first check compiles all dependencies. Since 0.1.2, later ones reuse them and only analyze the selected target, which happens on every run. Each working directory, package, target, profile, and feature set has its own build, so run the command from the same directory every time.
+
+| In your project | Compiled again, besides the selected target |
+|---|---|
+| A path, Git, or vendored dependency changed | That dependency, `bloodlust`, and every crate that uses one of them |
+| It has its own procedural macros | On every run: their users, `bloodlust`, and every crate that uses it |
+| A build script comes from anywhere but a crates.io download | On every run: everything. The command names the package |
+| The compiler, checker, build settings, or workspace metadata changed | Everything |
+
+A project that vendors all its dependencies is always in the third row.
+
+- The builds are in `bloodlust` under `$XDG_CACHE_HOME` or `~/.cache`. `BLOODLUST_CACHE_DIR` selects another directory, which has to be outside the project
+- They have no size limit. Delete that directory when no check is running to get the space back
+- They hold executable code. Never share them with a build that you don't trust
+- When the default directory can't be used, the command prints a warning, compiles everything, and still judges the contracts
+- Don't edit source files while a check runs
+
+Before 0.1.2, every check compiles everything.
 
 ## CI
 
-Install the checker with the two commands above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts. Fail the job on every status except 0. Never run `inventory` in CI to create the file that `check` reads.
+Install the checker with the two commands above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts, next to your normal `cargo build` and tests. Fail the job on every status except 0. Never run `inventory` in CI to create the file that `check` reads.
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.1.1/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.1.1/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.1.2/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.1.2/docs/rules-and-limits.md) lists the operations that the checker knows.

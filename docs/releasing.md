@@ -14,7 +14,7 @@
    done
    ```
 
-3. Update the [skill for agents](../skills/bloodlust/SKILL.md) to the new version. Read its guides against the changelog, because a changed limit or a new feature can make a sentence wrong. Set the version in `SKILL.md`, the installation command and links in [`checking.md`](../skills/bloodlust/references/checking.md), and the tag in the [README](../README.md#skill-for-coding-agents), which is `v0.2.0` in this example. `just skill` names what still has another version, and runs every example.
+3. Update the [skill for agents](../skills/bloodlust/SKILL.md) to the new version. Read its guides against the changelog, because a changed limit or a new feature can make a sentence wrong. Set the version in `SKILL.md`, the installation command and links in [`checking.md`](../skills/bloodlust/references/checking.md), and the tag in the [README](../README.md#skill-for-coding-agents), which is `v0.2.0` in this example. A sentence about an older version has to say `before`, `since` or `also covers` in front of the number. `just skill` names what still has another version, and runs every example.
 4. Add an entry to [`CHANGELOG.md`](../CHANGELOG.md), then check everything.
 
    ```sh

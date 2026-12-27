@@ -404,19 +404,28 @@ _skill-version: _stable-check
         echo "error: skills/bloodlust/SKILL.md is not written for $version" >&2
         failed=1
     fi
-    # the text needs no other full version number, so each one is a version of Bloodlust
-    if grep -rnoE '[0-9]+\.[0-9]+\.[0-9]+' skills/bloodlust | grep -v ":${version//./\\.}\$"; then
+    # the text needs no other full version number, so each one is a version of Bloodlust,
+    # and only these words can introduce one that differs
+    number='[0-9]+\.[0-9]+\.[0-9]+'
+    compared="([Bb]efore|[Ss]ince|also covers) $number"
+    if find skills/bloodlust -type f -exec sed -E "s/$compared//g" {} + \
+        | grep -oE ".{0,40}$number" | grep -v "[^0-9]${version//./\\.}\$"; then
         echo "error: the lines above name another version than $version" >&2
         failed=1
     fi
+    while read -r older; do
+        if ! grep -qxF -- "## $older" CHANGELOG.md; then
+            echo "error: the skill compares with $older, which is not in CHANGELOG.md" >&2
+            failed=1
+        fi
+    done < <(grep -rhoE "$compared" skills/bloodlust | grep -oE "$number" | sort -u)
     if grep -rnoE 'nightly-[0-9-]+' skills/bloodlust | grep -vE ':{{ pin_channel }}$'; then
         echo "error: the lines above name another compiler than {{ pin_channel }}" >&2
         failed=1
     fi
-    # a tag of its own is only for a skill that was published after its release
-    tags=$(grep -oE '(skill-)?v[0-9]+\.[0-9]+\.[0-9]+' README.md | sort -u)
-    if [[ "$tags" != "v$version" && "$tags" != "skill-v$version" ]]; then
-        echo "error: README.md has to install the skill from one tag of $version, found:" ${tags:-none} >&2
+    tags=$(grep -oE "v$number" README.md | sort -u)
+    if [[ "$tags" != "v$version" ]]; then
+        echo "error: README.md has to install the skill from v$version, found:" ${tags:-none} >&2
         failed=1
     fi
     exit "$failed"
@@ -458,6 +467,7 @@ _skill-guide guide:
     root=$PWD
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
+    export BLOODLUST_CACHE_DIR=$out/cache
     touch "$out/output"
     fail() {
         echo "error: $1" >&2
