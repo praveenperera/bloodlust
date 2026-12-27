@@ -100,7 +100,7 @@ fn main() {
 
 ### Choosing a heap check
 
-Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature.
+Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature. If another crate re-exports `contract`, you can use this form without a direct dependency on `bloodlust`.
 
 ```toml
 [dependencies]

@@ -49,7 +49,7 @@ pub fn runtime_crate(span: Span) -> Result<TokenStream> {
         Err(error) => {
             return Err(Error::new(
                 Span::call_site(),
-                format!("this contract needs `bloodlust` as a direct dependency: {error}"),
+                format!("a budget needs `bloodlust` as a direct dependency: {error}"),
             ));
         }
     };
@@ -73,7 +73,7 @@ pub fn contract(
 
     let expansion = match (policy, Function::try_from(&parsed)) {
         (Ok(policy), Ok(function)) => {
-            instrument(policy.allocation, &function, &parsed, runtime_crate).map(|function| {
+            instrument(policy.allocation, &function, runtime_crate).map(|function| {
                 let marker = match markers {
                     Markers::Emit => Some(marker(&policy)),
                     Markers::Omit => None,
@@ -104,27 +104,24 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 fn instrument(
     clause: Option<AllocationClause>,
     function: &Function,
-    item: &Item,
     runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
-    let Some(clause) = clause else {
-        return Ok(function.with_statements(&function.body.statements()));
-    };
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
-    // hygiene of the definition site keeps the path global even in an edition 2015 crate
-    let at_clause = span.located_at(clause.span);
-    let limits = match clause.allocation {
-        Allocation::StaticOnly => return item.without_guard(runtime_crate),
-        Allocation::None => quote_spanned!(span=> NONE),
-        Allocation::Limited(budget) => {
+    let (limits, location) = match clause.map(|clause| (clause.allocation, clause.span)) {
+        None | Some((Allocation::StaticOnly, _)) => {
+            return Ok(function.with_statements(&function.body.statements()));
+        }
+        Some((Allocation::None, location)) => (quote_spanned!(span=> NONE), location),
+        Some((Allocation::Limited(budget), location)) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
             let bytes = budget.bytes().map(Literal::u64_unsuffixed);
-            match budget {
+            let limits = match budget {
                 Budget::Allocations(_) => quote_spanned!(span=> requests(#allocations)),
                 Budget::Bytes(_) => quote_spanned!(span=> bytes(#bytes)),
                 Budget::Both { .. } => quote_spanned!(span=> both(#allocations, #bytes)),
-            }
+            };
+            (limits, location)
         }
     };
 
@@ -133,6 +130,8 @@ fn instrument(
         body: Body { block, .. },
         ..
     } = function;
+    // hygiene of the definition site keeps the path global even in an edition 2015 crate
+    let at_clause = span.located_at(location);
     let runtime = runtime_crate(at_clause)?;
     let name = signature.ident.to_string();
     let annotation = match &signature.output {
@@ -203,7 +202,7 @@ mod tests {
     /// Contract arguments and the exact marker for each, shared with the end-to-end tests
     const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v1.golden");
 
-    /// What a contract that rebuilds the body leaves at its start
+    /// What every accepted contract leaves at the start of the body
     const NOTE: &str = "#[cfg(any())] const _: &str = \"bloodlust contract\";";
 
     /// Drops the spacing between tokens, which depends on how a stream was built
@@ -230,25 +229,16 @@ mod tests {
     }
 
     #[test]
-    fn checker_only_keeps_the_original_body_without_looking_up_the_runtime() {
-        let item = tokens("fn f<'a>(x: &'a u8) -> &'a u8 { #![allow(unused)] x }");
-        let result = contract(
-            tokens("effects(), no_alloc(static)"),
-            item.clone(),
-            Markers::Omit,
-            |_| panic!("static checking needs no runtime"),
-        );
-        assert_eq!(result.to_string(), item.to_string());
-    }
-
-    #[test]
-    fn effects_alone_only_add_the_note() {
+    fn checker_only_contracts_add_just_the_note_without_looking_up_the_runtime() {
         let function = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8";
-        assert_expansion(
-            "effects(clock, fs)",
-            &format!("{function} {{ #![allow(unused)] x }}"),
-            &format!("{function} {{ #![allow(unused)] {NOTE} x }}"),
-        );
+        let item = tokens(&format!("{function} {{ #![allow(unused)] x }}"));
+        let expected = tokens(&format!("{function} {{ #![allow(unused)] {NOTE} x }}"));
+        for args in ["effects(clock, fs)", "effects(), no_alloc(static)"] {
+            let result = contract(tokens(args), item.clone(), Markers::Omit, |_| {
+                panic!("static checking needs no runtime")
+            });
+            assert_eq!(compact(&result), compact(&expected));
+        }
     }
 
     #[test]

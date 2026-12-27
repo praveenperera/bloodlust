@@ -17,7 +17,7 @@ use crate::json::Json;
 #[path = "ui/contract/json.rs"]
 mod json;
 
-const REJECTED_CASES: usize = 42;
+const REJECTED_CASES: usize = 43;
 const ACCEPTED_CASES: usize = 5;
 const MARKER_CASES: usize = 11;
 
@@ -94,6 +94,24 @@ impl Workspace {
 
         workspace.package("bloodlust_check", "2024", "", "[lib]\nproc-macro = true\n");
         workspace.write("bloodlust_check/src/lib.rs", &source("witness.rs"));
+
+        let facade = format!(
+            "bloodlust = {{ path = {:?}, default-features = false, features = [\"contract\"] }}\n\
+             bloodlust_check = {{ path = \"../bloodlust_check\" }}",
+            repository()
+        );
+        workspace.package("facade", "2024", &facade, "");
+        workspace.write(
+            "facade/src/lib.rs",
+            "pub use bloodlust::contract;\npub use bloodlust_check::pass;\n",
+        );
+        workspace.package(
+            "via-facade",
+            "2024",
+            "facade = { path = \"../facade\" }",
+            "[features]\nstacked = []\n",
+        );
+        workspace.write("via-facade/src/main.rs", &source("facade.rs"));
 
         let witness = format!("{runtime}\nbloodlust_check = {{ path = \"../bloodlust_check\" }}");
         workspace.package("marked", "2024", &witness, "");
@@ -367,6 +385,29 @@ fn accepted_contracts_build_cleanly_in_both_editions() {
 fn a_renamed_dependency_is_found() {
     let build = WORKSPACE.cargo("renamed", &["build"], None);
     run(build.expect_clean(1)["renamed"]);
+}
+
+#[test]
+fn checker_only_contracts_work_through_a_reexport_and_still_reject_stacking() {
+    let package = "via-facade";
+    let build = WORKSPACE.cargo(package, &["build"], None);
+    run(build.expect_clean(1)[package]);
+
+    let broken = WORKSPACE.cargo(package, &["check", "--features", "stacked"], None);
+    assert!(!broken.succeeded);
+    let errors: Vec<_> = broken.targets[package]
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.span.is_some())
+        .collect();
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    for error in errors {
+        assert_eq!(error.level, "error");
+        assert_eq!(
+            error.message,
+            "multiple contracts on one function, merge them into one `#[contract(...)]`"
+        );
+    }
 }
 
 #[test]

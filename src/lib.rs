@@ -71,9 +71,6 @@ pub use crate::meter::{
 #[cfg(any(feature = "contract", feature = "budget"))]
 #[doc(hidden)]
 pub mod __private {
-    #[cfg(feature = "contract")]
-    pub use bloodlust_macros::__bloodlust_contracted;
-
     #[cfg(feature = "budget")]
     pub use crate::meter::{BudgetGuard, enter_budget};
 

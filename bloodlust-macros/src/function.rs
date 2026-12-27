@@ -27,21 +27,6 @@ impl Parse for Item {
 }
 
 impl Item {
-    /// Keeps the original signature and body while other attributes expand
-    pub fn without_guard(
-        &self,
-        runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
-    ) -> Result<TokenStream> {
-        let Self { attributes, rest } = self;
-        if attributes.is_empty() {
-            return Ok(rest.clone());
-        }
-        // a later attribute can be an alias of contract. The last attribute removes itself
-        // after any such alias has had a chance to see it
-        let runtime = runtime_crate(Span::mixed_site())?;
-        Ok(quote!(#(#attributes)* #[#runtime::__private::__bloodlust_contracted] #rest))
-    }
-
     /// Returns the item without any contract, so that a rejected one reports only its own error
     pub fn into_uncontracted(self) -> TokenStream {
         let attributes = self
@@ -104,13 +89,7 @@ impl TryFrom<&Item> for Function {
             .find(|attribute| is_contract(attribute.path()))
         {
             errors.push(Error::new_spanned(other, MULTIPLE_CONTRACTS));
-        } else if item.attributes.iter().any(|attr| {
-            attr.path()
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "__bloodlust_contracted")
-        }) || has_note(item.rest.clone())
-        {
+        } else if has_note(item.rest.clone()) {
             errors.push(Error::new(Span::call_site(), MULTIPLE_CONTRACTS));
         }
 
@@ -226,7 +205,7 @@ fn starts_function(input: ParseStream<'_>) -> bool {
     skip().is_ok() && input.peek(Token![fn])
 }
 
-/// Statement that a second contract can find in a rebuilt body
+/// Statement that every expansion leaves in the body, so that a second contract finds the first
 ///
 /// Attributes are expanded one after the other, and no macro can resolve the alias of another. The
 /// compiler drops the statement before it resolves names, runs lints or generates code. It declares

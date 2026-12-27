@@ -10,13 +10,6 @@ mod expand;
 mod function;
 mod policy;
 
-/// Marks a contracted item until its other attributes have expanded
-#[doc(hidden)]
-#[proc_macro_attribute]
-pub fn __bloodlust_contracted(_: TokenStream, item: TokenStream) -> TokenStream {
-    item
-}
-
 /// Declares the host services and allocation budget of a function
 ///
 /// ```text

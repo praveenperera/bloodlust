@@ -31,7 +31,7 @@ An ordinary stable build stops after the first step. The body that the checker a
 - `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
 - `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
-- `__private::{BudgetGuard, enter_budget, guard, __bloodlust_contracted}`, hidden and reserved for the macro
+- `__private::{BudgetGuard, enter_budget, guard}`, hidden and reserved for the macro
 
 `Limits` cannot be empty. `Limits::NONE` means zero requests and zero bytes, not an absent limit. `SetupError` and `IncompleteReason` can gain variants. `Run` and `Excess` cannot.
 
@@ -52,7 +52,7 @@ For plain `no_alloc` and `budget(...)`, `bloodlust-macros` always writes a call 
 
 ### Guard and expansion
 
-A contract with a run-time budget expands to this shape. A contract with only `effects(...)` gets the first statement and no guard. With `no_alloc(static)`, the macro returns the original signature and body. If other attributes remain, a final attribute called `__bloodlust_contracted` lets a second contract detect the first, even under an alias. That attribute returns the item unchanged.
+A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {

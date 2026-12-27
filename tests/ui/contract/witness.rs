@@ -2,6 +2,12 @@
 
 use proc_macro::{TokenStream, TokenTree};
 
+/// Leaves both the body and the remaining attributes for the next macro
+#[proc_macro_attribute]
+pub fn pass(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+
 /// Keeps the item and adds a constant named after the function with the marker arguments
 #[proc_macro_attribute]
 pub fn v1(args: TokenStream, item: TokenStream) -> TokenStream {
