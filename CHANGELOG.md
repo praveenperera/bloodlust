@@ -2,6 +2,10 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## Unreleased
+
+- `Counting` skips idle requests with one phase test. Open measurements use fewer instructions for allocations, zeroed allocations and growth. See [performance](docs/performance.md)
+
 ## 0.3.0
 
 Generic functions, and limits on copies and steps.

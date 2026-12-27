@@ -71,7 +71,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     (
         "meter/state.rs",
-        "sha256=da2da67d459ea29ad6a4c30d8d7917b92a8ff4b9704760f5f434bc981d35a8a8",
+        "sha256=2ef06c1dab0d4934aadb9805cb59c7d0838b26c6b276401bd3c3922414fb7ec5",
     ),
     (
         "scratch.rs",

@@ -1,10 +1,10 @@
 # Performance
 
-What contracts, work budgets and fixed storage cost at run time, and what a contract costs at build time. Measured on one machine on December 26, 2026, and the lists on December 27.
+The later studies compare changes against the same library. The original studies compare Bloodlust with plain Rust. All runs used the same machine on December 26 or 27, 2026.
 
 - **A guard costs about 12 ns per call, and two nested guards about 23 ns.** On a function that takes 2 µs, that is too small to separate from noise. On a function that only copies a few hundred bytes, it is 2.5 times the original time.
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
-- **The `Counting` wrapper costs about 1.7 ns per allocation when nothing is measured,** and about 3 ns with four threads. On a program that does little except allocate, that is 14% and 25%. On the frame workload it is not measurable.
+- **Idle counting took 17% less CPU time with four threads** in the [new copy test](#allocation-accounting-after-030). The remaining difference from plain copies was within noise.
 - **`effects()` alone costs nothing at run time.** It adds no guard.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
@@ -40,6 +40,48 @@ The contract comparisons use two programs from the same source and release profi
 **Main number.** The machine was busy with other work. A program on the other hardware thread of a core slows this one by about half, and it can only add time. Runtime tables therefore show the thread CPU time per operation in the fastest of 192 chunks of about 1 ms (96 for the empty call). Throughput counts all completed operations and includes the disturbance.
 
 **Reading the tables.** Values are medians with the full range. Overhead is the median of the paired differences, so it can differ from the difference of the two medians. Intervals are 95% bootstrap intervals over whole pairs. Plain against itself shows the noise. An overhead inside that range is not a finding.
+
+## Allocation accounting after 0.3.0
+
+The allocator can now test one byte to skip accounting on an idle thread.
+A scope and the thread use the same snapshot format. It stores the nesting
+depth with either the totals or the first reason they were lost. These
+measurements compare the changes with `9d386af` on December 27. The
+[original runtime study](#runtime) below compares contracts with plain code.
+
+The copy input and checks are the same as in the original study. Each open
+measurement covers 4,096 requests of 128 through 191 bytes, repeated in
+order. Ordinary allocations reserve a byte vector. Zeroed allocations
+create a vector of zeros. Growth reserves 64 bytes first and then grows to
+the requested size. **Growth includes both requests.** Each pass checks
+4,096 requests and 653,312 bytes, or 8,192 and 915,456 for growth. A
+separate run checks that a limit one request lower fails.
+
+One and four workers ran ten alternating pairs on the same cores, with
+the default release profile and stable Rust 1.101.0. The one-minute load
+average ranged from 20.8 to 22.7. Values are median thread CPU nanoseconds
+per operation, taking the mean of each worker's best of 96 chunks. Brackets
+give 95% bootstrap intervals for the median paired difference. A negative
+change means less time. Callgrind counts are per operation on one thread,
+subtracting a one-pass run from five passes to exclude setup and checks.
+
+| Work | Threads | Before, ns | After, ns | Change, ns [95% CI] | Instructions before → after |
+|---|---:|---:|---:|---:|---:|
+| Idle copy against itself | 1 | 20.43 | 20.36 | −0.31 [−2.73, +1.17] | 249 → 249 |
+| Idle copy | 1 | 20.46 | 17.17 | −2.90 [−4.96, +0.36] | 249 → 221 |
+| Allocation | 1 | 12.09 | 9.58 | −2.57 [−3.31, −2.42] | 151 → 127 |
+| Zeroed | 1 | 15.17 | 11.11 | −4.23 [−5.18, −3.87] | 187 → 162 |
+| Growth | 1 | 30.24 | 25.51 | −5.11 [−6.61, −4.72] | 407 → 356 |
+| Idle copy against itself | 4 | 20.84 | 21.05 | +0.19 [−0.12, +0.90] | |
+| Idle copy | 4 | 21.56 | 17.85 | −3.61 [−4.57, −2.75] | |
+| Allocation | 4 | 12.16 | 9.11 | −2.92 [−3.30, −2.56] | |
+| Zeroed | 4 | 15.54 | 11.12 | −4.20 [−4.42, −3.55] | |
+| Growth | 4 | 29.99 | 24.87 | −5.20 [−6.02, −4.23] | |
+
+The single-thread idle interval includes zero. The instruction reduction
+and four-thread result support the change. Compared with plain copies,
+the remaining idle cost was too small to resolve on either one thread
+(−0.19 ns [−1.45, +0.88]) or four (−0.20 ns [−0.69, +0.19]).
 
 ## Runtime
 
@@ -194,20 +236,6 @@ The export writes to memory. With a real file, writing would hide a difference o
 | First `prepare_thread` on a new thread | 766 (531 to 1,022) ns |
 
 The start includes the `taskset` command that selects the core. The cost of `prepare_thread` is too small to see in it.
-
-## Where the runtime cost comes from
-
-These findings come from the machine code of the measured programs.
-
-**Idle wrapper.** Every allocation reads the state of the thread before it reaches the real allocator. It copies the whole 32-byte state and calls a function that then finds nothing to record. Freeing memory does not do this.
-
-**Guard.** Entering and leaving are two function calls. Both copy state of the thread and check whether the thread is panicking.
-
-**Possible improvements.** None of these has been tried.
-
-- Test in the inlined part of the wrapper whether a measurement is active, and call the function only then. This should remove most of the idle cost.
-- Store the depth, requests and bytes in separate fields, so that a guard copies less.
-- Allow the compiler to inline the usual path of entering and leaving a guard.
 
 ## Work budgets
 
