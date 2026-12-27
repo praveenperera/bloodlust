@@ -7,7 +7,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 Lists and boxes without the heap.
 
 - `Scratch` lends a fixed buffer to the standard `Vec` and `Box`. Nothing in it can outlive it or survive a `reset`, which the compiler checks. [Scratch memory](https://github.com/praveenperera/bloodlust/blob/master/docs/scratch-memory.md) shows when to use it instead of a borrowed slice or an arena
-- `try_push`, `try_extend`, `try_collect` and `try_box` return an error when the buffer is full. The error holds everything that did not fit
+- `try_push`, `try_extend`, `try_collect` and `try_box` return an error when the buffer is full. The error holds everything that did not fit. `try_extend_from_slice` adds a whole slice or nothing
 - `scope` and `scope_with_limit` lend a part of the buffer to a part of the work. `used`, `remaining` and `peak` show how much is in use
 - `cargo bloodlust check` follows the actual allocator of a `Vec` or `Box`. Fixed storage passes `no_alloc`. An allocator that can continue on the heap, reads the clock or calls foreign code is reported with the path to that line. Version 0.1.0 reported every vector that can grow
 - The result says separately whether a contract can end the program when its storage runs out

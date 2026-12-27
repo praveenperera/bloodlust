@@ -110,7 +110,11 @@ fn scratch_signatures_preserve_the_input_on_exhaustion() {
             rest,
             prefix: (),
         } = extended.unwrap_err();
-        assert_eq!(numbers, [1, 2, 7, 3]);
+        let copied: Result<(), ScratchFull> = numbers.try_extend_from_slice(&[4]);
+        assert_eq!(
+            (numbers.as_slice(), copied),
+            (&[1, 2, 7, 3][..], Err(ScratchFull))
+        );
         assert_eq!((value, rest.as_slice()), (4, &[5][..]));
         assert_eq!((child.used(), scratch.peak()), (5, 5));
     }

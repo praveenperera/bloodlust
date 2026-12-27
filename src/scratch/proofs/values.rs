@@ -13,6 +13,8 @@ enum Claim {
     Room,
     /// The capacity is the exact count or twice the old capacity
     Exact,
+    /// The vector owns exactly the block that the allocator has for it
+    Owned,
     /// The new value is where it belongs
     Added,
     /// While the vector stays where it is, the bytes of the other values stay too
@@ -25,8 +27,8 @@ enum Claim {
 
 prove! {
     record:
-    reserve_bytes = reserves::<u8>, 3 => Reached Room Exact Failure;
-    reserve_words = reserves::<u32>, 3 => Reached Room Exact Failure;
+    reserve_bytes = reserves::<u8>, 3 => Reached Room Exact Owned Moved Failure;
+    reserve_words = reserves::<u32>, 3 => Reached Room Exact Owned Moved Failure;
     reserve_units = reserves::<()>, 3 => Reached Room Exact Failure;
     push_byte = pushes::<u8>, 3 => Reached Added Kept Moved Failure;
     push_word = pushes::<u32>, 3 => Reached Added Kept Moved Failure;
@@ -39,7 +41,7 @@ prove! {
 /// Any vector of `T` that this scope can own: no storage yet, or a live block at any position
 ///
 /// The elements are whatever the memory contains, so `T` has to accept every value
-fn any_vec<'a, T, const N: usize>(
+pub(super) fn any_vec<'a, T, const N: usize>(
     scratch: &'a Scratch<'a, N>,
     state: &State<N>,
 ) -> Vec<T, &'a Scratch<'a, N>> {
@@ -73,11 +75,18 @@ fn reserves<T>(claim: Claim, storage: Storage) {
     let (ptr, len, capacity) = (list.as_ptr(), list.len(), list.capacity());
     let additional: usize = kani::any();
     let sized = size_of::<T>() > 0;
+    let address = scratch.base.addr().get();
+    let bytes = |capacity: usize| capacity * size_of::<T>();
+    // only the last block can grow where it is
+    let last = sized && capacity > 0 && ptr.addr() - address + bytes(capacity) == before.end;
     if reserve(&mut list, additional).is_err() {
         match claim {
             Claim::Failure => {
                 assert!((list.as_ptr(), list.len(), list.capacity()) == (ptr, len, capacity));
                 assert!(State::of(&scratch) == before);
+                // a list at the cursor gets every slot that fits
+                let room = (scratch.capacity - before.end) / size_of::<T>().max(1);
+                assert!(!last || additional - (capacity - len) > room);
             }
             Claim::Reached => kani::cover!(!sized || len > 0),
             _ => {}
@@ -93,11 +102,33 @@ fn reserves<T>(claim: Claim, storage: Storage) {
             let doubled = list.capacity() == 2 * capacity && list.as_ptr() != ptr;
             assert!(list.capacity() == len + additional || doubled);
         }
+        Claim::Owned => {
+            let after = State::of(&scratch);
+            if additional <= capacity - len {
+                assert!(after == before);
+                return;
+            }
+            let start = list.as_ptr().addr() - address;
+            assert!(after.end == start + bytes(list.capacity()));
+            assert!(after.live == before.live + usize::from(capacity == 0));
+            if last {
+                assert!(list.as_ptr() == ptr && after.padding == before.padding);
+            } else {
+                assert!(start >= before.end && after.padding == start - before.end);
+            }
+        }
+        Claim::Moved if list.as_ptr() == ptr || capacity == 0 => assert!(COPIES.count() == 0),
+        Claim::Moved => {
+            assert!(COPIES.count() == 1 && COPIES.len() >= bytes(len));
+            assert!(COPIES.from() == ptr.addr() && COPIES.to() == list.as_ptr().addr());
+        }
         Claim::Reached => {
             kani::cover!(!sized || list.capacity() > len + additional);
             // an earlier block, in front of more padding than it has bytes before it
             let start = || ptr.addr() - scratch.base.addr().get();
             kani::cover!(!sized || capacity > 0 && start() < before.padding);
+            // the last block, extended up to the end of the buffer
+            kani::cover!(!sized || last && scratch.remaining() == 0 && additional > capacity - len);
         }
         _ => {}
     }
