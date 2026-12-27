@@ -220,7 +220,8 @@ Find the operation at the end of the path, then change the code.
 | A dropped `io::Error` | Return the error to the caller |
 | A parameter with a destructor | Borrow it |
 | `dyn Trait` or a function pointer | Call a generic helper with a concrete type or a closure. A `&dyn Trait` made from one concrete type in the same function also passes |
-| `HashMap::new()`, `insert`, or `entry` with `BL201` | Create and fill the map or set in the caller, and pass it in. Looking up, removing, and iterating pass with plain keys |
+| `HashMap::new()` or `HashSet::new()` with `BL101` for `fs` | The default hasher can read `/dev/urandom`. Pass in the table, or declare `effects(fs)` when the contract permits file access. Use a fixed hasher only for trusted keys |
+| `insert`, `entry` or `reserve` with `BL102` | Growth can allocate. Pass a populated table in for lookups under `no_alloc`. When allocation is allowed, `try_reserve` lets you handle a failed request |
 | A new thread | Start it in the caller, and put the contract on the work that it does |
 | The first use of a `OnceLock`, `LazyLock`, or thread local | The checker follows the initializer. Run it in the caller when it needs more than the contract allows |
 

@@ -248,6 +248,10 @@ For a virtual call the driver traces the receiver through copies and reborrows t
 
 A direct call can carry one known method table into an ordinary function or method. The graph key includes the argument position, trait object type and concrete trait reference. A helper called with a different table or with no known table has a separate node. Repeated calls with the same key reuse the node and the same expansion limits apply.
 
+For the compiler's copy of `hashbrown`, the key also records the position and value of a known `Fallibility` argument. Only a constant or an unchanged copy can establish this fact. At `alloc_err` only a proved `Fallible` receiver rules out the allocation error handler. The checker treats `capacity_overflow` as an error return or a panic.
+
+In the reviewed `RawTable<T, A>::reserve_rehash`, the hasher closure and the optional cleanup function come from the same element type `T`. The inner helper forwards both unchanged to `rehash_in_place`. When the method table identifies that closure, the driver reads `T` from its type arguments. At the drop of the cleanup guard it follows the compiler's drop glue for `T`. A trivial element has no callback. Without that evidence the driver walks the guard normally, so an unresolved function pointer stays unknown.
+
 Before a heap rule applies, the driver reads the bounds of the definition and takes the type arguments of all parameters bound by `core::alloc::Allocator`. The rule only applies when each of them is `Global` or `System` of the standard library. For any other allocator the lookup returns no rule, and the walk follows the body into the methods of that allocator. An entry in the inventory cannot opt out of this question.
 
 ### Graph
@@ -380,7 +384,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 
 For each finding or exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 
-Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's own `core`, `alloc` and `std`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
+Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's reviewed copies of `core`, `alloc`, `std` and `hashbrown`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 

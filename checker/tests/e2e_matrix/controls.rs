@@ -1,5 +1,8 @@
 //! Contracts of the fixtures with the exact judgment that each must get
 
+#[path = "maps.rs"]
+mod maps;
+
 use std::{collections::BTreeSet, fs, path};
 
 use serde_json::Value;
@@ -44,6 +47,8 @@ pub enum Area {
     Features,
     /// Call shims, attributes and library operations stabilized in Rust 1.101
     Rust101,
+    /// Construction, allocation failure and user callbacks in hash tables
+    Maps,
 }
 
 /// One check and the judgment of every contract in its target
@@ -592,6 +597,13 @@ const RUST_101_ROOTS: &[Root] = &[
 
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
+    case(
+        "matrix-maps",
+        Lib,
+        "",
+        "static-matrix/maps/expect.json",
+        maps::ROOTS,
+    ),
     case(
         "matrix-rust-101",
         Lib,

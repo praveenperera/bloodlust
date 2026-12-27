@@ -6,6 +6,14 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 - The `steps` feature, on by default, adds `Steps` to limit work, lend part of a budget and return `StepsExhausted` when a charge does not fit
 
+## 0.2.1
+
+Maps and sets that grow.
+
+- The checker follows `HashMap` and `HashSet` growth, including hashing and element cleanup. Growth can allocate. A failed `try_reserve` returns an error
+- Creating a table with `RandomState` needs `fs` because Linux can read the seed from `/dev/urandom`. A supplied table needs no new seed
+- The rules have version 6. Install the matching command and driver together
+
 ## 0.2.0
 
 Lists and boxes without the heap.

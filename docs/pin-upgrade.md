@@ -61,7 +61,7 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
      --all-features --locked --bin bloodlust-driver -- every_rule_names_a_definition public_service_api
    ```
 
-   Review the compiler strict version hashes of `core`, `alloc` and `std` in `checker/src/driver/standard.rs`. The driver compares them to the loaded libraries before building the graph. For a new compiler, read `tcx.crate_hash(krate)` in a test compilation of an empty library. The hash identifies the reviewed crate in rustc metadata. It does not authenticate the distribution.
+   Review the compiler strict version hashes of `core`, `alloc`, `std` and `hashbrown` in `checker/src/driver/standard.rs`. The driver compares them to the loaded libraries before building the graph. For a new compiler, read `tcx.crate_hash(krate)` in a test compilation of an empty library. The hash identifies the reviewed crate in rustc metadata. It does not authenticate the distribution. Check the Linux seed fallback, both table error handlers and the [rehash cleanup path](architecture.md#driver) before accepting new hashes.
 
    Compare complete records with the [release comparison tool](driver-releases.md#compare-releases).
 

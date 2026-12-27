@@ -73,11 +73,29 @@ pub struct Binding<'tcx> {
     pub table: ty::TraitRef<'tcx>,
 }
 
-/// The same helper may also be reached with a different or unknown implementation
+/// The reviewed table code passes this choice separately from the hasher
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Failure {
+    /// Return an allocation error
+    Fallible,
+    /// Call the allocation error handler
+    Infallible,
+}
+
+/// Facts established by a direct call, each keyed by its own argument position
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Inputs<'tcx> {
+    /// One borrowed implementation
+    pub object: Option<Binding<'tcx>>,
+    /// A constant or unchanged parameter of the table's private Fallibility type
+    pub failure: Option<(Local, Failure)>,
+}
+
+/// The same helper may also be reached with different or unknown inputs
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Invocation<'tcx> {
     instance: Instance<'tcx>,
-    binding: Option<Binding<'tcx>>,
+    inputs: Inputs<'tcx>,
 }
 
 /// The run reached one of its [`ExpansionLimits`]
@@ -138,7 +156,7 @@ impl<'tcx> Walker<'tcx> {
                     let instance = Instance::mono(self.tcx, item.def_id.to_def_id());
                     self.intern(Invocation {
                         instance,
-                        binding: None,
+                        inputs: Inputs::default(),
                     })
                 }
                 RootForm::Unsupported(form) => self.unsupported_root(&item, form)?,
@@ -204,9 +222,9 @@ impl<'tcx> Walker<'tcx> {
     pub fn connect(
         &mut self,
         instance: Instance<'tcx>,
-        binding: Option<Binding<'tcx>>,
+        inputs: Inputs<'tcx>,
     ) -> Result<NodeId, CapReached> {
-        let call = Invocation { instance, binding };
+        let call = Invocation { instance, inputs };
         let is_new = !self.nodes.contains_key(&call);
         if self.edges >= self.limits.edges || (is_new && self.nodes.len() >= self.limits.instances)
         {
@@ -219,7 +237,15 @@ impl<'tcx> Walker<'tcx> {
 
     fn expand(&mut self, call: Invocation<'tcx>) -> NodeBody {
         let instance = call.instance;
-        let rule = self.rules.find(instance);
+        let mut rule = self.rules.find(instance);
+        if let Some((parameter, Failure::Fallible)) = call.inputs.failure
+            && parameter.as_usize() == 1
+            && let Some(rule) = &mut rule
+            && self.rules.is_table_error(instance.def_id())
+        {
+            rule.may_exhaust = false;
+            rule.assumptions = &[];
+        }
         if let Some(rule) = &rule {
             self.assumptions.extend(rule.assumptions);
             match rule.coverage {
@@ -285,7 +311,7 @@ impl<'tcx> Walker<'tcx> {
 
         let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
         let mut visit = BodyVisit::new(self, instance);
-        visit.binding = call.binding;
+        visit.inputs = call.inputs;
         visit.links_reified = is_argument;
         match visit.run(body) {
             Ok(()) => visit.finish(),
