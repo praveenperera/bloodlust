@@ -23,8 +23,10 @@ pub enum Context {
     Concrete,
     /// A closed helper of a generic root can still create callbacks
     Helper,
+    /// A library body checked for all of its own type arguments
+    Library(DefId),
     /// Parameters refer to the signature of this root
-    Generic(DefId),
+    Generic(DefId, Option<usize>),
 }
 
 /// Explicit bounds and the operations that depend on them, for a single root
@@ -151,13 +153,12 @@ impl<'tcx> Caller<'tcx> {
     pub fn method(
         &self,
         tcx: TyCtxt<'tcx>,
-        env: TypingEnv<'tcx>,
         method: DefId,
         args: GenericArgs<'tcx>,
     ) -> Option<String> {
         let trait_id = tcx.trait_of_assoc(method)?;
         let reference = TraitRef::from_assoc(tcx, trait_id, args);
-        self.supplies(tcx, env, reference).then(|| {
+        self.supplies(tcx, reference).then(|| {
             let name = tcx.item_name(method);
             let receiver = self.display(tcx, reference);
             format!("{receiver}::{name}")
@@ -165,12 +166,9 @@ impl<'tcx> Caller<'tcx> {
     }
 
     /// Checks each owner in a chain such as `<<T as A>::B as C>::D`
-    pub fn supplies(
-        &self,
-        tcx: TyCtxt<'tcx>,
-        env: TypingEnv<'tcx>,
-        reference: TraitRef<'tcx>,
-    ) -> bool {
+    pub fn supplies(&self, tcx: TyCtxt<'tcx>, reference: TraitRef<'tcx>) -> bool {
+        // a library assumption can help choose code, but cannot grant caller permissions
+        let env = self.env;
         if !reference.has_non_region_param() {
             return false;
         }
@@ -178,7 +176,7 @@ impl<'tcx> Caller<'tcx> {
         let receiver = reference.self_ty();
         let projected = if matches!(receiver.kind(), ty::Alias(..)) {
             // even an explicit bound on a projection cannot vouch for an unnamed owner
-            let Some(alias) = self.projection(tcx, env, receiver) else {
+            let Some(alias) = self.projection(tcx, receiver) else {
                 return false;
             };
             let bounds = tcx
@@ -212,7 +210,6 @@ impl<'tcx> Caller<'tcx> {
     pub fn projection(
         &self,
         tcx: TyCtxt<'tcx>,
-        env: TypingEnv<'tcx>,
         ty: Ty<'tcx>,
     ) -> Option<ty::ProjectionAliasTy<'tcx>> {
         let ty::Alias(_, alias) = *ty.kind() else {
@@ -223,7 +220,7 @@ impl<'tcx> Caller<'tcx> {
         if !matches!(owner.self_ty().kind(), ty::Param(_) | ty::Alias(..)) {
             return None;
         }
-        self.supplies(tcx, env, owner).then_some(projection)
+        self.supplies(tcx, owner).then_some(projection)
     }
 }
 

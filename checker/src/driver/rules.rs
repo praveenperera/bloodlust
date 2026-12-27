@@ -801,7 +801,7 @@ fn rule_id(id: &'static str) -> RuleId {
 
 /// Lists what a rule can name in the standard library
 #[cfg(test)]
-fn definitions(book: &RuleBook<'_>) -> impl Iterator<Item = (DefId, String)> {
+pub(super) fn definitions(book: &RuleBook<'_>) -> impl Iterator<Item = (DefId, String)> {
     use rustc_span::def_id::DefIndex;
 
     let tcx = book.tcx;

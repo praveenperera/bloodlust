@@ -874,33 +874,7 @@ pub const CASES: &[Case] = &[
                 TICK,
             ),
             generic(
-                breaks(
-                    "crate::dispatch::order<T>",
-                    Area::Generic,
-                    &[
-                        finding(
-                            "BL201",
-                            "unresolved-generic",
-                            &["sort_unstable"],
-                            "core::slice::sort::shared::smallsort::UnstableSmallSortTypeImpl::",
-                            (DISPATCH, "items.sort_unstable()"),
-                        ),
-                        finding(
-                            "BL201",
-                            "handed-over",
-                            &["sort_unstable"],
-                            "constant core::slice::sort::unstable::quicksort::partition",
-                            (DISPATCH, "items.sort_unstable()"),
-                        ),
-                        finding(
-                            "BL201",
-                            "function-pointer",
-                            &["sort_unstable"],
-                            "call through",
-                            (DISPATCH, "items.sort_unstable()"),
-                        ),
-                    ],
-                ),
+                holds("crate::dispatch::order<T>", Area::Generic),
                 &[Operation::Call("<T as std::cmp::PartialOrd>::lt")],
             ),
             holds("crate::fixed", Area::Downstream),

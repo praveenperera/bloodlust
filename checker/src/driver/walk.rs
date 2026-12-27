@@ -2,6 +2,8 @@
 
 #[path = "handed.rs"]
 mod handed;
+#[path = "specialize.rs"]
+mod specialize;
 
 use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 
@@ -65,6 +67,7 @@ pub struct Walker<'tcx> {
     limits: ExpansionLimits,
     builder: GraphBuilder,
     callers: HashMap<DefId, Caller<'tcx>>,
+    assumptions_by_branch: Vec<Vec<ty::Clause<'tcx>>>,
     places: HashMap<(Span, Operation<'tcx>), PlaceId>,
     nodes: HashMap<Invocation<'tcx>, NodeId>,
     queue: VecDeque<(Invocation<'tcx>, NodeId)>,
@@ -145,6 +148,8 @@ pub(super) fn missing<'tcx>(operation: String) -> (EdgeKind, Callee<'tcx>) {
 
 /// What a call operand or a destructor resolves to
 pub enum Callee<'tcx> {
+    /// Exactly one of these private library bodies will run
+    Alternatives(Vec<specialize::Target<'tcx>>),
     /// Instance that gets its own node
     Known(Instance<'tcx>),
     /// The root signature lets the caller supply this code
@@ -180,6 +185,7 @@ impl<'tcx> Walker<'tcx> {
             limits,
             builder: GraphBuilder::new(),
             callers: HashMap::new(),
+            assumptions_by_branch: Vec::new(),
             places: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
@@ -192,7 +198,19 @@ impl<'tcx> Walker<'tcx> {
     pub fn env(&self, context: Context) -> ty::TypingEnv<'tcx> {
         match context {
             Context::Concrete | Context::Helper => ty::TypingEnv::fully_monomorphized(),
-            Context::Generic(root) => self.callers[&root].env,
+            Context::Library(owner) => ty::TypingEnv::post_analysis(self.tcx, owner),
+            Context::Generic(root, None) => self.callers[&root].env,
+            Context::Generic(root, Some(branch)) => {
+                let mut env = self.callers[&root].env;
+                let existing = env.param_env.caller_bounds().all_clauses(self.tcx);
+                env.param_env = ty::ParamEnv::new(
+                    self.tcx,
+                    existing
+                        .iter()
+                        .chain(self.assumptions_by_branch[branch].iter().copied()),
+                );
+                env
+            }
         }
     }
 
@@ -215,7 +233,7 @@ impl<'tcx> Walker<'tcx> {
                     self.callers
                         .insert(root, Caller::new(self.tcx, root, item.path.clone()));
                     self.intern(Invocation {
-                        context: Context::Generic(root),
+                        context: Context::Generic(root, None),
                         instance: Instance::new_raw(root, args),
                         inputs: Inputs::default(),
                     })
@@ -322,7 +340,7 @@ impl<'tcx> Walker<'tcx> {
         inputs: Inputs<'tcx>,
     ) -> Result<NodeId, CapReached> {
         let context = match context {
-            Context::Generic(_)
+            Context::Generic(_, None)
                 if !instance.has_non_region_param()
                     && !inputs
                         .object
@@ -646,15 +664,14 @@ impl<'tcx> Walker<'tcx> {
                 _ => Callee::Known(instance),
             },
             Ok(None)
-                if let Context::Generic(_) = context
+                if let Context::Generic(..) = context
                     && let Some(instance) = self.sized_impl(context, def_id, args) =>
             {
                 Callee::Known(instance)
             }
             Ok(None)
-                if let Context::Generic(root) = context
-                    && let Some(operation) =
-                        self.callers[&root].method(self.tcx, env, def_id, args) =>
+                if let Context::Generic(root, _) = context
+                    && let Some(operation) = self.callers[&root].method(self.tcx, def_id, args) =>
             {
                 Callee::CallerMethod {
                     root,
@@ -664,7 +681,7 @@ impl<'tcx> Walker<'tcx> {
                 }
             }
             Ok(None) | Err(_)
-                if let Context::Generic(root) = context
+                if let Context::Generic(root, _) = context
                     && let Some(input) = self.callers[&root].callback_input(args) =>
             {
                 Callee::Unresolved(
@@ -674,6 +691,9 @@ impl<'tcx> Walker<'tcx> {
                         printed_path(self.tcx, def_id)
                     ),
                 )
+            }
+            Ok(None) if let Some(targets) = self.specializations(context, def_id, args) => {
+                Callee::Alternatives(targets)
             }
             Ok(None) | Err(_) => Callee::Unresolved(
                 UnknownReason::UnresolvedGeneric,
@@ -739,9 +759,18 @@ impl<'tcx> Walker<'tcx> {
             return missing();
         };
         let env = self.env(context);
-        if let Context::Generic(root) = context
+        if matches!(context, Context::Library(_))
+            && matches!(ty.kind(), ty::Param(_) | ty::Alias(..))
+        {
+            return if ty.needs_drop(tcx, env) {
+                missing()
+            } else {
+                Callee::Nothing
+            };
+        }
+        if let Context::Generic(root, _) = context
             && (matches!(ty.kind(), ty::Param(_))
-                || self.callers[&root].projection(tcx, env, ty).is_some())
+                || self.callers[&root].projection(tcx, ty).is_some())
         {
             return if ty.needs_drop(tcx, env) {
                 Callee::CallerDrop(root, self.callers[&root].display(tcx, ty))

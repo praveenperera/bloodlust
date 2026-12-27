@@ -281,6 +281,8 @@ pass crate::sample<C>
 
 The generic check lists calls through bounds and their supertraits, and drops of types the caller supplies. It still checks what the function passes in, such as the closure in `items.for_each(|item| write(item))`. A concrete contract calling `sample` checks the actual clock. The [clock example](fixtures/clock-control/src/lib.rs) passes with a fixed clock and needs `effects(clock)` with the host clock.
 
+You can also [check collection code before choosing an element type](docs/rules-and-limits.md#library-code-chosen-by-element-type). For example, `items.sort_unstable()` on `&mut [T]` with `T: Ord` can pass `effects()`. The checker follows the library's sorting methods and lists the comparison under `through its caller`.
+
 For a generic function, static `no_alloc` covers the function's own work. The run-time budget counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
 
 [Copy limits and step coverage](docs/counts.md#generic-calls) need evidence for the whole call. If the caller chooses how often a callback runs, the checker reports the cost as unknown. A contract on a concrete caller can establish a bound.

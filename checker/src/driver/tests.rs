@@ -2409,19 +2409,60 @@ fn generic_bounds_match_the_entire_trait_reference() {
 }
 
 #[test]
-fn generic_sort_cannot_assign_private_dispatch_to_the_caller() {
+fn private_sort_follows_nested_choices_and_both_partition_functions() {
     let checked = analyze(&marked(
-        "#[root] fn order<T: Ord>(items: &mut [T]) { items.sort_unstable(); }",
+        r#"
+        #[root] fn order<T: Ord>(items: &mut [T]) { items.sort_unstable(); }
+        #[root] fn key<T: Ord>(items: &mut [T]) {
+            items.sort_unstable_by(|x,y| {std::time::Instant::now(); x.cmp(y)});
+        }
+        #[root] fn collect<'a,T: Clone>(items: &'a [T], output: &mut Vec<T>) {
+            output.extend_from_slice(items);
+        }
+    "#,
     ));
-    let root = checked.root("crate::order<T>");
-    let unresolved = root.observed().filter(|o| matches!(o.fact, Fact::Unknown(unknown) if unknown.reason == UnknownReason::UnresolvedGeneric))
-        .map(|o| o.operation.as_str()).collect::<Vec<_>>();
-    assert!(
-        unresolved
-            .iter()
-            .any(|name| name.contains("UnstableSmallSortTypeImpl")),
-        "{unresolved:?}"
-    );
+    let order = checked.root("crate::order<T>");
+    order.assert(&[], false, &[]);
+    checked
+        .root("crate::key<T>")
+        .assert(&[Service::Clock], false, &[]);
+    for label in [
+        "partition_hoare_branchy_cyclic",
+        "partition_lomuto_branchless_cyclic",
+        "UnstableSmallSortFreezeTypeImpl",
+        "small_sort_network",
+        "small_sort_general",
+    ] {
+        assert!(
+            order.nodes.iter().any(|node| node.label.contains(label)),
+            "missing {label}\n{}",
+            order.dump()
+        );
+    }
+    // the reference lifetime is erased. Both the default Clone loop and
+    // the TrivialClone slice implementation can run for some T
+    let collect = checked.root("crate::collect<T>");
+    collect.assert(&[], true, &[]);
+    for label in ["append_elements", "Cloned<"] {
+        assert!(
+            collect.nodes.iter().any(|node| node.label.contains(label)),
+            "missing {label}\n{}",
+            collect.dump()
+        );
+    }
+}
+
+pub(super) fn inspect_specialization(text: &str, inspect: impl FnOnce(TyCtxt<'_>) + Send) {
+    Workspace::new().compile(
+        &Source {
+            name: "sample",
+            package: "sample",
+            text: &marked(text),
+            dependencies: &[],
+            is_inlined: false,
+        },
+        inspect,
+    )
 }
 
 #[test]
@@ -3446,4 +3487,42 @@ fn handed_thread_local_data_distinguishes_bytes_from_code() {
     checked
         .root("crate::mutable<S>")
         .assert(&[], false, &[UnknownReason::HandedOver]);
+}
+
+#[test]
+fn an_open_specialization_can_change_an_associated_constant_or_type() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(specialization)]
+        pub trait Pick {
+            const CALLBACK: fn();
+            type Output: Act;
+        }
+        pub trait Act {fn act();}
+        struct Quiet;
+        struct Loud;
+        impl Act for Quiet {fn act() {}}
+        impl Act for Loud {fn act() {std::time::Instant::now();}}
+        struct Wrapper<T>(T);
+        impl<T> Pick for Wrapper<T> {
+            default const CALLBACK: fn() = Quiet::act;
+            default type Output = Quiet;
+        }
+        impl Pick for Wrapper<u8> {
+            const CALLBACK: fn() = Loud::act;
+            type Output = Loud;
+        }
+        #[root] fn constant<T>() { (Wrapper::<T>::CALLBACK)() }
+        #[root] fn associated<T>() { <Wrapper<T> as Pick>::Output::act() }
+        #[root] fn constant_byte() { constant::<u8>(); }
+        #[root] fn associated_byte() { associated::<u8>(); }
+    "#,
+    ));
+    for name in ["constant", "associated"] {
+        let open = checked.root(&format!("crate::{name}<T>"));
+        assert!(!open.unknowns().is_empty(), "{}", open.dump());
+        checked
+            .root(&format!("crate::{name}_byte"))
+            .assert(&[Service::Clock], false, &[]);
+    }
 }

@@ -233,7 +233,7 @@ The meter rules apply only when every file that rustc loaded for the crate match
 After the compiler has checked the selected crate without errors, the driver does this.
 
 1. It collects the markers of all local items, used or not. The path of a root comes from its definition, so an alias or a re-export has no influence.
-2. It starts a generic root with its own parameters in the compiler's post-analysis environment. An instance that still has parameters is keyed by both the instance and its root. A closed instance can be shared. Repeated instances are expanded once.
+2. It starts a generic root with its own parameters in the compiler's post-analysis environment. The key includes the instance, the root and any branch assumptions. Closed instances without extra assumptions can be shared. Repeated instances are expanded once.
 3. It visits every block that control flow can reach, without judging a condition. Unwinding paths are included and labeled. Every kind of statement, value and call is matched by name, so a new compiler with a new kind breaks the build.
 4. It resolves calls, trait methods, closures and destructors. It records work that belongs to the caller separately. Every other unresolved operation becomes an unknown with a reason.
 5. It asks the [rules](rules-and-limits.md#rules) before it enters a body. A complete rule ends the walk there. A partial rule adds its facts, and the body is visited as well.
@@ -257,6 +257,18 @@ For constant operands, associated constants and native thread-local initializers
 For a composite type that still has parameters, the driver builds drop glue in the same root environment. This exposes the wrapper's own destructor, field drops and cleanup paths. Caller drops cover only type parameters and their caller-supplied projections that may need destruction.
 
 The control-flow analysis uses the same instance, arguments and root environment as the service walk. Loading a function pointer from a constant, static or thread-local slot can add a service edge. The load does not execute the stored function. A known invocation contributes its costs at the call. At a caller-selected call or drop, the checker records unknown request, copy and relocation counts and unknown step coverage. This prevents a single callback edge from being counted as one invocation when the recipient can repeat it. The report still lists the copy sites reachable through that edge.
+
+**Dispatch by element type**
+
+For a method on a non-public trait in the reviewed sysroot, the driver can check a set of possible bodies. Public traits stay open even if they are unstable. The trait, every implementation and each method body must belong to that sysroot. An unknown body or a separately overridable associated type or constant prevents a complete answer.
+
+The driver begins with all implementations from rustc. It follows parent links in the specialization graph to find each effective method, including inherited defaults. The list of children can omit groups of foreign implementations. If rustc already selects an implementation, only it and its descendants can supply the method. Otherwise the driver starts with the whole set.
+
+The compiler's structural check treats parameters on both sides as variables and ignores lifetimes. A missing bound on an open parameter cannot exclude a candidate. For a unary library trait on a non-fundamental library container, the orphan rules also exclude new downstream implementations. The driver can show that such a bound is impossible by checking all the implementations and their own requirements. Ambiguous cases stay in the set.
+
+Each branch adds its requirements to the type environment. The invocation key includes those assumptions for both the graph and the count analysis. Only the original root environment can authorize a caller operation. If a receiver such as `[U; N]` matches an open `T` without fixing `U` and `N`, the driver checks the body for all its own arguments, with no caller permissions.
+
+The service walk includes every branch. For counts, each call has the same return and unwind destinations. The largest cost on each path applies. When a library constant selects a function by element size, the driver traces every possible write to the result in the compiler's constant evaluation body. It follows all the function targets or leaves the call unknown.
 
 For operations that erase a callback, the driver resolves the `FnOnce` implementation from its concrete bound. For Unix sockets it resolves the path argument's `AsRef<Path>` implementation and checks the destructor of the argument. It checks a stored thread-local accessor or lazy initializer at each call site. Two statics of the same type can hold different functions. A missing target stays unknown.
 

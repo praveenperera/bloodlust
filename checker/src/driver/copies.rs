@@ -5,18 +5,22 @@ pub(super) mod bodies;
 #[path = "copies/collections.rs"]
 pub(super) mod collections;
 
-use std::{collections::HashSet, num::NonZeroUsize};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroUsize,
+    ops::Range,
+};
 
 use collections::Decision;
 
 use bloodlust_checker::{
-    bounds::{Body, End, Event, Fact, Metric},
+    bounds::{Block, Body, End, Event, Fact, Metric},
     graph::{NodeId, SourceLocation, UnknownReason},
     quantities::Movement,
 };
 use rustc_hir::def::DefKind;
 use rustc_middle::{
-    mir::{self, NonDivergingIntrinsic, SourceInfo, StatementKind},
+    mir::{self, BasicBlock, NonDivergingIntrinsic, SourceInfo, StatementKind},
     ty::Instance,
 };
 use rustc_span::def_id::DefId;
@@ -314,6 +318,46 @@ fn movement(caller: Option<&str>, key: &str, decision: Decision) -> Transfer {
     })
 }
 
+fn charge(
+    current: &mut Block,
+    operations: &mut Vec<Operation>,
+    transfer: Transfer,
+    name: &str,
+    site: Option<SourceLocation>,
+) {
+    let movement = match transfer {
+        Transfer::Charge(movement) => movement,
+        Transfer::Collect(destinations) => {
+            // one call site can fill several buffers. Report the site once
+            current
+                .events
+                .extend((1..destinations.get()).map(|_| Event::Count(Metric::Copy)));
+            Movement::Copy {
+                buffer: "borrowed elements".into(),
+            }
+        }
+        Transfer::Follow => return,
+        Transfer::Unreviewed => {
+            for metric in [Metric::Copy, Metric::Relocation] {
+                current.events.push(Event::Unknown(
+                    Fact::Count(metric),
+                    UnknownReason::OpaqueDependency,
+                ));
+            }
+            return;
+        }
+    };
+    current.events.push(Event::Count(match movement {
+        Movement::Copy { .. } => Metric::Copy,
+        Movement::Relocation => Metric::Relocation,
+    }));
+    operations.push(Operation {
+        movement,
+        name: name.to_owned(),
+        site,
+    });
+}
+
 pub(super) fn record<'tcx>(
     walker: &Walker<'tcx>,
     function: NodeId,
@@ -321,46 +365,21 @@ pub(super) fn record<'tcx>(
     body: &mut Body,
     owner: Instance<'tcx>,
     env: rustc_middle::ty::TypingEnv<'tcx>,
+    choices: HashMap<BasicBlock, Range<usize>>,
 ) -> Vec<Operation> {
     let mut operations = vec![];
+    let (original, extra) = body.blocks.split_at_mut(mir.basic_blocks.len());
     let caller = walker.input.key(function);
     let mut observed = HashSet::new();
     // an inlined continuation can have a lower block number than its predecessor
     for (bb, data) in mir::traversal::reverse_postorder(mir) {
-        let current = &mut body.blocks[bb.as_usize()];
-        let mut add = |transfer, name: &str, site| {
-            let movement = match transfer {
-                Transfer::Charge(movement) => movement,
-                Transfer::Collect(destinations) => {
-                    // one call site can fill several buffers. Report the site once
-                    current
-                        .events
-                        .extend((1..destinations.get()).map(|_| Event::Count(Metric::Copy)));
-                    Movement::Copy {
-                        buffer: "borrowed elements".into(),
-                    }
-                }
-                Transfer::Follow => return,
-                Transfer::Unreviewed => {
-                    for metric in [Metric::Copy, Metric::Relocation] {
-                        current.events.push(Event::Unknown(
-                            Fact::Count(metric),
-                            UnknownReason::OpaqueDependency,
-                        ));
-                    }
-                    return;
-                }
-            };
-            current.events.push(Event::Count(match movement {
-                Movement::Copy { .. } => Metric::Copy,
-                Movement::Relocation => Metric::Relocation,
-            }));
-            operations.push(Operation {
-                movement,
-                name: name.to_owned(),
-                site,
-            });
+        let current = &mut original[bb.as_usize()];
+        let callee = match current.end {
+            End::Call { callee, .. } => Some(callee),
+            _ => None,
         };
+        let mut add =
+            |transfer, name: &str, site| charge(current, &mut operations, transfer, name, site);
         if bb.as_usize() == 0 && custom_resize(walker, mir.source.def_id()) {
             add(
                 Transfer::Charge(Movement::Relocation),
@@ -375,7 +394,8 @@ pub(super) fn record<'tcx>(
             [from] if *from != bb && bb.as_usize() != 0 => Some(*from),
             _ => None,
         };
-        let mut inspect = |info: SourceInfo, intrinsic, callee| {
+        let mut alternatives = Vec::new();
+        let mut inspect = |info: SourceInfo, intrinsic, terminator: bool| {
             let mut chain = Vec::new();
             let mut scope = Some(info.scope);
             while let Some(id) = scope {
@@ -439,25 +459,42 @@ pub(super) fn record<'tcx>(
                     walker.location(transfer_site),
                 );
             }
-            if let Some(callee) = callee
-                && let Some((key, decision)) = walker.input.operation(callee)
-            {
-                add(
-                    movement(outer, key, decision),
-                    key,
-                    walker.location(transfer_site),
-                );
+            if terminator {
+                if let Some(callee) = callee
+                    && let Some((key, decision)) = walker.input.operation(callee)
+                {
+                    add(
+                        movement(outer, key, decision),
+                        key,
+                        walker.location(transfer_site),
+                    );
+                }
+                // a branch can be inside an inlined wrapper. Use that same
+                // wrapper to interpret the transfer on each possible path
+                if let Some(branches) = choices.get(&bb) {
+                    for index in branches.clone() {
+                        let branch = &mut extra[index - mir.basic_blocks.len()];
+                        if let End::Call { callee, .. } = branch.end
+                            && let Some((key, decision)) = walker.input.operation(callee)
+                        {
+                            charge(
+                                branch,
+                                &mut alternatives,
+                                movement(outer, key, decision),
+                                key,
+                                walker.location(transfer_site),
+                            );
+                        }
+                    }
+                }
             }
         };
         for statement in &data.statements {
             let copy = matches!(&statement.kind,StatementKind::Intrinsic(op) if matches!(**op,NonDivergingIntrinsic::CopyNonOverlapping(_)));
-            inspect(statement.source_info, copy, None);
+            inspect(statement.source_info, copy, false);
         }
-        let callee = match current.end {
-            End::Call { callee, .. } => Some(callee),
-            _ => None,
-        };
-        inspect(data.terminator().source_info, false, callee);
+        inspect(data.terminator().source_info, false, true);
+        operations.extend(alternatives);
     }
     operations
 }
