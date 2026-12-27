@@ -128,8 +128,8 @@ impl Pin {
 #[derive(Debug)]
 pub(super) struct Toolchain {
     pub(super) pin: Pin,
-    rustc: PathBuf,
-    cargo: PathBuf,
+    pub(super) rustc: PathBuf,
+    pub(super) cargo: PathBuf,
     sysroot: PathBuf,
     pub(super) driver: PathBuf,
 }
@@ -301,7 +301,7 @@ fn find_driver() -> Result<PathBuf, ToolchainError> {
     absolute(DRIVER_NAME, &driver)
 }
 
-fn search_path(tool: &str) -> Option<PathBuf> {
+pub(super) fn search_path(tool: &str) -> Option<PathBuf> {
     env::split_paths(&environment::var("PATH")?)
         .map(|directory| directory.join(tool))
         .find(|candidate| candidate.is_file())

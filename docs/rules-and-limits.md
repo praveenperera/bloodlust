@@ -220,6 +220,7 @@ These hold for every result.
 - The pinned compiler gives correct bodies for the build that was checked. Your release compiler can be another one
 - The rules describe the pinned standard library correctly. A test fails when a rule names nothing in it
 - Cargo, the build scripts and procedural macros preserve the inputs and outputs of the compiler and the checker
+- Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 - Unsafe code keeps its promises. Undefined behavior can do anything
 
 ## What a budget measures
@@ -309,7 +310,7 @@ A test runner starts every test on a thread of its own. Call `prepare_thread()` 
 
 | Symptom | Cause and fix |
 |---|---|
-| The check reports code that you already changed | Look at the paths in the output. `--manifest-path` can point to another copy. A check never reuses an earlier build |
+| The check reports code that you already changed | Look at the paths in the output. `--manifest-path` can point to another copy. A check always analyzes the selected target again. Check that build scripts declare their inputs and write only under `OUT_DIR` |
 | A contract passes on your machine and fails in CI | Compare the profile, the features and `Cargo.lock`, which are part of the result |
 | `BL301` after a change of features | The contract is not compiled in this build. Use one expectation file for each feature set |
 | `BL303` | The contract was changed. Review the change, then edit the expectation file |
@@ -340,9 +341,11 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `anstyle-parse` | 1.0.1 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `anstyle-query` | 1.1.6 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `anstyle-wincon` | 3.0.12 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `arrayvec` | 0.7.9 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive | transitive | transitive |
 | `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |  |  |  | transitive |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |  | direct |  |  |
 | `bytes` | 1.12.2 | MIT |  |  | direct |  |
 | `camino` | 1.2.6 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `cargo-platform` | 0.3.5 | MIT OR Apache-2.0 |  | transitive |  |  |
@@ -356,6 +359,8 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `color-eyre` | 0.6.5 | MIT OR Apache-2.0 |  | direct |  | direct |
 | `color-spantrace` | 0.3.0 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `colorchoice` | 1.0.6 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `constant_time_eq` | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |  | transitive |  |  |
+| `cpufeatures` | 0.3.2 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `crossbeam-deque` | 0.8.8 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |  |  | transitive |  |
@@ -395,6 +400,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | transitive |  | transitive |
 | `rustix` | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | direct |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 |  | direct | direct | direct |
 | `serde_core` | 1.0.230 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |

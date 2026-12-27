@@ -1,19 +1,23 @@
 //! The analyzed Cargo build and the evidence it has to leave behind
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
 };
 
-use cargo_metadata::{Artifact, Message};
+use cargo_metadata::{Artifact, Message, diagnostic::DiagnosticLevel};
 use thiserror::Error;
 
 use super::{
     arguments::Selection,
-    process::{self, Deadline, ProcessError},
+    cache::{Build, Refused},
+    messages::Style,
+    process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
     selection::{FeatureListError, SelectedUnit, parse_features},
+    sources::Reuse,
     toolchain::Toolchain,
 };
 use crate::{
@@ -25,6 +29,9 @@ use crate::{
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AnalysisError {
+    /// The checker could not acquire or prepare a private dependency directory
+    #[error("cannot prepare the dependency cache. Check BLOODLUST_CACHE_DIR")]
+    Cache(#[source] io::Error),
     /// A file of the run could not be read or written
     #[error("cannot access `{}`", path.display())]
     File {
@@ -101,18 +108,15 @@ pub(super) fn analyze(
 
     let mut command = toolchain.cargo();
     command
-        .args(["build", "--locked", "--manifest-path"])
+        .args(["check", "--locked", "--manifest-path"])
         .arg(&selection.manifest_path)
         // the full ID stays unambiguous when a dependency has the same name
         .args(["-p", &unit.package_id.repr])
         .args(["--target", toolchain.pin.host.as_str()])
-        .arg("--message-format=json-render-diagnostics")
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .env("RUSTC_WRAPPER", &toolchain.driver)
         .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
         .env("RUSTC_WORKSPACE_WRAPPER", "")
-        .env("CARGO_TARGET_DIR", run.path("target"))
-        .env("CARGO_BUILD_BUILD_DIR", run.path("build"))
         .env("CARGO_INCREMENTAL", "0")
         // the driver requests markers for the selected unit only, so build scripts must not inherit it
         .env_remove(EMIT_MARKERS_ENV)
@@ -122,10 +126,49 @@ pub(super) fn analyze(
     if selection.profile == Profile::Release {
         command.arg("--release");
     }
-    process::run("cargo build", &mut command, &messages_path, deadline)
-        .map_err(AnalysisError::Build)?;
-
-    let features = built_features(unit, &messages_path)?;
+    let cache = match Build::acquire(&mut command, toolchain, run, deadline, unit.sources.key) {
+        Ok(build) => Some(build),
+        Err(Refused::Unavailable(error)) => {
+            super::print_error(&format!(
+                "warning: cannot use dependency cache ({error}), using a temporary build\n"
+            ));
+            command
+                .env("CARGO_TARGET_DIR", run.path("target"))
+                .env("CARGO_BUILD_BUILD_DIR", run.path("build"));
+            None
+        }
+        Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
+    };
+    // added after the arguments chose the cache entry, so a terminal and a pipe share one build
+    let style = Style::detect(toolchain, run, deadline);
+    command.arg(style.message_format());
+    let stderr_path = run.path("messages.txt");
+    let transcript = Transcript {
+        stdout: &messages_path,
+        stderr: (!style.has_progress()).then_some(stderr_path.as_path()),
+    };
+    let result = process::run_shown(
+        "cargo check",
+        &mut command,
+        &transcript,
+        deadline,
+        |shown| style.show(shown),
+    );
+    let evidence = Evidence::read(unit, &messages_path);
+    if let Err(error) = result {
+        // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
+        // complete stream before keeping any dependencies of an unsuccessful build
+        if matches!(&error, ProcessError::Failed { status, .. } if status.code() == Some(101))
+            && let Ok(evidence) = evidence
+            && evidence.finished == Some(false)
+            && evidence.compiler_error
+        {
+            evidence.publish(cache, &unit.workspace);
+        }
+        return Err(AnalysisError::Build(error));
+    }
+    let evidence = evidence?;
+    let features = evidence.built_features()?;
 
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -146,38 +189,92 @@ pub(super) fn analyze(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
+    evidence.publish(cache, &unit.workspace);
 
     Ok(report)
 }
 
-/// Returns the features of the selected target after checking that this build compiled it
-fn built_features(unit: &SelectedUnit, messages: &Path) -> Result<FeatureSet, AnalysisError> {
-    let file = File::open(messages).map_err(at(messages))?;
-    let mut is_finished = false;
-    let mut artifacts = Vec::new();
-    for message in Message::parse_stream(BufReader::new(file)) {
-        match message.map_err(at(messages))? {
-            Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
-                artifacts.push(artifact);
+struct Evidence {
+    finished: Option<bool>,
+    compiler_error: bool,
+    artifacts: Vec<Artifact>,
+    dependencies: Vec<(Artifact, Reuse)>,
+    /// False after a compiler crash or a message of unknown form
+    is_sound: bool,
+    /// Packages whose build scripts can change files that nobody tracks
+    editable_scripts: BTreeSet<String>,
+}
+
+impl Evidence {
+    fn read(unit: &SelectedUnit, messages: &Path) -> Result<Self, AnalysisError> {
+        let file = File::open(messages).map_err(at(messages))?;
+        let mut evidence = Self {
+            finished: None,
+            compiler_error: false,
+            artifacts: Vec::new(),
+            dependencies: Vec::new(),
+            is_sound: true,
+            editable_scripts: BTreeSet::new(),
+        };
+        for message in Message::parse_stream(BufReader::new(file)) {
+            match message.map_err(at(messages))? {
+                Message::CompilerMessage(event) => match event.message.level {
+                    DiagnosticLevel::Error => evidence.compiler_error = true,
+                    DiagnosticLevel::Ice => evidence.is_sound = false,
+                    _ => {}
+                },
+                Message::CompilerArtifact(artifact) if is_selected(unit, &artifact) => {
+                    evidence.artifacts.push(artifact);
+                }
+                Message::CompilerArtifact(artifact) => {
+                    let reuse = unit.sources.reuse(&artifact.package_id);
+                    evidence.dependencies.push((artifact, reuse));
+                }
+                // a local script can write outside OUT_DIR, where Cargo cannot verify its output
+                Message::BuildScriptExecuted(script) => {
+                    if unit.sources.reuse(&script.package_id) != Reuse::Cargo {
+                        let name = unit.sources.name(&script.package_id);
+                        evidence.editable_scripts.insert(name.to_owned());
+                    }
+                }
+                Message::TextLine(_) => evidence.is_sound = false,
+                Message::BuildFinished(finished) => evidence.finished = Some(finished.success),
+                _ => {}
             }
-            Message::BuildFinished(finished) => is_finished = finished.success,
-            _ => {}
+        }
+        Ok(evidence)
+    }
+
+    fn built_features(&self) -> Result<FeatureSet, AnalysisError> {
+        if self.finished != Some(true) {
+            return Err(AnalysisError::UnconfirmedBuild);
+        }
+        let [artifact] = self.artifacts.as_slice() else {
+            return Err(AnalysisError::ArtifactCount(self.artifacts.len()));
+        };
+        if artifact.fresh {
+            return Err(AnalysisError::ReusedArtifact);
+        }
+        Ok(parse_features(artifact.features.clone())?)
+    }
+
+    fn publish(&self, cache: Option<Build>, workspace: &Path) {
+        let Some(cache) = cache else { return };
+        if let Some(first) = self.editable_scripts.first() {
+            let subject = match self.editable_scripts.len() - 1 {
+                0 => format!("`{first}` runs a build script"),
+                1 => format!("`{first}` and 1 other package run build scripts"),
+                others => format!("`{first}` and {others} other packages run build scripts"),
+            };
+            super::print_error(&format!(
+                "note: {subject} from editable sources, so dependencies are checked from scratch each time\n"
+            ));
+        } else if self.is_sound
+            && let Err(error) = cache.publish(workspace, &self.dependencies, &self.artifacts)
+        {
+            super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }
     }
-    if !is_finished {
-        return Err(AnalysisError::UnconfirmedBuild);
-    }
-
-    let count = artifacts.len();
-    let artifact = artifacts
-        .pop()
-        .filter(|_| count == 1)
-        .ok_or(AnalysisError::ArtifactCount(count))?;
-    if artifact.fresh {
-        return Err(AnalysisError::ReusedArtifact);
-    }
-
-    Ok(parse_features(artifact.features)?)
 }
 
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {

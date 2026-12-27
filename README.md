@@ -157,7 +157,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
   --json target/frame-demo-report.json
 ```
 
-After Cargo finishes building, it prints this and exits 0.
+After Cargo finishes checking, it prints this and exits 0.
 
 ```text
 bloodlust: package `frame-demo`, bin `frame-demo`, release profile, features []
@@ -166,6 +166,7 @@ pass crate::host_time
 pass crate::copy_frame
   note: the allocation budget is only checked when the code runs
 assumes: panic-machinery, allocator-internals, meter-instrumentation
+scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```
 

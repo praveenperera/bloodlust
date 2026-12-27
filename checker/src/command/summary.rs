@@ -52,6 +52,10 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         .iter()
         .filter(|root| root.verdict() == Verdict::Fail)
         .count();
+    writeln!(
+        out,
+        "scope: contracts only. Run `cargo build` to check code generation and linking."
+    )?;
     match report.verdict() {
         Verdict::Pass => writeln!(out, "result: pass, all {roots} contracts hold"),
         Verdict::Fail => writeln!(

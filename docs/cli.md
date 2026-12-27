@@ -4,6 +4,8 @@
 
 A pass covers what the compiler can follow statically. A positive allocation budget is only measured when the code runs, and the command says so next to each such contract.
 
+A check stops after Rust type checking and contract analysis. The checker also evaluates the required constants in concrete function bodies that it follows. Cargo builds procedural macros and build scripts, but skips machine code and linking for the selected program. Run `cargo build` as well to catch linker errors and errors that only appear during code generation, such as a failing constant assertion when a generic function outside the analysis is instantiated.
+
 ## Requirements
 
 | Part | Where the command looks, in this order |
@@ -33,6 +35,12 @@ RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 install bloodlust-ch
 ```
 
 To build from a clone of the repository, replace `bloodlust-checker` with `--path checker`.
+
+To see which checker is installed and which compiler it needs, use `--version` or `-V`. This works without the pinned toolchain.
+
+```sh
+cargo bloodlust --version
+```
 
 ## `check`
 
@@ -80,7 +88,7 @@ The list shows what the source declares, not what was approved, and a contract t
 
 | Status | Meaning |
 |---|---|
-| 0 | Every expected contract was judged and passed. Also a successful `inventory` or `--help` |
+| 0 | Every expected contract was judged and passed. Also a successful `inventory`, `--help` or `--version` |
 | 1 | Every expected contract was judged and at least one failed |
 | 2 | Nothing was judged, or the contracts differ from the expectation file |
 
@@ -166,11 +174,59 @@ Read it from top to bottom. The first line is the contract, each following line 
 
 1. Refuses conflicting environment variables, then verifies the compiler and starts the driver once.
 2. Runs `cargo metadata --locked` for the host to find the package and target. If the target depends directly on `bloodlust`, its version must match the checker.
-3. Runs `cargo build --locked` for the host in a private directory under `TMPDIR`, with new target and build directories.
+3. Runs `cargo check --locked` for the host with private target and build directories.
 4. Accepts the driver report only when the build succeeded, Cargo compiled the target in this run, and the run ID, package, target, features, profile, host, compiler and rule version all match.
-5. Compares the contracts with the expectation file, writes the result and removes the private directory.
+5. Compares the contracts with the expectation file, writes the result and removes the temporary reports.
 
-Nothing is reused between runs, so each check is a full build. The private directory needs the space of one. If the command itself is killed or interrupted, it cannot remove that directory. Look for `bloodlust-*` under `TMPDIR`.
+The request and reports for one run stay under `TMPDIR`. If interrupted, the command can leave a `bloodlust-*` directory there. It never reads that directory in another run.
+
+## Dependency cache
+
+The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. The command analyzes that target on every run. A second check of the same selection waits for the first. Both have their own report and timeout.
+
+The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.
+
+If the default directory cannot be determined or created, for example in a CI job without `HOME`, the command prints a warning and uses a temporary build. It does the same for any location that is read-only or denies access. Any other problem with `BLOODLUST_CACHE_DIR`, such as a file in its path, is an error with status 2.
+
+Each selection keeps one build. Changing the working directory, package, target, features or profile can add another. For example, the renderer fixture uses about 37 MiB in the dev profile. There is no automatic size limit. To remove all stored builds when no check is running, use this command.
+
+```sh
+rm -rf -- "${BLOODLUST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodlust}"
+```
+
+### What is checked again
+
+| Change since the last run | What the next run compiles besides the selected target |
+|---|---|
+| None, or only in the selected target | Nothing |
+| A source file or manifest of a path, Git or vendored dependency was edited, moved or deleted | That dependency, `bloodlust` and every crate that uses one of them |
+| None, but the project has its own procedural macros | Direct and indirect users of those macros, `bloodlust` and every crate that uses it |
+| None, but a build script comes from [editable sources](#editable-build-scripts) | Everything |
+| Compiler, checker, build settings or workspace metadata | Everything |
+
+`bloodlust` is on this list because the driver has to verify the library again after any change. In a workspace where many crates have contracts, one local procedural macro therefore causes all of them to be checked on every run. The `bloodlust-macros` crate does not count as a local macro as long as its sources match the release.
+
+Before reuse, the checker verifies the compiler, Cargo, both checker binaries, build settings, workspace metadata and the contents of the build directory. It keeps input records for earlier profile settings too.
+
+A normal compiler error can leave dependencies ready for the next check. An interrupted run, a checker error or a foreign file forces a fresh build. Internal symbolic links are checked along with their targets. A link outside the build directory prevents reuse.
+
+Changing terminal, editor or CI sessions does not by itself discard dependencies. Cargo tracks profile settings, compiler flags and variables read through `env!`, `option_env!` or `cargo::rerun-if-env-changed`.
+
+### Editable build scripts
+
+Only crates.io releases in the active Cargo home’s `registry/src` directory are treated as immutable. Path and Git dependencies, private registries and vendored copies are editable.
+
+A build script can change files in other crates. After one from editable sources has run, the next check therefore starts from scratch, and the command names the package.
+
+```text
+note: `proc-macro2` and 1 other package run build scripts from editable sources, so dependencies are checked from scratch each time
+```
+
+A project that vendors all its dependencies never gets faster checks, because `bloodlust` itself needs `proc-macro2` and `quote`, which have build scripts.
+
+### Limits of the cache
+
+Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 
 ## Environment and Cargo configuration
 
@@ -181,6 +237,7 @@ Nothing is reused between runs, so each check is a full build. The private direc
 | `rustc-wrapper`, `rustc-workspace-wrapper`, `target-dir` and `build-dir` in a Cargo configuration file | Replaced for this run |
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |
+| `NO_COLOR`, `CARGO_TERM_COLOR` and `term.color` | Decide on colors like in Cargo. Otherwise, compiler messages are colored on a terminal only |
 
 Do not put `-Z` MIR options into a configuration file. The command does not detect them there.
 
@@ -199,6 +256,8 @@ Do not put `-Z` MIR options into a configuration file. The command does not dete
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
+| `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
+| `dependencies are checked from scratch each time` | See [Editable build scripts](#editable-build-scripts) |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |
 
 ## Limits

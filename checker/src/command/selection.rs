@@ -12,6 +12,7 @@ use super::{
     arguments::{FeatureSelection, Selection, TargetSelector},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
+    sources::Sources,
     toolchain::Toolchain,
 };
 use crate::policy::{
@@ -106,6 +107,8 @@ pub(super) struct SelectedUnit {
     pub(super) cargo_target: cargo_metadata::Target,
     /// Upper bound of the features, because Cargo resolves the whole workspace at once here
     pub(super) resolved_features: FeatureSet,
+    pub(super) sources: Sources,
+    pub(super) workspace: std::path::PathBuf,
 }
 
 impl SelectedUnit {
@@ -132,10 +135,15 @@ impl SelectedUnit {
             .map_err(SelectionError::Metadata)?;
         let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
 
-        Self::find(selection, &metadata)
+        let sources = Sources::new(&metadata, toolchain, run, deadline);
+        Self::find(selection, &metadata, sources)
     }
 
-    fn find(selection: &Selection, metadata: &Metadata) -> Result<Self, SelectionError> {
+    fn find(
+        selection: &Selection,
+        metadata: &Metadata,
+        sources: Sources,
+    ) -> Result<Self, SelectionError> {
         let name = &selection.package;
         let packages = metadata
             .workspace_packages()
@@ -214,6 +222,8 @@ impl SelectedUnit {
             },
             cargo_target: cargo_target.clone(),
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
+            workspace: metadata.workspace_root.clone().into_std_path_buf(),
+            sources,
         })
     }
 }
