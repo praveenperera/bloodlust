@@ -16,7 +16,8 @@ The library and the macro are not affected. They build on stable Rust.
 |---|---|
 | [`checker/toolchain-pin.json`](../checker/toolchain-pin.json) | Channel, commit, host and components. The command and the recipes read it |
 | `checker/src/driver.rs`, `checker/src/driver/` | The only code that uses compiler interfaces |
-| `checker/src/driver/rules.rs` | Definition paths in the standard library, and the reviewed intrinsics |
+| `checker/src/driver/rules.rs` | How the checker matches definitions, types and layouts |
+| `checker/src/driver/rules/` | Standard library paths, service rules and reviewed intrinsics |
 | `checker/tests/command_protocol.rs`, tests in `checker/src/command/toolchain.rs` and `checker/src/driver/tests.rs`, `checker/tests/golden/` | Fixed copies of the channel or commit |
 | [`cli.md`](cli.md), [`rules-and-limits.md`](rules-and-limits.md), [`README.md`](../README.md), [`checker/README.md`](../checker/README.md), [`fixtures/README.md`](../fixtures/README.md) | Install commands and the rule tables |
 
@@ -50,16 +51,17 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
    The driver matches every statement, value, call and shim kind by name. A kind that is new in the compiler is a build error. Decide whether it can run code. If it can and the checker cannot follow it, report it as unknown. Never add a catch-all arm.
 
-5. **Bind the rules again.** This test lists every rule that names nothing in the new library.
+5. **Bind the rules again.** Check that the rules still name real definitions and that the public API has no new gaps.
 
    ```sh
    RUSTUP_HOME="$BLOODLUST_PIN_HOME" cargo +nightly-2026-11-10 test --manifest-path checker/Cargo.toml \
-     --all-features --locked every_rule_names_a_definition
+     --all-features --locked --bin bloodlust-driver -- every_rule_names_a_definition public_service_api
    ```
 
    Use the new channel in this command. Find where the definition moved, and read its body before you change the path. A matching name does not mean that the behavior is the same.
 
    - Read each function whose rule is not followed into its body, because nothing else checks that rule
+   - Check changes to the public functions, trait methods and generic samples in `checker/src/driver/tests/public_api.rs` before updating the count. Give a reason for each accepted gap
    - Check that every function of `core` and `alloc` that returns `!` still ends in a panic, an abort or undefined behavior. One rule covers all of them
    - Check that the compiler flags in `checker/src/driver/wrapper.rs` still exist and mean the same
 
