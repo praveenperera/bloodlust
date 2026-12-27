@@ -262,6 +262,8 @@ When all dependencies are vendored, a build script can cause a full rebuild. For
 
 Keep the cache private to trusted builds. Cargo and the checker assume that registry sources and installed tools stay intact, that registry build scripts and procedural macros declare their inputs, and that build scripts keep generated files in `OUT_DIR`. Changes to undeclared inputs can leave stale code. Do not edit source files during a build.
 
+A script that rewrites another crate can run after Cargo has read that crate. Even with an empty cache, the first check can then pass and the next one can find a violation. Generate the file before the check starts, or generate it in the consuming crate’s `OUT_DIR`.
+
 ## Environment and Cargo configuration
 
 | Setting | Behavior |
