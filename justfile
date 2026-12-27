@@ -329,6 +329,10 @@ checker: _stable-check _pin-check && _checker-matrix _positive
 _checker-matrix:
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
+    # the consumers resolve offline, and a new machine has not downloaded their crates
+    for workspace in . checker fixtures; do
+        {{ pinned }} fetch --manifest-path "$workspace/Cargo.toml" --locked
+    done
     {{ driver_cargo }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
     out=$({{ pinned }} metadata --manifest-path checker/Cargo.toml --format-version 1 --no-deps | jq -er .target_directory)
     sysroot=$({{ pin_env }} rustc +{{ pin_channel }} --print sysroot)
