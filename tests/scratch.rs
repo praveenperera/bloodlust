@@ -11,6 +11,8 @@ use std::{
 
 use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_thread};
 
+#[path = "scratch/adding.rs"]
+mod adding;
 #[path = "scratch/blocks.rs"]
 mod blocks;
 #[path = "scratch/growth.rs"]

@@ -78,6 +78,14 @@ pub trait ScratchVecExt<T> {
         &mut self,
         input: I,
     ) -> Result<(), Rejected<T, I::IntoIter>>;
+
+    /// Appends a clone of every value, or nothing if they do not all fit
+    ///
+    /// If `clone` panics, the vector has the values it had before, and the clones
+    /// made so far are dropped. The space reserved for them stays with the vector
+    fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ScratchFull>
+    where
+        T: Clone;
 }
 
 /// Makes room for `additional` more values, or changes nothing
@@ -239,6 +247,18 @@ impl<T, const SLOTS: usize> ScratchVecExt<T> for Vec<T, &Scratch<'_, SLOTS>> {
                 });
             }
         }
+    }
+
+    fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ScratchFull>
+    where
+        T: Clone,
+    {
+        reserve(self, values.len())?;
+        let len = self.len();
+        self.spare_capacity_mut()[..values.len()].write_clone_of_slice(values);
+        // SAFETY: `reserve` made room for these values, and all of them are written
+        unsafe { self.set_len(len + values.len()) };
+        Ok(())
     }
 }
 

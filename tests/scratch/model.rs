@@ -16,32 +16,35 @@ struct Model {
 }
 
 impl Model {
-    fn push(&mut self, id: usize, byte: u8) -> Result<(), u8> {
+    /// Adds all bytes or none
+    fn add(&mut self, id: usize, bytes: &[u8]) -> bool {
         let len = self.lists[id].len();
         let reserved = self
             .owner
             .iter()
             .filter(|&&entry| entry == Some(id))
             .count();
-        let extra = if len < reserved {
+        let needed = len + bytes.len();
+        let moves = reserved > 0 && self.owner.last() != Some(&Some(id));
+        let extra = if needed <= reserved {
             0
-        } else if len == 0 || self.owner.last() == Some(&Some(id)) {
-            1
-        } else if self.owner.len() + 2 * len <= CAPACITY {
-            2 * len
+        } else if !moves {
+            needed - reserved
+        } else if needed < 2 * reserved && self.owner.len() + 2 * reserved <= CAPACITY {
+            2 * reserved
         } else {
-            len + 1
+            needed
         };
         if self.owner.len() + extra > CAPACITY {
-            return Err(byte);
+            return false;
         }
-        if extra > 1 {
+        if extra > 0 && moves {
             self.abandon(id);
         }
-        self.lists[id].push(byte);
+        self.lists[id].extend(bytes);
         self.owner.extend(std::iter::repeat_n(Some(id), extra));
         self.peak = self.peak.max(self.owner.len());
-        Ok(())
+        true
     }
 
     fn abandon(&mut self, id: usize) {
@@ -86,9 +89,19 @@ fn randomized_interleaved_vectors_match_a_byte_map() {
             let byte = (seed >> 8) as u8;
             let list = lists[id].get_or_insert_with(|| Vec::<u8, _>::new_in(&scratch));
             let before = (!list.is_empty()).then(|| list.as_ptr().addr());
-            let result = list.try_push(byte).map_err(|error| error.value);
-            assert_eq!(result, model.push(id, byte));
-            failures += usize::from(result.is_err());
+            let added = if seed & (1 << 20) == 0 {
+                let result = list.try_push(byte).map_err(|error| error.value);
+                let fits = model.add(id, &[byte]);
+                assert_eq!(result, if fits { Ok(()) } else { Err(byte) });
+                fits
+            } else {
+                let bytes = [byte, !byte, byte ^ 0x55];
+                let bytes = &bytes[..(seed >> 21) as usize % 4];
+                let fits = model.add(id, bytes);
+                assert_eq!(list.try_extend_from_slice(bytes).is_ok(), fits);
+                fits
+            };
+            failures += usize::from(!added);
             moves += usize::from(before.is_some_and(|old| old != list.as_ptr().addr()));
         }
         for (key, list) in lists.iter().enumerate() {
