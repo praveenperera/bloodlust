@@ -36,6 +36,8 @@ jobs:
           - recipe: stable
           - recipe: checker
             pin: true
+          - recipe: skill
+            pin: true
           - recipe: downstream
           - recipe: miri
             miri: true

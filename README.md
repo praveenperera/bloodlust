@@ -247,6 +247,7 @@ The recipes need [just](https://github.com/casey/just) and `jq`, and [`ci.yml`](
 ```sh
 just stable       # library, examples, and documentation
 just checker      # command, and static checks for all example consumers
+just skill        # version, links, and examples of the skill for agents
 just downstream   # example consumers at runtime
 just package      # packages as crates.io gets them, installed and used
 just accept       # everything, including format, lint, and Miri
