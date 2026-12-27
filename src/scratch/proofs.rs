@@ -25,6 +25,7 @@ use super::{
 mod blocks;
 mod contents;
 mod levels;
+mod lists;
 mod recorded;
 mod reservations;
 mod slots;
@@ -326,6 +327,14 @@ macro_rules! prove {
                 kani::stub(std::ptr::NonNull::add, recorded::add_address)
             )]
             [wide_storage(48), wide_storage(isize::MAX as usize)]
+            $($proofs)*
+        }
+    };
+    // a growth step does anything that its own proofs allow, see `lists`
+    (grown: $($proofs:tt)*) => {
+        prove! {
+            [cfg_attr(kani, kani::stub(crate::scratch::fallible::reserve, any_reserve))]
+            [small_storage(), any_storage()]
             $($proofs)*
         }
     };

@@ -48,12 +48,14 @@ const GROW: u8 = 2;
 const SHRINK: u8 = 3;
 const RESET: u8 = 4;
 const DROP: u8 = 5;
+const EXTEND: u8 = 6;
 
 prove! {
     count_allocate = count::<ALLOCATE>, 5 => Reached Used Peak Apart;
     count_free = count::<FREE>, 5 => Reached Used Peak Apart;
     count_grow = count::<GROW>, 5 => Reached Used Peak Apart;
     count_shrink = count::<SHRINK>, 5 => Reached Used Peak Apart;
+    count_extend = count::<EXTEND>, 5 => Reached Used Peak Apart;
     count_reset = count::<RESET>, 5 => Reached Used Peak Apart;
     count_drop = count::<DROP>, 5 => Reached Used Peak Apart;
 }
@@ -96,7 +98,7 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
     let capacity = scratch.capacity;
     let layout = any_layout();
     let start: usize = kani::any();
-    if matches!(STEP, FREE | GROW | SHRINK) {
+    if matches!(STEP, FREE | GROW | SHRINK | EXTEND) {
         kani::assume(before.allows(start, layout.size()));
         kani::assume((base.addr().get() + start) & (layout.align() - 1) == 0);
     }
@@ -125,6 +127,10 @@ fn count<const STEP: u8>(claim: Claim, storage: Storage) {
                     (&*scratch).shrink(ptr, layout, next)
                 }
             };
+        }
+        EXTEND => {
+            kani::assume(start + layout.size() == before.end);
+            let _ = scratch.extend_last(base.addr().get() + before.end, kani::any());
         }
         RESET => {
             scratch.reset();

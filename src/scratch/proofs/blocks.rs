@@ -112,6 +112,8 @@ prove! {
     free_1 = free::<1>, 2 => Reached Cursor Counters Holds Apart;
     free_4 = free::<4>, 5 => Reached Cursor Counters Holds Apart;
     nothing_1 = nothing::<1>, 2 => Reached Shape Cursor Failure;
+    extend_1 = extend::<1>, 2 => Reached Cursor Counters Holds Apart Failure;
+    extend_4 = extend::<4>, 5 => Reached Cursor Counters Holds Apart Failure;
     empty_1 = resize::<1, EMPTY>, 2 => Reached Shape Cursor Counters Holds Apart;
     keep_1 = resize::<1, KEEP>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
 }
@@ -129,6 +131,7 @@ prove! {
     refuse_wide = refuse::<1>, 2 => Reached Failure;
     free_wide = free::<1>, 2 => Reached Cursor Counters Holds Apart;
     nothing_wide = nothing::<1>, 2 => Reached Shape Cursor Failure;
+    extend_wide = extend::<1>, 2 => Reached Cursor Counters Holds Apart Failure;
     empty_wide = resize::<1, EMPTY>, 2 => Reached Shape Cursor Counters Holds Apart;
     keep_wide = resize::<1, KEEP>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
     move_wide = resize::<1, MOVE>, 2 => Reached Shape Position Cursor Counters Holds Apart Failure;
@@ -239,6 +242,50 @@ fn free<const N: usize>(claim: Claim, storage: Storage) {
             kani::cover!(shared && before.padding > 0 && other == Some(top));
             kani::cover!(after.live == 0);
         }
+    }
+}
+
+/// The last block gets longer where it is, as it does when it grows in place
+///
+/// A refusal means that it is not the last one, or that the bytes really do not fit
+fn extend<const N: usize>(claim: Claim, storage: Storage) {
+    let (address, capacity) = (storage.address(), storage.capacity);
+    let (scratch, before) = any_scratch::<N>(storage, None);
+    let (old, _) = any_old(&before, address);
+    let (other, top): (Option<Block>, _) = (kani::any(), kani::any());
+    let shared = other.is_some();
+    kani::assume(before.covers(Some(old), other, top));
+    let bytes: usize = kani::any();
+    let last = old.end() == before.end;
+    let extended = scratch.extend_last(address + old.end(), bytes);
+    let after = State::of(&scratch);
+    if claim == Claim::Reached {
+        kani::cover!(shared && extended && after.end == before.ceiling(capacity) && bytes > 0);
+        kani::cover!(shared && last && !extended);
+        kani::cover!(shared && !last && !extended);
+        return;
+    }
+    if !extended {
+        assert!(claim != Claim::Failure || after == before);
+        let full = before.end as u128 + bytes as u128 > before.ceiling(capacity) as u128;
+        assert!(claim != Claim::Failure || !last || full);
+        return;
+    }
+    // cannot overflow when the new end is inside the buffer
+    assert!(last && bytes <= capacity - before.end);
+    let new = Block {
+        start: old.start,
+        size: old.size + bytes,
+    };
+    match claim {
+        Claim::Cursor => {
+            assert!(after.end == new.end() && after.padding == before.padding);
+            assert!(after.live == before.live && after.slots == before.slots);
+        }
+        Claim::Counters => assert!(after.counted(&before, after.end)),
+        Claim::Holds => assert!(after.holds(capacity)),
+        Claim::Apart => assert!(after.covers(Some(new), other, new)),
+        _ => {}
     }
 }
 

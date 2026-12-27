@@ -191,7 +191,7 @@ unsafe fn adopt<T, A: Allocator + Copy>(list: &mut Vec<T, A>, block: NonNull<u8>
 /// The iterator can panic or allocate from the same buffer. The list has the right
 /// length each time it runs, and nothing else can use its slots
 #[inline]
-fn fill<T, A: Allocator>(list: &mut Vec<T, A>, values: &mut impl Iterator<Item = T>) {
+pub(super) fn fill<T, A: Allocator>(list: &mut Vec<T, A>, values: &mut impl Iterator<Item = T>) {
     // a loop of its own, and an address that is only read once, are what the compiler
     // turns into a copy
     let slots = list.as_mut_ptr();

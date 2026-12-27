@@ -17,7 +17,9 @@ You need none of this to use the library or the command. The proofs add no depen
 | Scratch | A request that fails changes nothing, and it fails only when there is no room or no free slot | Kani |
 | Scratch | `used`, `peak` and `remaining` are exact, also across nested scopes | Kani and Lean |
 | Scratch | No size, alignment or count overflows or underflows | Kani |
-| Scratch | `try_push` and `try_box` keep every value, or return the one that did not fit. Reserving space never gives less than what was asked | Kani |
+| Scratch | `try_push` and `try_box` keep every value, or return the one that did not fit. Reserving space never gives less than what was asked, and the list then owns exactly the block that the allocator has for it | Kani |
+| Scratch | `try_extend` keeps every value that fits and returns the first one that does not with the rest. The length of the list is right each time the iterator runs, so also when it panics there | Kani, for [few values](#limits-of-the-scratch-proofs) |
+| Scratch | `try_extend_from_slice` adds all values or none. No value counts before the last one is cloned | Kani, for [few values](#limits-of-the-scratch-proofs) |
 | Checker | **Soundness.** A contract passes only when nothing it can reach uses an undeclared service, does something unknown that the contract depends on, or allocates under a limit of zero. Destructors, cleanup after a panic, and functions that call each other in a circle are included | Verus |
 | Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. A contract that the graph satisfies always passes | Verus |
 | Checker | **Real places.** Each path marks a call or operation in the checked crate. From that point to the fact the path never enters that crate again. This includes paths that reach a local closure through a library. Each step reports the owner of the callee in the graph | Verus |
@@ -49,7 +51,8 @@ The model is a separate text, so it has to be tied to the code. A test records a
 - **Nesting.** Kani proves the counters for up to three outer scopes. The loop over them does the same at every level, and the model covers any depth
 - **Addresses.** Kani proves the position, alignment and padding of blocks, overflow, refusals and the counters of a scope for a buffer of any length that Rust allows at any address, with every alignment. Such a buffer is only an address and a length, because Kani has no memory there. Everything that needs real memory is proven for buffers of up to 2^46 bytes, or 64 TiB, that start less than 2^46 bytes behind an aligned address: that no other byte is written, nested scopes, counters of outer scopes, vectors and boxes
 - **Element types.** The growth of vectors is proven for elements of one byte, four bytes and no bytes, with any length and capacity. Boxes are proven for one, sixteen and no bytes
-- **Tested only.** `try_extend` and `try_collect` repeat `try_push`. Tests and Miri cover them, and so do destructors, unwinding and the lifetimes that stop you from keeping a value after `reset`
+- **Several values.** `try_extend` and `try_extend_from_slice` are proven for up to two new values, in lists of any length and capacity. The iterator may claim any length and allocate from the same buffer. That `try_extend` puts each value in its place is proven for elements of one byte. For four bytes, this is only proven for its single steps: growing, filling free slots and adding one value. A growth step alone is proven for any number of values
+- **Tested only.** Kani does not follow a panic. The proofs show the length that a panic finds, and tests and Miri cover the unwinding itself. They also cover destructors, `try_collect`, which calls `try_extend` on a new list, and the lifetimes that stop you from keeping a value after `reset`
 
 ### What the scratch proofs assume
 
@@ -117,7 +120,7 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
-- **Scratch.** [25 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer or releasing the wrong scope. For 13 of them, the recorded operations must also differ from the model
+- **Scratch.** [37 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 13 of them, the recorded operations must also differ from the model
 - **Checker.** [48 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.
