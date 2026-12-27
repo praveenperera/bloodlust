@@ -2271,3 +2271,17 @@ fn assembly_outputs_invalidate_a_constant_function_pointer() {
         .map(|name| checked.root(&format!("crate::{name}")).unknowns());
     assert_eq!(actual, [[UnknownReason::FunctionPointer]; 3]);
 }
+
+#[test]
+fn home_lookup_can_read_the_user_database() {
+    let checked = analyze(&marked(
+        r#"
+        #![feature(fs_home_dirs)]
+        use std::{fs::HomeDirs, os::unix::fs::HomeDirsExt};
+        #[root] fn home() -> Option<std::path::PathBuf> { std::env::home_dir() }
+        #[root] fn xdg() -> std::io::Result<HomeDirs> { HomeDirs::xdg() }
+        "#,
+    ));
+    let services = ["crate::home", "crate::xdg"].map(|path| checked.root(path).services());
+    assert_eq!(services, [[Service::Fs, Service::Env]; 2]);
+}

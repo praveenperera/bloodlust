@@ -92,6 +92,8 @@ Arithmetic on times that you already have uses no service. See `support::time-ar
 
 The C library resolves a host name, and the files and requests that this needs count as `net`. Strings, `SocketAddr`, `IpAddr`, their V4 and V6 forms, and tuples and slices of them count as standard addresses. Any other address type is followed, because resolving it runs its own code.
 
+If `HOME` is unset or empty, `env::home_dir` and `HomeDirs::xdg` can look up the user in the system account database. This lookup can read files or contact a local name service. Both forms count as `fs` in addition to `env`.
+
 ### Standard streams
 
 | Rule | Operations | Service | Allocation | Followed |
@@ -120,7 +122,7 @@ The C library resolves a host name, and the files and requests that this needs c
 | `env::current-dir` | `env::current_dir`, `set_current_dir`, `path::absolute`, `Path::absolute` | `env` | yes | generic forms |
 | `env::temp-dir` | `env::temp_dir` | `env` | yes | no |
 | `env::current-exe` | `env::current_exe` | `env` | yes | no |
-| `env::home-dir` | Home and Unix XDG home directories | `env` | yes | no |
+| `env::home-dir` | `env::home_dir` and Unix `HomeDirs::xdg` | `env`, `fs` | yes | no |
 | `env::change` | Set and remove variables | `env` | yes | generic forms |
 | `process::id` | Process and parent IDs | `process` | no | no |
 | `process::child` | Send signals, kill, wait and collect output | `process` | collecting output | no |

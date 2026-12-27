@@ -116,9 +116,6 @@ pub(super) const SERVICES: &[Rule] = families! {
     "alloc::lossy-text", NONE, true, Complete => {
         "alloc::string::String": from_utf8_lossy;
     }
-    "env::home-dir", ENV, true, Complete => {
-        "<std::fs::dirs::HomeDirs as std::os::unix::fs::dirs::HomeDirsExt>": xdg;
-    }
     "fs::media-dirs", &[Service::Fs,Service::Env], true, Complete => {
         "<std::fs::dirs::MediaDirs as std::os::unix::fs::dirs::MediaDirsExt>": xdg;
     }
@@ -194,8 +191,10 @@ pub(super) const SERVICES: &[Rule] = families! {
         "std::sys::path::unix": absolute;
         "std::path::Path": absolute;
     }
-    "env::home-dir", ENV, true, Complete => {
+    // an absent or empty HOME falls back to getpwuid_r
+    "env::home-dir", &[Service::Fs, Service::Env], true, Complete => {
         "std::env": home_dir;
+        "<std::fs::dirs::HomeDirs as std::os::unix::fs::dirs::HomeDirsExt>": xdg;
     }
     "env::change", ENV, true, Complete => {
         "std::sys::env::unix": setenv, unsetenv;
