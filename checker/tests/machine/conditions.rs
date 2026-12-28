@@ -732,3 +732,99 @@ fn if_valid_failure_addresses_with_icf_all() {
         );
     }
 }
+
+#[test]
+fn if_valid_core_panic_helpers_are_conditional_when_elided_and_findings_when_kept() {
+    let consumer = Consumer::new("if-valid-core-helpers");
+    consumer.edit(
+        "Cargo.toml",
+        "[workspace.package]",
+        "[profile.fat]\ninherits = \"release\"\nlto = \"fat\"\n\n[workspace.package]",
+    );
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::try_u8","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n < 256"}]},
+        {"path":"crate::slice_prefix","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"k <= xs.len()"}]},
+        {"path":"crate::log2","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::arr4","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"xs.len() == 4"}]},
+        {"path":"crate::unreach","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n < 10"}]},
+        {"path":"crate::uncovered_try","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::local_diverge","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[contract(effects(), no_panic(if_valid), requires(n < 256))]
+        fn try_u8(n: u32) -> u8 { u8::try_from(n).unwrap() }
+
+        #[contract(effects(), no_panic(if_valid), requires(k <= xs.len()))]
+        fn slice_prefix(xs: &[u8], k: usize) -> usize { xs[..k].len() }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn log2(n: u32) -> u32 { n.ilog2() }
+
+        #[contract(effects(), no_panic(if_valid), requires(xs.len() == 4))]
+        fn arr4(xs: &[u8]) -> [u8; 4] { xs.try_into().unwrap() }
+
+        #[contract(effects(), no_panic(if_valid), requires(n < 10))]
+        fn unreach(n: u8) -> u8 {
+            match n {
+                0..=9 => n,
+                _ => unreachable!(),
+            }
+        }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn uncovered_try(n: u32) -> u8 { u8::try_from(n).unwrap() }
+
+        #[inline(never)]
+        fn bounce() -> ! {
+            let _ = local_diverge(0);
+            loop {}
+        }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn local_diverge(n: u8) -> u8 {
+            if n == 99 { bounce() } else { n }
+        }
+
+        fn main() {
+            let xs = black_box(&[1u8, 2, 3, 4][..]);
+            black_box((
+                try_u8(1), slice_prefix(xs, 2), log2(4), arr4(xs), unreach(5),
+                uncovered_try(1), local_diverge(1),
+            ));
+        }
+        "#,
+    );
+    for request in [
+        Request::agent(Profile::Release, "rel.json"),
+        Request {
+            profile: (&["--profile", "fat"], "fat"),
+            ..Request::agent(Profile::Release, "fat.json")
+        },
+    ] {
+        let built = request.run(&consumer);
+        assert_eq!(built.status, Some(1), "{}", built.stderr);
+        for path in [
+            "crate::try_u8",
+            "crate::slice_prefix",
+            "crate::log2",
+            "crate::arr4",
+            "crate::unreach",
+        ] {
+            let (out, det) = built.panic("packet-agent", path);
+            assert_eq!(out, PanicJudgment::Conditional, "{path} {det}");
+        }
+        let (out, det) = built.panic("packet-agent", "crate::uncovered_try");
+        assert_eq!(out, PanicJudgment::Finding, "{det}");
+        let (out, det) = built.panic("packet-agent", "crate::local_diverge");
+        assert_eq!(out, PanicJudgment::Unknown, "{det}");
+        assert!(det.contains("Reentry"), "{det}");
+    }
+}
