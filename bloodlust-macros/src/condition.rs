@@ -572,7 +572,7 @@ impl Conditions {
             );
             (Some(text), body)
         } else {
-            (None, function.body.statements())
+            (None, quote!(#block))
         };
         let entry = scope.snapshots.values();
         Ok(Guards {
@@ -583,7 +583,9 @@ impl Conditions {
             body: if self.ensures.is_some() {
                 quote!(extern crate std as __bloodlust_std; #(#entry)* #pre #body)
             } else {
-                quote!({ extern crate std as __bloodlust_std; #(#entry)* #pre } #body)
+                // body items shadow parameters throughout their block. A match arm keeps the
+                // original braces and their edition's drop order without an unused_braces lint
+                quote!(match { extern crate std as __bloodlust_std; #(#entry)* #pre } { () => #body })
             },
         })
     }

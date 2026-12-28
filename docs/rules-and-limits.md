@@ -49,7 +49,7 @@ fn frame_end(mut n: u16) -> u16 {
 
 Here `frame_end(4096)` returns 4103. A call with 4097 panics before the body runs. The result check uses the original `n`. It runs after the body's locals drop on every normal exit, including `return`, `?`, `Err` and the final expression. It does not run during a panic. A failure names the function and condition. Direct calls use Rust's caller tracking. A function pointer or an untracked trait method can report the function site instead.
 
-Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions.
+Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions. A constant or import in the body cannot hide an input from a condition.
 
 - Read a named primitive integer or `bool` input, or the length of a shared slice with `xs.len()`. You can use `mut` parameters. Use simple parameter names and `&self` or `&mut self` for a method. Leave the receiver out of the condition.
 - Compare values of the same type. Use integer or boolean literals and lossless conversions such as `u32::from(n)`. Give a literal inside a conversion a suffix. Arithmetic with `+`, `-`, `*`, `/` and `%` is checked. Overflow or division by zero anywhere in an evaluated expression fails the whole condition, even inside a negation. The body keeps its own arithmetic rules.
