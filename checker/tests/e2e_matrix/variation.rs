@@ -17,6 +17,55 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::atomic_cell", Area::Variation),
+    holds("crate::atomic_first", Area::Variation),
+    breaks(
+        "crate::atomic_reference",
+        Area::Variation,
+        &[varies(
+            &[],
+            "mutable reference to an atomic from a raw pointer",
+            (VARIATION, "unsafe { *(&mut *raw).get_mut() }"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_replace",
+        Area::Variation,
+        &[varies(
+            &[],
+            "raw exchange of an atomic",
+            (VARIATION, "unsafe { ptr::replace(raw, AtomicU32::new(0)) }"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_nonnull",
+        Area::Variation,
+        &[varies(
+            &["::replace"],
+            "raw exchange of an atomic",
+            (VARIATION, "unsafe { raw.replace(AtomicU32::new(0)) }"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_swap",
+        Area::Variation,
+        &[varies(
+            &[],
+            "raw exchange of an atomic",
+            (VARIATION, "unsafe { ptr::swap_nonoverlapping"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_unknown",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through for<'a> fn(",
+            (VARIATION, "take(value)"),
+        )],
+    ),
     holds("crate::memory::field_value", Area::Variation),
     holds("crate::memory::field_numbers", Area::Variation),
     breaks(

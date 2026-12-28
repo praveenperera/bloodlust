@@ -371,7 +371,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 Some of these decisions are not obvious.
 
 - **Capacity passes.** It is a number in the vector, and the same requests in the same build give the same number
-- **Every atomic operation fails.** Another thread can change the value between two calls, and the type does not say whether one exists. Reading through `&mut`, as `AtomicU32::get_mut` does, passes. A plain read through `as_ptr`, a cast or a copy with `ptr::read` is no way around it. For the same reason, library functions that copy a value out of storage fail when it holds an atomic, except `mem::replace`, `mem::swap`, `Vec::pop` and `vec::IntoIter::next`
+- **Shared access to an atomic fails.** Another thread can change the value. A read through `as_ptr`, a raw copy or an exchange such as `ptr::replace` fails too. The checker cannot prove that a mutable reference made from a raw pointer is unique. It accepts access through an existing mutable reference, as in `AtomicU32::get_mut`, and reviewed transfers of owned values such as `mem::replace`, `mem::swap`, `Cell::replace` and `Vec::pop`
 - **Float arithmetic fails without a `NaN` too.** Rust leaves the sign and payload of a new `NaN` open, and the types do not show whether an input creates one
 - **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first

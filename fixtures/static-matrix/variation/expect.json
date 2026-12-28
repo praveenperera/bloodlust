@@ -3428,6 +3428,90 @@
           "kind": "deterministic"
         }
       ]
+    },
+    {
+      "path": "crate::atomic_cell",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_first",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_reference",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_replace",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_nonnull",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_swap",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_unknown",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
     }
   ]
 }

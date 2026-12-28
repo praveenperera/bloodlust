@@ -436,3 +436,58 @@ pub fn read_cursor(
 pub fn read_unknown(from: &mut dyn std::io::Read, to: &mut Vec<u8>) -> std::io::Result<usize> {
     from.read_to_end(to)
 }
+
+/// Takes an owned atomic through its container
+#[contract(effects(), deterministic)]
+pub fn atomic_cell(value: &Cell<AtomicU32>) -> u32 {
+    value.replace(AtomicU32::new(0)).into_inner()
+}
+
+/// Keeps unique access through a mutable slice of an owned vector
+#[contract(effects(), deterministic)]
+pub fn atomic_first(values: &mut Vec<AtomicU32>) -> u32 {
+    *values.as_mut_slice()[0].get_mut()
+}
+
+/// Reads through a unique reference made from a raw pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_reference(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::from_ref(&value).cast_mut();
+    // SAFETY: only this call accesses the local atomic
+    unsafe { *(&mut *raw).get_mut() }
+}
+
+/// Takes an atomic through a raw pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_replace(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::from_ref(&value).cast_mut();
+    // SAFETY: only this call accesses the local atomic
+    unsafe { ptr::replace(raw, AtomicU32::new(0)) }.into_inner()
+}
+
+/// Takes an atomic through NonNull
+#[contract(effects(), deterministic)]
+pub fn atomic_nonnull(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::NonNull::from(&value);
+    // SAFETY: only this call accesses the local atomic
+    unsafe { raw.replace(AtomicU32::new(0)) }.into_inner()
+}
+
+/// Swaps two atomics before reading one
+#[contract(effects(), deterministic)]
+pub fn atomic_swap(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let mut other = AtomicU32::new(0);
+    // SAFETY: the two local values are distinct and only this call accesses them
+    unsafe { ptr::swap_nonoverlapping(ptr::from_ref(&value).cast_mut(), &mut other, 1) };
+    other.into_inner()
+}
+
+/// Leaves the operation on the atomic to a function pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_unknown(value: &AtomicU32, take: fn(&AtomicU32) -> u32) -> u32 {
+    take(value)
+}

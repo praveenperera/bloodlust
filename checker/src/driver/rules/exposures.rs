@@ -74,6 +74,7 @@ pub(super) fn reviewed_paths() -> impl Iterator<Item = &'static str> {
         .chain(PASSES_ON)
         .map(|(name, _)| *name)
         .chain(STORAGE_REPORTS.iter().copied())
+        .chain(RAW_EXCHANGE.iter().copied())
         .chain(ERASED_STORAGE.iter().copied())
         .chain(STORAGE_ERRORS.iter().copied())
 }
@@ -219,7 +220,10 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
     // the caller owns the storage, so no other thread can reach an atomic in it
     SHARED => {
         "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next;
-        "alloc::vec::Vec": pop;
+        "alloc::vec::Vec": pop, as_mut_slice;
+        "<alloc::vec::into_iter::IntoIter as core::ops::drop::Drop>": drop;
+        "<alloc::vec::Vec as core::ops::drop::Drop>": drop;
+        "core::cell::Cell": replace, swap;
         "core::mem": replace, swap;
         "core::sync::atomic::Atomic": get_mut;
     }
@@ -316,10 +320,10 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         // the library ships with this inlined into the next one
         "core::cell::UnsafeCell": get;
         "core::sync::atomic::Atomic": as_ptr;
-        // a copy of a whole value, which can hold an atomic
-        "core::ptr": read, read_unaligned;
+        // reading or dropping a whole value requires access to its storage
+        "core::ptr": read, read_unaligned, drop_in_place;
         "core::ptr::const_ptr::_": read;
-        "core::ptr::mut_ptr::_": read;
+        "core::ptr::mut_ptr::_": read, drop_in_place;
         "core::ptr::non_null::NonNull": read;
     }
     INTRINSIC => {
@@ -329,6 +333,9 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
             wrapping_add, wrapping_byte_add, wrapping_byte_sub, wrapping_offset, wrapping_sub;
     }
 };
+
+/// Inlining can remove the raw borrow in replace, and the runtime swap works on bytes
+const RAW_EXCHANGE: &[&str] = &["core::ptr::replace", "core::ptr::swap_nonoverlapping"];
 
 /// Functions whose result says how much storage is left, apart from those with an error type
 const STORAGE_REPORTS: &[&str] = &[
@@ -437,6 +444,16 @@ impl<'tcx> RuleBook<'tcx> {
             }
             _ => Exposures::default(),
         }
+    }
+
+    /// Returns the element type before a raw exchange loses its origin or type
+    pub(in crate::driver) fn exchanged(&self, instance: Instance<'tcx>) -> Option<Ty<'tcx>> {
+        let InstanceKind::Item(id) = instance.def else {
+            return None;
+        };
+        RAW_EXCHANGE
+            .contains(&self.trusted_key(id)?.as_str())
+            .then(|| instance.args.type_at(0))
     }
 
     /// Returns whether a call hands storage without its type to an allocator of a user

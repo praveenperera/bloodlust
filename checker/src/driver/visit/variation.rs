@@ -11,8 +11,8 @@ use bloodlust_checker::graph::{Fact, Observation, Site, Unknown, UnknownDimensio
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{
-        AssertKind, BasicBlock, BinOp, Body, CastKind, Const, ConstOperand, ConstValue, Location,
-        NonDivergingIntrinsic, Operand, Place, PlaceElem, Rvalue, SourceScope, Statement,
+        AssertKind, BasicBlock, BinOp, Body, BorrowKind, CastKind, Const, ConstOperand, ConstValue,
+        Location, NonDivergingIntrinsic, Operand, Place, PlaceElem, Rvalue, SourceScope, Statement,
         StatementKind, Terminator, TerminatorKind, UnOp,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::{PlaceContext, Visitor},
@@ -203,6 +203,23 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         match value {
             Rvalue::Cast(kind, operand, target) => self.cast(kind, operand, *target),
             Rvalue::BinaryOp(op, operands) => self.binary(*op, &operands.0),
+            // a raw pointer does not prove ownership, even if the next operation takes &mut
+            Rvalue::Ref(_, BorrowKind::Mut { .. }, place)
+                if place.is_indirect() && self.body.local_decls[place.local].ty.is_raw_ptr() =>
+            {
+                let tcx = self.visit.walker.tcx;
+                let ty = place.ty(&self.body.local_decls, tcx).ty;
+                if holds_atomic(
+                    tcx,
+                    self.visit.walker.env(self.visit.context),
+                    self.visit.instantiate(ty).unwrap_or(ty),
+                ) {
+                    self.show(
+                        Exposure::Shared,
+                        "mutable reference to an atomic from a raw pointer",
+                    );
+                }
+            }
             // a raw pointer can leave any enclosing field without another cast
             Rvalue::RawPtr(_, place) => {
                 let tcx = self.visit.walker.tcx;
@@ -523,6 +540,15 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             self.missing_source(UnknownReason::UnsupportedOperation, operation, site.clone());
         }
         let env = self.walker.env(self.context);
+        if let Some(ty) = self.walker.rules.exchanged(callee)
+            && holds_atomic(self.walker.tcx, env, ty)
+        {
+            self.expose(
+                Exposure::Shared,
+                "raw exchange of an atomic".to_owned(),
+                site.clone(),
+            );
+        }
         if let Some(operation) = self.walker.rules.returns_failure(env, callee) {
             let caller = self.frames.first().copied().unwrap_or(self.instance);
             // a library function that reports the failure is judged in turn at its own call
