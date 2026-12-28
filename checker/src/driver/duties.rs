@@ -54,7 +54,7 @@ use super::{
     DriverError,
     caller::{Context, inherited},
     marker,
-    visit::{StoredCode, instantiate},
+    visit::{StoredCode, instantiate, may_store_code},
     walk::{BodyGap, Callee, ExpansionLimits, Operation, Walker, label, printed, printed_path},
 };
 
@@ -224,6 +224,25 @@ enum Part {
     Promoted(Promoted),
 }
 
+/// A closed associated constant needs a value only if a use reaches it
+enum Closed<'tcx> {
+    Deferred(Visit<'tcx>),
+    Scheduled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Uses,
+    UnusedConstants,
+}
+
+/// Which conversions to function pointers can reach a caller
+enum Pointers {
+    AllCasts,
+    NoStorage,
+    Stored(ConstValue),
+}
+
 struct DutyWalk<'tcx> {
     tcx: TyCtxt<'tcx>,
     walker: Walker<'tcx>,
@@ -235,8 +254,8 @@ struct DutyWalk<'tcx> {
     open: HashMap<DefId, BTreeSet<String>>,
     /// Generic definitions that were judged for a concrete use
     used: HashSet<DefId>,
-    /// Functions without type parameters that are judged on their own, so callers need not follow them
-    closed: HashSet<DefId>,
+    /// Items judged on their own, so callers need not follow them
+    closed: HashMap<DefId, Closed<'tcx>>,
     /// What the failed start of a thread does to each closure
     refusals: HashMap<(Context, Ty<'tcx>), NodeId>,
     /// Functions that hold a value, also when that depends on a type argument
@@ -254,7 +273,7 @@ impl<'tcx> DutyWalk<'tcx> {
             queue: VecDeque::new(),
             open: HashMap::new(),
             used: HashSet::new(),
-            closed: HashSet::new(),
+            closed: HashMap::new(),
             refusals: HashMap::new(),
             owners: HashSet::new(),
         }
@@ -270,12 +289,12 @@ impl<'tcx> DutyWalk<'tcx> {
         for id in self.tcx.mir_keys(()) {
             self.add_root(*id)?;
         }
-        while let Some((visit, node)) = self.queue.pop_front() {
-            let mut body = BodyWalk::new(&mut self, visit);
-            body.run();
-            let (transfers, losses) = (body.transfers, body.losses);
-            self.builder.describe(node, transfers, losses)?;
+        self.drain(Phase::Uses)?;
+        // preserve the compiler's root order even when several constants have no use
+        for id in self.tcx.mir_keys(()) {
+            self.schedule_closed(id.to_def_id());
         }
+        self.drain(Phase::UnusedConstants)?;
 
         let custody: Custody = self.builder.finish()?;
         let findings = custody.findings(subject);
@@ -289,6 +308,16 @@ impl<'tcx> DutyWalk<'tcx> {
             judged.open.entry(id).or_default().extend(operations);
         }
         Ok(true)
+    }
+
+    fn drain(&mut self, phase: Phase) -> Result<(), DriverError> {
+        while let Some((visit, node)) = self.queue.pop_front() {
+            let mut body = BodyWalk::new(self, visit, phase);
+            body.run();
+            let (transfers, losses) = (body.transfers, body.losses);
+            self.builder.describe(node, transfers, losses)?;
+        }
+        Ok(())
     }
 
     /// A changed runtime can have any destructor, so nothing about its duty is known
@@ -326,7 +355,6 @@ impl<'tcx> DutyWalk<'tcx> {
             let path = marker::root_path(tcx, owner.expect_local())?;
             self.walker.open_root(owner, path)
         } else {
-            self.closed.insert(def_id);
             Context::Concrete
         };
         let args = match *tcx
@@ -348,6 +376,13 @@ impl<'tcx> DutyWalk<'tcx> {
             instance,
             trust: Trust::Checked,
         };
+        if !is_open {
+            if kind == DefKind::AssocConst {
+                self.closed.insert(def_id, Closed::Deferred(visit));
+                return Ok(());
+            }
+            self.closed.insert(def_id, Closed::Scheduled);
+        }
         let node = self.intern(visit);
         self.builder.add_root(node);
 
@@ -381,9 +416,17 @@ impl<'tcx> DutyWalk<'tcx> {
         }
     }
 
-    /// Returns whether an instance is judged as a root already
-    fn is_root(&self, instance: Instance<'tcx>) -> bool {
-        matches!(instance.def, InstanceKind::Item(id) if self.closed.contains(&id))
+    /// Schedule a deferred root at its first use, even for a plain result type
+    fn schedule_closed(&mut self, id: DefId) -> bool {
+        let Some(root) = self.closed.get_mut(&id) else {
+            return false;
+        };
+        if let Closed::Deferred(visit) = *root {
+            *root = Closed::Scheduled;
+            let node = self.intern(visit);
+            self.builder.add_root(node);
+        }
+        true
     }
 
     /// Constants have evaluation MIR even when there is no optimized body in the metadata
@@ -408,8 +451,8 @@ impl<'tcx> DutyWalk<'tcx> {
 struct BodyWalk<'a, 'tcx> {
     walk: &'a mut DutyWalk<'tcx>,
     visit: Visit<'tcx>,
-    /// Only the pointers in the result can run after an initializer has finished
-    evaluated: Option<ConstValue>,
+    phase: Phase,
+    pointers: Pointers,
     transfers: Vec<Transfer>,
     losses: Vec<Loss>,
     /// A scope can belong to blocks that unwind and to others, and only the others lose anything
@@ -450,11 +493,12 @@ struct Point {
 }
 
 impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
-    fn new(walk: &'a mut DutyWalk<'tcx>, visit: Visit<'tcx>) -> Self {
+    fn new(walk: &'a mut DutyWalk<'tcx>, visit: Visit<'tcx>, phase: Phase) -> Self {
         Self {
             walk,
             visit,
-            evaluated: None,
+            phase,
+            pointers: Pointers::AllCasts,
             transfers: Vec::new(),
             losses: Vec::new(),
             scopes: HashMap::new(),
@@ -522,12 +566,10 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             }
             _ => None,
         };
-        self.evaluated = initializer.and_then(|global| {
-            let env = self.walk.walker.env(self.visit.context);
-            tcx.const_eval_global_id(env, global, tcx.def_span(instance.def_id()))
-                .ok()
-        });
-        if let Some(result) = self.evaluated {
+        if let Some(global) = initializer {
+            self.pointers = self.initializer_pointers(global, body.return_ty());
+        }
+        if let Pointers::Stored(result) = self.pointers {
             let ty = body.return_ty();
             let raw = Const::Unevaluated(
                 UnevaluatedConst {
@@ -547,6 +589,28 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         self.body(body);
     }
 
+    /// Asking rustc for a value can issue a hard error even if the result is discarded
+    fn initializer_pointers(&self, global: GlobalId<'tcx>, ty: Ty<'tcx>) -> Pointers {
+        let tcx = self.walk.tcx;
+        if !may_store_code(tcx, ty) {
+            return Pointers::NoStorage;
+        }
+        if global.instance.args.has_non_region_param()
+            || (self.phase == Phase::UnusedConstants
+                && matches!(
+                    tcx.def_kind(global.instance.def_id()),
+                    DefKind::AssocConst | DefKind::AnonConst
+                ))
+        {
+            return Pointers::AllCasts;
+        }
+        let env = self.walk.walker.env(self.visit.context);
+        match tcx.const_eval_global_id(env, global, tcx.def_span(global.instance.def_id())) {
+            Ok(result) => Pointers::Stored(result),
+            Err(_) => Pointers::AllCasts,
+        }
+    }
+
     /// Optimization can remove the last operand that mentioned a promotion
     fn promotions(&mut self, instance: Instance<'tcx>, trust: Trust, passage: Passage) {
         let InstanceKind::Item(id) = instance.def else {
@@ -562,7 +626,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             trust,
         };
         for (index, body) in tcx.promoted_mir(id).iter_enumerated() {
-            let mut part = BodyWalk::new(self.walk, visit);
+            let mut part = BodyWalk::new(self.walk, visit, self.phase);
             part.inspect(body, Part::Promoted(index));
             // a pointer can be called later even if it was produced during cleanup
             if passage == Passage::Cleanup {
@@ -1013,7 +1077,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_) => {
                 // constant evaluation cannot call a function pointer. With open parameters
                 // the result may still select any of the casts
-                if self.evaluated.is_some() {
+                if !matches!(self.pointers, Pointers::AllCasts) {
                     return;
                 }
                 self.function_pointer(source, caller, point);
@@ -1194,11 +1258,16 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if matches!(raw, Const::Unevaluated(value, _) if value.promoted.is_some()) {
             return;
         }
-        // a function item is judged where it is called or turned into a pointer
-        if raw.ty().is_primitive() || matches!(raw.ty().kind(), ty::FnDef(..)) {
+        if !may_store_code(self.walk.tcx, raw.ty()) {
             return;
         }
         let value = self.instantiate(raw);
+        if let Some(value) = value
+            && value.ty() != raw.ty()
+            && !may_store_code(self.walk.tcx, value.ty())
+        {
+            return;
+        }
         let selects = match value {
             // the type of a table of callbacks can hide what the callbacks do
             Some(Const::Unevaluated(value, _)) => {
@@ -1239,10 +1308,14 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             passage: Passage::Thread,
             ..point.clone()
         };
-        let code = self
-            .walk
-            .walker
-            .stored_code(self.visit.context, value, raw, span);
+        let walker = &self.walk.walker;
+        let code = if !matches!(value, Some(Const::Val(..)))
+            && (value.has_non_region_param() || self.phase == Phase::UnusedConstants)
+        {
+            walker.unevaluated_code(self.visit.context, value, raw)
+        } else {
+            walker.stored_code(self.visit.context, value, raw, span)
+        };
         for code in code {
             match code {
                 StoredCode::Function(instance) | StoredCode::Destructor(instance) => {
@@ -1568,7 +1641,9 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             Context::Concrete
         };
         let env = self.walk.walker.env(context);
-        if self.walk.is_root(instance) || !self.walk.types.concerns(context, env, instance) {
+        if matches!(instance.def, InstanceKind::Item(id) if self.walk.schedule_closed(id))
+            || !self.walk.types.concerns(context, env, instance)
+        {
             return;
         }
         if let Err(gap) = self.walk.code(context, instance) {
@@ -1758,7 +1833,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         let node = match self.walk.refusals.get(&(context, closure)) {
             Some(node) => *node,
             None => {
-                let mut refusal = BodyWalk::new(self.walk, self.visit);
+                let mut refusal = BodyWalk::new(self.walk, self.visit, self.phase);
                 let callee = refusal.walk.walker.resolve_glue(context, closure);
                 let inside = Point {
                     site: None,

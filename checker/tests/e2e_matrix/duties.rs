@@ -15,7 +15,9 @@ use serde_json::Value;
 use crate::{
     Control,
     controls::Area,
-    harness::{Checked, Consumer, Profile, Selection, Target, check_fixture, fixtures},
+    harness::{
+        Checked, Consumer, Profile, Selection, Target, build_library, check_fixture, fixtures,
+    },
 };
 
 const DUTIES: Selection = Selection {
@@ -1534,5 +1536,147 @@ fn compile_time_calls_count_in_types_and_nested_items() {
             ("::thread::<", "BL103"),
             ("::nested_static::<", "BL103"),
         ],
+    );
+}
+
+fn accepts_initializer(name: &str, source: &str) {
+    let project = Consumer::new(name);
+    check_findings(&project, source, &[]);
+    let output = build_library(&project.fixtures(), DUTIES.package, Profile::Dev);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn plain_constants_need_no_value_or_function_pointer() {
+    accepts_initializer(
+        "constant-plain",
+        r#"
+        pub struct G<T>(T);
+        impl<T> G<T> {
+            pub const FAIL: () = panic!("no layout");
+            pub fn check() { Self::FAIL }
+        }
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn lost<T: Make>() { std::mem::forget(T::NEW) }
+        impl Up {
+            pub const COUNT: (&'static [u32], bool) = {
+                let _: fn() = lost::<Up>;
+                (&[1], true)
+            };
+        }
+    "#,
+    );
+}
+
+const PANICS: &str = r#"
+    const ID: u32 = panic!("id");
+    const NAME: &'static str = panic!("name");
+    const UNIT: () = panic!("unit");
+    const RUN: fn() = panic!("run");
+    const ACT: &'static dyn Act = panic!("act");
+    const SIZE: usize = match 1usize.checked_sub(2) {
+        Some(n) => n,
+        None => panic!("no room"),
+    };
+"#;
+
+#[test]
+fn open_trait_defaults_need_no_evaluation() {
+    accepts_initializer(
+        "constant-defaults",
+        &format!(
+            "pub trait Act {{}} pub trait Backend {{ {PANICS} fn id(&self) -> u32 {{ Self::ID }} }}"
+        ),
+    );
+}
+
+#[test]
+fn unused_impl_constants_need_no_evaluation() {
+    let items = PANICS.replace("const ", "pub const ");
+    accepts_initializer(
+        "constant-unused",
+        &format!("pub trait Act {{}} impl Up {{ {items} }}"),
+    );
+}
+
+#[test]
+fn required_constants_still_fail_the_build() {
+    for source in [
+        r#"pub const BAD: usize = panic!("required");"#,
+        r#"pub struct Host;
+        impl Host { const BAD: fn() = panic!("required"); }
+        pub fn run() -> fn() { Host::BAD }"#,
+    ] {
+        let project = Consumer::new("constant-required");
+        project.write("static-matrix/duties/src/lib.rs", source);
+        let build = build_library(&project.fixtures(), DUTIES.package, Profile::Dev);
+        assert!(!build.status.success());
+        let refused = project.refuse(DUTIES, Profile::Dev);
+        assert_eq!(refused.status, Some(2), "{}", refused.stderr);
+        for stderr in [String::from_utf8(build.stderr).unwrap(), refused.stderr] {
+            assert!(
+                stderr.contains("E0080") && stderr.contains("required"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unused_constants_expose_tables_erased_pointers_and_calls() {
+    check_losses(
+        &Consumer::new("constant-exposed"),
+        r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn table<T: Make>() { std::mem::forget(T::NEW) }
+        fn erased<T: Make>() { std::mem::forget(T::NEW) }
+        impl Up {
+            pub const TABLE: [fn(); 1] = [table::<Up>];
+            pub const ADDRESS: *const () = erased::<Up> as fn() as *const ();
+            pub const COUNT: usize = { std::mem::forget(made()); 1 };
+        }
+    "#,
+        &[
+            ("::table::<", "BL103"),
+            ("::erased::<", "BL103"),
+            ("::COUNT", "BL103"),
+        ],
+    );
+}
+
+#[test]
+fn only_a_use_selects_the_associated_function_pointer() {
+    const SOURCE: &str = r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn chosen<T: Make>() { std::mem::forget(T::NEW) }
+        fn other<T: Make>() { std::mem::forget(T::NEW) }
+        const fn pick(first: fn(), _: fn()) -> fn() { first }
+        impl Up { pub const RUN: fn() = pick(chosen::<Up>, other::<Up>); }
+    "#;
+    let project = Consumer::new("constant-pick");
+    check_losses(
+        &project,
+        SOURCE,
+        &[("::chosen::<", "BL103"), ("::other::<", "BL103")],
+    );
+    let checked = check_findings(
+        &project,
+        &format!("{SOURCE} pub fn selected() -> fn() {{ Up::RUN }}"),
+        &[("::chosen::<", "BL103")],
+    );
+    // the other generic function still has no concrete caller
+    assert_eq!(
+        checked.result["report"]["obligations"]["open"],
+        serde_json::json!([{
+            "function": "matrix_duties::other",
+            "operations": ["call of core::mem::forget::<T>", "constant <T as Make>::NEW of type T"]
+        }])
     );
 }

@@ -139,19 +139,27 @@ impl<'tcx> Walker<'tcx> {
             }
             // no pointer provenance. The interface checks methods and drops separately
             Some(ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_))) => Vec::new(),
-            None => {
-                let ty = value.unwrap_or(raw).ty();
-                if let Some(value) = value
-                    && let Some(targets) = self.constant_returns(context, value)
-                {
-                    return targets.into_iter().map(StoredCode::Function).collect();
-                }
-                if can_hold_code(tcx, env, ty) {
-                    vec![StoredCode::Missing(format!("constant {raw} of type {ty}"))]
-                } else {
-                    Vec::new()
-                }
-            }
+            None => self.unevaluated_code(context, value, raw),
+        }
+    }
+
+    /// Follows possible sources without asking the compiler for a value
+    pub(in crate::driver) fn unevaluated_code(
+        &self,
+        context: Context,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+    ) -> Vec<StoredCode<'tcx>> {
+        let ty = value.unwrap_or(raw).ty();
+        if let Some(value) = value
+            && let Some(targets) = self.constant_returns(context, value)
+        {
+            return targets.into_iter().map(StoredCode::Function).collect();
+        }
+        if can_hold_code(self.tcx, self.env(context), ty) {
+            vec![StoredCode::Missing(format!("constant {raw} of type {ty}"))]
+        } else {
+            Vec::new()
         }
     }
 
@@ -257,6 +265,24 @@ impl<'tcx> Walker<'tcx> {
 
 /// A value of unknown contents may contain a pointer even in a nested field
 fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+    contains_code(tcx, CodeSearch::Contract(env), ty)
+}
+
+/// Before evaluation, even an erased pointer can carry a function address
+pub(in crate::driver) fn may_store_code<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    if ty.is_primitive() || matches!(ty.kind(), ty::FnDef(..)) {
+        return false;
+    }
+    contains_code(tcx, CodeSearch::BeforeEvaluation, ty)
+}
+
+#[derive(Clone, Copy)]
+enum CodeSearch<'tcx> {
+    Contract(TypingEnv<'tcx>),
+    BeforeEvaluation,
+}
+
+fn contains_code<'tcx>(tcx: TyCtxt<'tcx>, search: CodeSearch<'tcx>, ty: Ty<'tcx>) -> bool {
     let mut pending = vec![ty];
     let mut seen = HashSet::new();
     while let Some(ty) = pending.pop() {
@@ -267,16 +293,30 @@ fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) ->
             return true;
         }
         match *ty.kind() {
+            ty::RawPtr(..) | ty::Closure(..) | ty::Pat(..)
+                if matches!(search, CodeSearch::BeforeEvaluation) =>
+            {
+                return true;
+            }
             ty::Adt(adt, args) => {
+                if adt.is_union() && matches!(search, CodeSearch::BeforeEvaluation) {
+                    return true;
+                }
                 // the element type of an erased buffer may survive only in a marker
                 if adt.is_phantom_data() {
                     pending.push(args.type_at(0));
                 }
                 for field in adt.all_fields() {
-                    let Ok(ty) = tcx.try_normalize_erasing_regions(env, field.ty(tcx, args)) else {
-                        return true;
-                    };
-                    pending.push(ty);
+                    let field = field.ty(tcx, args);
+                    match search {
+                        CodeSearch::BeforeEvaluation => pending.push(field.skip_norm_wip()),
+                        CodeSearch::Contract(env) => {
+                            let Ok(ty) = tcx.try_normalize_erasing_regions(env, field) else {
+                                return true;
+                            };
+                            pending.push(ty);
+                        }
+                    }
                 }
             }
             ty::Tuple(types) => pending.extend(types.iter()),

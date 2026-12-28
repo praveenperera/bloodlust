@@ -167,6 +167,17 @@ impl Consumer {
         self.check_with_env(selection, profile, &[])
     }
 
+    /// Checks that an invalid copy of a fixture gets no verdict
+    pub fn refuse(&self, selection: Selection, profile: Profile) -> Refused {
+        refuse(
+            self.command(),
+            &self.fixtures(),
+            selection,
+            profile,
+            &self.path("failure.json"),
+        )
+    }
+
     pub fn check_with_env(
         &self,
         selection: Selection,
@@ -243,7 +254,17 @@ pub fn refuse_fixture(selection: Selection, profile: Profile) -> Refused {
     let root = TempDir::new(selection.package);
     let command = clean_command(&binary(COMMAND));
     let result = root.path("result.json");
-    let output = start(command, &fixtures(), selection, profile, &result);
+    refuse(command, &fixtures(), selection, profile, &result)
+}
+
+fn refuse(
+    command: Command,
+    fixtures: &Path,
+    selection: Selection,
+    profile: Profile,
+    result: &Path,
+) -> Refused {
+    let output = start(command, fixtures, selection, profile, result);
     let stderr = String::from_utf8(output.stderr).unwrap();
     let text = fs::read_to_string(result).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
     capture(&text);
@@ -435,11 +456,19 @@ fn copy(from: &Path, to: &Path) {
 
 /// Runs a pristine build with the same Cargo, compiler, target and profile as the checker
 pub fn plain_library_build(package: &str, profile: Profile) -> String {
+    let output = build_library(&fixtures(), package, profile);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    stderr
+}
+
+/// Builds a copy of a consumer with the same compiler as the checker
+pub(super) fn build_library(directory: &Path, package: &str, profile: Profile) -> Output {
     let root = TempDir::new("plain");
     let cargo = pinned_cargo();
     let rustc = cargo.with_file_name("rustc");
     let pin: Value = serde_json::from_str(PIN).unwrap();
-    let output = clean_command(&cargo)
+    clean_command(&cargo)
         .env("RUSTC", rustc)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "")
@@ -450,13 +479,10 @@ pub fn plain_library_build(package: &str, profile: Profile) -> String {
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .args(["--target", pin["host"].as_str().unwrap()])
         .arg("--manifest-path")
-        .arg(fixtures().join("Cargo.toml"))
+        .arg(directory.join("Cargo.toml"))
         .args(profile.args())
         .output()
-        .unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{stderr}");
-    stderr
+        .unwrap()
 }
 
 #[test]
