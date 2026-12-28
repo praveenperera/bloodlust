@@ -686,6 +686,28 @@ pub(super) open spec fn has_lossy_exit(bodies: Seq<Body>, state: State) -> bool 
     exists|k: int| 0 <= k < bodies[state.body as int].transfers@.len() && #[trigger] is_lossy_exit(bodies, state, k)
 }
 
+/// Whether a call out of the crate leads to this kind of loss
+pub(super) open spec fn is_exit_to(bodies: Seq<Body>, state: State, k: int, kind: Certainty) -> bool {
+    let next = after(bodies[state.body as int].transfers@[k], state);
+    bodies[next.body as int].owner != Owner::Local && loses_behind(bodies, next, kind)
+}
+
+/// Whether a place names a call out of the crate together with this kind of loss
+pub(super) open spec fn is_exit_place(bodies: Seq<Body>, place: Place, k: int, kind: Certainty) -> bool {
+    place.exit matches Some((transfer, way)) && transfer == k && way@.len() > 0
+        && bodies[way@.last() as int].losses@[place.loss as int].reason.kind() == kind
+}
+
+pub(super) open spec fn is_exit_shown(bodies: Seq<Body>, places: Seq<Place>, k: int, kind: Certainty) -> bool {
+    exists|i: int| 0 <= i < places.len() && #[trigger] is_exit_place(bodies, places[i], k, kind)
+}
+
+/// Whether the first calls have a place for each kind of loss, so that neither kind hides the other
+pub(super) open spec fn are_exits_shown(bodies: Seq<Body>, state: State, places: Seq<Place>, end: int) -> bool {
+    forall|k: int, kind: Certainty|
+        0 <= k < end && #[trigger] is_exit_to(bodies, state, k, kind) ==> is_exit_shown(bodies, places, k, kind)
+}
+
 /// Whether a function of the crate has to be named by a finding
 pub(super) open spec fn shows_loss(bodies: Seq<Body>, state: State) -> bool {
     bodies[state.body as int].owner == Owner::Local && (loses(bodies, state) || has_lossy_exit(bodies, state))
@@ -738,9 +760,41 @@ pub(super) proof fn lemma_exit_place(
         place.loss == route.loss,
     ensures
         is_place(bodies, roots, place),
+        place.exit matches Some((transfer, way)) ==> is_exit_place(bodies, place, transfer as int, kind),
 {
     assert(is_place_at(bodies, state, place));
     lemma_own_place(bodies, roots, chain, state, place);
+}
+
+/// One more call has its places, and the earlier ones keep theirs
+pub(super) proof fn lemma_exit_shown(
+    bodies: Seq<Body>,
+    state: State,
+    k: int,
+    before: Seq<Place>,
+    after: Seq<Place>,
+)
+    requires
+        are_exits_shown(bodies, state, before, k),
+        before.len() <= after.len(),
+        forall|i: int| 0 <= i < before.len() ==> after[i] == #[trigger] before[i],
+        is_exit_to(bodies, state, k, Certainty::Known) ==> is_exit_shown(bodies, after, k, Certainty::Known),
+        is_exit_to(bodies, state, k, Certainty::Unknown) ==> is_exit_shown(bodies, after, k, Certainty::Unknown),
+    ensures
+        are_exits_shown(bodies, state, after, k + 1),
+{
+    assert forall|j: int, kind: Certainty|
+        0 <= j < k + 1 && #[trigger] is_exit_to(bodies, state, j, kind) implies is_exit_shown(bodies, after, j, kind) by {
+        if j < k {
+            let i = choose|i: int| 0 <= i < before.len() && #[trigger] is_exit_place(bodies, before[i], j, kind);
+            assert(is_exit_place(bodies, after[i], j, kind));
+        } else {
+            match kind {
+                Certainty::Known => {},
+                Certainty::Unknown => {},
+            }
+        }
+    }
 }
 
 /// The functions of a place exist, so a finding can name them

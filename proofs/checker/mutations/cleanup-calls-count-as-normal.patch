@@ -1,0 +1,12 @@
+property: lost values
+fails in: enter
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -54,5 +54,5 @@
+         match self {
+             Self::Same => from,
+-            Self::Cleanup => Moment::Unwinding,
++            Self::Cleanup => from,
+             Self::Thread => Moment::Normal,
+         }

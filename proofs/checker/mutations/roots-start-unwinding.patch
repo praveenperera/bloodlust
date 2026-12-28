@@ -1,0 +1,12 @@
+property: lost values
+fails in: places
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -689,5 +689,5 @@
+         starts.push(State {
+             body,
+-            moment: Moment::Normal,
++            moment: Moment::Unwinding,
+         });
+     }

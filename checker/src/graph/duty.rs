@@ -798,7 +798,8 @@ fn add_losses(
         final(atlas).is_right(bodies@),
         final(places)@.len() >= old(places)@.len(),
         forall|i: int| 0 <= i < final(places)@.len() ==> proof::is_place(bodies@, roots@, #[trigger] final(places)@[i]),
-        proof::has_lossy_exit(bodies@, state) ==> final(places)@.len() > 0,))]
+        proof::has_lossy_exit(bodies@, state) ==> final(places)@.len() > 0,
+        proof::are_exits_shown(bodies@, state, final(places)@, bodies@[state.body as int].transfers@.len() as int),))]
 #[cfg_attr(
     not(verus_only),
     expect(unused_variables, reason = "the roots only occur in the proof")
@@ -826,9 +827,12 @@ fn add_exits(
             forall|i: int| 0 <= i < places@.len() ==> proof::is_place(bodies@, roots@, #[trigger] places@[i]),
             forall|k: int| 0 <= k < index && #[trigger] proof::is_lossy_exit(bodies@, state, k)
                 ==> places@.len() > 0,
+            proof::are_exits_shown(bodies@, state, places@, index as int),
         decreases transfers@.len() - index,
     ))]
     while index < transfers.len() {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = places@; }
         let transfer = &transfers[index];
         if bodies[transfer.callee.0].owner != Owner::Local {
             let start = State {
@@ -844,12 +848,21 @@ fn add_exits(
                 #[cfg(verus_only)]
                 proof! { proof::lemma_exit_place(bodies@, roots@, chain@, state, Certainty::Known, *route, place); }
                 places.push(place);
+                #[cfg(verus_only)]
+                proof! { assert(proof::is_exit_place(bodies@, places@[before.len() as int], index as int, Certainty::Known)); }
             }
             if let Some(route) = &routes.unknown {
                 let place = exit(chain, index, route);
                 #[cfg(verus_only)]
                 proof! { proof::lemma_exit_place(bodies@, roots@, chain@, state, Certainty::Unknown, *route, place); }
                 places.push(place);
+                #[cfg(verus_only)]
+                proof! { assert(proof::is_exit_place(bodies@, places@.last(), index as int, Certainty::Unknown)); }
+            }
+            #[cfg(verus_only)]
+            proof! {
+                assert(routes.known is Some ==> proof::is_exit_place(bodies@, places@[before.len() as int], index as int, Certainty::Known));
+                proof::lemma_exit_shown(bodies@, state, index as int, before, places@);
             }
         }
         index += 1;

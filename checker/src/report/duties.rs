@@ -166,12 +166,10 @@ impl Obligations {
 
 } // verus!
 
-#[cfg_attr(verus_only, verus_verify)]
 impl Obligations {
     /// Collects a result
     ///
     /// `functions` counts everything that was judged, `owners` the ones that hold such a value
-    #[cfg_attr(verus_only, verus_verify(external))]
     pub fn new(
         watch: Watch,
         functions: u64,
@@ -190,7 +188,10 @@ impl Obligations {
             open,
         }
     }
+}
 
+#[cfg_attr(verus_only, verus_verify)]
+impl Obligations {
     /// Returns which values were followed
     pub const fn watch(&self) -> &Watch {
         &self.watch

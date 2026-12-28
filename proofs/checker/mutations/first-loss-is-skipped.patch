@@ -1,0 +1,12 @@
+property: lost values
+fails in: first_loss
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -591,5 +591,5 @@
+ }))]
+ fn first_loss(losses: &[Loss], certainty: Certainty) -> Option<usize> {
+-    let mut position = 0;
++    let mut position = 1;
+     #[cfg_attr(verus_only, verus_spec(
+         invariant

@@ -1,0 +1,12 @@
+property: lost values
+fails in: search
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -420,5 +420,5 @@
+     }
+ 
+-    let mut position = 0;
++    let mut position = 1;
+     #[cfg(verus_only)]
+     proof! { proof::lemma_nothing_done(bodies@, area, arrivals@); }
