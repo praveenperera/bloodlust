@@ -17,6 +17,46 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::wide_length", Area::Variation),
+    breaks(
+        "crate::memory::wide_length_from_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "`[*const u8; 2]` seen as `*const [u8]`",
+            (
+                MEMORY,
+                "let wide: *const [u8] = unsafe { transmute([p, p]) };",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::wide_cast",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &["::cast"],
+            "`*const [*const u8; 2]` seen as `*const *const [u8]`",
+            (
+                MEMORY,
+                "unsafe { (&raw const pair).cast::<*const [u8]>().read() }.len()",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::wide_union",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "field of the union `matrix_variation::memory::Wide`",
+            (MEMORY, "unsafe { view.slice }.len()"),
+        )],
+    ),
     holds("crate::write_bytes", Area::Variation),
     breaks(
         "crate::read_bytes",

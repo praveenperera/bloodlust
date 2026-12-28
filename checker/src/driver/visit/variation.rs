@@ -70,7 +70,7 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
             | CastKind::BoxDerefTransmute => {
                 let types = (operand.ty(&self.body.local_decls, tcx), target);
                 match self.visit.instantiate(types) {
-                    Some((from, to)) => self.view(from, to),
+                    Some((from, to)) => self.view(from, to, *kind),
                     None => self.show(
                         Exposure::Bytes,
                         format!("`{}` seen as `{}`", printed(types.0), printed(types.1)),
@@ -146,15 +146,21 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
     }
 
     /// Judges a value or its storage that continues under another type
-    fn view(&mut self, from: Ty<'tcx>, to: Ty<'tcx>) {
+    fn view(&mut self, from: Ty<'tcx>, to: Ty<'tcx>, kind: CastKind) {
         let (source, target) = (self.shape(from), self.shape(to));
         let is_settled = match (&source, &target) {
-            (Shape::Pointer(source), Shape::Pointer(target)) => source.can_be_seen_as(target),
+            (Shape::Pointer(source, left), Shape::Pointer(target, right)) => {
+                // only a direct pointer cast can discard metadata without reinterpreting it
+                (left == right || (kind == CastKind::PtrToPtr && right.is_unit()))
+                    && source.can_be_seen_as(target)
+            }
             // a function has no contents to show, but its address can still become a number
-            (Shape::Function, Shape::Pointer(target)) => **target == Shape::Nothing,
+            (Shape::Function, Shape::Pointer(target, metadata)) => {
+                metadata.is_unit() && **target == Shape::Nothing
+            }
             // a number that becomes a pointer shows nothing about the storage
-            (Shape::Data, Shape::Pointer(_) | Shape::Function) => true,
-            (Shape::Pointer(_) | Shape::Function, Shape::Data) => {
+            (Shape::Data, Shape::Pointer(..) | Shape::Function) => true,
+            (Shape::Pointer(..) | Shape::Function, Shape::Data) => {
                 return self.show(Exposure::Address, "address of a pointer as a number");
             }
             _ => source.agrees_with(&target),

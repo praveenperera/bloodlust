@@ -18,8 +18,8 @@ pub(super) enum Shape<'tcx> {
     Data,
     /// No storage, as behind an erased pointer
     Nothing,
-    /// The address of storage with these contents, and maybe a length
-    Pointer(Box<Self>),
+    /// The contents behind an address and the type of its metadata (unit, length or vtable)
+    Pointer(Box<Self>, Ty<'tcx>),
     /// The address of a function
     Function,
     /// Contents that only the type itself describes
@@ -66,7 +66,12 @@ impl<'tcx> Shapes<'tcx> {
         }
         match *ty.kind() {
             ty::Ref(_, pointee, _) | ty::RawPtr(pointee, _) => {
-                Shape::Pointer(Box::new(self.of(pointee, depth + 1)))
+                let metadata = if pointee.is_sized(self.tcx, self.env) {
+                    self.tcx.types.unit
+                } else {
+                    ty.pointee_metadata_ty_or_projection(self.tcx)
+                };
+                Shape::Pointer(Box::new(self.of(pointee, depth + 1)), metadata)
             }
             ty::FnPtr(..) => Shape::Function,
             ty::Tuple(fields) if fields.is_empty() => Shape::Nothing,

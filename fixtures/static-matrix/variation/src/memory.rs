@@ -245,3 +245,40 @@ impl Debug for Place<'_> {
 pub fn address_debug(value: &u32) -> String {
     format!("{:?}", Place(value))
 }
+
+/// Keeps the length while changing the element type
+#[contract(effects(), deterministic)]
+pub fn wide_length(bytes: &[u8]) -> usize {
+    (ptr::from_ref(bytes) as *const [i8]).len()
+}
+
+/// Reads two addresses as an address and a length
+#[contract(effects(), deterministic)]
+pub fn wide_length_from_address(byte: &u8) -> usize {
+    let p = ptr::from_ref(byte);
+    // SAFETY: both words are initialized and a raw slice pointer permits any length
+    let wide: *const [u8] = unsafe { transmute([p, p]) };
+    wide.len()
+}
+
+/// Reads a length through a cast of the storage
+#[contract(effects(), deterministic)]
+pub fn wide_cast(byte: &u8) -> usize {
+    let p = ptr::from_ref(byte);
+    let pair = [p, p];
+    // SAFETY: both words are aligned and initialized, and no slice is formed
+    unsafe { (&raw const pair).cast::<*const [u8]>().read() }.len()
+}
+
+union Wide {
+    pair: [*const u8; 2],
+    slice: *const [u8],
+}
+
+/// Changes the view through a union
+#[contract(effects(), deterministic)]
+pub fn wide_union(byte: &u8) -> usize {
+    let view = Wide { pair: [byte, byte] };
+    // SAFETY: both words are initialized, and no slice is formed
+    unsafe { view.slice }.len()
+}

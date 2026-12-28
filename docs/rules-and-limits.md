@@ -377,6 +377,7 @@ Some of these decisions are not obvious.
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first
 - **A `HashMap` fails with a fixed hasher too.** Its order also depends on what the table held before. Use a `BTreeMap`
 - **A generic contract leaves the operations of its parameters to the caller.** They appear under `through its caller`. Check a concrete caller
+- **A wide pointer has a second part.** The checker distinguishes a slice length from a method table or another address. Reading two addresses as a slice pointer gives `BL202`
 - **`is_null` passes.** No object has the address zero. A pointer that moved with wrapping arithmetic can reach it, so that move is unknown
 - **`Scratch` shows its fill level.** The padding in front of a block depends on the address of the buffer. That is why `try_push`, `used`, `remaining`, `peak` and scopes fail, although the bytes that you asked for are the same
 
