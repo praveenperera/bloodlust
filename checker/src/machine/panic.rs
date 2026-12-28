@@ -175,12 +175,20 @@ pub struct PanicReader<'image, 'data> {
     limit: usize,
 }
 
+/// Evidence that some path returns, in increasing order as more paths are found
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Returns {
+    Never,
+    Assumed,
+    Seen,
+}
+
 /// Function of the file, with the result of its last visit
 #[derive(Debug)]
 struct Function {
     /// Whether some path may return. A function that calls itself starts without one, and each path
     /// that is found makes its callers wait for another visit
-    returns: bool,
+    returns: Returns,
     /// Registers of the caller that every return gives back
     preserved: Vec<Register>,
     /// Whether a call can change a saved argument in the caller's frame
@@ -243,7 +251,7 @@ impl Lines {
 impl Default for Function {
     fn default() -> Self {
         Self {
-            returns: false,
+            returns: Returns::Never,
             preserved: CALLEE_SAVED.to_vec(),
             uses_memory: false,
             callers: BTreeSet::new(),
@@ -265,7 +273,7 @@ impl Function {
 
     fn note(&mut self, address: u64, reason: GapReason) {
         // unfinished paths can return without giving back any known register values
-        self.returns = true;
+        self.returns = self.returns.max(Returns::Assumed);
         self.preserved.clear();
         self.gap_at(address, reason);
     }
@@ -276,8 +284,12 @@ impl Function {
         }
     }
 
-    fn give_back(&mut self, state: &State) {
-        self.returns = true;
+    fn give_back(&mut self, state: &State, after_gap: bool) {
+        self.returns = self.returns.max(if after_gap {
+            Returns::Assumed
+        } else {
+            Returns::Seen
+        });
         self.preserved
             .retain(|&register| state.is_restored(register));
     }
@@ -356,7 +368,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     /// Replaces the result of a function, and gives up the promises that no longer hold
     fn learn(&mut self, start: u64, found: Function, code: BTreeSet<u64>) {
         let known = self.functions.get_mut(&start).expect("inserted before");
-        let returns = known.returns || found.returns;
+        let returns = known.returns.max(found.returns);
         let uses_memory = known.uses_memory || found.uses_memory || found.gap.is_some();
         let mut preserved = known.preserved.clone();
         preserved.retain(|register| found.preserved.contains(register));
@@ -381,6 +393,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             next,
             exit,
         } = end;
+        let after_gap = walk.after_gap();
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
@@ -399,7 +412,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 }
                 let arguments = self.arguments(&after);
                 let mut kept = CALLEE_SAVED.to_vec();
-                let mut comes_back = false;
+                let mut returns = Returns::Never;
                 let mut uses_memory = false;
                 for callee in callees {
                     found.call(Call { address, callee }, &arguments);
@@ -410,28 +423,32 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                     let summary = self.functions.get_mut(&callee).expect("just followed");
                     summary.callers.insert(start);
                     // a function that never returns says nothing about later code
-                    if summary.returns {
-                        comes_back = true;
+                    if summary.returns != Returns::Never {
+                        returns = returns.max(summary.returns);
                         uses_memory |= summary.uses_memory;
                         kept.retain(|register| summary.preserved.contains(register));
                     }
                 }
-                if comes_back {
+                if returns != Returns::Never {
                     let preserved = |register| kept.contains(&register);
                     if uses_memory {
                         after.call(address, preserved);
                     } else {
                         after.call_registers_only(address, preserved);
                     }
-                    walk.resume(next, after);
+                    if returns == Returns::Assumed {
+                        walk.assume_return(address, next, after);
+                    } else {
+                        walk.resume(next, after);
+                    }
                 }
             }
             Exit::Outside(outside) => {
-                if !outside
+                let known = outside
                     .import
                     .as_ref()
-                    .is_some_and(|import| is_known(import, &self.image.callbacks))
-                {
+                    .is_some_and(|import| is_known(import, &self.image.callbacks));
+                if !known {
                     found.gap_at(address, outside.reason());
                 }
                 let import = outside.import.as_ref();
@@ -445,7 +462,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 if !is_call {
                     // the target returns to the caller of this function
                     if state.stack_pointer() == Some(StackAddress::ENTRY) {
-                        found.give_back(&state);
+                        found.give_back(&state, after_gap || !known);
                     } else {
                         found.note(address, GapReason::UnbalancedReturn);
                     }
@@ -455,9 +472,13 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                     return found.note(address, reason);
                 }
                 state.call(address, |_| true);
-                walk.resume(next, state);
+                if known {
+                    walk.resume(next, state);
+                } else {
+                    walk.assume_return(address, next, state);
+                }
             }
-            Exit::Return(state) => found.give_back(&state),
+            Exit::Return(state) => found.give_back(&state, after_gap),
             Exit::Stop => found.gap_at(address, GapReason::Trap),
         }
     }
@@ -554,7 +575,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
 
         let is_last = |call: Call| {
             self.starts.contains_key(&call.callee)
-                || !self.functions[&call.callee].returns
+                || self.functions[&call.callee].returns == Returns::Never
                     && ways.distances.contains_key(&call.callee)
         };
         let (order, parents) = self.order(entry, |call| !is_last(call));

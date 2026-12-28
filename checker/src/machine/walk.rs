@@ -27,6 +27,8 @@ pub struct Walk<'image, 'data> {
     visited: BTreeMap<u64, BTreeSet<StackAddress>>,
     /// Instruction to go on with before any other block
     current: Option<(u64, State)>,
+    /// Only a search after an assumed return is confined to one unwind entry
+    frame: Option<(u64, u64)>,
     /// Blocks that were followed, counting each round of a loop
     pub followed: usize,
     /// Most of these blocks
@@ -53,7 +55,7 @@ pub struct Stuck {
 /// Start of a block, where the stack pointer belongs to the position
 ///
 /// A loop that moves the stack pointer is therefore followed round by round
-type Position = (u64, StackAddress);
+type Position = (u64, StackAddress, Option<(u64, u64)>);
 
 struct Block {
     state: State,
@@ -77,6 +79,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             waiting: BTreeSet::new(),
             visited: BTreeMap::new(),
             current: None,
+            frame: None,
             followed: 0,
             limit,
             code: BTreeSet::new(),
@@ -101,6 +104,21 @@ impl<'image, 'data> Walk<'image, 'data> {
         self.current = Some((address, state));
     }
 
+    /// Follows a possible return only where the file still shows code of the caller
+    pub fn assume_return(&mut self, call: u64, next: u64, state: State) {
+        if let Some(frame) = self.image.frame(call)
+            && next < frame.1
+        {
+            self.frame = Some(frame);
+            self.resume(next, state);
+        }
+    }
+
+    /// Whether this path goes through a call that was only assumed to return
+    pub fn after_gap(&self) -> bool {
+        self.frame.is_some()
+    }
+
     /// Follows the next straight piece of code, or returns nothing when all are done
     ///
     /// Without [`Self::enter`] or [`Self::resume`], nothing after the returned end is followed
@@ -109,6 +127,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             Some(current) => current,
             None => {
                 let position = self.waiting.pop_first()?;
+                self.frame = position.2;
                 if let Err(stuck) = self.count(position) {
                     self.waiting.clear();
                     return Some(Err(stuck));
@@ -120,7 +139,7 @@ impl<'image, 'data> Walk<'image, 'data> {
         Some(self.straight(address, state))
     }
 
-    fn count(&mut self, (address, stack_pointer): Position) -> Result<(), Stuck> {
+    fn count(&mut self, (address, stack_pointer, _): Position) -> Result<(), Stuck> {
         let reason = GapReason::Limit;
         if self.followed == self.limit {
             return Err(Stuck { address, reason });
@@ -137,10 +156,16 @@ impl<'image, 'data> Walk<'image, 'data> {
 
     fn straight(&mut self, start: u64, mut state: State) -> Result<End, Stuck> {
         let stuck = |address, reason| Stuck { address, reason };
-        let code = self
+        let mut code = self
             .image
             .code(start)
             .ok_or_else(|| stuck(start, GapReason::InvalidCode))?;
+        if let Some((first, end)) = self.frame {
+            if !(first..end).contains(&start) {
+                return Err(stuck(start, GapReason::InvalidCode));
+            }
+            code = &code[..code.len().min((end - start) as usize)];
+        }
         let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
         let mut other_decoder = Decoder::with_ip(64, code, start, DecoderOptions::AMD);
         loop {
@@ -174,7 +199,8 @@ impl<'image, 'data> Walk<'image, 'data> {
         let Some(stack_pointer) = state.stack_pointer() else {
             unreachable!("every instruction that loses the stack pointer is refused");
         };
-        let position = (address, stack_pointer);
+        // a path through a gap must never limit a path that can still give a pass
+        let position = (address, stack_pointer, self.frame);
         match self.blocks.entry(position) {
             btree_map::Entry::Vacant(entry) => {
                 entry.insert(Block { state, rounds: 0 });
