@@ -283,6 +283,7 @@ By the check:
 
 - A process exit and an endless loop
 - The initializer of a generic constant used only in a pattern, such as a match arm or a range bound. The compiler has already replaced the constant with its value
+- A function named only by `sym` in `global_asm!`. The check follows function symbols in `asm!` inside a function
 - A raw read, copy or write uses the type at that operation. A cast or `transmute` of a pointer or reference can hide the value behind bytes or a struct with the same layout that does not contain the value. A separate pointer or reference to one union field can also hide the other fields. The checker trusts the type of a reference made from a cast pointer. It can miss a loss through assignment, `mem::replace` or `mem::swap` on that reference
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work

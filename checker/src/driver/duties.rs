@@ -926,12 +926,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             Operation::Call(source),
             operand.place(),
         );
-        // the code can run at any later time
-        let later = Point {
-            passage: Passage::Thread,
-            ..point.clone()
-        };
-        let context = self.visit.context;
         match coercion {
             PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_) => {
                 // constant evaluation cannot call a function pointer. With open parameters
@@ -939,19 +933,14 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 if self.evaluated.is_some() {
                     return;
                 }
-                match self.instantiate(source) {
-                    Some(source) => {
-                        let callee = self.walk.walker.reified(context, source);
-                        self.call(callee, &[], caller.checked(), &later);
-                    }
-                    None => self.lose(
-                        LossReason::Unknown(UnknownReason::HandedOver),
-                        format!("function pointer to {}", printed(source)),
-                        point,
-                    ),
-                }
+                self.function_pointer(source, caller, point);
             }
             PointerCoercion::Unsize => {
+                let context = self.visit.context;
+                let later = Point {
+                    passage: Passage::Thread,
+                    ..point.clone()
+                };
                 let (Some(from), Some(to)) = (self.instantiate(source), self.instantiate(target))
                 else {
                     return self.lose(
@@ -1005,6 +994,25 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             PointerCoercion::UnsafeFnPointer
             | PointerCoercion::MutToConstPointer
             | PointerCoercion::ArrayToPointer => {}
+        }
+    }
+
+    /// A pointer or assembly symbol can invoke the function later, outside the caller's review
+    fn function_pointer(&mut self, source: Ty<'tcx>, caller: Caller, point: Point) {
+        match self.instantiate(source) {
+            Some(source) => {
+                let callee = self.walk.walker.reified(self.visit.context, source);
+                let later = Point {
+                    passage: Passage::Thread,
+                    ..point
+                };
+                self.call(callee, &[], caller.checked(), &later);
+            }
+            None => self.lose(
+                LossReason::Unknown(UnknownReason::HandedOver),
+                format!("function pointer to {}", printed(source)),
+                point,
+            ),
         }
     }
 
@@ -1302,6 +1310,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 use rustc_middle::mir::InlineAsmOperand;
 
                 for operand in operands {
+                    if let InlineAsmOperand::SymFn { value } = operand {
+                        let source = value.const_.ty();
+                        let point = self.point(body, span, passage, Operation::Call(source), None);
+                        self.function_pointer(source, caller, point);
+                    }
                     if let InlineAsmOperand::Out { place: Some(place), .. }
                     | InlineAsmOperand::InOut { out_place: Some(place), .. } = operand
                     {

@@ -1261,3 +1261,20 @@ fn generic_raw_writes_wait_for_the_storage_type() {
         );
     }
 }
+
+#[test]
+fn assembly_symbols_select_concrete_functions() {
+    check_findings(
+        &Consumer::new("assembly-symbols"),
+        r#"
+        use std::{arch::asm, mem};
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Up = made(); }
+        impl Make for u8 { const NEW: u8 = 0; }
+        extern "C" fn lost<T: Make>() { mem::forget(T::NEW) }
+        pub fn bad_sym() { unsafe { asm!("call {}", sym lost::<Up>, clobber_abi("C")) } }
+        pub fn plain() { unsafe { asm!("call {}", sym lost::<u8>, clobber_abi("C")) } }
+    "#,
+        &[("lost::<matrix_duties::Up>", "BL103")],
+    );
+}
