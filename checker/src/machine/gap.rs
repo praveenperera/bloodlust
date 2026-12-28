@@ -66,6 +66,29 @@ pub enum GapReason {
     /// Optimization can copy a short one into its callers, where nothing shows that it was a handler
     #[error("the program has its own panic handler, whose code can be part of any function")]
     PanicHandler,
+    /// No concrete example of an input that passes the entry guard
+    #[error("no input satisfying `requires` was found")]
+    NoWitness,
+    /// A nested call could reach the same entry check
+    #[error("another invocation can reach this entry check again")]
+    Reentry,
+    /// No exact and unambiguous code range for this entry
+    #[error("the executable has no unambiguous code range for this entry")]
+    EntryRange,
+    /// An implicit call could have been inlined into this entry
+    #[error(
+        "code generation can call the fixed-name Rust function `{0}` and inline it into the entry"
+    )]
+    FixedFunction(String),
+    /// The search does not cover this parameter
+    #[error("the input search does not support parameter `{0}`")]
+    UnsupportedParameter(String),
+    /// An operation could call the entry and has no reviewed body
+    #[error("cannot rule out a call back into the entry through {0}")]
+    Unresolved(String),
+    /// The linker left no distinct address for the failure
+    #[error("the input check does not have a distinct failure address")]
+    SharedGuard,
     /// More code than the limits of the reader allow
     #[error("the code is too large to follow")]
     Limit,

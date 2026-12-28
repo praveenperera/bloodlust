@@ -34,6 +34,7 @@ A contract does not say that a function always returns the same result, or that 
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 | `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 | `no_panic` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
+| `no_panic(if_valid)` | Needs `requires` in the same contract | The same executable check for calls that meet `requires` |
 
 No clause asks for the check of [values that must be finished](#values-that-must-be-finished). It covers the whole crate.
 
@@ -57,7 +58,7 @@ With `requires` alone, a failure points to the contract. Add `#[track_caller]` t
 
 Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions. A constant or import in the body cannot hide an input from a condition.
 
-- Read a named primitive integer or `bool` input, or the length of a shared slice with `xs.len()`. You can use `mut` parameters. Use distinct parameter names, even in a macro. Use `&self` or `&mut self` for a method. Leave the receiver out of the condition.
+- Read a named primitive integer or `bool` input, or the length of a shared slice with `xs.len()`. You can use `mut` parameters. Use distinct parameter names, even in a macro. For `requires` and `ensures` alone, you can use `&self` or `&mut self` on a method and leave the receiver out of the condition (`no_panic(if_valid)` does not support receivers).
 - Compare values of the same type. Use integer or boolean literals and lossless conversions such as `u32::from(n)`. Give a literal inside a conversion a suffix. Arithmetic with `+`, `-`, `*`, `/` and `%` is checked. Overflow or division by zero anywhere in an evaluated expression fails the whole condition, even inside a negation. The body keeps its own arithmetic rules.
 - Give the result a new name or use `|_|`. Compare primitive results, or test a `Result` with `is_ok()` or `is_err()`, or an `Option` with `is_some()` or `is_none()`. There are no user functions, overloaded operators, macros, casts or indexing in conditions.
 - With `ensures`, pass only integers, booleans and references. Return an owned `Copy` value. The macro uses a closure to catch normal exits. It rejects explicit `#[track_caller]`, borrowed return types, `impl Trait` results and `-> !` with this clause. Use an ordinary synchronous Rust function with a body. A `const fn` cannot run these checks.
@@ -105,10 +106,24 @@ The source rarely shows whether a check can fail. `packet[index & 31]` has a che
 | Result | Meaning |
 |---|---|
 | `pass` | Every instruction that a call can reach was followed, and none starts a panic |
+| `conditional` | The caller must meet `requires`. The output gives one input that meets it |
 | `FAIL` with `BL110` | Some path leads to the start of a panic. The output lists the source lines that the checker can trace |
 | `UNKNOWN` with `BL201` | Some code could not be followed. This never becomes a pass |
 
-**A pass is not a promise that the program keeps running.** It does not exclude an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
+Use `no_panic(if_valid)` when the caller has to supply valid arguments.
+
+```rust
+#[contract(effects(), requires(n + 1 > 1), no_panic(if_valid))]
+fn reading(n: u8) -> u8 {
+    n
+}
+```
+
+Here `1` is a valid input. Both `0` and `255` still panic in every build. At `255` the addition fails. Only the failure of this call's own `requires` is left out of the panic check. A failing `ensures`, an assertion in the body or a callee's input check still counts, even if the callee has the same condition. A stack limit still includes every guard.
+
+The result is at best `conditional`, even if the compiler removes the check. The caller must meet the condition on each call. The checker tries up to 256 inputs for at most eight parameters. It can use primitive integers, booleans and lengths of shared slices of those types (not `&self` or `&mut self`). It can miss a valid input. If a parameter is unsupported, no valid input is found, the program defines a Rust function with a fixed symbol name (`no_mangle` or `export_name`), or a call back into this function cannot be ruled out, the result is `UNKNOWN`. This includes recursion, calls through unresolved function pointers and unreviewed operations. In the last two cases another path to a panic in the machine code is still a finding.
+
+**Neither guarantee promises that the program keeps running.** Neither excludes an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
 
 What to expect in practice:
 
@@ -118,7 +133,7 @@ What to expect in practice:
 - `format!` is a finding because it can panic when a formatter returns an error. `write!` through an unresolved trait object or function pointer is unknown. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
 - The C library is known for copying, comparing and filling memory. Calls to `malloc` and related functions are unknown if the executable imports or defines an allocator hook. Before glibc 2.34 these hooks could run program code. The version recorded for `malloc` does not tell the checker which glibc will run
 - The checker recognizes specific versions of numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call `matherr` in the program. Numeric imports are also unknown when the executable supplies `__errno_location`, `memset` or `memmove`, which older math libraries can call
-- Recursion and long loops are fine, when all of their code is known
+- Plain `no_panic` allows recursion and long loops when all of their code is known
 - The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
 - A build without optimization has checks for arguments that never fail. Use `--release`
 - A program without the standard library, with its own `#[panic_handler]`, gets no answer, because the compiler can copy a short handler into any function

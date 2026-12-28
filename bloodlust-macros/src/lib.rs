@@ -24,6 +24,7 @@ mod policy;
 /// #[contract(effects(<service>, ...), no_block)]
 /// #[contract(effects(<service>, ...), deterministic)]
 /// #[contract(effects(<service>, ...), no_panic)]
+/// #[contract(effects(<service>, ...), requires(n > 0), no_panic(if_valid))]
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>, stack = <u64>))]
 /// ```
 ///
@@ -82,6 +83,9 @@ mod policy;
 /// also about one finished executable, so `cargo bloodlust build` judges it and the same rule for
 /// generic functions applies. The guard of `no_alloc` and of a heap budget can panic itself, so
 /// combine `no_panic` with `no_alloc(static)`. Both `requires` and `ensures` count if their panic paths remain
+///
+/// `no_panic(if_valid)` needs `requires` in this contract. The guarantee is conditional on the
+/// caller meeting it. The check still runs, and a failure in any callee or in `ensures` counts
 ///
 /// # Panics
 ///

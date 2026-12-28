@@ -13,7 +13,7 @@ use syn::{Error, Result, ReturnType};
 use crate::{
     condition::Guards,
     function::{Body, Function, Item, fits_binding},
-    policy::{Allocation, AllocationClause, Budget, Policy},
+    policy::{Allocation, AllocationClause, Budget, PanicMode, Policy},
 };
 
 /// Whether the checker asked for marker attributes
@@ -79,7 +79,7 @@ pub fn contract(
         (Ok(policy), Ok(function)) => (|| {
             if policy.stack.is_some() {
                 function.require_one_body("a stack limit")?;
-            } else if policy.no_panic {
+            } else if policy.no_panic.is_some() {
                 function.require_one_body("`no_panic`")?;
             }
             let mut helper = None;
@@ -92,10 +92,15 @@ pub fn contract(
                     return Err(Error::new_spanned(attr, "keep one `#[requires_fn(name)]`"));
                 }
             }
+            let tool = (markers == Markers::Emit).then(marker_tool).transpose()?;
             let guards = if policy.conditions.is_empty() && helper.is_none() {
                 None
             } else {
-                Some(policy.conditions.expand(&function, helper)?)
+                Some(
+                    policy
+                        .conditions
+                        .expand(&function, helper, policy.no_panic, tool.as_ref())?,
+                )
             };
             // only an exit check moves the body into a separate, untracked frame
             let track = guards
@@ -105,10 +110,7 @@ pub fn contract(
             let helper = guards.as_ref().map(|g| &g.helper);
             instrument(policy.allocation, &function, guards.as_ref(), runtime_crate).map(
                 |function| {
-                    let marker = match markers {
-                        Markers::Emit => Some(marker(&policy, guards.as_ref())),
-                        Markers::Omit => None,
-                    };
+                    let marker = tool.map(|tool| marker(&policy, guards.as_ref(), tool));
                     quote!(#marker #track #function #helper)
                 },
             )
@@ -208,20 +210,22 @@ fn instrument(
     Ok(function.with_statements(&guarded))
 }
 
-/// Describes the contract to the checker in marker schema 2
-fn marker(policy: &Policy, guards: Option<&Guards>) -> TokenStream {
+fn marker_tool() -> Result<Ident> {
     let span = Span::mixed_site();
     let mut tool = match env::var("BLOODLUST_MARKER_TOOL") {
-        Ok(name) => match syn::parse_str::<Ident>(&name) {
-            Ok(tool) => tool,
-            Err(error) => return error.to_compile_error(),
-        },
+        Ok(name) => syn::parse_str::<Ident>(&name)?,
         Err(env::VarError::NotPresent) => Ident::new("bloodlust_check", span),
         Err(env::VarError::NotUnicode(_)) => {
-            return Error::new(span, "invalid marker tool name").to_compile_error();
+            return Err(Error::new(span, "invalid marker tool name"));
         }
     };
     tool.set_span(span);
+    Ok(tool)
+}
+
+/// Describes the contract to the checker in marker schema 2
+fn marker(policy: &Policy, guards: Option<&Guards>, tool: Ident) -> TokenStream {
+    let span = Span::mixed_site();
     let services = policy
         .services
         .iter()
@@ -255,7 +259,10 @@ fn marker(policy: &Policy, guards: Option<&Guards>) -> TokenStream {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> stack = #limit)
     });
-    let no_panic = policy.no_panic.then(|| quote_spanned!(span=> no_panic));
+    let no_panic = policy.no_panic.map(|mode| match mode {
+        PanicMode::Always => quote_spanned!(span=> no_panic),
+        PanicMode::IfValid => quote_spanned!(span=> no_panic_if_valid),
+    });
     let clauses = copies
         .into_iter()
         .chain(steps)
@@ -473,7 +480,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 26);
+        assert_eq!(cases.len(), 27);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";
@@ -481,7 +488,16 @@ mod tests {
             assert!(!body.contains("bloodlust_check"));
 
             let marker = compact(&tokens(marker));
-            assert_eq!(expand(args, item, Markers::Emit), marker + &body);
+            let emitted = expand(args, item, Markers::Emit);
+            if args.contains("no_panic(if_valid)") {
+                // the only extra item is a constant inside the cold path
+                let (before, evidence) = emitted.split_once("#[bloodlust_check::witness]").unwrap();
+                assert!(evidence.starts_with("const__BLOODLUST_INPUT:"));
+                let (_, after) = evidence.split_once("#[used]").unwrap();
+                assert_eq!(format!("{before}#[used]{after}"), marker + &body);
+            } else {
+                assert_eq!(emitted, marker + &body);
+            }
         }
     }
 

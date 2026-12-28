@@ -144,6 +144,9 @@ fn require_no_wrong_pass(built: &Built, answers: &BTreeMap<String, EntryPanic>) 
         count += usize::from(!started.is_empty());
         let context = format!("{name} in {:?}: {started:?}, {answer:?}", built.program);
         match answer {
+            PanicAnswer::Conditional { .. } => {
+                panic!("unexpected conditional result for plain no_panic")
+            }
             PanicAnswer::Absent => assert!(started.is_empty(), "{context}"),
             PanicAnswer::Possible { sites, total, gap } => {
                 let is_complete = *total == sites.len() && gap.is_none();
@@ -297,6 +300,9 @@ fn generated_functions_with_a_pass_never_panic() {
                     started.fetch_add(count, Ordering::Relaxed);
                     for panic in answers.values() {
                         let counter = match panic.answer {
+                            PanicAnswer::Conditional { .. } => {
+                                panic!("unexpected conditional result for plain no_panic")
+                            }
                             PanicAnswer::Absent => &passes[kind],
                             PanicAnswer::Possible { .. } => &findings,
                             PanicAnswer::Unknown(_) => &unknown,
@@ -556,6 +562,9 @@ fn stripped_and_forged_executables() {
             .panics()
             .into_iter()
             .map(|(name, EntryPanic { answer, .. })| match answer {
+                PanicAnswer::Conditional { .. } => {
+                    panic!("unexpected conditional result for plain no_panic")
+                }
                 PanicAnswer::Absent => (name, None, None, 0),
                 PanicAnswer::Unknown(gap) => (name, Some(gap.reason), None, 0),
                 PanicAnswer::Possible { sites, total, gap } => {
@@ -667,6 +676,9 @@ fn everyday_functions() {
     for (name, EntryPanic { answer, .. }) in &answers {
         let name = name.as_str();
         let is_expected = match answer {
+            PanicAnswer::Conditional { .. } => {
+                panic!("unexpected conditional result for plain no_panic")
+            }
             PanicAnswer::Absent => ![&FINDINGS[..], &FALSE_ALARMS, &UNKNOWN]
                 .concat()
                 .contains(&name),

@@ -264,6 +264,8 @@ It judges the stack limits and `no_panic` of the binary and of the workspace lib
 
 After 0.3.3, `no_panic` excludes every path to a panic in one executable. `check` lists it as `not-run`. Judge it with the same `cargo bloodlust build` as a [stack limit](#stack-limits).
 
+Use `no_panic(if_valid)` with `requires(...)` in the same contract when the caller must supply valid arguments. Report a `conditional` result with the caller's obligation and the example input. Check each call against that obligation. Status 0 includes this result. The input guard stays active. A panic in `ensures`, the body or a callee still counts. The answer is unknown without a valid example, for methods with `self`, for more than eight parameters or unsupported parameter types, when the program defines a non-sysroot Rust function with a fixed symbol name (`no_mangle` or `export_name`), or when the function might call itself or run an unreviewed operation. In the last two cases it is a finding if the machine code has another path to a panic.
+
 ```rust
 use bloodlust::contract;
 

@@ -1,6 +1,9 @@
 //! Follows the instructions of one function through all of its blocks
 
-use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map},
+    ops::Range,
+};
 
 use iced_x86::{Decoder, DecoderOptions};
 
@@ -34,6 +37,12 @@ pub struct Walk<'image, 'data> {
     limit: usize,
     /// Addresses of all instructions on the way
     pub code: BTreeSet<u64>,
+    /// Range that straight-line code outside it may not fall through into
+    forbid_entry: Option<Range<u64>>,
+    /// Address of the last instruction that left `straight`, used by `resume`
+    last_ip: Option<u64>,
+    /// Deferred gap from `resume` crossing into `forbid_entry`
+    pending_stuck: Option<Stuck>,
 }
 
 /// End of a straight piece of code
@@ -90,10 +99,24 @@ impl<'image, 'data> Walk<'image, 'data> {
             followed: 0,
             limit,
             code: BTreeSet::new(),
+            forbid_entry: None,
+            last_ip: None,
+            pending_stuck: None,
         };
         walk.enter(start, entry);
 
         walk
+    }
+
+    /// Refuses straight-line fallthrough from outside `range` into `range`
+    pub fn forbid_entry(&mut self, range: Range<u64>) {
+        self.forbid_entry = Some(range);
+    }
+
+    fn crosses_entry(&self, from: u64, to: u64) -> bool {
+        self.forbid_entry
+            .as_ref()
+            .is_some_and(|range| !range.contains(&from) && range.contains(&to))
     }
 
     /// Most bytes below the entry address that the followed instructions can use or reserve
@@ -108,6 +131,15 @@ impl<'image, 'data> Walk<'image, 'data> {
 
     /// Goes on after a call, before any other block
     pub fn resume(&mut self, address: u64, state: State) {
+        if let Some(from) = self.last_ip
+            && self.crosses_entry(from, address)
+        {
+            self.pending_stuck = Some(Stuck {
+                address: from,
+                reason: GapReason::Reentry,
+            });
+            return;
+        }
         self.current = Some((address, state));
     }
 
@@ -133,6 +165,9 @@ impl<'image, 'data> Walk<'image, 'data> {
     ///
     /// Without [`Self::enter`] or [`Self::resume`], nothing after the returned end is followed
     pub fn advance(&mut self) -> Option<Result<End, Stuck>> {
+        if let Some(stuck) = self.pending_stuck.take() {
+            return Some(Err(stuck));
+        }
         let (address, state) = match self.current.take() {
             Some(current) => current,
             None => {
@@ -196,8 +231,14 @@ impl<'image, 'data> Walk<'image, 'data> {
             let fallthrough = (limit != Some(next)).then_some(next);
             let flow = self.machine.run(&instruction, state, fallthrough);
             match flow.map_err(|reason| stuck(address, reason))? {
-                Flow::Next(next) => state = next,
+                Flow::Next(next_state) => {
+                    if self.crosses_entry(address, next) {
+                        return Err(stuck(address, GapReason::Reentry));
+                    }
+                    state = next_state;
+                }
                 Flow::Leave(exit) => {
+                    self.last_ip = Some(address);
                     return Ok(End {
                         address,
                         next,

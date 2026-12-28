@@ -86,7 +86,7 @@ pub(super) fn verify(arguments: &VerifyArguments) -> Result<CheckStatus, Command
 
 fn status(report: &ExecutableReport) -> CheckStatus {
     match report.verdict() {
-        ExecutableVerdict::Pass => CheckStatus::Pass,
+        ExecutableVerdict::Pass | ExecutableVerdict::Conditional => CheckStatus::Pass,
         ExecutableVerdict::Fail => CheckStatus::Findings,
     }
 }

@@ -16,7 +16,7 @@
         "effects": [], "allocation": {"kind": "none"},
         "clauses": [
           {"kind": "stack", "limit": 512},
-          {"kind": "no-panic"},
+          {"kind": "no-panic-if-valid"},
           {"kind": "requires", "text": "n > 0"},
           {"kind": "ensures", "text": "| r | r == n"}
         ]
@@ -26,7 +26,7 @@
         {"clause": "allocation", "evidence": "source", "outcome": "unknown"},
         {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"},
         {"clause": "stack", "evidence": "executable", "outcome": "not-run"},
-        {"clause": "no-panic", "evidence": "executable", "outcome": "not-run"},
+        {"clause": "no-panic-if-valid", "evidence": "executable", "outcome": "not-run"},
         {"clause": "requires", "evidence": "run-time", "outcome": "not-run"},
         {"clause": "ensures", "evidence": "run-time", "outcome": "not-run"}
       ],

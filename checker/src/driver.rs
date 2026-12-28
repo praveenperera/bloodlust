@@ -21,6 +21,8 @@ mod entries;
 mod extract;
 #[path = "driver/guard.rs"]
 mod guard;
+#[path = "driver/input.rs"]
+mod input;
 #[path = "driver/marker.rs"]
 mod marker;
 #[path = "driver/rules.rs"]

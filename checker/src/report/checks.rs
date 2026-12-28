@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{CheckScope, DiagnosticCode, RootReport, Violation};
-use crate::{graph::UnknownDimension, policy::AllocationCheckMode};
+use crate::{
+    graph::UnknownDimension,
+    policy::{AllocationCheckMode, PanicMode},
+};
 
 /// Request of a contract that gets its own result
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,6 +28,8 @@ pub enum Clause {
     Stack,
     /// `no_panic`
     NoPanic,
+    /// `no_panic(if_valid)`
+    NoPanicIfValid,
     /// Entry condition
     Requires,
     /// Exit condition
@@ -155,8 +160,11 @@ impl RootReport {
         if declared.stack.is_some() {
             checks.push(executable(Clause::Stack));
         }
-        if declared.no_panic {
-            checks.push(executable(Clause::NoPanic));
+        if let Some(mode) = declared.no_panic {
+            checks.push(executable(match mode {
+                PanicMode::Always => Clause::NoPanic,
+                PanicMode::IfValid => Clause::NoPanicIfValid,
+            }));
         }
 
         let (requires, ensures) = declared.conditions.expressions();

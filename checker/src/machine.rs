@@ -19,14 +19,14 @@ mod walk;
 
 pub use self::{
     build::{
-        BuildDigest, BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
-        MACHINE_MARKERS, MACHINE_REQUEST_ENV, MachineRequest, SourceCheck, UnitBuild, UnitRecord,
-        UnitRequest,
+        BuildDigest, BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, InputGuard,
+        LinkedCrate, MACHINE_MARKERS, MACHINE_REQUEST_ENV, MachineRequest, SourceCheck, UnitBuild,
+        UnitRecord, UnitRequest,
     },
     evidence::{Artifact, EntryPanic, EntryStack, EvidenceError},
     gap::{Gap, GapReason},
     image::ImageError,
-    panic::{PanicAnswer, PanicSite},
+    panic::{CallerObligation, PanicAnswer, PanicSite},
     report::{
         BuildReport, ExecutableReport, ExecutableVerdict, PanicJudgment, RootPanic, RootStack,
         TargetAnswers, TargetIdentity, TargetMismatch, VerifyError,

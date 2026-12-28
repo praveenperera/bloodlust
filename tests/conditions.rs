@@ -212,3 +212,21 @@ fn result_tag_is_checked_without_calling_payload_methods() {
     assert!(value(false).is_some());
     assert!(value(true).is_none());
 }
+
+#[test]
+fn conditional_panic_checks_keep_both_guards() {
+    #[contract(effects(), no_panic(if_valid), requires(n + 1 > 1), ensures(|r| r < 3))]
+    fn guarded(n: u8) -> u8 {
+        n
+    }
+
+    assert_eq!(guarded(2), 2);
+    for n in [0, 3, 255] {
+        let failure = catch_unwind(|| guarded(n)).unwrap_err();
+        let message = failure.downcast_ref::<&str>().unwrap();
+        assert!(
+            message.contains(if n == 3 { "ensures" } else { "requires" }),
+            "{message}"
+        );
+    }
+}

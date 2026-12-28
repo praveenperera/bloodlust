@@ -10,7 +10,7 @@
 //! by these addresses and not by a name in the file, which a program can choose or remove
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs, io,
     path::{Path, PathBuf, absolute},
     process::ExitCode,
@@ -23,7 +23,7 @@ use bloodlust_checker::{
         BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate, MACHINE_MARKERS,
         MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
     },
-    policy::{CompilerCommit, ExpectedRoot, TargetKind},
+    policy::{CompilerCommit, ExpectedRoot, PanicMode, TargetKind},
     report::{EMIT_MARKERS_ENV, SourceFiles},
 };
 use rustc_abi::{Align, Size};
@@ -58,7 +58,7 @@ use rustc_structures::CrateType;
 use thiserror::Error;
 
 use super::{
-    DriverError, compile,
+    DriverError, compile, input,
     marker::{self, MarkedItem},
     observed_features, replace, standard, utf8_env,
     wrapper::{Invocation, WrappedCompiler, WrapperError},
@@ -103,6 +103,8 @@ pub enum EntryError {
     PanicStart,
     #[error("cannot resolve the function pointer adapter of `{0}`")]
     Adapter(String),
+    #[error("no unique input check belongs to `{0}`")]
+    Input(String),
     #[error("a contract about the executable needs the target {TRIPLE}, this build is for {0}")]
     Target(String),
     #[error(
@@ -464,6 +466,7 @@ fn unit_build<'tcx>(
     let library = (target.kind == TargetKind::Lib).then(|| crate_id(tcx, LOCAL_CRATE));
     let mut entries = Vec::new();
     let mut stack_adapters = BTreeSet::new();
+    let mut input_guards = BTreeMap::new();
     for item in contracts
         .iter()
         .filter(|item| item.contract.executable_clause().is_some())
@@ -484,6 +487,12 @@ fn unit_build<'tcx>(
             stack_adapters.insert(item.path.clone());
             entries.push(adapter);
         }
+        if item.contract.no_panic == Some(PanicMode::IfValid) {
+            let (failure, guard) = input::guard(tcx, item, direct)
+                .ok_or_else(|| EntryError::Input(item.path.to_string()))?;
+            input_guards.insert(item.path.clone(), guard);
+            entries.push(failure);
+        }
     }
     let contracts = contracts.iter().map(|item| ExpectedRoot {
         path: item.path.clone(),
@@ -492,6 +501,7 @@ fn unit_build<'tcx>(
     let panic_starts = panic_starts(tcx, &selected.unit)?;
     entries.extend(panic_starts.iter().map(|&id| Instance::mono(tcx, id)));
 
+    let fixed_function = input::fixed_function(tcx, library.is_none());
     let build = UnitBuild {
         package,
         target,
@@ -500,6 +510,8 @@ fn unit_build<'tcx>(
         inputs: inputs(tcx, selected),
         contracts: contracts.collect(),
         stack_adapters,
+        input_guards,
+        fixed_function,
         panic_starts: panic_starts
             .into_iter()
             .map(|id| defined_at(tcx, id))

@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::{
-    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitBuild, UnitRecord},
+    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, InputGuard, UnitBuild, UnitRecord},
     gap::{Gap, GapReason},
     image::{Image, ImageError, Word},
     panic::{PanicAnswer, PanicReader},
     stack::{StackBound, StackEntry, bound},
     value::Value,
 };
-use crate::policy::{Contract, PackageName, RootPath, Target};
+use crate::policy::{Contract, PackageName, PanicMode, Predicate, RootPath, Target};
 
 /// Bytes of the magic number, the build digest and the number of entries, before the pointer
 const HEADER: u64 = 48;
@@ -39,6 +39,14 @@ struct Entry {
     contract: Contract,
     address: u64,
     adapter: Option<u64>,
+    input: Option<InputCheck>,
+}
+
+#[derive(Debug)]
+struct InputCheck {
+    failure: u64,
+    requires: Predicate,
+    guard: InputGuard,
 }
 
 /// Stack use of one entry in one executable
@@ -172,7 +180,7 @@ impl<'data> Artifact<'data> {
         for build in builds.filter(|build| build.is_part_of(main)) {
             let digest = build.digest();
             let roots = build.entries().collect::<Vec<_>>();
-            let own_slots = roots.len() + build.stack_adapters.len();
+            let own_slots = roots.len() + build.stack_adapters.len() + build.input_guards.len();
             let slots = own_slots + build.panic_starts.len();
             let position = tables
                 .iter()
@@ -192,13 +200,33 @@ impl<'data> Artifact<'data> {
             for root in roots {
                 let tracked =
                     root.contract.stack.is_some() && build.stack_adapters.contains(&root.path);
+                let direct = address()?;
+                let adapter = tracked.then(&mut address).transpose()?;
+                let input = match (root.contract.no_panic, build.input_guards.get(&root.path)) {
+                    (Some(PanicMode::IfValid), Some(guard)) => Some(InputCheck {
+                        failure: address()?,
+                        requires: root
+                            .contract
+                            .conditions
+                            .expressions()
+                            .0
+                            .cloned()
+                            .ok_or(EvidenceError::Table(table.start))?,
+                        guard: guard.clone(),
+                    }),
+                    (Some(PanicMode::IfValid), None) | (_, Some(_)) => {
+                        return Err(EvidenceError::Table(table.start));
+                    }
+                    (_, None) => None,
+                };
                 entries.push(Entry {
                     package: build.package.clone(),
                     target: build.target.clone(),
                     name: root.path.clone(),
                     contract: root.contract.clone(),
-                    address: address()?,
-                    adapter: tracked.then(&mut address).transpose()?,
+                    address: direct,
+                    adapter,
+                    input,
                 });
             }
             if own.next().is_some() {
@@ -261,19 +289,80 @@ impl<'data> Artifact<'data> {
     pub fn panics(&self) -> Vec<EntryPanic> {
         let mut reader = PanicReader::new(&self.image, &self.panic_starts);
         let has_own_handler = self.main.panic_starts.is_empty();
+        // do not trust the linker to keep even two identical cold paths apart
+        let mut seen: BTreeSet<_> = self.panic_starts.keys().copied().collect();
+        let mut shared = BTreeSet::new();
+        for entry in &self.entries {
+            for address in [
+                Some(entry.address),
+                entry.adapter,
+                entry.input.as_ref().map(|input| input.failure),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !seen.insert(address) {
+                    shared.insert(address);
+                }
+            }
+        }
         self.entries
             .iter()
-            .filter(|entry| entry.contract.no_panic)
+            .filter(|entry| entry.contract.no_panic.is_some())
             .map(|entry| {
-                let (answer, code) = if has_own_handler {
+                let unknown = |reason| {
                     let gap = Gap {
-                        reason: GapReason::PanicHandler,
+                        reason,
                         address: entry.address,
                         path: vec![self.image.name(entry.address)],
                     };
                     (PanicAnswer::Unknown(gap), BTreeSet::new())
-                } else {
-                    reader.answer(entry.address)
+                };
+                // a definite panic is worth more than the reason why the rest is open
+                let or_finding = |reason, input: &InputCheck| {
+                    self.image
+                        .entry_range(entry.address)
+                        .and_then(|range| {
+                            PanicReader::new(&self.image, &self.panic_starts).finding(
+                                range,
+                                entry.adapter,
+                                input.failure,
+                            )
+                        })
+                        .unwrap_or_else(|| unknown(reason))
+                };
+                let (answer, code) = match &entry.input {
+                    _ if has_own_handler => unknown(GapReason::PanicHandler),
+                    None => reader.answer(entry.address),
+                    Some(input) if let Some(name) = &self.main.fixed_function => {
+                        or_finding(GapReason::FixedFunction(name.clone()), input)
+                    }
+                    Some(input) => match &input.guard {
+                        InputGuard::NoWitness {} => unknown(GapReason::NoWitness),
+                        InputGuard::UnsupportedParameter { name } => {
+                            unknown(GapReason::UnsupportedParameter(name.clone()))
+                        }
+                        InputGuard::Unresolved { operation } => {
+                            or_finding(GapReason::Unresolved(operation.clone()), input)
+                        }
+                        InputGuard::Reentry {} => or_finding(GapReason::Reentry, input),
+                        InputGuard::Ready { .. } if shared.contains(&input.failure) => {
+                            or_finding(GapReason::SharedGuard, input)
+                        }
+                        InputGuard::Ready { witness } => {
+                            match self.image.entry_range(entry.address) {
+                                None => unknown(GapReason::EntryRange),
+                                Some(range) => PanicReader::new(&self.image, &self.panic_starts)
+                                    .if_valid(
+                                        range,
+                                        entry.adapter,
+                                        input.failure,
+                                        input.requires.clone(),
+                                        witness.clone(),
+                                    ),
+                            }
+                        }
+                    },
                 };
                 EntryPanic {
                     package: entry.package.clone(),

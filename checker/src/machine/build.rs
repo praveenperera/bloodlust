@@ -1,7 +1,7 @@
 //! What the driver is asked to keep, and what it records about the build
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     fs, io,
     path::{Path, PathBuf},
@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target},
+    policy::{
+        CompilerCommit, ExpectedRoot, FeatureSet, InputExample, PackageName, RootPath, Target,
+    },
     report::{Obligations, SourceFiles},
 };
 
@@ -205,6 +207,12 @@ pub struct UnitBuild {
     pub contracts: Vec<ExpectedRoot>,
     /// Tracked functions whose pointer adapter occupies the slot after the direct entry
     pub stack_adapters: BTreeSet<RootPath>,
+    /// Each input guard adds one failure address after the function and any stack adapter
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_guards: BTreeMap<RootPath, InputGuard>,
+    /// Rust function that code generation can call by name and inline into any entry
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_function: Option<String>,
     /// Compiler items that start or resume every Rust panic, which have the remaining slots
     ///
     /// A library has none, and neither has a program with its own panic handler
@@ -213,6 +221,31 @@ pub struct UnitBuild {
     /// finished
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obligations: Option<Obligations>,
+}
+
+/// Evidence about the precondition before the executable is examined
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InputGuard {
+    /// The compiler found an input and excluded another call of this contract from its body
+    Ready {
+        /// Input on which the exact predicate holds
+        witness: InputExample,
+    },
+    /// The bounded search did not find a valid input
+    NoWitness {},
+    /// The search cannot construct this parameter
+    UnsupportedParameter {
+        /// Parameter in the function signature
+        name: String,
+    },
+    /// The compiler body does not establish that this operation cannot call back
+    Unresolved {
+        /// Operation and its enclosing function
+        operation: String,
+    },
+    /// A nested invocation might reach the same failure address
+    Reentry {},
 }
 
 impl UnitBuild {

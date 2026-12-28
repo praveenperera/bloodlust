@@ -25,6 +25,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | No listed source of variation, such as addresses or hash order | `effects(), deterministic` | Checks the syntax only | Fails when an operation may vary |
 | A bounded stack for a call | `effects(), budget(stack = 2048)` | Checks the syntax only | Leaves it to `cargo bloodlust build`, which judges the finished executable |
 | No path to a panic | `effects(), no_panic` | Checks the syntax only | Leaves it to `cargo bloodlust build`, which judges the finished executable |
+| No panic for valid calls | `effects(), requires(n > 0), no_panic(if_valid)` | Checks the input on every call | `cargo bloodlust build` can give a conditional guarantee |
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 

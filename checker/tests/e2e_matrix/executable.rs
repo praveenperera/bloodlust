@@ -198,6 +198,10 @@ fn run_program(program: &Path) -> String {
 }
 
 fn check_agent(consumer: &Consumer, profile: Profile) -> String {
+    check_agent_status(consumer, profile, 0)
+}
+
+fn check_agent_status(consumer: &Consumer, profile: Profile, status: i32) -> String {
     let checked = consumer
         .command()
         .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
@@ -212,8 +216,56 @@ fn check_agent(consumer: &Consumer, profile: Profile) -> String {
         .output()
         .unwrap();
     let stderr = String::from_utf8(checked.stderr).unwrap();
-    assert_eq!(checked.status.code(), Some(0), "{stderr}");
+    assert_eq!(checked.status.code(), Some(status), "{stderr}");
     stderr
+}
+
+#[test]
+fn check_and_build_share_a_cache_when_a_dependency_becomes_selected() {
+    for order in [["check", "build"], ["build", "check"]] {
+        let consumer = Consumer::new("cache-selection");
+        let inventory: Value =
+            serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+        consumer.write("agent.json", &inventory["targets"][0].to_string());
+        for step in order.into_iter().cycle().take(4) {
+            if step == "check" {
+                let checked = consumer
+                    .command()
+                    .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+                    .args([
+                        "check",
+                        "-p",
+                        "packet-agent",
+                        "--bin",
+                        "packet-agent",
+                        "--release",
+                    ])
+                    .arg("--manifest-path")
+                    .arg(consumer.fixtures().join("Cargo.toml"))
+                    .arg("--expect")
+                    .arg(consumer.fixtures().join("agent.json"))
+                    .arg("--json")
+                    .arg(consumer.path("check.json"))
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8(checked.stderr).unwrap();
+                assert_eq!(checked.status.code(), Some(0), "{text}");
+                assert!(text.contains("pass (source only) crate::decode"), "{text}");
+                assert!(!text.contains("crate::checksum"), "{text}");
+            } else {
+                let built = Request::agent(Profile::Release, "built.json").run(&consumer);
+                assert_eq!(built.status, Some(0), "{}", built.stderr);
+                assert_eq!(
+                    built.root("packet-codec", "crate::checksum").0,
+                    Judgment::Pass
+                );
+                assert_eq!(
+                    built.root("packet-agent", "crate::decode").0,
+                    Judgment::Pass
+                );
+            }
+        }
+    }
 }
 
 /// The application and its library hold with optimization, and have no bound without it
@@ -1367,3 +1419,139 @@ fn libraries_of_another_release(profile: Profile) -> Vec<Control> {
         control(profile, "library with another release"),
     ]
 }
+
+#[test]
+fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
+    let consumer = Consumer::new("if-valid");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let mut source = String::new();
+    let cases = [
+        ("outer", "n: u8", "n > 0", "inner(0)", "ready"),
+        ("inner", "n: u8", "n > 0", "n", "ready"),
+        ("narrow", "n: u8", "n == 93", "n", "ready"),
+        ("math", "n: u8", "n + 1 > 1", "n", "ready"),
+        ("elided", "", "true", "0", "ready"),
+        ("unused", "_unused: bool", "true", "1", "ready"),
+        (
+            "missing",
+            "_unused: &[Void]",
+            "true",
+            "1",
+            "unsupported-parameter",
+        ),
+        ("capped", "n: u8", "n * n == 9", "n", "no-witness"),
+        ("signed", "n: i8", "n == - 7", "n as u8", "ready"),
+        (
+            "slice",
+            "xs: &[u8], flag: bool",
+            "flag && xs.len() == 11",
+            "xs.len() as u8",
+            "ready",
+        ),
+        ("wide", "n: u8", "u32::from(n) > 89", "n", "ready"),
+        ("empty", "n: u8", "n > 9 && n < 3", "n", "no-witness"),
+        ("overflow", "n: u8", "n + 1 == 0", "n", "no-witness"),
+        (
+            "again",
+            "n: u8",
+            "n > 0",
+            "if n == 1 { again(0) } else { n }",
+            "reentry",
+        ),
+        (
+            "indirect",
+            "n: u8",
+            "n > 0",
+            "black_box(indirect as fn(u8) -> u8)(0)",
+            "unresolved",
+        ),
+        ("post", "n: u8", "n > 0", "n", "ready"),
+        ("body", "n: u8", "n > 0", "assert!(n != 7); n", "ready"),
+        (
+            "cycle",
+            "n: u8",
+            "n > 0",
+            "if n == 1 { back(0) } else { n }",
+            "reentry",
+        ),
+    ];
+    for (name, args, pre, body, _) in cases {
+        let mut clauses = vec![
+            json!({"kind":"no-panic-if-valid"}),
+            json!({"kind":"requires","text":pre}),
+        ];
+        let post = if name == "post" {
+            clauses.push(json!({"kind":"ensures","text":"| r | r < 2"}));
+            ", ensures(|r| r < 2)"
+        } else {
+            ""
+        };
+        source.push_str(&format!(
+            "#[contract(effects(), no_panic(if_valid), requires({pre}){post})]\nfn {name}({args}) -> u8 {{ {body} }}\n"
+        ));
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":clauses
+        }));
+    }
+    source.push_str("enum Void {}\n#[inline(always)] fn back(n: u8) -> u8 { cycle(n) }\nfn main() {\n    assert_eq!(narrow(93), 93);\n");
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+    let summary = check_agent_status(&consumer, Profile::Release, 1);
+    assert!(summary.contains("UNKNOWN crate::indirect\n"), "{summary}");
+    assert!(
+        summary.contains("pass (source only) crate::inner\n"),
+        "{summary}"
+    );
+    let built = Request::agent(Profile::Release, "result.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let guards = &built.result["report"]["targets"][0]["build"]["input_guards"];
+    for (name, _, _, _, expected) in cases {
+        assert_eq!(
+            guards[format!("crate::{name}")]["kind"],
+            expected,
+            "{name} {guards}"
+        );
+        let outcome = match (name, expected) {
+            ("post" | "body" | "outer", _) => PanicJudgment::Finding,
+            (_, "ready") => PanicJudgment::Conditional,
+            _ => PanicJudgment::Unknown,
+        };
+        let (found, detail) = built.panic("packet-agent", &format!("crate::{name}"));
+        assert_eq!(found, outcome, "{name} {detail}\n{}", built.stderr);
+        match expected {
+            "reentry" => assert!(detail.contains("Reentry"), "{detail}"),
+            "no-witness" => assert!(detail.contains("NoWitness"), "{detail}"),
+            "unsupported-parameter" => {
+                assert!(
+                    detail.contains("UnsupportedParameter(\"_unused\")"),
+                    "{detail}"
+                )
+            }
+            "unresolved" => assert!(detail.contains("Unresolved("), "{detail}"),
+            _ => {}
+        }
+    }
+    assert_eq!(guards["crate::narrow"]["witness"], "(n = 93)");
+    assert_eq!(guards["crate::elided"]["witness"], "()");
+    assert_eq!(
+        guards["crate::unused"]["witness"],
+        "(_unused = Default::default())"
+    );
+    assert_eq!(guards["crate::signed"]["witness"], "(n = -7)");
+    assert_eq!(
+        guards["crate::slice"]["witness"],
+        "(xs.len() = 11, flag = true)"
+    );
+    let (status, text) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, Some(1), "{text}");
+    assert!(text.contains("conditional crate::inner\n  no_panic(if_valid): the caller must satisfy requires(n > 0)\n  valid input: (n = 1)"), "{text}");
+    assert!(text.contains("condition: ensures(| r | r < 2)"), "{text}");
+    assert!(!text.contains("condition: requires("), "{text}");
+}
+
+// these generated programs need the real contract macro and a Cargo build
+#[path = "../machine/conditions.rs"]
+mod conditions;

@@ -14,7 +14,7 @@ use std::{
 };
 
 use blake3::Hasher;
-use cargo_metadata::Artifact;
+use cargo_metadata::{Artifact, PackageId, Target};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -68,6 +68,8 @@ struct Inventory {
 
 #[derive(Serialize, Deserialize)]
 struct Dependency {
+    package: PackageId,
+    target: Target,
     inputs: Inputs,
     supplies_runtime: bool,
 }
@@ -177,7 +179,7 @@ pub(super) fn dep_info(path: &Path) -> Option<PathBuf> {
 }
 
 impl Inventory {
-    fn refresh(root: &Path) -> io::Result<Self> {
+    fn refresh(root: &Path, plan: &BuildPlan) -> io::Result<Self> {
         let mut inventory: Self = serde_json::from_slice(&fs::read(root.join("inputs.json"))?)?;
         for dir in &inventory.scripts {
             if !dir.starts_with(root)
@@ -204,7 +206,15 @@ impl Inventory {
                 invalidate_runtime |= matches!(inputs, Inputs::Selected);
                 records.push((record, path.clone()));
             }
-            if (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))
+            // only selected outputs depend on the old request file. A library built
+            // as a dependency must produce its first report when the selection grows
+            let newly_selected = !matches!(inputs, Inputs::Selected)
+                && plan
+                    .units
+                    .iter()
+                    .any(|unit| unit.matches(&dep.package, &dep.target));
+            if newly_selected
+                || (!inventory.scripts.is_empty() && matches!(inputs, Inputs::Tracked { .. }))
                 || inputs.stale()?
             {
                 invalidate_runtime |= dep.supplies_runtime;
@@ -243,6 +253,8 @@ impl Inventory {
             self.outputs.insert(
                 path.to_owned(),
                 Dependency {
+                    package: artifact.package_id.clone(),
+                    target: artifact.target.clone(),
                     inputs,
                     supplies_runtime: plan.sources.supplies_runtime(&artifact.package_id),
                 },
@@ -359,7 +371,7 @@ impl Build {
         toolchain: &Toolchain,
         run: &RunDirectory,
         deadline: Deadline,
-        sources: blake3::Hash,
+        plan: &BuildPlan,
     ) -> Result<Self, Refused> {
         let mut context = Hasher::new();
         field(&mut context, env::current_dir()?.as_os_str().as_bytes());
@@ -367,7 +379,7 @@ impl Build {
             field(&mut context, arg.as_bytes());
         }
         let slot = Location::find()?.prepare(context.finalize().to_hex().as_str())?;
-        context.update(sources.as_bytes());
+        context.update(plan.sources.key.as_bytes());
         if !slot.symlink_metadata()?.is_dir() {
             return Err(io::Error::other("the cache entry must be a directory").into());
         }
@@ -429,7 +441,7 @@ impl Build {
             if digest(&context, &root, None).ok()? != record.digest {
                 return None;
             }
-            Some((record.generation, Inventory::refresh(&root).ok()?))
+            Some((record.generation, Inventory::refresh(&root, plan).ok()?))
         });
         let (generation, inventory) = match reuse {
             Some(previous) => previous,

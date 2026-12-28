@@ -244,7 +244,9 @@ The file can list targets of other executables too. If one with a stack limit or
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
 
-A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the known source lines and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
+A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the known source lines and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means the checker could not establish the guarantee. Both give status 1.
+
+For [`no_panic(if_valid)`](rules-and-limits.md#no-panic), the best result is **`conditional`**. The output gives the condition that the caller must meet and one valid input. A file with at least one such result and no failure or unknown has verdict `conditional` and exit status 0. A missing example or possible recursion gives `UNKNOWN` and status 1. The check of the inputs still runs in the shipped file.
 
 ## `verify`
 
@@ -260,7 +262,7 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits and all `no_panic` hold, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits hold, panic checks are `pass` or `conditional`, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Everything was judged, and at least one contract failed or a value can be lost |
 | 2 | A tool failed, the inventory differs or nothing was judged. That is a crate that holds no value to finish and has no contract, or only conditions that the running program checks. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
@@ -345,6 +347,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `requires`, `ensures` | [Input and result checks](rules-and-limits.md#conditions) |
 | `stack` | `budget(stack = n)` |
 | `no-panic` | `no_panic` |
+| `no-panic-if-valid` | `no_panic(if_valid)` with a separate `requires` clause |
 
 `inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting`, `variation` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. The same holds for `variation` and a contract without `deterministic`. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
 
@@ -416,7 +419,23 @@ A result from an earlier run is removed before a new check starts, so an interru
 
 `outcome` is `pass`, `exceeded` or `unknown`. Without a bound, `bound` has the kind `unknown` with `reason`, `address` and the names in `path`.
 
-An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unknown`, the `code` and an `answer`.
+An entry of `panics` has the `path`, an `outcome` of `pass`, `conditional`, `finding` or `unknown`, the `code` and an `answer`. A conditional answer gives the condition and a witness. Its `caller` field says what each caller must do.
+
+```json
+{
+  "path": "crate::reading",
+  "outcome": "conditional",
+  "code": null,
+  "answer": {
+    "kind": "conditional",
+    "requires": "n + 1 > 1",
+    "witness": "(n = 1)",
+    "caller": "satisfy-requires"
+  }
+}
+```
+
+A finding gives the sites that can panic.
 
 ```json
 {
@@ -522,6 +541,8 @@ A `note` below a contract is no problem and does not change the status. `aborts 
 The request and reports for one run stay under `TMPDIR`. If interrupted, the command can leave a `bloodlust-*` directory there. It never reads that directory in another run.
 
 ## Dependency cache
+
+`check` and the source check in `build` can share a cache. When `build` selects a workspace library that `check` used only as a dependency, Bloodlust rebuilds that library to get its own report.
 
 The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. For that target, rustc can reuse results of compiler queries. Bloodlust checks every contract again and writes a new report. A second check of the same selection waits for the first. Both have their own report and timeout.
 

@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     num::NonZeroU32,
+    ops::Range,
 };
 
 use iced_x86::Register;
@@ -21,7 +22,10 @@ use super::{
     value::{Place, StackAddress, Symbol, Value},
     walk::{End, Path, Stuck, Walk},
 };
-use crate::graph::SourceLocation;
+use crate::{
+    graph::SourceLocation,
+    policy::{InputExample, Predicate},
+};
 
 /// Most places that one answer lists
 const MAX_SITES: usize = 16;
@@ -128,12 +132,29 @@ const ARGUMENTS: [Register; 6] = [
 /// The location of an assertion can follow seven other words, so it can occupy the second stack slot
 const STACK_WORDS: usize = 2;
 
+/// What a caller must establish before it can rely on a conditional answer
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallerObligation {
+    /// Supply arguments that meet the entry condition
+    SatisfyRequires,
+}
+
 /// Answer to the question whether a call of an entry can start or resume a panic
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PanicAnswer {
     /// All code was followed, and no panic starts in it
     Absent,
+    /// No path to a panic remains after excluding this call's input failure
+    Conditional {
+        /// The expression evaluated at entry
+        requires: Predicate,
+        /// A tuple for which this expression holds
+        witness: InputExample,
+        /// The caller's part of the contract
+        caller: CallerObligation,
+    },
     /// Some path leads to the start of a panic, although no execution has to take it
     Possible {
         /// First places that start one, each with a shortest path
@@ -167,12 +188,31 @@ pub struct PanicReader<'image, 'data> {
     image: &'image Image<'data>,
     /// Compiler items that start a panic, by their address
     starts: &'image BTreeMap<u64, String>,
+    /// Only the outer call can omit its private, diverging failure path
+    excluded: Option<Excluded>,
     functions: BTreeMap<u64, Function>,
     /// Functions whose result relies on a summary that changed since
     outdated: BTreeSet<u64>,
     nested: usize,
     followed: usize,
     limit: usize,
+}
+
+/// Code range and failure target of the outer entry in an `if_valid` reading
+struct Excluded {
+    range: Range<u64>,
+    adapter: Option<u64>,
+    failure: u64,
+}
+
+impl Excluded {
+    fn in_entry(&self, address: u64) -> bool {
+        self.range.contains(&address)
+    }
+
+    fn is_entry(&self, address: u64) -> bool {
+        self.range.contains(&address) || self.adapter == Some(address)
+    }
 }
 
 /// Evidence that some path returns
@@ -214,8 +254,7 @@ struct Function {
     uses_memory: bool,
     /// Functions that rely on the summary above
     callers: BTreeSet<u64>,
-    /// A later condition on the inputs of a contract would leave out exactly one of these, the
-    /// failure of its own check
+    /// Calls that remain possible under the caller's obligations
     calls: BTreeMap<Call, Arguments>,
     gap: Option<Stop>,
     code: BTreeSet<u64>,
@@ -335,12 +374,67 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         Self {
             image,
             starts,
+            excluded: None,
             functions: BTreeMap::new(),
             outdated: BTreeSet::new(),
             nested: 0,
             followed: 0,
             limit: MAX_ENTRY,
         }
+    }
+
+    /// Follows an entry without its own input check
+    ///
+    /// Consumes the reader so a later entry cannot inherit the exclusion or its summaries
+    fn excluding(
+        mut self,
+        range: Range<u64>,
+        adapter: Option<u64>,
+        failure: u64,
+    ) -> (PanicAnswer, BTreeSet<u64>) {
+        let entry = range.start;
+        self.excluded = Some(Excluded {
+            range,
+            adapter,
+            failure,
+        });
+        self.answer(entry)
+    }
+
+    /// Finds a panic besides the input check when nothing can show that the entry stays closed.
+    /// Any other answer says nothing here, so a clean one is lost instead of returned
+    pub(super) fn finding(
+        self,
+        range: Range<u64>,
+        adapter: Option<u64>,
+        failure: u64,
+    ) -> Option<(PanicAnswer, BTreeSet<u64>)> {
+        let (answer, code) = self.excluding(range, adapter, failure);
+        match answer {
+            PanicAnswer::Possible { .. } => Some((answer, code)),
+            PanicAnswer::Absent | PanicAnswer::Conditional { .. } | PanicAnswer::Unknown(_) => None,
+        }
+    }
+
+    /// Judges an entry whose input check has a valid input and cannot run again inside the call
+    pub(super) fn if_valid(
+        self,
+        range: Range<u64>,
+        adapter: Option<u64>,
+        failure: u64,
+        requires: Predicate,
+        witness: InputExample,
+    ) -> (PanicAnswer, BTreeSet<u64>) {
+        let (answer, code) = self.excluding(range, adapter, failure);
+        let answer = match answer {
+            PanicAnswer::Absent => PanicAnswer::Conditional {
+                requires,
+                witness,
+                caller: CallerObligation::SatisfyRequires,
+            },
+            other => other,
+        };
+        (answer, code)
     }
 
     /// Follows one entry and returns its answer with the addresses of all instructions on the way
@@ -388,6 +482,9 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 .expect("above the return address");
         }
         let mut walk = Walk::from_state(self.image, start, MAX_FUNCTION, entry);
+        if let Some(excluded) = &self.excluded {
+            walk.forbid_entry(excluded.range.clone());
+        }
         while let Some(end) = walk.advance() {
             match end {
                 Ok(end) => self.end(start, &mut found, &mut walk, end),
@@ -442,6 +539,20 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
+                    if let Some(excluded) = &self.excluded {
+                        if target == excluded.failure {
+                            if excluded.in_entry(address) {
+                                continue;
+                            }
+                            found.note(address, GapReason::Reentry, after_gap);
+                            continue;
+                        }
+                        if (!excluded.in_entry(address) && excluded.is_entry(target))
+                            || excluded.adapter == Some(target)
+                        {
+                            found.note(address, GapReason::Reentry, after_gap);
+                        }
+                    }
                     if self.starts.contains_key(&target) {
                         let callee = target;
                         let arguments = self.arguments(&state);
@@ -460,6 +571,18 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 let mut returns = Returns::Never;
                 let mut uses_memory = false;
                 for callee in callees {
+                    if let Some(excluded) = &self.excluded {
+                        if callee == excluded.failure {
+                            if excluded.in_entry(address) {
+                                continue;
+                            }
+                            found.note(address, GapReason::Reentry, after_gap);
+                            continue;
+                        }
+                        if excluded.is_entry(callee) {
+                            found.note(address, GapReason::Reentry, after_gap);
+                        }
+                    }
                     found.call(Call { address, callee }, &arguments);
                     if self.starts.contains_key(&callee) {
                         continue;
@@ -959,5 +1082,201 @@ mod tests {
         assert_eq!(small, first);
         assert!(matches!(&large.0, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Limit));
         assert_eq!(large, last);
+    }
+
+    fn if_valid_inputs() -> (super::Predicate, super::InputExample, BTreeMap<u64, String>) {
+        (
+            "n > 0".parse().unwrap(),
+            "(n = 1)".parse().unwrap(),
+            BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn if_valid_jump_inside_range_is_accepted() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let ok = framed(&[
+            0x74, 0x02,       // 0: je 4
+            0xeb, 0x03,       // 2: jmp 7 (failure)
+            0xeb, 0x00,       // 4: jmp 6 (inside range)
+            0xc3,             // 6: ret
+            0x0f, 0x0b,       // 7: ud2 (failure)
+        ], [(0, 7), (7, 9)]);
+        assert_eq!(ok.entry_range(0), Some(0..7));
+        let (ans, _) = PanicReader::new(&ok, &starts).if_valid(0..7, None, 7, req, wit);
+        assert!(matches!(ans, PanicAnswer::Conditional { .. }), "{ans:?}");
+    }
+
+    #[test]
+    fn if_valid_failure_by_jump_from_outside_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let out_fail = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0xeb, 0x00,       // 3: jmp 5 (failure)
+            0x0f, 0x0b,       // 5: ud2 (failure)
+        ], [(0, 3), (3, 5), (5, 7)]);
+        let (ans, _) = PanicReader::new(&out_fail, &starts).if_valid(0..3, None, 5, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_failure_by_call_from_outside_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let out_call_fail = framed(&[
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3,       // 0: push rax; call 8 (helper); pop rax; ret
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3,       // 8: push rax; call 16 (failure); pop rax; ret
+            0x0f, 0x0b,                               // 16: ud2 (failure)
+        ], [(0, 8), (8, 16), (16, 18)]);
+        let (ans, _) = PanicReader::new(&out_call_fail, &starts).if_valid(0..8, None, 16, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_call_into_range_from_outside_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let call_out = framed(&[
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3,             // 0: push rax; call 8; pop rax; ret
+            0x50, 0xe8, 0xf2, 0xff, 0xff, 0xff, 0x58, 0xc3, // 8: push rax; call 0; pop rax; ret
+        ], [(0, 8), (8, 16)]);
+        let (ans, _) = PanicReader::new(&call_out, &starts).if_valid(0..8, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_call_into_range_from_inside_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let call_in = framed(&[
+            0x50, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0x58, 0xc3, // 0: push rax; call 0; pop rax; ret
+        ], [(0, 8)]);
+        let (ans, _) = PanicReader::new(&call_in, &starts).if_valid(0..8, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_jump_into_range_from_outside_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let jmp_out = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0xeb, 0xfb,       // 3: jmp 0 (entry)
+        ], [(0, 3), (3, 5)]);
+        let (ans, _) =
+            PanicReader::new(&jmp_out, &starts).if_valid(0..3, None, 100, req.clone(), wit.clone());
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        #[rustfmt::skip]
+        let jcc_out = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0x74, 0xfb,       // 3: je 0 (entry)
+            0xc3,             // 5: ret
+        ], [(0, 3), (3, 6)]);
+        let (ans, _) = PanicReader::new(&jcc_out, &starts).if_valid(0..3, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_jump_to_adapter_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let jmp_adapter = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (adapter)
+            0xc3,             // 2: ret
+            0xc3,             // 3: adapter ret
+        ], [(0, 3), (3, 4)]);
+        let (ans, _) =
+            PanicReader::new(&jmp_adapter, &starts).if_valid(0..3, Some(3), 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_call_to_adapter_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let to_adapter = framed(&[
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3, // 0: push rax; call 8 (adapter); pop rax; ret
+            0xc3,                               // 8: ret
+        ], [(0, 8), (8, 9)]);
+        let (ans, _) =
+            PanicReader::new(&to_adapter, &starts).if_valid(0..8, Some(8), 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_straight_fallthrough_into_range_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        #[rustfmt::skip]
+        let fallthrough = framed(&[
+            0x90, 0x90,       // 0: nop; nop (falls through into 2!)
+            0xeb, 0xfc,       // 2: jmp 0 (helper)
+            0xc3,             // 4: ret
+        ], [(0, 2), (2, 5)]);
+        let (ans, _) = PanicReader::new(&fallthrough, &starts).if_valid(2..5, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_call_return_fallthrough_into_range_is_reentry() {
+        let (req, wit, starts) = if_valid_inputs();
+        // helper at 0..6 calls leaf at 10 (returns), and next ip is 6 (start of entry range 6..10)
+        #[rustfmt::skip]
+        let call_fallthrough = framed(&[
+            0x50, 0xe8, 4, 0, 0, 0, // 0: push rax; call 10 (leaf), next ip = 6!
+            0xeb, 0xf8,             // 6: jmp 0 (helper)
+            0x58, 0xc3,             // 8: pop rax; ret
+            0xc3,                   // 10: leaf ret
+        ], [(0, 6), (6, 10), (10, 11)]);
+        let (ans, _) =
+            PanicReader::new(&call_fallthrough, &starts).if_valid(6..10, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+    }
+
+    #[test]
+    fn if_valid_no_exact_range_is_none() {
+        let no_exact = framed(&[0x90, 0xc3], [(0, 2)]);
+        assert_eq!(no_exact.entry_range(1), None);
+    }
+
+    #[test]
+    fn if_valid_overlapping_ranges_is_none() {
+        let overlap = framed(&[0x90, 0xc3], [(0, 2), (1, 2)]);
+        assert_eq!(overlap.entry_range(0), None);
     }
 }

@@ -558,7 +558,21 @@ impl RefusedTarget {
     }
 }
 
+/// Cargo can return different settings for the same target in metadata and build messages
+pub(super) fn same_target(
+    expected: &cargo_metadata::Target,
+    target: &cargo_metadata::Target,
+) -> bool {
+    target.name == expected.name
+        && target.kind == expected.kind
+        && target.src_path == expected.src_path
+}
+
 impl SelectedUnit {
+    pub(super) fn matches(&self, package: &PackageId, target: &cargo_metadata::Target) -> bool {
+        self.package_id == *package && same_target(&self.cargo_target, target)
+    }
+
     fn new(
         metadata: &Metadata,
         package: &cargo_metadata::Package,
