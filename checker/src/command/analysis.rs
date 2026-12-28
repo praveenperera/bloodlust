@@ -6,9 +6,12 @@ use std::{
     io::{self, BufReader},
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
-use cargo_metadata::{Artifact, Message, TargetKind as CargoKind, diagnostic::DiagnosticLevel};
+use cargo_metadata::{
+    Artifact, Message, PackageId, TargetKind as CargoKind, diagnostic::DiagnosticLevel,
+};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -18,7 +21,9 @@ use super::{
     messages::Style,
     process::{self, Deadline, ProcessError, Transcript},
     run_directory::RunDirectory,
-    selection::{BuildPlan, FeatureListError, Requirement, SelectedUnit, parse_features},
+    selection::{
+        BuildPlan, FeatureListError, Requirement, SelectedUnit, SelectionError, parse_features,
+    },
     sources::Reuse,
     toolchain::Toolchain,
     unit::{Requests, UnitOptions},
@@ -68,6 +73,9 @@ pub enum AnalysisError {
         "cargo built {0} without a matching driver request. A library needs the `rlib` crate type"
     )]
     UnexpectedArtifact(String),
+    /// Cargo built a target that no run can judge
+    #[error(transparent)]
+    Refused(Arc<SelectionError>),
     /// Cargo reused an earlier artifact
     #[error("cargo reused an earlier build of the selected target, so it was not analyzed")]
     ReusedArtifact,
@@ -111,6 +119,14 @@ pub enum AnalysisError {
 pub(super) struct Analysis {
     pub(super) reports: Vec<DriverReport>,
     pub(super) skipped: Vec<Skipped>,
+}
+
+impl Analysis {
+    fn skip(&mut self, package: PackageName, target: Target) {
+        let skipped = Skipped::RequiredFeaturesDisabled { package, target };
+        super::print_error(&format!("{}\n", skipped.describe()));
+        self.skipped.push(skipped);
+    }
 }
 
 #[derive(Serialize)]
@@ -253,15 +269,12 @@ pub(super) fn analyze(
                     })?;
                 }
             }
-            None => {
-                let skipped = Skipped::RequiredFeaturesDisabled {
-                    package: request.package,
-                    target: request.target,
-                };
-                super::print_error(&format!("{}\n", skipped.describe()));
-                analysis.skipped.push(skipped);
-            }
+            None => analysis.skip(request.package, request.target),
         }
+    }
+    // a build with one of these has already failed
+    for (package, target) in &plan.gated {
+        analysis.skip(package.clone(), target.clone());
     }
     compiled.publish();
     Ok(analysis)
@@ -556,6 +569,13 @@ fn requested(
     if plan.units.iter().any(|unit| is_selected(unit, artifact)) {
         return Ok(true);
     }
+    let refused = plan
+        .refused
+        .iter()
+        .find(|refused| is_artifact_of(&refused.package_id, &refused.cargo_target, artifact));
+    if let Some(refused) = refused {
+        return Err(AnalysisError::Refused(refused.reason.clone()));
+    }
     let target = &artifact.target;
     let kind = if target.kind.contains(&CargoKind::Bin) {
         "bin"
@@ -579,10 +599,17 @@ fn requested(
 }
 
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
-    let expected = &unit.cargo_target;
+    is_artifact_of(&unit.package_id, &unit.cargo_target, artifact)
+}
+
+fn is_artifact_of(
+    package: &PackageId,
+    expected: &cargo_metadata::Target,
+    artifact: &Artifact,
+) -> bool {
     let target = &artifact.target;
 
-    artifact.package_id == unit.package_id
+    artifact.package_id == *package
         && target.name == expected.name
         && target.kind == expected.kind
         && target.src_path == expected.src_path

@@ -94,6 +94,9 @@ fn judge(arguments: &BuildArguments) -> Result<BuildReport, CommandError> {
     let toolchain = Toolchain::discover(&run, deadline, None)?;
     let plan = ExecutablePlan::resolve(arguments, &toolchain, &run, deadline)?;
     let path = destination(&plan.target_directory, arguments);
+    if let Some(option) = arguments.replaced_by_program(&path) {
+        return Err(CommandError::ProgramReplacesFile { option, path });
+    }
     // an earlier program must not look like the result of a run that fails
     output::discard(&path).map_err(write_error(&path))?;
 
@@ -279,7 +282,7 @@ fn differences(
                 continue;
             }
             return Err(CommandError::Coverage(format!(
-                "missing {}. List all targets of the executable with contracts in one file",
+                "missing {}. The file has to list every library of this workspace with contracts that Cargo builds for the executable, also when the program does not use it",
                 label(&build.package, &build.target)
             )));
         };

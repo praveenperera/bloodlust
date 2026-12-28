@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 
-use super::{Consumer, batch_command, reuse};
+use super::{COMMAND, Consumer, batch_command, binary, clean_command, reuse};
 
 fn workspace(root: &Path) {
     for name in ["app", "helper", "other"] {
@@ -164,4 +164,77 @@ fn only_cargo_can_activate_a_default_binary() {
             );
         }
     }
+}
+
+/// The version of its library matters only when Cargo builds the binary
+#[test]
+fn a_skipped_binary_can_use_another_release() {
+    let project = Consumer::new("gated-release");
+    let root = project.root.path("consumer/gates");
+    workspace(&root);
+    app(&root, "", "cli");
+    let old = project.root.path("consumer/old");
+    fs::create_dir_all(old.join("src")).unwrap();
+    fs::write(old.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        old.join("Cargo.toml"),
+        "[package]\nname='bloodlust'\nversion='0.0.1'\nedition='2024'\n[workspace]\n",
+    )
+    .unwrap();
+    fs::remove_file(root.join("helper/src/lib.rs")).unwrap();
+    fs::write(root.join("helper/src/main.rs"), "fn main() {}").unwrap();
+    let helper = |default: &str| {
+        manifest(
+            &root,
+            "helper",
+            &format!(
+                "[features]\ndefault=[{default}]\nx=[]\n[dependencies]\nbloodlust={{path='../../old'}}\n[[bin]]\nname='helper'\npath='src/main.rs'\nrequired-features=['x']"
+            ),
+        );
+        reuse::cargo(&root, &["generate-lockfile"]);
+    };
+
+    helper("");
+    batch_command(&root, "inventory", &["--workspace"], 0);
+    let (result, text) = batch_command(&root, "check", &["--workspace"], 0);
+    assert!(
+        text.contains("cargo skipped package `helper`, bin `helper`"),
+        "{text}"
+    );
+    let skipped = result["skipped"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(|entry| entry["package"] == "helper"),
+        "{result}"
+    );
+
+    helper("'x'");
+    let (result, text) = batch_command(&root, "check", &["--workspace"], 2);
+    let reason = "`helper` uses bloodlust 0.0.1, but bloodlust-checker is ";
+    assert!(text.contains(reason), "{text}");
+    let outcomes = result["targets"].as_array().unwrap();
+    let failures = outcomes.iter().map(|target| &target["outcome"]);
+    assert!(!outcomes.is_empty(), "{result}");
+    for outcome in failures {
+        assert_eq!(outcome["result"], "tool-failure", "{result}");
+        let message = outcome["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+    }
+
+    // without another target nobody asks Cargo, so an empty list would hide this binary
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['helper']\nresolver='3'\n",
+    )
+    .unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let output = clean_command(&binary(COMMAND))
+        .current_dir(&root)
+        .env("BLOODLUST_CACHE_DIR", project.root.path("consumer/cache"))
+        .args(["inventory", "--manifest-path", "Cargo.toml", "--workspace"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert!(text.contains(reason), "{text}");
+    assert!(output.stdout.is_empty(), "a refused run printed contracts");
 }

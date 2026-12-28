@@ -5,6 +5,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use cargo_metadata::{
@@ -123,6 +124,14 @@ pub(super) struct SelectedUnit {
     pub(super) requirement: Requirement,
 }
 
+/// Target that Cargo can leave out of the build, with the reason why it cannot be judged
+#[derive(Debug)]
+pub(super) struct RefusedTarget {
+    pub(super) package_id: PackageId,
+    pub(super) cargo_target: cargo_metadata::Target,
+    pub(super) reason: Arc<SelectionError>,
+}
+
 /// Only Cargo knows which dependency features enable a default binary
 #[derive(Debug)]
 pub(super) enum Requirement {
@@ -206,6 +215,10 @@ pub(super) struct BuildPlan {
     pub(super) unsupported: Vec<UnsupportedLibrary>,
     /// A binary may need its package library even when only binaries were requested
     pub(super) other_libraries: Vec<(PackageId, cargo_metadata::Target)>,
+    /// Targets that no run can judge. They only matter when Cargo builds one
+    pub(super) refused: Vec<RefusedTarget>,
+    /// Binaries among them that Cargo leaves out of an ordinary build
+    pub(super) gated: Vec<(PackageName, Target)>,
     /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) sources: Sources,
     pub(super) workspace: PathBuf,
@@ -263,15 +276,16 @@ impl ExecutablePlan {
         let selector = TargetSelector::Bin(bin.clone());
         let mut units = Vec::new();
         let mut packages = Vec::new();
+        let mut refused = Vec::new();
         let mut executable = None;
         for member in metadata.workspace_packages() {
-            let name = PackageName::try_from(member.name.to_string())?;
             packages.push(member.id.clone());
             for target in &member.targets {
-                let is_executable = name == *package && selector.selects(target);
+                let is_executable =
+                    member.name.as_str() == package.as_str() && selector.selects(target);
                 if is_executable && executable.replace(member.id.clone()).is_some() {
                     return Err(SelectionError::AmbiguousTarget {
-                        package: name,
+                        package: package.clone(),
                         target: selector.describe(),
                     });
                 }
@@ -287,14 +301,17 @@ impl ExecutablePlan {
                     (false, true) => (TargetKind::Lib, Requirement::IfBuilt),
                     (false, false) => continue,
                 };
-                units.push(SelectedUnit::new(
-                    &metadata,
-                    member,
-                    &name,
-                    target,
-                    kind,
-                    requirement,
-                )?);
+                let unit = PackageName::try_from(member.name.to_string())
+                    .map_err(SelectionError::from)
+                    .and_then(|name| {
+                        SelectedUnit::new(&metadata, member, &name, target, kind, requirement)
+                    });
+                match unit {
+                    Ok(unit) => units.push(unit),
+                    Err(error) if is_executable => return Err(error),
+                    // the program may not need this library at all
+                    Err(error) => refused.push(RefusedTarget::new(member, target, error)),
+                }
             }
         }
         let Some(executable) = executable else {
@@ -310,6 +327,8 @@ impl ExecutablePlan {
                 packages,
                 unsupported: Vec::new(),
                 other_libraries: Vec::new(),
+                refused,
+                gated: Vec::new(),
                 sources: Sources::new(&metadata, toolchain, run, deadline),
                 workspace: metadata.workspace_root.into_std_path_buf(),
             },
@@ -341,6 +360,8 @@ impl BuildPlan {
         let mut units = Vec::new();
         let mut unsupported = Vec::new();
         let mut other_libraries = Vec::new();
+        let mut refused = Vec::new();
+        let mut gated = Vec::new();
         let mut packages = Vec::new();
         for name in &names {
             let mut matching = members
@@ -376,10 +397,10 @@ impl BuildPlan {
                     });
                 }
                 missing.remove(&selector);
-                let requirement = if selection.targets.is_empty()
+                let is_gated = selection.targets.is_empty()
                     && matches!(selector, TargetSelector::Bin(_))
-                    && !target.required_features.is_empty()
-                {
+                    && !target.required_features.is_empty();
+                let requirement = if is_gated {
                     Requirement::IfBuilt
                 } else {
                     Requirement::Required
@@ -402,6 +423,18 @@ impl BuildPlan {
                         )?);
                         continue;
                     }
+                    // without its features the binary is no part of the build
+                    Err(error @ SelectionError::LibraryVersion { .. }) if is_gated => {
+                        gated.push((
+                            name.clone(),
+                            Target {
+                                kind: selector.kind(),
+                                name: TargetName::try_from(target.name.clone())?,
+                            },
+                        ));
+                        refused.push(RefusedTarget::new(package, target, error));
+                        continue;
+                    }
                     other => other?,
                 };
                 units.push(unit);
@@ -416,17 +449,37 @@ impl BuildPlan {
             }
             return Err(SelectionError::MissingAcrossPackages(target.describe()));
         }
-        if units.is_empty() && unsupported.is_empty() {
-            return Err(SelectionError::NoTargets);
+        // Cargo only runs for a target that can be judged, so without one nothing would find
+        // out whether it builds a refused target
+        if units.is_empty() && (unsupported.is_empty() || !refused.is_empty()) {
+            let first = refused.drain(..).next();
+            let reason = first.and_then(|target| Arc::into_inner(target.reason));
+            return Err(reason.unwrap_or(SelectionError::NoTargets));
         }
         Ok(Self {
             packages,
             unsupported,
             other_libraries,
+            refused,
+            gated,
             sources: Sources::new(&metadata, toolchain, run, deadline),
             workspace: metadata.workspace_root.into_std_path_buf(),
             units,
         })
+    }
+}
+
+impl RefusedTarget {
+    fn new(
+        package: &cargo_metadata::Package,
+        cargo_target: &cargo_metadata::Target,
+        error: SelectionError,
+    ) -> Self {
+        Self {
+            package_id: package.id.clone(),
+            cargo_target: cargo_target.clone(),
+            reason: Arc::new(error),
+        }
     }
 }
 
