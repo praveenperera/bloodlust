@@ -809,7 +809,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         let inputs = self.inputs(callee);
         match self.apply(callee, &inputs, caller, &point) {
             Applied::Visit(trust) => {
-                if matches!(callee.def, InstanceKind::Item(id) if !self.walk.tcx.is_mir_available(id))
+                let tcx = self.walk.tcx;
+                // constructors have evaluation MIR only and never have promotions
+                if let InstanceKind::Item(id) = callee.def
+                    && !tcx.is_constructor(id)
+                    && !tcx.is_mir_available(id)
                 {
                     self.lose(
                         LossReason::Unknown(UnknownReason::OpaqueDependency),

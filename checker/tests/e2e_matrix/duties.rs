@@ -180,6 +180,20 @@ fn controls(
     );
     let obligations = &checked.result["report"]["obligations"];
     if directory == "duties" {
+        // the inlined Disconnected constructor must not hide the write inside send
+        assert!(
+            obligations["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|loss| {
+                    loss["function"] == "matrix_duties::dropped::channel"
+                        && loss["code"] == "BL201"
+                        && loss["operation"] == "core::ptr::write"
+                }),
+            "{}",
+            checked.stderr
+        );
         assert!(
             checked
                 .stderr
