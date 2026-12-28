@@ -48,7 +48,7 @@ pub const REPORT_SCHEMA: u32 = 4;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
-pub const RULES_VERSION: u32 = 9;
+pub const RULES_VERSION: u32 = 10;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -85,6 +85,9 @@ pub enum DiagnosticCode {
     /// A new step budget can be created
     #[serde(rename = "BL106")]
     FreshBudget,
+    /// A root that must not block can wait
+    #[serde(rename = "BL107")]
+    PotentialWait,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -111,6 +114,7 @@ impl DiagnosticCode {
             Self::CopyLimit => "BL104",
             Self::UnmeteredCycle => "BL105",
             Self::FreshBudget => "BL106",
+            Self::PotentialWait => "BL107",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",
@@ -134,6 +138,8 @@ pub struct Inferred {
     pub effects: ServiceSet,
     /// Whether the root can request heap storage
     pub may_allocate: bool,
+    /// Whether the root can wait for a lock, another thread, a timer or I/O
+    pub may_wait: bool,
     /// Facts that are missing, whether or not the contract depends on them
     pub unknowns: BTreeSet<Unknown>,
 }
@@ -158,6 +164,8 @@ pub enum Violation {
     },
     /// The root has a zero limit and can allocate
     PotentialAllocation {},
+    /// The root must not block and can wait
+    PotentialWait {},
     /// A fact that the contract depends on is missing
     Unknown {
         /// The missing fact
@@ -172,6 +180,7 @@ impl Violation {
         match self {
             Self::ForbiddenService { .. } => DiagnosticCode::ForbiddenService,
             Self::PotentialAllocation {} => DiagnosticCode::PotentialAllocation,
+            Self::PotentialWait {} => DiagnosticCode::PotentialWait,
             Self::Unknown { unknown } => unknown.reason.code(),
         }
     }
@@ -179,7 +188,8 @@ impl Violation {
     /// Returns every reason `inferred` does not satisfy `declared`
     ///
     /// A missing service fact always counts because every contract declares its services. A
-    /// missing allocation fact only counts when a zero limit is checked statically
+    /// missing allocation fact only counts when a zero limit is checked statically, and one about
+    /// waiting only for `no_block`
     #[cfg_attr(verus_only, verus_spec(violations =>
         requires is_sound(*inferred),
         ensures
@@ -215,6 +225,9 @@ impl Violation {
         if forbids_allocation && inferred.may_allocate {
             violations.insert(Self::PotentialAllocation {});
         }
+        if declared.no_block && inferred.may_wait {
+            violations.insert(Self::PotentialWait {});
+        }
 
         let unknowns = inferred.unknowns.iter();
         #[cfg(verus_only)]
@@ -226,15 +239,23 @@ impl Violation {
             forall|v: Self| #[trigger] violations@.contains(v) <==> match v {
                 Self::ForbiddenService { service } => policy::proof::lists(undeclared, service),
                 Self::PotentialAllocation {} => forbids_allocation && inferred.may_allocate,
-                Self::Unknown { unknown } => (forbids_allocation
-                    || unknown.dimension != UnknownDimension::Allocation)
-                    && comes_before(iter.seq(), iter.index() as int, unknown),
+                Self::PotentialWait {} => declared.no_block && inferred.may_wait,
+                Self::Unknown { unknown } => (match unknown.dimension {
+                    UnknownDimension::Effects | UnknownDimension::All => true,
+                    UnknownDimension::Allocation => forbids_allocation,
+                    UnknownDimension::Waiting => declared.no_block,
+                }) && comes_before(iter.seq(), iter.index() as int, unknown),
             },
         ))]
         for unknown in unknowns {
             #[cfg(verus_only)]
             proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
-            if forbids_allocation || unknown.dimension != UnknownDimension::Allocation {
+            let is_relevant = match unknown.dimension {
+                UnknownDimension::Effects | UnknownDimension::All => true,
+                UnknownDimension::Allocation => forbids_allocation,
+                UnknownDimension::Waiting => declared.no_block,
+            };
+            if is_relevant {
                 violations.insert(Self::Unknown { unknown: *unknown });
             }
         }
@@ -723,6 +744,9 @@ pub enum Assumption {
     MeterInstrumentation,
     /// The assembly honors its pure and memory options
     PureAssembly,
+    /// `no_block` covers the waits that Rust code shows. It leaves out scheduling, page faults, the
+    /// locks of the global allocator and of the C library, the panic hook and how long a loop runs
+    UnseenWaits,
 }
 
 /// Identity of one analyzed build
@@ -1320,7 +1344,8 @@ mod tests {
         rejected(|v| v["rules_version"] = json!(5), "rules version 5");
         rejected(|v| v["rules_version"] = json!(6), "rules version 6");
         rejected(|v| v["rules_version"] = json!(8), "rules version 8");
-        rejected(|v| v["rules_version"] = json!(10), "rules version 10");
+        rejected(|v| v["rules_version"] = json!(9), "rules version 9");
+        rejected(|v| v["rules_version"] = json!(11), "rules version 11");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");
         rejected(

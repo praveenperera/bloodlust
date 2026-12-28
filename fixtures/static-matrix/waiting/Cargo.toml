@@ -1,0 +1,12 @@
+[package]
+name = "matrix-waiting"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bl = { package = "bloodlust", path = "../../.." }
+matrix-engine = { path = "../engine" }
+
+[lints]
+workspace = true

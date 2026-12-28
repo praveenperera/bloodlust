@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 use bloodlust_checker::{
     graph::{
         EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
-        NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown,
-        UnknownReason,
+        NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation,
+        UNREVIEWED_WAIT, Unknown, UnknownReason, Waiting,
     },
     policy::RuleId,
     report::{Assumption, CallerOperation},
@@ -217,6 +217,9 @@ impl<'tcx> Walker<'tcx> {
     /// Describes everything that the marked items can reach
     pub fn walk(mut self, items: Vec<MarkedItem>) -> Result<Analysis, GraphError> {
         self.input.needs_steps = items.iter().any(|item| item.contract.steps);
+        if items.iter().any(|item| item.contract.no_block) {
+            self.assumptions.insert(Assumption::UnseenWaits);
+        }
         for item in items {
             let entry = match item.form {
                 RootForm::Concrete => {
@@ -400,13 +403,14 @@ impl<'tcx> Walker<'tcx> {
                         services: rule.services,
                         may_allocate: rule.may_allocate,
                         may_exhaust: rule.may_exhaust,
+                        waiting: rule.waiting(),
                     });
                 }
                 Coverage::Invoke(callback) => {
                     return self.invoke_callback(context, instance, callback);
                 }
                 Coverage::LazyFunction => {
-                    return opaque(Vec::new(), UnknownReason::FunctionPointer);
+                    return opaque(facts(rule, None), UnknownReason::FunctionPointer);
                 }
                 Coverage::Missing(reason) => return opaque(facts(rule, None), reason),
                 Coverage::Partial
@@ -837,6 +841,8 @@ fn opaque(known: Vec<Observation>, reason: UnknownReason) -> NodeBody {
 }
 
 /// Turns everything that a rule states into observations
+///
+/// Where the rule stands in for a body, a fact that nobody reviewed is a gap of its own
 pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
     let observe = |fact, id: &RuleId| Observation {
         fact,
@@ -845,11 +851,27 @@ pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
         site: site.clone(),
     };
 
+    let hides_body = match rule.coverage {
+        Coverage::Complete | Coverage::ExceptArguments | Coverage::Invoke(_) => true,
+        Coverage::Partial
+        | Coverage::PartialAddress
+        | Coverage::PartialThreadLocal
+        | Coverage::LazyFunction
+        | Coverage::FormatArgument
+        | Coverage::Missing(_) => false,
+    };
+    let waiting = match rule.waiting() {
+        Waiting::Possible => Some(Fact::MayWait),
+        Waiting::Unreviewed if hides_body => Some(Fact::Unknown(UNREVIEWED_WAIT)),
+        Waiting::Never | Waiting::Unreviewed => None,
+    };
+
     rule.services
         .iter()
         .map(Fact::Service)
         .chain(rule.may_allocate.then_some(Fact::MayAllocate))
         .chain(rule.may_exhaust.then_some(Fact::MayExhaust))
+        .chain(waiting)
         .map(|fact| observe(fact, &rule.id))
         .collect()
 }

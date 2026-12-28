@@ -544,16 +544,20 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 Ok(())
             }
             TerminatorKind::InlineAsm { options, .. } => {
-                match Assembly::read(*options) {
-                    Assembly::Pure => {
-                        self.walker.assumptions.insert(Assumption::PureAssembly);
-                    }
-                    Assembly::Opaque => {
-                        let site = self.walker.locate(span, Operation::Assembly);
-                        let operation = "inline assembly".to_owned();
-                        self.unknown(UnknownReason::InlineAssembly, operation, site);
-                    }
+                let assembly = Assembly::read(*options);
+                if assembly == Assembly::Pure {
+                    self.walker.assumptions.insert(Assumption::PureAssembly);
                 }
+                let site = self.walker.locate(span, Operation::Assembly);
+                self.observations.push(Observation {
+                    fact: Fact::Unknown(Unknown {
+                        reason: UnknownReason::InlineAssembly,
+                        dimension: assembly.hidden(),
+                    }),
+                    rule: None,
+                    operation: "inline assembly".to_owned(),
+                    site,
+                });
                 Ok(())
             }
             TerminatorKind::Assert { .. } | TerminatorKind::UnwindTerminate(_) => {
@@ -627,6 +631,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                         .and_then(|arg| self.initializer(body, &arg.node, "data"))
                     {
                         self.walker.assumptions.extend(rule.assumptions);
+                        self.observations.extend(facts(&rule, site.clone()));
                         self.substitutions.push(rule);
                         self.link(Callee::Known(init), kind, path, site)?;
                         return Ok(Transfer::Once);

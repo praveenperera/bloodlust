@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
-    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UnknownDimension},
+    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_WAIT, UnknownDimension},
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     quantities::{Count, Movement, Position, Quantities},
     report::{
@@ -64,6 +64,13 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         .collect::<Vec<_>>();
     if !assumptions.is_empty() {
         writeln!(out, "assumes: {}", assumptions.join(", "))?;
+    }
+    // a reader who needs a deadline must not take a pass for one
+    if report.roots().iter().any(|root| root.declared().no_block) {
+        writeln!(
+            out,
+            "no_block: not a time limit. Loops that spin, the allocator, page faults and the scheduler can still delay a call."
+        )?;
     }
 
     let roots = report.roots().len();
@@ -341,14 +348,25 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
                 advice,
             )
         }
+        Violation::PotentialWait {} => (
+            "can wait for a lock, a thread, a timer or I/O, but declares `no_block`".to_owned(),
+            "use an operation that returns at once, such as `try_lock`, or move the call to the caller"
+                .to_owned(),
+        ),
         Violation::Unknown { unknown } => {
             let affected = match unknown.dimension {
                 UnknownDimension::Effects => "services",
                 UnknownDimension::Allocation => "allocation",
-                UnknownDimension::Both => "services and allocation",
+                UnknownDimension::Waiting => "waiting",
+                UnknownDimension::All if root.declared().no_block => {
+                    "services, allocation and waiting"
+                }
+                UnknownDimension::All => "services and allocation",
             };
 
-            let advice = if finding.witnesses().iter().any(|witness| {
+            let advice = if unknown == UNREVIEWED_WAIT {
+                "nobody has reviewed whether this operation can wait. Move it out of the contract"
+            } else if finding.witnesses().iter().any(|witness| {
                 witness
                     .operation
                     .starts_with("dynamic drop of dyn core::any::Any")

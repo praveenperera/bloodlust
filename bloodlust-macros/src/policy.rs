@@ -131,6 +131,8 @@ pub struct Policy {
     pub copies: Option<u64>,
     /// Require every cycle to spend caller steps
     pub steps: bool,
+    /// Forbid every operation that can wait
+    pub no_block: bool,
 }
 
 impl Parse for Policy {
@@ -138,6 +140,7 @@ impl Parse for Policy {
         let mut services = None;
         let mut allocation = None;
         let mut steps = false;
+        let mut no_block = false;
         let mut budget_seen = false;
         let mut copies = None;
 
@@ -166,6 +169,13 @@ impl Parse for Policy {
                     ));
                 }
                 "steps" => steps = true,
+                "no_block" if no_block => {
+                    return Err(Error::new(
+                        clause.span(),
+                        "duplicate `no_block`, keep one clause",
+                    ));
+                }
+                "no_block" => no_block = true,
                 "no_copy" => set_copies(&mut copies, &clause, 0)?,
                 "budget" => {
                     if budget_seen {
@@ -189,7 +199,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `steps` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -210,6 +220,7 @@ impl Parse for Policy {
             allocation,
             copies,
             steps,
+            no_block,
         })
     }
 }
@@ -490,6 +501,8 @@ mod tests {
                 "duplicate budget field",
             ),
             ("effects(), steps, steps", "duplicate `steps`"),
+            ("effects(), no_block, no_block", "duplicate `no_block`"),
+            ("effects(), no_block()", "expected `,`"),
             ("", "missing `effects(...)`"),
             ("effects", "`effects` needs parentheses"),
             ("effects[]", "`effects` needs parentheses"),

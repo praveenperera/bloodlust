@@ -3,8 +3,8 @@ fails in: local_facts
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -913,5 +913,5 @@
-             Fact::MayAllocate => facts.may_allocate = true,
+@@ -1063,5 +1063,5 @@
+             Fact::MayWait => facts.may_wait = true,
              // no contract depends on it, so `judge` looks for it from each root instead
 -            Fact::MayExhaust => {}
 +            Fact::MayExhaust => facts.may_allocate = true,

@@ -7,7 +7,7 @@
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",
-  "rules_version": 9,
+  "rules_version": 10,
   "roots": [
     {
       "path": "crate::draw",
@@ -21,7 +21,8 @@
       "inferred": {
         "effects": ["clock"],
         "may_allocate": false,
-        "unknowns": [{"reason": "function-pointer", "dimension": "both"}]
+        "may_wait": false,
+        "unknowns": [{"reason": "function-pointer", "dimension": "all"}]
       },
       "rule_hits": {"clock::instant-now": 1},
       "findings": [
@@ -50,7 +51,7 @@
         },
         {
           "code": "BL201",
-          "violation": {"kind": "unknown", "unknown": {"reason": "function-pointer", "dimension": "both"}},
+          "violation": {"kind": "unknown", "unknown": {"reason": "function-pointer", "dimension": "all"}},
           "sources": 1,
           "omitted": 0,
           "witnesses": [
@@ -76,7 +77,7 @@
         {"clause": "services", "evidence": "source", "outcome": "pass"},
         {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"}
       ],
-      "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
+      "inferred": {"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []},
       "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],
       "bounds": {"kind": "unchecked"},

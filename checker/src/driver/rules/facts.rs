@@ -4,6 +4,8 @@
 //! says nothing about copies or loops, so every fact has a list of its own. A rule that is missing
 //! from a list is unreviewed for that fact, and a new rule starts unreviewed for all of them
 
+use bloodlust_checker::{graph::Waiting, policy::Service};
+
 use super::RuleMatch;
 
 /// Review of one fact, where a missing one is never an answer
@@ -113,6 +115,7 @@ impl RuleMatch {
             // the Linux seed fills fresh storage from the operating system
             | "fs::hash-seed"
             | "support::lock"
+            | "support::wake"
             | "clock::instant-now"
             | "clock::instant-elapsed"
             | "clock::system-time-now"
@@ -166,6 +169,7 @@ impl RuleMatch {
             | "support::error-kind"
             | "support::cpu-features"
             | "support::time-arithmetic"
+            | "support::wake"
             | "alloc::global-alloc"
             | "alloc::global-alloc-zeroed"
             | "alloc::global-grow"
@@ -183,12 +187,104 @@ impl RuleMatch {
 
         Reviewed::As(loops)
     }
+
+    /// Returns the review of waiting, in the words of the graph
+    ///
+    /// A wait is a possible stop until a lock, another thread, a timer or a device allows the
+    /// operation to go on. It counts even when it is rare. The time that an operation spends on its
+    /// own work is no wait, and neither is the storage that it asks an allocator for
+    pub fn waiting(&self) -> Waiting {
+        match self.id.as_str() {
+            "support::lock" => match self.operation.as_str() {
+                "std::sys::sync::mutex::futex::Mutex::wake"
+                | "std::panicking::panic_count::is_zero_slow_path" => Waiting::Never,
+                _ => Waiting::Possible,
+            },
+            // exit runs the cleanup once, which flushes the standard output, before it leaves
+            "support::process-termination" => match self.operation.as_str() {
+                "std::process::exit" | "std::process::ExitCode::exit_process" => Waiting::Possible,
+                _ => Waiting::Never,
+            },
+            // the initializer of another thread has to end first
+            "support::once" | "support::lazy" => Waiting::Possible,
+            "support::lock-wait" | "task::sleep" | "task::park" | "task::join" => Waiting::Possible,
+            // a new thread needs its stack, and a scope joins its threads
+            "task::thread-spawn" | "task::thread-scope" => Waiting::Possible,
+            // the process has one lock for its environment
+            "env::var" | "env::var-os" | "env::vars" | "env::temp-dir" | "env::change" => {
+                Waiting::Possible
+            }
+            // the C library takes its own lock to register a destructor
+            "tls::register" if self.may_allocate => Waiting::Unreviewed,
+            "tls::register"
+            | "tls::local-key"
+            | "clock::instant-now"
+            | "clock::instant-elapsed"
+            | "clock::system-time-now"
+            | "clock::system-time-elapsed"
+            | "process::id"
+            | "support::wake"
+            | "support::zero-sized"
+            | "support::memory-intrinsic"
+            | "support::buffer-data"
+            | "support::text-scan"
+            | "support::number-text"
+            | "support::integer-arithmetic"
+            | "support::time-arithmetic"
+            | "support::numeric-address"
+            | "support::error-kind"
+            | "support::cpu-features"
+            | "support::catch-unwind"
+            | "support::deallocate"
+            | "support::storage-exhaustion"
+            | "support::panic-machinery"
+            | "format::argument"
+            | "meter::enter-budget"
+            | "meter::budget-guard-drop"
+            | "alloc::box-new"
+            | "alloc::format"
+            | "alloc::global-alloc"
+            | "alloc::global-alloc-zeroed"
+            | "alloc::global-grow"
+            | "alloc::global-realloc"
+            | "alloc::global-shrink"
+            | "alloc::lossy-text"
+            | "alloc::path-join"
+            | "alloc::raw-vec-allocate"
+            | "alloc::raw-vec-grow"
+            | "alloc::slice-to-vec"
+            | "alloc::string-clone"
+            | "alloc::string-format"
+            | "alloc::string-grow"
+            | "alloc::string-try-reserve"
+            | "alloc::string-with-capacity"
+            | "alloc::system-alloc"
+            | "alloc::system-alloc-zeroed"
+            | "alloc::system-grow"
+            | "alloc::system-realloc"
+            | "alloc::vec-extend"
+            | "alloc::vec-push"
+            | "alloc::vec-reserve"
+            | "alloc::vec-with-capacity" => Waiting::Never,
+            // a disk, a peer, a terminal or a child process answers when it can. A socket can be
+            // set to return at once, but the type of the handle does not say so
+            _ if [Service::Fs, Service::Net, Service::Stdio, Service::Process]
+                .into_iter()
+                .any(|service| self.services.contains(service)) =>
+            {
+                Waiting::Possible
+            }
+            _ => Waiting::Unreviewed,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use bloodlust_checker::graph::Waiting;
+
     use super::{Loops, Requests, Reviewed, RuleMatch, Transfers};
-    use crate::driver::rules::{Coverage, NONE, matched, rule};
+    use crate::driver::rules::{Coverage, NONE, Service, matched, rule};
 
     fn found(id: &'static str, operation: &str, may_allocate: bool) -> RuleMatch {
         let rule = rule("", id, NONE, may_allocate, Coverage::Complete);
@@ -234,5 +330,37 @@ mod tests {
             false,
         );
         assert_eq!(size.loops(), Reviewed::As(Loops::None));
+    }
+
+    #[test]
+    fn a_wait_belongs_to_the_operation_and_not_to_its_name() {
+        let waits = |id: &'static str, operation: &str| found(id, operation, false).waiting();
+
+        // one rule covers a lock that waits and the wake that ends the wait
+        let lock = "std::sys::sync::mutex::futex::Mutex::lock_contended";
+        assert_eq!(waits("support::lock", lock), Waiting::Possible);
+        let wake = "std::sys::sync::mutex::futex::Mutex::wake";
+        assert_eq!(waits("support::lock", wake), Waiting::Never);
+
+        let end = "support::process-termination";
+        assert_eq!(waits(end, "std::process::exit"), Waiting::Possible);
+        assert_eq!(waits(end, "std::process::abort"), Waiting::Never);
+
+        // a service is reason enough to expect a wait, and only the clock and a number have a review
+        let read = matched(
+            &rule("", "fs::read", &[Service::Fs], true, Coverage::Complete),
+            "std::fs::read::inner".to_owned(),
+            &[],
+        );
+        assert_eq!(read.waiting(), Waiting::Possible);
+        let clock = "std::time::Instant::now";
+        assert_eq!(waits("clock::instant-now", clock), Waiting::Never);
+        assert_eq!(waits("env::args", "std::env::args"), Waiting::Unreviewed);
+
+        // the C library can take a lock of its own when it registers a destructor
+        let set = "std::thread::local::LocalKey::set";
+        assert_eq!(found("tls::register", set, false).waiting(), Waiting::Never);
+        let registers = found("tls::register", set, true);
+        assert_eq!(registers.waiting(), Waiting::Unreviewed);
     }
 }

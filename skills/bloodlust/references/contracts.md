@@ -20,6 +20,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | No heap request, without any setup | `effects(), no_alloc(static)` | Checks the syntax only | Fails when a request is possible |
 | A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Reports a bound, and leaves the limit to the runtime |
 | A bounded number of buffer copies | `effects(), budget(copies = 1)`, or `no_copy` for none | Checks the syntax only | Fails when a path can copy more |
+| No wait for a lock, a thread, a timer or I/O | `effects(), no_block` | Checks the syntax only | Fails when an operation may wait |
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
@@ -36,6 +37,16 @@ Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` 
 Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
 The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
+
+## Code that must not wait
+
+`no_block` is newer than 0.3.2. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
+
+- Replace `lock()` with `try_lock()` and handle the case that the lock is taken
+- `mpsc` channels fail even with `try_recv` and `send`, because they take a lock inside. Use a ring buffer with atomics
+- Move files, sockets, printing and `JoinHandle::join` to another thread. Waking that thread with `unpark` passes
+- Watch destructors. Dropping a `File` or the last end of a channel can wait too
+- A generic contract leaves calls on its parameters to the caller. Check a concrete caller
 
 ## Where it can go
 

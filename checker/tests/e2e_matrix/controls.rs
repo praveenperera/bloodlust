@@ -2,6 +2,8 @@
 
 #[path = "maps.rs"]
 mod maps;
+#[path = "waiting.rs"]
+mod waiting;
 
 use std::{collections::BTreeSet, fs, path};
 
@@ -51,6 +53,8 @@ pub enum Area {
     Rust101,
     /// Construction, allocation failure and user callbacks in hash tables
     Maps,
+    /// Operations that can wait, their neighbors that cannot, and those that nobody reviewed
+    Waiting,
 }
 
 /// One check and the judgment of every contract in its target
@@ -109,7 +113,7 @@ enum Shortage {
 /// Problem that must be reported, with its shortest path
 pub struct Finding {
     code: &'static str,
-    /// Service, unknown reason or `allocation`
+    /// Service, unknown reason, `allocation` or `waiting`
     subject: &'static str,
     path: Path,
 }
@@ -642,6 +646,15 @@ const RUST_101_ROOTS: &[Root] = &[
     ),
 ];
 
+/// Contracts that forbid waiting
+pub const WAITING: Case = case(
+    "matrix-waiting",
+    Lib,
+    "",
+    "static-matrix/waiting/expect.json",
+    waiting::ROOTS,
+);
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
     case(
@@ -651,6 +664,7 @@ pub const CASES: &[Case] = &[
         "static-matrix/maps/expect.json",
         maps::ROOTS,
     ),
+    WAITING,
     case(
         "matrix-rust-101",
         Lib,
@@ -1832,8 +1846,15 @@ impl Root {
         assert_eq!(is_open, self.fails(), "{path}\n{:#}", report["checks"]);
         if !self.fails() {
             assert_eq!(report["verdict"], "pass", "{path}");
+            // only a question that the contract does not ask can stay open
+            let clauses = report["declared"]["clauses"].as_array().unwrap();
+            let may_wait = !clauses.contains(&json!({"kind": "no-block"}));
             let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
-            assert!(unknowns.is_empty(), "{path}: {unknowns:?}");
+            let mut dimensions = unknowns.iter().map(|unknown| &unknown["dimension"]);
+            assert!(
+                dimensions.all(|dimension| may_wait && dimension == "waiting"),
+                "{path}: {unknowns:?}"
+            );
         } else {
             assert_eq!(report["verdict"], "fail", "{path}");
         }
@@ -1988,7 +2009,17 @@ fn subject(finding: &Value) -> String {
     match violation["kind"].as_str().unwrap() {
         "forbidden-service" => text(&violation["service"]),
         "potential-allocation" => "allocation".to_owned(),
-        "unknown" => text(&violation["unknown"]["reason"]),
+        "potential-wait" => "waiting".to_owned(),
+        "unknown" => {
+            let unknown = &violation["unknown"];
+            let reason = text(&unknown["reason"]);
+            // the same reason can hide everything in one place and only the waits in another
+            if unknown["dimension"] == "waiting" {
+                format!("{reason} (waiting)")
+            } else {
+                reason
+            }
+        }
         kind => panic!("violation {kind}"),
     }
 }

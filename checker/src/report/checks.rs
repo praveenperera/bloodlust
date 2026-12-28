@@ -17,6 +17,8 @@ pub enum Clause {
     Copies,
     /// `steps`
     Steps,
+    /// `no_block`
+    NoBlock,
 }
 
 /// Kind of evidence behind a result, which never stands in for another kind
@@ -124,6 +126,9 @@ impl RootReport {
             let codes = limits.steps.into_iter().chain(limits.creation);
             checks.push(source(Clause::Steps, judge(codes, false)));
         }
+        if declared.no_block {
+            checks.push(graph(Clause::NoBlock));
+        }
 
         checks
     }
@@ -133,10 +138,12 @@ fn concerns(violation: Violation, clause: Clause) -> bool {
     match violation {
         Violation::ForbiddenService { .. } => clause == Clause::Services,
         Violation::PotentialAllocation {} => clause == Clause::Allocation,
+        Violation::PotentialWait {} => clause == Clause::NoBlock,
         Violation::Unknown { unknown } => match unknown.dimension {
             UnknownDimension::Effects => clause == Clause::Services,
             UnknownDimension::Allocation => clause == Clause::Allocation,
-            UnknownDimension::Both => true,
+            UnknownDimension::Waiting => clause == Clause::NoBlock,
+            UnknownDimension::All => true,
         },
     }
 }

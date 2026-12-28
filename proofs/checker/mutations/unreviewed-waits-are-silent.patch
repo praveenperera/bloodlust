@@ -1,0 +1,12 @@
+property: soundness
+fails in: sources
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -493,5 +493,5 @@
+                     Waiting::Never => None,
+                     Waiting::Possible => Some(Fact::MayWait),
+-                    Waiting::Unreviewed => Some(Fact::Unknown(UNREVIEWED_WAIT)),
++                    Waiting::Unreviewed => None,
+                 };
+                 if let Some(fact) = waiting {

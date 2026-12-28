@@ -1,0 +1,13 @@
+property: soundness
+fails in: all
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -252,5 +252,6 @@
+             proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
+             let is_relevant = match unknown.dimension {
+-                UnknownDimension::Effects | UnknownDimension::All => true,
++                UnknownDimension::Effects => true,
++                UnknownDimension::All => forbids_allocation,
+                 UnknownDimension::Allocation => forbids_allocation,
+                 UnknownDimension::Waiting => declared.no_block,

@@ -76,6 +76,17 @@ pub(super) const fn inert(path: &'static str, id: &'static str) -> Rule {
     complete(path, id, NONE, false)
 }
 
+/// Operation without a body in the sysroot that is only known to wait
+const fn waits(path: &'static str, id: &'static str) -> Rule {
+    rule(
+        path,
+        id,
+        NONE,
+        false,
+        Coverage::Missing(UnknownReason::OpaqueDependency),
+    )
+}
+
 const fn spawns(path: &'static str, id: &'static str) -> Rule {
     rule(
         path,
@@ -456,6 +467,53 @@ pub(super) const RULES: &[Rule] = &[
         "std::panicking::panic_count::is_zero_slow_path",
         "support::lock",
     ),
+    // waking changes one word and asks the kernel to wake its waiters. Unlike the wait it returns
+    inert("std::sys::sync::futex::unix::futex_wake", "support::wake"),
+    inert(
+        "std::sys::sync::futex::unix::futex_wake_all",
+        "support::wake",
+    ),
+    inert(
+        "std::sys::sync::rwlock::futex::RwLock::wake_writer_or_readers",
+        "support::wake",
+    ),
+    inert(
+        "std::sync::poison::condvar::Condvar::notify_one",
+        "support::wake",
+    ),
+    inert(
+        "std::sync::poison::condvar::Condvar::notify_all",
+        "support::wake",
+    ),
+    // only the wait of these is reviewed, so services and allocation stay unknown
+    waits(
+        "std::sys::sync::futex::unix::futex_wait",
+        "support::lock-wait",
+    ),
+    waits(
+        "std::sys::sync::rwlock::futex::RwLock::read_contended",
+        "support::lock-wait",
+    ),
+    waits(
+        "std::sys::sync::rwlock::futex::RwLock::write_contended",
+        "support::lock-wait",
+    ),
+    waits(
+        "std::sys::sync::condvar::futex::Condvar::wait",
+        "support::lock-wait",
+    ),
+    waits(
+        "std::sys::sync::condvar::futex::Condvar::wait_timeout",
+        "support::lock-wait",
+    ),
+    waits("std::sync::barrier::Barrier::wait", "support::lock-wait"),
+    waits("std::thread::functions::sleep", "task::sleep"),
+    waits("std::thread::functions::sleep_ms", "task::sleep"),
+    waits("std::thread::functions::sleep_until", "task::sleep"),
+    waits("std::thread::functions::park", "task::park"),
+    waits("std::thread::functions::park_timeout", "task::park"),
+    waits("std::thread::functions::park_timeout_ms", "task::park"),
+    waits("std::sys::thread::unix::Thread::join", "task::join"),
     // the error of a failed operation, whose function table only std provides
     inert("core::io::error::Error::kind", "support::error-kind"),
     inert(

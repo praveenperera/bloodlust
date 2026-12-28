@@ -420,6 +420,9 @@ impl<'a> Reached<'a> {
                 .any(|observation| observation.fact == Fact::MayExhaust)
     }
 
+    /// Returns why services and allocation are not fully known
+    ///
+    /// Waiting has a review of its own, so it can be the only thing that is missing
     fn unknowns(&self) -> Vec<UnknownReason> {
         let bodies = self.nodes.iter().filter_map(|node| match &node.body {
             NodeBody::Opaque { missing, .. } => Some(*missing),
@@ -431,11 +434,12 @@ impl<'a> Reached<'a> {
                 Fact::Unknown(unknown) => Some(unknown),
                 _ => None,
             });
-        let unknowns = bodies.chain(observed).collect::<BTreeSet<_>>();
+        let mut unknowns = bodies.chain(observed).collect::<BTreeSet<_>>();
+        unknowns.retain(|unknown| unknown.dimension != UnknownDimension::Waiting);
         assert!(
             unknowns
                 .iter()
-                .all(|unknown| unknown.dimension == UnknownDimension::Both)
+                .all(|unknown| unknown.dimension == UnknownDimension::All)
         );
 
         unknowns.iter().map(|unknown| unknown.reason).collect()

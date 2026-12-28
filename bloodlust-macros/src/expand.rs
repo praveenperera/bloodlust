@@ -201,7 +201,8 @@ fn marker(policy: &Policy) -> TokenStream {
         quote_spanned!(span=> copies = #limit)
     });
     let steps = policy.steps.then(|| quote_spanned!(span=> steps));
-    let clauses = copies.into_iter().chain(steps);
+    let no_block = policy.no_block.then(|| quote_spanned!(span=> no_block));
+    let clauses = copies.into_iter().chain(steps).chain(no_block);
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
@@ -375,7 +376,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 15);
+        assert_eq!(cases.len(), 17);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

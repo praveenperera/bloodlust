@@ -93,7 +93,8 @@ pub open spec fn establishes(node: Node, fact: Fact) -> bool {
             Fact::Service(service) => lists(leaf.services, service),
             Fact::MayAllocate => leaf.may_allocate,
             Fact::MayExhaust => leaf.may_exhaust,
-            Fact::Unknown(_) => false,
+            Fact::MayWait => leaf.waiting is Possible,
+            Fact::Unknown(unknown) => leaf.waiting is Unreviewed && unknown == super::UNREVIEWED_WAIT,
         },
         NodeBody::Opaque { missing, .. } => fact == Fact::Unknown(missing),
     }
@@ -142,9 +143,11 @@ pub open spec fn is_forbidden(contract: Contract, fact: Fact) -> bool {
         Fact::Service(service) => !lists(contract.effects, service),
         Fact::MayAllocate => is_zero(contract.allocation),
         Fact::MayExhaust => false,
+        Fact::MayWait => contract.no_block,
         Fact::Unknown(unknown) => match unknown.dimension {
-            super::UnknownDimension::Effects | super::UnknownDimension::Both => true,
+            super::UnknownDimension::Effects | super::UnknownDimension::All => true,
             super::UnknownDimension::Allocation => is_zero(contract.allocation),
+            super::UnknownDimension::Waiting => contract.no_block,
         },
     }
 }
@@ -162,6 +165,7 @@ pub open spec fn holds(facts: Inferred, fact: Fact) -> bool {
         Fact::Service(service) => lists(facts.effects, service),
         Fact::MayAllocate => facts.may_allocate,
         Fact::MayExhaust => false,
+        Fact::MayWait => facts.may_wait,
         Fact::Unknown(unknown) => facts.unknowns@.contains(unknown),
     }
 }
@@ -171,6 +175,7 @@ pub open spec fn fact_of(violation: Violation) -> Fact {
     match violation {
         Violation::ForbiddenService { service } => Fact::Service(service),
         Violation::PotentialAllocation {} => Fact::MayAllocate,
+        Violation::PotentialWait {} => Fact::MayWait,
         Violation::Unknown { unknown } => Fact::Unknown(unknown),
     }
 }
@@ -718,6 +723,7 @@ pub open spec fn keeps(before: Inferred, after: Inferred) -> bool {
 pub open spec fn gains(before: Inferred, after: Inferred) -> bool {
     ||| rank(before.effects) < rank(after.effects)
     ||| !before.may_allocate && after.may_allocate
+    ||| !before.may_wait && after.may_wait
     ||| exists|u: Unknown| #[trigger]
         after.unknowns@.contains(u) && !before.unknowns@.contains(u)
 }
@@ -730,7 +736,7 @@ pub open spec fn one_if(condition: bool) -> nat {
 
 /// How much a summary can still gain, out of a finite set of unknowns
 pub open spec fn room(universe: Set<Unknown>, facts: Inferred) -> nat {
-    (255 - rank(facts.effects)) as nat + one_if(!facts.may_allocate) + universe.difference(
+    (255 - rank(facts.effects)) as nat + one_if(!facts.may_allocate) + one_if(!facts.may_wait) + universe.difference(
         facts.unknowns@,
     ).len()
 }
@@ -782,6 +788,12 @@ pub proof fn lemma_room_shrinks(universe: Set<Unknown>, before: Inferred, after:
         if before.may_allocate {
             assert(holds(before, Fact::MayAllocate));
             assert(holds(after, Fact::MayAllocate));
+        }
+    }
+    assert(before.may_wait ==> after.may_wait) by {
+        if before.may_wait {
+            assert(holds(before, Fact::MayWait));
+            assert(holds(after, Fact::MayWait));
         }
     }
     let old_rest = universe.difference(before.unknowns@);
@@ -1058,6 +1070,8 @@ pub(super) proof fn lemma_all_listed(node: Node, sources: Seq<Source<'_>>, fact:
                 )
             &&& leaf.may_allocate ==> is_listed(sources, Fact::MayAllocate)
             &&& leaf.may_exhaust ==> is_listed(sources, Fact::MayExhaust)
+            &&& leaf.waiting is Possible ==> is_listed(sources, Fact::MayWait)
+            &&& leaf.waiting is Unreviewed ==> is_listed(sources, Fact::Unknown(super::UNREVIEWED_WAIT))
         },
         node.body matches NodeBody::Opaque { missing, .. } ==> is_listed(
             sources,
@@ -1798,6 +1812,7 @@ pub open spec fn violation_of(fact: Fact) -> Violation {
     match fact {
         Fact::Service(service) => Violation::ForbiddenService { service },
         Fact::MayAllocate | Fact::MayExhaust => Violation::PotentialAllocation {},
+        Fact::MayWait => Violation::PotentialWait {},
         Fact::Unknown(unknown) => Violation::Unknown { unknown },
     }
 }
@@ -2032,7 +2047,7 @@ pub proof fn lemma_finds(nodes: Seq<Node>, root: Root, report: RootReport, viola
 
 /// A part of the graph that was not expanded never passes, whatever the contract allows
 ///
-/// The driver describes such a part as missing for services, or for services and allocation
+/// The driver describes such a part as missing for services, or for every fact
 pub proof fn a_missing_part_never_passes(
     nodes: Seq<Node>,
     root: Root,
@@ -2044,7 +2059,7 @@ pub proof fn a_missing_part_never_passes(
         is_judged(nodes, root, report),
         reaches(nodes, root.entry.at(), part),
         nodes[part].body matches NodeBody::Opaque { missing: found, .. } && found == missing,
-        !(missing.dimension is Allocation),
+        missing.dimension is Effects || missing.dimension is All,
     ensures
         !report.passes(),
 {

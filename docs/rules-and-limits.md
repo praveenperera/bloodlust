@@ -16,7 +16,7 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 
 A broken build, a missing report or a crash of the checker is a tool failure with exit status 2. It says nothing about the contracts.
 
-A contract does not say that a function is deterministic, free of panics, free of blocking or isolated from other threads. Shared state, atomics and locks are allowed.
+A contract does not say that a function is deterministic, free of panics or isolated from other threads. Shared state, atomics and locks are allowed, unless [`no_block`](#waiting) excludes the locks that can wait.
 
 ## What each part of a contract checks
 
@@ -29,6 +29,7 @@ A contract does not say that a function is deterministic, free of panics, free o
 | Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
+| `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -62,7 +63,7 @@ The choice applies to one function. A guarded caller counts requests made inside
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 9, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 10, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std`, `std_detect` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
@@ -275,10 +276,58 @@ The checker does not judge whether there is enough storage. `push` keeps the not
 | `tls::register` | Register a thread-local destructor, including for output capture | Can allocate. The Linux fallback grows a list with the system allocator |
 | `support::once` | `Once::call_once`, `call_once_force` and initialization through `OnceLock` | Follow the initializer and the drop of an unused closure |
 | `support::lazy` | Dereference or force a `LazyLock` | Follow a typed initializer or a function pointer stored in a shared static whose type is `LazyLock`. A foreign static or a lock inside a struct or array can leave the pointer unknown |
+| `support::lock-wait` | The contended path of `RwLock`, `Condvar::wait` and its forms with a timeout, `Barrier::wait` | Waits. Services and allocation are unknown, `opaque-dependency` |
+| `task::sleep` | `thread::sleep`, `sleep_until` | Waits. Services and allocation are unknown, `opaque-dependency` |
+| `task::park` | `thread::park`, `park_timeout` | Waits. Services and allocation are unknown, `opaque-dependency` |
+| `task::join` | `JoinHandle::join` | Waits. Services and allocation are unknown, `opaque-dependency` |
 
 A contract covers every call, including the first. The checker follows lazy initializers even if an earlier call usually ran them. A `const` thread-local value needs no run-time initializer. `LocalKey::set` supplies its own initial value. Either form can register a destructor. Destruction at thread exit is outside the call. Destruction during the call, including replacement after recursive initialization, counts.
 
 On Unix, converting a `JoinHandle` with `into_pthread_t` can drop the thread result and wake a waiting scope. The wakeup has no visible body on this compiler and remains `opaque-dependency`.
+
+### Waiting
+
+`no_block` rejects every path from the function to a known operation that may wait for a lock, another thread, a timer or I/O. One such path is a finding (`BL107`), even if the lock is nearly always free. An operation that nobody reviewed for waits is unknown. The clause covers helpers, dependencies, callbacks that run in the call, destructors on normal paths and while unwinding, and allocators passed to a `Vec` or `Box`.
+
+```rust,ignore
+#[contract(effects(), no_alloc, no_block)]
+fn render(out: &mut [f32], gain: &Mutex<f32>) {
+    let gain = gain.try_lock().map_or(1.0, |gain| *gain);
+    engine::mix(out, gain);
+}
+```
+
+| Operation | Result with `no_block` |
+|---|---|
+| Integer and floating point arithmetic, slices, sorting, parsing, formatting numbers | Pass |
+| `Vec`, `String`, `VecDeque`, `BTreeMap`, `Box`, `Rc`, `Arc`, lookups and inserts in a supplied `HashMap` | Pass. An allocation counts as no wait, see below |
+| [`Scratch`](scratch-memory.md), `Steps`, `Cell`, `RefCell` | Pass |
+| Atomics, `fence`, a loop with `spin_loop` | Pass |
+| `Mutex::try_lock`, `RwLock::try_read`, `RwLock::try_write`, `get_mut`, `OnceLock::get`, dropping a lock guard | Pass |
+| `Condvar::notify_one`, `Condvar::notify_all`, `Thread::unpark` | Pass. They wake a thread and do not wait for it |
+| `Instant::now`, `SystemTime::now` with `effects(clock)` | Pass |
+| A `const` thread-local value whose type needs no destructor | Pass |
+| `panic::catch_unwind` | Follows the closure |
+| `Mutex::lock`, `RwLock::read`, `RwLock::write`, `Condvar::wait`, `Once`, `OnceLock::get_or_init`, `LazyLock`, `Barrier::wait` | `BL107` |
+| `thread::sleep`, `thread::park`, `JoinHandle::join`, starting a thread | `BL107` |
+| Sending, receiving and dropping an end of an `mpsc` channel, including `try_recv` and `try_send` | `BL107`. They take a lock inside the channel |
+| An operation with the service `fs`, `net`, `stdio` or `process`, except for reading a process ID. This includes closing a file and sockets set to return at once, because their type does not show it | `BL107` |
+| Reading or changing an environment variable, `std::process::exit` | `BL107`. The environment has a lock, and `exit` flushes the standard output |
+| `HashMap::new` with the default hasher | `BL107`. The [first seed](#trait-objects-and-hash-tables) can come from a file |
+| `env::args`, `env::current_dir`, `env::current_exe`, a thread-local value that needs a destructor | `BL201`. Nobody reviewed their waits |
+| Any `asm!` block, also a [`pure`](counts.md#assembly) one | `BL202`. No option promises that the block does not wait |
+| Foreign functions, unresolved calls through `dyn` or a function pointer | `BL201` |
+
+A pass is no promise about time.
+
+- A loop can run for any length, and so can a loop that spins until another thread is done
+- The global allocator can take a lock or ask the operating system for memory. Add `no_alloc` to exclude heap requests. Releasing memory also calls the allocator
+- The operating system can suspend the thread, or load a page from a disk
+- Panic hooks, the runtime that unwinds and the end of the process are outside the check
+- A future or a guard that the function returns can wait later, in the caller
+- In a generic contract, the operations under `through its caller` can wait. Check a concrete caller
+
+A result with such a contract lists the assumption `unseen-waits`, and the text output repeats that the clause is not a time limit.
 
 ### Bare descriptors
 
@@ -321,7 +370,8 @@ These use no service and no heap storage, so they can appear in every contract.
 | `support::integer-arithmetic` | Computes with its arguments |
 | `support::error-kind` | Reads the kind of an `io::Error` |
 | `support::cpu-features` | The pinned x86-64 detector reads CPU registers and stores three atomic words. This build has no environment override, heap requests, buffer copies or loops |
-| `support::lock` | Changes a lock word, and can park or wake a thread |
+| `support::lock` | Changes a lock word, and can park or wake a thread. Parking is a [wait](#waiting) |
+| `support::wake` | Wakes a thread that waits for a lock or a signal, and does not wait for it to run |
 | `support::deallocate` | Returns storage and requests none |
 | `support::panic-machinery` | Starts a panic. See the assumption below |
 | `support::process-termination` | Ends the process, including `ExitCode::exit_process`. See the assumption below |
@@ -337,6 +387,7 @@ A result lists the boundaries that it relied on.
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The checker does not look inside the global allocator or `System`. It assumes that they use no service, that every request ends, and that they copy nothing except the contents of a block they resize. If your program installs its own `GlobalAlloc`, review that code yourself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
+| `unseen-waits` | Listed when a contract has `no_block`. The operating system and the global allocator can stop a thread at any operation, for example for a page fault or a lock of the allocator. Panic hooks and what the process does after it ends are outside the check too. See [waiting](#waiting) |
 | `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. See [what a pure block covers](counts.md#assembly) |
 
 These hold for every result.
@@ -426,7 +477,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
-An unknown that can affect services always fails its contract. The current rules mark every unknown as affecting services and allocation.
+An unknown says which facts it hides. One that can affect services fails every contract. One that hides only whether an operation can wait fails contracts with `no_block`, and is listed under `unknowns` for the others.
 
 ### Builds
 

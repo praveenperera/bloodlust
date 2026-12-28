@@ -58,7 +58,9 @@ pub enum Callback {
 /// How much of an operation a rule accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
-    /// Everything, for services and allocation, so the body is not visited
+    /// Everything about services and allocation, so the body is not visited
+    ///
+    /// Every other fact has a review of its own
     Complete,
     /// Everything except the formatting callbacks inside the last argument, a `fmt::Arguments`
     ExceptArguments,
@@ -133,8 +135,8 @@ enum Storage {
     Other,
 }
 
-/// Dimension of a missing fact, which nothing narrows in the first inventory
-pub const UNKNOWN_DIMENSION: UnknownDimension = UnknownDimension::Both;
+/// Dimension of a call or a form that the walk cannot follow, which can do anything
+pub const UNKNOWN_DIMENSION: UnknownDimension = UnknownDimension::All;
 
 /// Rules, bound to the crates of one compilation
 pub struct RuleBook<'tcx> {

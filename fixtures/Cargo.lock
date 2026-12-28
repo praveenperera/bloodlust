@@ -388,6 +388,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "matrix-engine"
+version = "0.0.0"
+
+[[package]]
 name = "matrix-incomplete"
 version = "0.0.0"
 dependencies = [
@@ -412,6 +416,14 @@ dependencies = [
 [[package]]
 name = "matrix-support"
 version = "0.0.0"
+
+[[package]]
+name = "matrix-waiting"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+ "matrix-engine",
+]
 
 [[package]]
 name = "memchr"

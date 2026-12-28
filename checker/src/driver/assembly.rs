@@ -5,7 +5,7 @@
 
 use bloodlust_checker::{
     bounds::{Event, Fact, Metric},
-    graph::UnknownReason,
+    graph::{UnknownDimension, UnknownReason},
 };
 use rustc_ast::InlineAsmOptions;
 
@@ -27,6 +27,17 @@ impl Assembly {
             Self::Pure
         } else {
             Self::Opaque
+        }
+    }
+
+    /// What the walk still does not know after the block
+    ///
+    /// Outputs that depend only on the inputs rule out a service and the heap. The compiler does
+    /// not rule out an instruction that stops the processor for a while, so waiting stays open
+    pub(super) const fn hidden(self) -> UnknownDimension {
+        match self {
+            Self::Pure => UnknownDimension::Waiting,
+            Self::Opaque => super::rules::UNKNOWN_DIMENSION,
         }
     }
 

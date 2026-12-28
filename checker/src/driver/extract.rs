@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use bloodlust_checker::{
     bounds::{self, Block, BlockId, Body, Bound, Edge, End, Event, Fact, Metric, Program, Returns},
     graph::{
-        self, Graph, GraphBuilder, NodeBody, NodeId, Observation, SourceLocation, UnknownReason,
+        self, Graph, GraphBuilder, NodeBody, NodeId, Observation, SourceLocation, UnknownDimension,
+        UnknownReason,
     },
     quantities::{Count, Counts, Operation, Position, Quantities},
     report::RootReport,
@@ -24,6 +25,16 @@ use super::{
     walk::Walker,
     work,
 };
+
+/// Counts and steps that a gap of the graph hides
+fn gap(missing: graph::Unknown) -> Vec<Event> {
+    match missing.dimension {
+        UnknownDimension::Waiting => Vec::new(),
+        UnknownDimension::Effects | UnknownDimension::Allocation | UnknownDimension::All => {
+            unknown(missing.reason)
+        }
+    }
+}
 
 /// Independent facts that an opaque call can hide
 fn unknown(reason: UnknownReason) -> Vec<Event> {
@@ -214,7 +225,7 @@ impl Recording {
         current.site = site;
         for observation in observations {
             if let graph::Fact::Unknown(missing) = observation.fact {
-                current.events.extend(unknown(missing.reason));
+                current.events.extend(gap(missing));
             }
         }
         // a stored callback can be called repeatedly, at a different instruction
@@ -524,7 +535,7 @@ impl Input {
             }
         }
         let (events, callee) = match node {
-            NodeBody::Opaque { missing, .. } => (unknown(missing.reason), None),
+            NodeBody::Opaque { missing, .. } => (gap(*missing), None),
             NodeBody::Reviewed(_) => (leaf(&rule.expect("reviewed node has a rule")), None),
             NodeBody::Analyzed {
                 observations,
@@ -539,7 +550,7 @@ impl Input {
                 let mut events: Vec<_> = observations
                     .iter()
                     .flat_map(|observation| match observation.fact {
-                        graph::Fact::Unknown(missing) => unknown(missing.reason),
+                        graph::Fact::Unknown(missing) => gap(missing),
                         _ => Vec::new(),
                     })
                     .collect();

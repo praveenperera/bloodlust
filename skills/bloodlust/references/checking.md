@@ -147,6 +147,8 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 `BL101` is an undeclared service, and `BL102` a possible allocation under a limit of zero. Both mean that a path exists in the code. They don't mean that a run takes it.
 
+`BL107` means that a `no_block` contract reaches an operation that may wait. The path can go through a destructor or a dependency. `waiting unknown` means that nobody reviewed the operation for waits, which is no pass.
+
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 In the JSON result `findings` has every reason for a failure. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.

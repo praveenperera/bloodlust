@@ -11,7 +11,9 @@ use serde_json::json;
 
 use crate::{
     Control,
-    controls::{Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED},
+    controls::{
+        Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED, WAITING,
+    },
     harness::{
         Consumer, Profile, Selection, Target, TempDir, check_fixture, fixtures,
         plain_library_build, refuse_fixture, stable_cargo,
@@ -22,9 +24,10 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 9] = [
+pub const JOBS: [(&str, Sequence); 10] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
+    ("edited engine", edited_engine),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
     ("another default profile", default_profile),
@@ -256,6 +259,78 @@ fn apply(transform: fn(u8) -> u8, value: u8) -> u8 {
         "renderer with a restored palette",
         "renderer with an edited direct dependency",
         "renderer with a restored direct dependency",
+    ]
+    .map(|name| control(profile, name))
+    .into()
+}
+
+/// Adds waits to a dependency that has no contract of its own
+fn edited_engine(profile: Profile) -> Vec<Control> {
+    const ENGINE: &str = "static-matrix/engine/src/lib.rs";
+    const LOOP: &str = "for (sample, voice) in out.iter_mut().zip(voice) {";
+    let consumer = Consumer::new("engine");
+    WAITING.run_copy(&consumer, profile);
+
+    // the caller declares no service, so the file breaks two promises
+    let lock = ("BL107", "Mutex::lock_contended");
+    let edits = [
+        (
+            "static LEVEL: std::sync::Mutex<f32> = std::sync::Mutex::new(1.0);
+             let level = LEVEL.lock().map_or(0.0, |level| *level) * gain;
+             let gain = level;",
+            vec![lock],
+        ),
+        (
+            "let _file: Option<std::fs::File> = None;",
+            vec![
+                ("BL101", "drop of std::fs::File"),
+                ("BL107", "drop of std::fs::File"),
+            ],
+        ),
+        (
+            "unsafe extern \"C\" { safe fn getpid() -> i32; }
+             let _ = getpid();",
+            vec![("BL201", "getpid")],
+        ),
+    ];
+    for (edit, expected) in edits {
+        let original = consumer.edit(ENGINE, LOOP, &format!("{edit}\n    {LOOP}"));
+        let checked = consumer.check(WAITING.selection, profile);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        let root = |path: &str| roots.iter().find(|root| root["path"] == path).unwrap();
+        let found = root("crate::dependency")["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                let witness = &finding["witnesses"][0];
+                assert_eq!(witness["steps"][0]["callee"], "matrix_engine::mix");
+                (
+                    finding["code"].as_str().unwrap(),
+                    witness["operation"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for ((code, operation), (expected, name)) in found.into_iter().zip(expected) {
+            assert_eq!(code, expected);
+            assert!(operation.ends_with(name), "{operation}");
+        }
+        assert_eq!(root("crate::atomic_add")["verdict"], "pass");
+        // a pass must not read like a promise about time
+        for text in ["assumes: ", "unseen-waits", "\nno_block: not a time limit."] {
+            assert!(checked.stderr.contains(text), "{}", checked.stderr);
+        }
+        consumer.write(ENGINE, &original);
+    }
+    WAITING.run_copy(&consumer, profile);
+
+    [
+        "engine with a lock",
+        "engine that closes a file",
+        "engine with a foreign call",
+        "restored engine",
     ]
     .map(|name| control(profile, name))
     .into()

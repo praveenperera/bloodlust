@@ -632,6 +632,8 @@ pub struct Contract {
     pub copies: Option<u64>,
     /// Require a successful charge on each reachable cycle
     pub steps: bool,
+    /// Forbid every operation that can wait
+    pub no_block: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -648,6 +650,7 @@ struct ContractWire {
 enum ClauseWire {
     Copies { limit: u64 },
     Steps {},
+    NoBlock {},
 }
 
 /// Clause that a contract lists more than once
@@ -659,11 +662,12 @@ impl From<Contract> for ContractWire {
     fn from(contract: Contract) -> Self {
         let copies = contract.copies.map(|limit| ClauseWire::Copies { limit });
         let steps = contract.steps.then_some(ClauseWire::Steps {});
+        let no_block = contract.no_block.then_some(ClauseWire::NoBlock {});
 
         Self {
             effects: contract.effects,
             allocation: contract.allocation,
-            clauses: copies.into_iter().chain(steps).collect(),
+            clauses: copies.into_iter().chain(steps).chain(no_block).collect(),
         }
     }
 }
@@ -677,6 +681,7 @@ impl TryFrom<ContractWire> for Contract {
             allocation: wire.allocation,
             copies: None,
             steps: false,
+            no_block: false,
         };
         for clause in wire.clauses {
             let (name, is_repeated) = match clause {
@@ -684,6 +689,9 @@ impl TryFrom<ContractWire> for Contract {
                     ("copies", contract.copies.replace(limit).is_some())
                 }
                 ClauseWire::Steps {} => ("steps", std::mem::replace(&mut contract.steps, true)),
+                ClauseWire::NoBlock {} => {
+                    ("no-block", std::mem::replace(&mut contract.no_block, true))
+                }
             };
             if is_repeated {
                 return Err(DuplicateClause(name));
@@ -720,6 +728,9 @@ impl Display for Contract {
         if self.steps {
             f.write_str(", steps")?;
         }
+        if self.no_block {
+            f.write_str(", no_block")?;
+        }
 
         Ok(())
     }
@@ -742,6 +753,8 @@ pub struct MarkerRecord {
     pub bytes: Option<u64>,
     /// Presence of `steps`
     pub steps: bool,
+    /// Presence of `no_block`
+    pub no_block: bool,
     /// Value of `copies`, when present
     pub copies: Option<u64>,
 }
@@ -803,6 +816,7 @@ impl TryFrom<MarkerRecord> for Contract {
             allocation,
             copies: record.copies,
             steps: record.steps,
+            no_block: record.no_block,
         })
     }
 }
@@ -1241,6 +1255,7 @@ mod tests {
             bytes,
             copies: None,
             steps: false,
+            no_block: false,
         };
 
         assert_eq!(
@@ -1248,6 +1263,7 @@ mod tests {
             Ok(Contract {
                 copies: None,
                 steps: false,
+                no_block: false,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()
@@ -1282,24 +1298,26 @@ mod tests {
             allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(2), None).unwrap()),
             copies: Some(1),
             steps: true,
+            no_block: true,
         };
         let stored = json!({
             "effects": ["clock"],
             "allocation": {"kind": "limited", "allocations": 2},
-            "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}],
+            "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}, {"kind": "no-block"}],
         });
 
         assert_eq!(to_value(contract).unwrap(), stored);
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1), steps"
+            "effects(clock), budget(allocations = 2, copies = 1), steps, no_block"
         );
         let plain = Contract {
             effects: ServiceSet::EMPTY,
             allocation: AllocationPolicy::StaticOnly,
             copies: Some(0),
             steps: false,
+            no_block: false,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }

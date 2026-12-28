@@ -1,0 +1,1133 @@
+{
+  "schema": 2,
+  "package": "matrix-waiting",
+  "target": {
+    "kind": "lib",
+    "name": "matrix_waiting"
+  },
+  "features": [],
+  "roots": [
+    {
+      "path": "crate::everyday::integers",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::floats",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::waves",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_index",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_sum",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_chunks",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_copy",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_fill",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_sort_unstable",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_sort",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::slice_search",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::text_parse",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::text_format",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::text_push",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_create",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_push",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_extend",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_resize",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_reserve",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_shrink",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_remove",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_clone",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_collect",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::vec_drop",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::deque",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::boxed",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::rc",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::arc",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::table_get",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::table_insert",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::tree",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::scratch",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::scratch_scope",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::steps",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "steps"
+        },
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::cells",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::atomic_load_store",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::atomic_exchange",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::atomic_update",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::try_lock_write",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::try_read",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::try_write",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::owned_lock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::once_get",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::thread_local_cell",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::clock",
+      "effects": [
+        "clock"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::everyday::catch",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_add",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::try_lock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::spin",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::mutex",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::rwlock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::rwlock_write",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::condvar",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::condvar_timeout",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::sleep",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::park",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::park_timeout",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::join",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::recv",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::try_recv",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::send",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::sync_send",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::once_lock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::barrier",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::lazy_lock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::scope",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::hidden_file",
+      "effects": [
+        "fs"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::park_in_drop",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::park_in_cleanup",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::caught",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::dependency",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::close_file",
+      "effects": [
+        "fs"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::print",
+      "effects": [
+        "stdio"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::receive",
+      "effects": [
+        "net"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::exit",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::abort",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::variable",
+      "effects": [
+        "env"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::arguments",
+      "effects": [
+        "env"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::arguments_without_promise",
+      "effects": [
+        "env"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": []
+    },
+    {
+      "path": "crate::foreign",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::yield_now",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::pure_assembly",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::pure_assembly_without_promise",
+      "effects": [],
+      "allocation": {
+        "kind": "none"
+      },
+      "clauses": []
+    },
+    {
+      "path": "crate::dynamic",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::generic<V>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::generic_with_lock",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::guarded_storage",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::thread_local_with_destructor",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::notify",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::notify_all",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::unpark",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "copies",
+          "limit": 0
+        },
+        {
+          "kind": "steps"
+        },
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
+      "path": "crate::unlock_shared",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    }
+  ]
+}

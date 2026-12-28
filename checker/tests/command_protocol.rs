@@ -398,7 +398,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, checks: &[Value]) -> Va
         "scope": {"kind": "concrete"},
         "declared": {"effects": effects, "allocation": allocation, "clauses": []},
         "checks": checks,
-        "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
+        "inferred": {"effects": [], "may_allocate": false, "may_wait": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
       "bounds": {"kind": "unchecked"},
@@ -423,7 +423,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 9,
+        "rules_version": 10,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), &[services.clone(), zero, guard.clone()]),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), std::slice::from_ref(&services)),
@@ -449,7 +449,7 @@ fn fail_draw(report: &mut Value, code: &str, violation: Value, inferred: Value) 
             "potential-allocation" => "allocation",
             _ => violation["unknown"]["dimension"].as_str().unwrap(),
         };
-        let is_concerned = [dimension, "both"].contains(&subject);
+        let is_concerned = [dimension, "all"].contains(&subject);
         draw["checks"][index]["outcome"] = json!(if is_concerned { outcome } else { "pass" });
     }
     draw["inferred"] = inferred;
@@ -558,8 +558,8 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
 
 #[test]
 fn findings_are_a_complete_run_with_status_1() {
-    let unknown = |reason: &str| json!({"reason": reason, "dimension": "both"});
-    let inferred = |effects: Value, may_allocate: bool, unknowns: Value| json!({"effects": effects, "may_allocate": may_allocate, "unknowns": unknowns});
+    let unknown = |reason: &str| json!({"reason": reason, "dimension": "all"});
+    let inferred = |effects: Value, may_allocate: bool, unknowns: Value| json!({"effects": effects, "may_allocate": may_allocate, "may_wait": false, "unknowns": unknowns});
     let cases = [
         (
             DiagnosticCode::ForbiddenService,
@@ -634,7 +634,7 @@ fn only_hash_seeds_explain_random_state() {
         &mut setup.report,
         "BL101",
         json!({"kind": "forbidden-service", "service": "fs"}),
-        json!({"effects": ["fs"], "may_allocate": false, "unknowns": []}),
+        json!({"effects": ["fs"], "may_allocate": false, "may_wait": false, "unknowns": []}),
     );
     for (rule, seed) in [("fs::hash-seed", true), ("fs::read", false)] {
         setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
@@ -664,7 +664,7 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
             &mut setup.report,
             DiagnosticCode::PotentialAllocation.as_str(),
             json!({"kind": "potential-allocation"}),
-            json!({"effects": [], "may_allocate": true, "unknowns": []}),
+            json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
         );
         setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
         let outcome = setup.check();
@@ -690,12 +690,12 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
     }
 
     let mut setup = Setup::new("panic-payload");
-    let unknown = json!({"reason": "dynamic-dispatch", "dimension": "both"});
+    let unknown = json!({"reason": "dynamic-dispatch", "dimension": "all"});
     fail_draw(
         &mut setup.report,
         DiagnosticCode::UnresolvedCall.as_str(),
         json!({"kind": "unknown", "unknown": unknown}),
-        json!({"effects": [], "may_allocate": false, "unknowns": [unknown]}),
+        json!({"effects": [], "may_allocate": false, "may_wait": false, "unknowns": [unknown]}),
     );
     let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
     witness["rule"] = Value::Null;
@@ -759,12 +759,12 @@ fn only_a_zero_limit_explains_exhaustion() {
 #[test]
 fn mixed_violations_count_once_and_only_unknowns_are_undecided() {
     let mut setup = Setup::new("mixed");
-    let unknown = json!({"reason":"function-pointer","dimension":"both"});
+    let unknown = json!({"reason":"function-pointer","dimension":"all"});
     fail_draw(
         &mut setup.report,
         "BL201",
         json!({"kind":"unknown","unknown":unknown}),
-        json!({"effects":[], "may_allocate":false, "unknowns":[unknown]}),
+        json!({"effects":[], "may_allocate":false, "may_wait": false, "unknowns":[unknown]}),
     );
     let roots = &mut setup.report["roots"];
     roots[1]["inferred"] = roots[0]["inferred"].clone();
@@ -800,7 +800,7 @@ fn generated_places_name_the_owner_and_the_operation() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     finding["sources"] = json!(3);
@@ -833,12 +833,12 @@ fn generated_places_name_the_owner_and_the_operation() {
 #[test]
 fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
     let mut setup = Setup::new("inside-std");
-    let unknown = json!({"reason":"dynamic-dispatch","dimension":"both"});
+    let unknown = json!({"reason":"dynamic-dispatch","dimension":"all"});
     fail_draw(
         &mut setup.report,
         "BL201",
         json!({"kind":"unknown","unknown":unknown}),
-        json!({"effects":[], "may_allocate":false, "unknowns":[unknown]}),
+        json!({"effects":[], "may_allocate":false, "may_wait": false, "unknowns":[unknown]}),
     );
     let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
     witness["steps"][0]["callee"] = json!("alloc::vec::Vec::push");
@@ -863,7 +863,7 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     let mut direct = finding["witnesses"][0].clone();
@@ -913,7 +913,7 @@ fn both_limits_state_the_number_omitted() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     let paths = (1..=16)
@@ -1096,7 +1096,7 @@ fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
         &mut both.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
     );
     both.expect["roots"].as_array_mut().unwrap().remove(1);
     assert_eq!(both.check().mismatches().len(), 1);
@@ -1413,7 +1413,7 @@ fn a_failed_build_never_counts_as_findings() {
         &mut setup.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
     );
     setup.on_build = format!("{BUILD_ONCE}\necho 'error[E0308]: mismatched types' >&2\nexit 101");
     let outcome = setup.check();
@@ -2080,7 +2080,7 @@ fn inventory_prints_what_check_expects() {
         &mut setup.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
     );
     let printed = setup.run(&INVENTORY);
     assert_eq!(printed.code, Some(0), "{}", printed.stderr);

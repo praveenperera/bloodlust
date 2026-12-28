@@ -241,6 +241,8 @@ pub(super) const INTRINSICS: &[&str] = &[
 ];
 
 /// Exact LLVM symbols of the pinned x86 integer and vector operations, sorted for lookup
+///
+/// The hint of a spin loop is among them. It delays the next instruction and waits for nothing
 pub(super) const X86: &[&str] = &[
     "llvm.x86.addcarry.32",
     "llvm.x86.addcarry.64",
@@ -1151,6 +1153,7 @@ pub(super) const X86: &[&str] = &[
     "llvm.x86.sse2.packssdw.128",
     "llvm.x86.sse2.packsswb.128",
     "llvm.x86.sse2.packuswb.128",
+    "llvm.x86.sse2.pause",
     "llvm.x86.sse2.pavg.b",
     "llvm.x86.sse2.pavg.w",
     "llvm.x86.sse2.pmadd.wd",

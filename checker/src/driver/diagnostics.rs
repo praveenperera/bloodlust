@@ -4,7 +4,7 @@ use std::{env, fs, io, process::ExitCode};
 
 use bloodlust_checker::{
     command::{DISPLAY_PLACES, hash_seed_help},
-    graph::SourceLocation,
+    graph::{SourceLocation, UNREVIEWED_WAIT},
     quantities::{Count, Movement, Quantities},
     report::{DriverReport, Violation},
     work::Coverage,
@@ -127,6 +127,12 @@ impl Callbacks for Diagnostics {
                     }
                     Violation::PotentialAllocation {} => {
                         "can allocate with a limit of zero".to_owned()
+                    }
+                    Violation::PotentialWait {} => {
+                        "can wait for a lock, a thread, a timer or I/O".to_owned()
+                    }
+                    Violation::Unknown { unknown } if unknown == UNREVIEWED_WAIT => {
+                        "uses an operation without a review of its waits".to_owned()
                     }
                     Violation::Unknown { unknown } => {
                         format!("cannot be verified ({:?})", unknown.reason)

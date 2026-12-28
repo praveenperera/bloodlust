@@ -225,7 +225,7 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `features` lists exactly the features that are enabled in the package, including `default`
 - `roots` lists every function with a contract, at least one
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
-- `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}` and `steps` is `{"kind": "steps"}`
+- `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}` and `no_block` is `{"kind": "no-block"}`
 
 `no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
 
@@ -277,6 +277,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `allocation` | `no_alloc`, `no_alloc(static)`, `budget(allocations = n)`, `budget(bytes = n)` |
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
+| `no-block` | `no_block` |
 
 `evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`.
 
@@ -291,7 +292,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
 
-`findings` has all reasons for a failure. Service and allocation findings have `witnesses`, a call path for each place. The other findings come from the control flow and have `paths`, which repeat positions from `bounds`:
+`findings` has all reasons for a failure. Findings about services, allocation and waiting have `witnesses`, a call path for each place. The other findings come from the control flow and have `paths`, which repeat positions from `bounds`:
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
@@ -323,6 +324,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `BL104` | The function can make more logical copies than its limit, or repeat a copy without a bound | 1 |
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
+| `BL107` | A `no_block` contract can [wait](rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |

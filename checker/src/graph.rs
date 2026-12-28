@@ -96,8 +96,10 @@ pub enum UnknownDimension {
     Effects,
     /// Only allocation
     Allocation,
-    /// Services and allocation
-    Both,
+    /// Only waiting
+    Waiting,
+    /// Everything that a contract can ask about the reachable operations
+    All,
 }
 
 /// Why a fact could not be established
@@ -117,7 +119,7 @@ pub enum UnknownReason {
     DynamicDispatch,
     /// Foreign function without a rule
     RawFfi,
-    /// Dependency body that is neither available nor covered by a rule
+    /// Dependency body that is not available, and no rule covers the fact
     OpaqueDependency,
     /// Type parameter left unresolved at the call
     UnresolvedGeneric,
@@ -204,6 +206,8 @@ pub enum Fact {
     ///
     /// It holds for every allocator, so it says nothing about the heap
     MayExhaust,
+    /// The operation can wait for a lock, another thread, a timer or I/O
+    MayWait,
     /// The operation can do something that was not established
     Unknown(Unknown),
 }
@@ -272,7 +276,27 @@ pub struct Edge {
     pub site: Option<Site>,
 }
 
-/// Facts of a reviewed operation, complete for both dimensions
+/// Whether an operation can wait, for one that a rule describes in place of its body
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Waiting {
+    /// It returns without waiting for anything
+    Never,
+    /// It can wait, even if it usually does not
+    Possible,
+    /// Nobody reviewed it for this fact
+    Unreviewed,
+}
+
+/// Fact that is missing when a rule hides a body and says nothing about waiting
+#[cfg_attr(verus_only, verus_verify)]
+pub const UNREVIEWED_WAIT: Unknown = Unknown {
+    reason: UnknownReason::OpaqueDependency,
+    dimension: UnknownDimension::Waiting,
+};
+
+/// Facts of a reviewed operation, complete for services and allocation
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct ReviewedLeaf {
@@ -284,6 +308,8 @@ pub struct ReviewedLeaf {
     pub may_allocate: bool,
     /// Whether the operation can end in the allocation error handler
     pub may_exhaust: bool,
+    /// Whether the operation can wait
+    pub waiting: Waiting,
 }
 
 /// How the behavior of an instance is known
@@ -459,7 +485,22 @@ impl Node {
                     proof! { proof::lemma_last_is_listed(sources@); }
                 }
                 #[cfg(verus_only)]
-                proof! { proof::lemma_still_listed(with_allocation, sources@); }
+                proof_decl! {
+                    proof::lemma_still_listed(with_allocation, sources@);
+                    let ghost with_exhaustion = sources@;
+                }
+                let waiting = match leaf.waiting {
+                    Waiting::Never => None,
+                    Waiting::Possible => Some(Fact::MayWait),
+                    Waiting::Unreviewed => Some(Fact::Unknown(UNREVIEWED_WAIT)),
+                };
+                if let Some(fact) = waiting {
+                    sources.push(self.as_source(fact, Some(&leaf.rule)));
+                    #[cfg(verus_only)]
+                    proof! { proof::lemma_last_is_listed(sources@); }
+                }
+                #[cfg(verus_only)]
+                proof! { proof::lemma_still_listed(with_exhaustion, sources@); }
             }
             NodeBody::Opaque { missing, .. } => {
                 sources.push(self.as_source(Fact::Unknown(*missing), None));
@@ -997,6 +1038,7 @@ fn local_facts(node: &Node) -> Inferred {
     let mut facts = Inferred {
         effects: ServiceSet::EMPTY,
         may_allocate: false,
+        may_wait: false,
         unknowns: BTreeSet::new(),
     };
     #[cfg(verus_only)]
@@ -1018,6 +1060,7 @@ fn local_facts(node: &Node) -> Inferred {
                 facts.effects.insert(service);
             }
             Fact::MayAllocate => facts.may_allocate = true,
+            Fact::MayWait => facts.may_wait = true,
             // no contract depends on it, so `judge` looks for it from each root instead
             Fact::MayExhaust => {}
             Fact::Unknown(unknown) => {
@@ -1062,10 +1105,14 @@ fn local_facts(node: &Node) -> Inferred {
 fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
     let effects = caller.effects.union(callee.effects);
     let may_allocate = caller.may_allocate || callee.may_allocate;
+    let may_wait = caller.may_wait || callee.may_wait;
 
-    let mut has_grown = effects != caller.effects || may_allocate != caller.may_allocate;
+    let mut has_grown = effects != caller.effects
+        || may_allocate != caller.may_allocate
+        || may_wait != caller.may_wait;
     caller.effects = effects;
     caller.may_allocate = may_allocate;
+    caller.may_wait = may_wait;
     let unknowns = callee.unknowns.iter();
     #[cfg(verus_only)]
     proof! { proof::lemma_visits_set(unknowns.remaining(), callee.unknowns@); }
@@ -1073,12 +1120,14 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
         proof::is_sound(*caller),
         caller.effects == effects,
         caller.may_allocate == may_allocate,
+        caller.may_wait == may_wait,
         proof::visits_set(iter.seq(), callee.unknowns@),
         forall|u: Unknown| #[trigger] caller.unknowns@.contains(u)
             <==> old(caller).unknowns@.contains(u) || proof::comes_before(iter.seq(), iter.index() as int, u),
         !has_grown ==> effects == old(caller).effects && may_allocate == old(caller).may_allocate
-            && caller.unknowns@ == old(caller).unknowns@,
+            && may_wait == old(caller).may_wait && caller.unknowns@ == old(caller).unknowns@,
         has_grown ==> effects != old(caller).effects || may_allocate != old(caller).may_allocate
+            || may_wait != old(caller).may_wait
             || exists|u: Unknown| #[trigger] caller.unknowns@.contains(u) && !old(caller).unknowns@.contains(u),
     ))]
     for unknown in unknowns {
@@ -1501,6 +1550,7 @@ impl<'a> Reach<'a> {
         let fact = match violation {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
+            Violation::PotentialWait {} => Fact::MayWait,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         };
         let index = Routes::index(self.nodes, callers, cache, fact);
@@ -1808,6 +1858,7 @@ mod tests {
             contract: Contract {
                 copies: None,
                 steps: false,
+                no_block: false,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },
