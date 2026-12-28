@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub mod compare;
+pub mod selection;
 #[path = "facts/stored.rs"]
 mod stored;
 

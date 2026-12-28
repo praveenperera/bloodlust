@@ -7,6 +7,7 @@ use bloodlust_checker::{
         BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
         PlaceFact,
         compare::{Bound, BuildField, Cause, Change, Metric, Side, compare},
+        selection::{Fact, Outcome, Selection, SelectionError},
     },
     graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
     policy::{Profile, RunId, Service, Target, TargetKind},
@@ -470,5 +471,185 @@ fn a_gap_retains_its_reason_and_a_different_build_needs_a_new_judgment() {
             BuildField::Profile,
             BuildField::Rules,
         ])
+    );
+}
+
+fn select<'a>(base: &'a FactsReport, facts: &[&str]) -> Result<Selection<'a>, SelectionError> {
+    Selection::parse(
+        &json!({"schema":1, "keep":[{"function":"crate::a", "facts":facts}]}).to_string(),
+        base,
+    )
+}
+
+#[test]
+fn selection_refuses_unknown_and_duplicate_promises_before_comparison() {
+    let mut a = body("a", &[MISSING], &[]);
+    a.counts.copies = unknown();
+    let base = report(inferred(vec![a]));
+    assert!(matches!(
+        select(&base, &["copies"]),
+        Err(SelectionError::Unknown(_, Fact::Copies))
+    ));
+    assert!(matches!(
+        select(&base, &["waiting"]),
+        Err(SelectionError::Unknown(_, Fact::Waiting))
+    ));
+    assert!(matches!(
+        select(&base, &["services", "services"]),
+        Err(SelectionError::DuplicateFact(_, Fact::Services))
+    ));
+    assert!(matches!(
+        select(&base, &[]),
+        Err(SelectionError::EmptyFacts(_))
+    ));
+    let input = r#"{"schema":1,"keep":[{"function":"crate::a","facts":["services","variation"]}]}"#;
+    let selection = Selection::parse(input, &base).unwrap();
+    assert_eq!(
+        selection.check(&base).unwrap().functions,
+        BTreeMap::from([(&base.bodies()[0].key.path, Outcome::Kept)])
+    );
+    for bad in [
+        input.replace("schema\":1", "schema\":2"),
+        input.replace("schema\":1", "schema\":1,\"schema\":1"),
+        input.replace("keep", "extra\":1,\"keep"),
+        input.replace("facts", "extra\":1,\"facts"),
+        input.replace("services", "typo"),
+        input.replace("crate::a", "crate::absent"),
+        input.replace("crate::a", "a"),
+        input.replace(
+            "}]}",
+            r#"},{"function":"crate::a","facts":["allocation"]}]}"#,
+        ),
+        r#"{"schema":1,"keep":[]}"#.into(),
+    ] {
+        assert!(Selection::parse(&bad, &base).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn each_selected_loss_names_its_place_and_unselected_changes_stay_advice() {
+    let base = report(vec![body("a", &[], &[1]), body("b", &[], &[])]);
+    let a = &base.bodies()[0].key;
+    let b = &base.bodies()[1].key;
+    for (name, fact, change) in [
+        ("services", CLOCK, Change::Added(CLOCK)),
+        ("allocation", HEAP, Change::Added(HEAP)),
+        ("waiting", WAIT, Change::Added(WAIT)),
+        ("waiting", MISSING, Change::Added(MISSING)),
+        ("variation", VARY, Change::Added(VARY)),
+        (
+            "copies",
+            COPY,
+            Change::Bound(Metric::Copies, Bound::Finite(0), Bound::Finite(1)),
+        ),
+    ] {
+        let mut entries = base.bodies().to_vec();
+        entries[1].places.push(place(fact));
+        if fact == COPY {
+            for entry in &mut entries {
+                entry.counts.copies = finite(1);
+            }
+        }
+        let current = report(inferred(entries));
+        let judgment = select(&base, &[name]).unwrap().check(&current).unwrap();
+        let cause = Cause::Place(Side::After, b, 0);
+        assert_eq!(
+            judgment.functions,
+            BTreeMap::from([(
+                &a.path,
+                Outcome::Lost(BTreeMap::from([(cause, vec![change.clone()])]))
+            )])
+        );
+        assert_eq!(
+            judgment.advice,
+            BTreeMap::from([(cause, BTreeMap::from([(b, vec![change])]))])
+        );
+        let unrelated = select(&base, &[if fact == CLOCK { "waiting" } else { "services" }])
+            .unwrap()
+            .check(&current)
+            .unwrap();
+        assert_eq!(unrelated.functions[&a.path], Outcome::Kept);
+        assert_eq!(unrelated.advice, compare(&base, &current).unwrap());
+    }
+}
+
+#[test]
+fn a_higher_or_unknown_count_fails_but_a_lower_one_passes() {
+    let mut a = body("a", &[HEAP], &[]);
+    a.counts.allocations = finite(3);
+    let base = report(inferred(vec![a.clone()]));
+    let selected = select(&base, &["allocation-bound"]).unwrap();
+    for (limit, expected) in [
+        (finite(4), Bound::Finite(4)),
+        (unknown(), Bound::Unknown),
+        (repeated(), Bound::Repeated),
+    ] {
+        a.counts.allocations = limit;
+        let current = report(inferred(vec![a.clone()]));
+        let review = selected.check(&current).unwrap();
+        assert_eq!(
+            review.functions[&a.key.path],
+            Outcome::Lost(BTreeMap::from([(
+                Cause::CountOnly(&a.key, Metric::Allocations),
+                vec![Change::Bound(
+                    Metric::Allocations,
+                    Bound::Finite(3),
+                    expected
+                )]
+            )]))
+        );
+    }
+    a.counts.allocations = finite(1);
+    let current = report(inferred(vec![a.clone()]));
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&a.key.path],
+        Outcome::Kept
+    );
+    let mut different = build();
+    different.profile = Profile::Release;
+    assert_eq!(
+        selected
+            .check(&make(different, vec![], vec![]).unwrap())
+            .unwrap_err()
+            .fields(),
+        &BTreeSet::from([BuildField::Profile])
+    );
+}
+
+#[test]
+fn only_definitions_are_selected_and_a_rename_is_never_automatic() {
+    let mut instance = body("a", &[], &[]);
+    instance.key.arguments.push("i32".into());
+    let base = report(vec![
+        body("a", &[], &[]),
+        instance.clone(),
+        body("b", &[], &[]),
+    ]);
+    let selected = select(&base, &["services"]).unwrap();
+    let key = &base.bodies()[0].key;
+    let current = report(inferred(vec![
+        instance,
+        body("b", &[], &[]),
+        body("c", &[], &[]),
+        body("d", &[WAIT], &[]),
+    ]));
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&key.path],
+        Outcome::Gone {
+            candidates: vec![&current.bodies()[2].key.path]
+        }
+    );
+    let gap = Gap {
+        name: "crate::a".into(),
+        source: None,
+        reason: GapReason::ExpansionCap,
+    };
+    let current = make(build(), vec![], vec![gap]).unwrap();
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&key.path],
+        Outcome::Lost(BTreeMap::from([(
+            Cause::Body(key),
+            vec![Change::Gap(GapReason::ExpansionCap)]
+        )]))
     );
 }
