@@ -119,6 +119,8 @@ pub struct Symbol {
 }
 
 /// Knowledge about 64 bits
+///
+/// Two equal values can still be two different numbers, see [`Value::is_one_number`]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// One of these numbers in ascending order, at least one
@@ -156,6 +158,17 @@ impl Value {
         match self {
             Self::Known(values) if values.len() == 1 => Some(values[0]),
             _ => None,
+        }
+    }
+
+    /// Whether every place with this value holds the same number at any one time
+    ///
+    /// Two places with one set can hold different members of it
+    pub fn is_one_number(&self) -> bool {
+        match self {
+            Self::Known(values) => values.len() == 1,
+            Self::Stack(_) | Self::Saved(_) | Self::Symbol(_) => true,
+            Self::Opaque | Self::Local => false,
         }
     }
 

@@ -570,10 +570,13 @@ impl Join<'_> {
         if !has_name(left) || !has_name(right) {
             return Value::unknown(is_local);
         }
-        if let Some((.., symbol)) = self
-            .names
-            .iter()
-            .find(|(old_left, old_right, _)| old_left == left && old_right == right)
+        // another place with this pair only holds the same number when neither side has a choice
+        if left.is_one_number()
+            && right.is_one_number()
+            && let Some((.., symbol)) = self
+                .names
+                .iter()
+                .find(|(old_left, old_right, _)| old_left == left && old_right == right)
         {
             return Value::Symbol(*symbol);
         }

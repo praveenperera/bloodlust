@@ -162,6 +162,9 @@ fn unusual_machine_code() {
             ("call_keeps_most_bytes", Above(128, 100)),
             ("call_keeps_address", Above(128, 100)),
             ("call_keeps_high_half", Unknown(GapReason::IndirectCall)),
+            ("call_joined_sets", Exact(16 + 1024)),
+            ("call_joined_copies", Exact(16 + 16)),
+            ("call_joined_unknown", Unknown(GapReason::IndirectCall)),
             ("call_selects_bit", Above(128, 88)),
             ("call_wraps_around", Exact(16 + 64)),
         ],
@@ -190,12 +193,11 @@ const SEEDS: u64 = 4;
 #[test]
 fn generated_functions() {
     let workspace = Workspace::new("generated");
-    let entries = (0..programs::FUNCTIONS)
-        .map(|number| format!("crate::f{number}"))
-        .collect::<Vec<_>>();
+    let entries = programs::entries();
     let entries = entries.iter().map(String::as_str).collect::<Vec<_>>();
     let next = AtomicU64::new(0);
     let bounded = FLAGS.map(|_| AtomicUsize::new(0));
+    let joined = AtomicUsize::new(0);
     thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
@@ -208,9 +210,14 @@ fn generated_functions() {
                     }
                     let name = format!("seed-{seed}-{kind}");
                     let path = workspace.path(&format!("{name}.rs"));
-                    fs::write(&path, programs::program(seed)).unwrap();
+                    fs::write(&path, programs::program(seed, number)).unwrap();
                     let built = workspace.compile(&name, &path, &entries, FLAGS[kind]);
-                    bounded[kind].fetch_add(built.compare().len(), Ordering::Relaxed);
+                    let (joins, functions) = built
+                        .compare()
+                        .into_keys()
+                        .partition::<Vec<_>, _>(|name| name.starts_with('j'));
+                    bounded[kind].fetch_add(functions.len(), Ordering::Relaxed);
+                    joined.fetch_add(joins.len(), Ordering::Relaxed);
                 }
             });
         }
@@ -219,9 +226,13 @@ fn generated_functions() {
     let bounded = bounded.map(AtomicUsize::into_inner);
     println!(
         "bounds per kind of build: {bounded:?} of {}",
-        entries.len() * SEEDS as usize
+        programs::FUNCTIONS * SEEDS as usize
     );
     assert!(bounded[..6].iter().all(|&count| count >= 80), "{bounded:?}");
+    let joined = joined.into_inner();
+    let joins = programs::JOINS * FLAGS.len() * SEEDS as usize;
+    println!("bounds of joined numbers: {joined} of {joins}");
+    assert!(joined >= joins / 2, "{joined} of {joins}");
 }
 
 const APP: [&str; 2] = ["crate::private::header", "crate::private::Mixer::mix"];

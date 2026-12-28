@@ -154,6 +154,33 @@ functions! {
         "lea rcx, [rip + {table}]", "sub rsp, 8", "call [rcx + rax*8]", "add rsp, 8", "2:",
         "mov eax, 1", "ret",
     ] (table = sym TABLE);
+    /// Chooses two numbers from one set, or two copies of a number, and tests only the first
+    ///
+    /// Both paths end with a jump, because the reader combines them only where jumps meet
+    joined_sets = call_joined_sets: [
+        "xor eax, eax", "xor ecx, ecx", "mov edx, 3", "test edi, 4", "jne 2f",
+        "test edi, 1", "cmove eax, edx", "cmovne ecx, edx", "jmp 3f",
+        "2:", "and edi, 1", "mov eax, edi", "mov ecx, edi", "jmp 3f",
+        "3:", "cmp rax, 0", "jne 4f", "lea rdx, [rip + {table}]",
+        "sub rsp, 8", "call [rdx + rcx*8]", "add rsp, 8", "4:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Has two copies of a number on both paths, so the test says something about the second
+    joined_copies = call_joined_copies: [
+        "test edi, 4", "jne 2f",
+        "and edi, 3", "mov eax, edi", "mov ecx, edi", "jmp 3f",
+        "2:", "and edi, 1", "mov eax, edi", "mov ecx, edi", "jmp 3f",
+        "3:", "cmp rax, 0", "jne 4f", "lea rdx, [rip + {table}]",
+        "sub rsp, 8", "call [rdx + rcx*8]", "add rsp, 8", "4:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Lets one path choose any number for the second
+    joined_unknown = call_joined_unknown: [
+        "xor eax, eax", "xor ecx, ecx", "mov edx, 3", "test edi, 4", "jne 2f",
+        "test edi, 1", "cmove eax, edx", "cmovne ecx, edx", "jmp 3f",
+        "2:", "mov ecx, edi", "and edi, 1", "mov eax, edi", "jmp 3f",
+        "3:", "cmp rax, 0", "jne 4f", "lea rdx, [rip + {table}]",
+        "sub rsp, 8", "call [rdx + rcx*8]", "add rsp, 8", "4:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+
     /// Selects a bit far below the address that is in the instruction
     selects_bit = call_selects_bit: [
         "mov rax, -640", "bts [rsp - 8], rax", "mov eax, 1", "ret",
@@ -166,7 +193,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 26] = [
+    let entries: [(&str, measure::Entry); 29] = [
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
@@ -191,6 +218,10 @@ fn main() {
         ("call_keeps_most_bytes", call_keeps_most_bytes),
         ("call_keeps_address", call_keeps_address),
         ("call_keeps_high_half", |n| call_keeps_high_half(n & 7)),
+        ("call_joined_sets", call_joined_sets),
+        ("call_joined_copies", call_joined_copies),
+        // the other path would leave the table
+        ("call_joined_unknown", |n| call_joined_unknown(n & 3)),
         ("call_selects_bit", call_selects_bit),
         ("call_wraps_around", call_wraps_around),
         // a trap on the other stack would end the measurement

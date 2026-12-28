@@ -5,6 +5,9 @@ use std::fmt::Write;
 /// Functions per program, all of them entries
 pub const FUNCTIONS: usize = 40;
 
+/// Assembly functions per program that combine numbers of several paths, all of them entries
+pub const JOINS: usize = 20;
+
 /// Random numbers that are the same in every run
 struct Random(u64);
 
@@ -26,23 +29,42 @@ impl Random {
     }
 }
 
+/// Names of all entries of a program
+pub fn entries() -> Vec<String> {
+    let functions = (0..FUNCTIONS).map(|number| format!("crate::f{number}"));
+    let joins = (0..JOINS).map(|number| format!("crate::j{number}"));
+
+    functions.chain(joins).collect()
+}
+
 /// Writes a program where each function only calls functions with a smaller number
-pub fn program(seed: u64) -> String {
+///
+/// The compiler does not change the assembly, so that part has a seed of its own
+pub fn program(seed: u64, joins: u64) -> String {
     let mut random = Random(seed);
     let mut text = String::from(
         "#![allow(warnings)]
-use std::{hint::black_box, mem::MaybeUninit, num::NonZero};
+use std::{arch::naked_asm, hint::black_box, mem::MaybeUninit, num::NonZero};
 
 #[repr(align(64))] struct Wide<T>(T);
 #[repr(align(512))] struct Page<T>(T);
 #[derive(Clone, Copy)] struct Large { words: [u64; 9], tag: u8 }
 #[derive(Clone, Copy)] enum Shape { Point, Line(u64), Box(u64, u32), Text([u8; 5]), Many(u8), Last }
 trait Act { fn act(&self, n: u64) -> u64; }
+#[unsafe(naked)] extern \"C\" fn d0() { naked_asm!(\"mov byte ptr [rsp - 200], 1\", \"ret\") }
+#[unsafe(naked)] extern \"C\" fn d1() { naked_asm!(\"mov byte ptr [rsp - 400], 1\", \"ret\") }
+#[unsafe(naked)] extern \"C\" fn d2() { naked_asm!(\"mov byte ptr [rsp - 600], 1\", \"ret\") }
+#[unsafe(naked)] extern \"C\" fn d3() { naked_asm!(\"mov byte ptr [rsp - 800], 1\", \"ret\") }
+static DEPTHS: [extern \"C\" fn(); 4] = [d0, d1, d2, d3];
 
 ",
     );
     for number in 0..FUNCTIONS {
         function(&mut text, &mut random, number);
+    }
+    let mut random = Random(joins);
+    for number in 0..JOINS {
+        join(&mut text, &mut random, number);
     }
     text.push_str("fn main() {\n    measure::all(&[\n");
     for number in 0..FUNCTIONS {
@@ -52,9 +74,115 @@ trait Act { fn act(&self, n: u64) -> u64; }
         )
         .unwrap();
     }
-    text.push_str("    ], &[0, 1, 3, 6, 100, u64::MAX]);\n}\n");
+    text.push_str("    ], &[0, 1, 3, 6, 100, u64::MAX]);\n    measure::all(&[\n");
+    for number in 0..JOINS {
+        writeln!(
+            text,
+            "        (\"j{number}\", j{number} as measure::Entry),"
+        )
+        .unwrap();
+    }
+    text.push_str("    ], &std::array::from_fn::<u64, 32, _>(|n| n as u64));\n}\n");
 
     text
+}
+
+/// Places of the numbers that `join` follows, all of them always below four
+const PLACES: [&str; 4] = ["rax", "rcx", "rsi", "qword ptr [rsp - 16]"];
+
+/// Writes a function whose numbers depend on each other in another way on each path
+///
+/// It tests some of them and then selects a function by any of them. A reader that takes two
+/// numbers for the same one misses that function
+fn join(text: &mut String, random: &mut Random, number: usize) {
+    let mut lines = PLACES
+        .iter()
+        .map(|place| format!("mov {place}, {}", random.below(4)))
+        .collect::<Vec<_>>();
+    let is_loop = random.below(3) == 0;
+    if is_loop {
+        lines.extend(["mov r10d, 3".to_owned(), "5:".to_owned()]);
+    }
+    for _ in 0..=random.below(3) {
+        lines.extend([
+            format!("test edi, {}", 1 << random.below(5)),
+            "jne 2f".to_owned(),
+        ]);
+        numbers(&mut lines, random);
+        lines.extend(["jmp 3f".to_owned(), "2:".to_owned()]);
+        numbers(&mut lines, random);
+        lines.extend(["jmp 3f".to_owned(), "3:".to_owned()]);
+    }
+    if is_loop {
+        lines.extend(["dec r10d", "cmp r10d, 0", "jne 5b"].map(str::to_owned));
+    }
+    for _ in 0..=random.below(2) {
+        let (tested, limit) = (random.pick(&PLACES), random.below(4));
+        let jump = random.pick(&["je", "jne", "ja", "jae", "jb", "jbe"]);
+        lines.extend([format!("cmp {tested}, {limit}"), format!("{jump} 4f")]);
+    }
+    lines.extend([
+        format!("mov rdx, {}", random.pick(&PLACES)),
+        "lea r8, [rip + {table}]".to_owned(),
+        "sub rsp, 24".to_owned(),
+        "call [r8 + rdx*8]".to_owned(),
+        "add rsp, 24".to_owned(),
+        "4:".to_owned(),
+        "mov eax, 1".to_owned(),
+        "ret".to_owned(),
+    ]);
+    let lines = lines.join("\", \"");
+    writeln!(
+        text,
+        "#[unsafe(naked)]\nextern \"C\" fn a{number}(_: u64) -> u64 {{ naked_asm!(\"{lines}\", table = sym DEPTHS) }}\n#[inline(never)]\nfn j{number}(n: u64) -> u64 {{ a{number}(n) }}\n"
+    )
+    .unwrap();
+}
+
+/// Changes two of the numbers on one path
+fn numbers(lines: &mut Vec<String>, random: &mut Random) {
+    let first = random.below(4) as usize;
+    let second = (first + 1 + random.below(3) as usize) % 4;
+    let (first, second) = (PLACES[first], PLACES[second]);
+    let (one, two) = (random.below(4), random.below(4));
+    let bit = random.below(5);
+    let (left, right) = match random.below(5) {
+        // two choices from one set that are never the same
+        0 | 1 => {
+            lines.extend([
+                format!("mov r8d, {one}"),
+                format!("mov r9d, {two}"),
+                format!("mov edx, {one}"),
+                format!("test edi, {}", 1 << bit),
+                "cmove r8d, r9d".to_owned(),
+                "cmovne edx, r9d".to_owned(),
+            ]);
+            ("r8", "rdx")
+        }
+        // one number that the caller chooses
+        2 => {
+            lines.extend([
+                "mov r8d, edi".to_owned(),
+                format!("shr r8d, {bit}"),
+                format!("and r8d, {}", random.pick(&["1", "3"])),
+            ]);
+            ("r8", "r8")
+        }
+        // two numbers in the code
+        3 => {
+            lines.extend([format!("mov r8d, {one}"), format!("mov r9d, {two}")]);
+            ("r8", "r9")
+        }
+        // the numbers of an earlier step, exchanged
+        _ => {
+            lines.extend([format!("mov r8, {second}"), format!("mov r9, {first}")]);
+            ("r8", "r9")
+        }
+    };
+    lines.extend([
+        format!("mov {first}, {left}"),
+        format!("mov {second}, {right}"),
+    ]);
 }
 
 fn function(text: &mut String, random: &mut Random, number: usize) {
