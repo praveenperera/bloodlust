@@ -12,8 +12,8 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{
         AssertKind, BasicBlock, BinOp, Body, CastKind, Const, ConstOperand, ConstValue, Location,
-        NonDivergingIntrinsic, Operand, Place, PlaceElem, Rvalue, SourceScope, Statement,
-        StatementKind, Terminator, TerminatorKind, UnOp,
+        Operand, Place, PlaceElem, RawPtrKind, Rvalue, SourceScope, Statement, StatementKind,
+        Terminator, TerminatorKind, UnOp,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::{PlaceContext, Visitor},
     },
@@ -21,35 +21,23 @@ use rustc_middle::{
 };
 use rustc_span::{Span, sym};
 
-use super::{
-    BodyVisit, Operation, Uses, printed, printed_path,
-    shapes::{Shape, holds_atomic, is_atomic},
-};
+use super::{BodyVisit, Operation, Uses, printed, printed_path, shapes::Shape};
 use crate::driver::{
     rules::exposures::{Exposure, Exposures, Frame},
     walk::Walker,
 };
 
-/// Something that one statement shows, in the words of a report
-struct Shown {
-    exposure: Exposure,
-    operation: String,
-}
-
 /// Collects what the operands of one statement or terminator show
 struct Operands<'b, 'a, 'tcx> {
     visit: &'b BodyVisit<'a, 'tcx>,
     body: &'b Body<'tcx>,
-    shown: Vec<Shown>,
+    shown: Vec<(Exposure, String)>,
     constants: Vec<ConstOperand<'tcx>>,
 }
 
 impl<'tcx> Operands<'_, '_, 'tcx> {
     fn show(&mut self, exposure: Exposure, operation: impl Into<String>) {
-        self.shown.push(Shown {
-            exposure,
-            operation: operation.into(),
-        });
+        self.shown.push((exposure, operation.into()));
     }
 
     fn shape(&self, ty: Ty<'tcx>) -> Shape<'tcx> {
@@ -70,7 +58,7 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
             | CastKind::BoxDerefTransmute => {
                 let types = (operand.ty(&self.body.local_decls, tcx), target);
                 match self.visit.instantiate(types) {
-                    Some((from, to)) => self.view(from, to),
+                    Some((from, to)) => self.view(from, to, *kind),
                     None => self.show(
                         Exposure::Bytes,
                         format!("`{}` seen as `{}`", printed(types.0), printed(types.1)),
@@ -84,15 +72,6 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
             | CastKind::IntToInt
             | CastKind::Subtype
             | CastKind::PointerCoercion(..) => {}
-        }
-    }
-
-    /// Judges a copy of storage behind a pointer, which can be shared with another thread
-    fn copied(&mut self, ty: Ty<'tcx>) {
-        let walker = &self.visit.walker;
-        let ty = self.visit.instantiate(ty).unwrap_or(ty);
-        if holds_atomic(walker.tcx, walker.env(self.visit.context), ty) {
-            self.show(Exposure::Shared, "copy of an atomic");
         }
     }
 
@@ -146,15 +125,21 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
     }
 
     /// Judges a value or its storage that continues under another type
-    fn view(&mut self, from: Ty<'tcx>, to: Ty<'tcx>) {
+    fn view(&mut self, from: Ty<'tcx>, to: Ty<'tcx>, kind: CastKind) {
         let (source, target) = (self.shape(from), self.shape(to));
         let is_settled = match (&source, &target) {
-            (Shape::Pointer(source), Shape::Pointer(target)) => source.can_be_seen_as(target),
+            (Shape::Pointer(source, left), Shape::Pointer(target, right)) => {
+                // only a direct pointer cast can discard metadata without reinterpreting it
+                (left == right || (kind == CastKind::PtrToPtr && right.is_unit()))
+                    && source.can_be_seen_as(target)
+            }
             // a function has no contents to show, but its address can still become a number
-            (Shape::Function, Shape::Pointer(target)) => **target == Shape::Nothing,
+            (Shape::Function, Shape::Pointer(target, metadata)) => {
+                metadata.is_unit() && **target == Shape::Nothing
+            }
             // a number that becomes a pointer shows nothing about the storage
-            (Shape::Data, Shape::Pointer(_) | Shape::Function) => true,
-            (Shape::Pointer(_) | Shape::Function, Shape::Data) => {
+            (Shape::Data, Shape::Pointer(..) | Shape::Function) => true,
+            (Shape::Pointer(..) | Shape::Function, Shape::Data) => {
                 return self.show(Exposure::Address, "address of a pointer as a number");
             }
             _ => source.agrees_with(&target),
@@ -197,6 +182,28 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         match value {
             Rvalue::Cast(kind, operand, target) => self.cast(kind, operand, *target),
             Rvalue::BinaryOp(op, operands) => self.binary(*op, &operands.0),
+            // a bounds check only needs the length and gives the program no pointer
+            Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, _) => {}
+            // a raw pointer can leave any enclosing field without another cast
+            Rvalue::RawPtr(_, place) => {
+                let tcx = self.visit.walker.tcx;
+                for (base, projection) in place.iter_projections() {
+                    if let PlaceElem::Field(_, field) = projection {
+                        let owner = base.ty(&self.body.local_decls, tcx).ty;
+                        if self
+                            .visit
+                            .instantiate((owner, field))
+                            .is_none_or(|(owner, field)| self.shape(owner) != self.shape(field))
+                        {
+                            self.show(
+                                Exposure::Field,
+                                format!("raw pointer to a field of `{}`", printed(owner)),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
             Rvalue::ThreadLocalRef(id) => {
                 let name = printed_path(self.visit.walker.tcx, *id);
                 self.show(Exposure::Shared, format!("thread local `{name}`"));
@@ -205,7 +212,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             Rvalue::Use(..)
             | Rvalue::Repeat(..)
             | Rvalue::Ref(..)
-            | Rvalue::RawPtr(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Discriminant(_)
             | Rvalue::Aggregate(..)
@@ -227,10 +233,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             let tcx = self.visit.walker.tcx;
             let owner = place.ty(&self.body.local_decls, tcx).ty;
             let owner = self.visit.instantiate(owner).unwrap_or(owner);
-            // a plain read of this storage finds what another thread left there
-            if is_atomic(tcx, owner) {
-                self.show(Exposure::Shared, "storage of an atomic");
-            }
             if let ty::Adt(adt, args) = *owner.kind()
                 && adt.is_union()
                 && !tcx.is_lang_item(adt.did(), LangItem::MaybeUninit)
@@ -250,45 +252,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         self.super_projection_elem(place, element, context, location);
     }
 
-    fn visit_operand(&mut self, operand: &Operand<'tcx>, location: Location) {
-        // no atomic is `Copy`, so only unsafe code gets a second one out of the same storage
-        if let Operand::Copy(place) = operand
-            && place.is_indirect()
-        {
-            self.copied(place.ty(&self.body.local_decls, self.visit.walker.tcx).ty);
-        }
-        self.super_operand(operand, location);
-    }
-
-    fn visit_statement(&mut self, statement: &Statement<'tcx>, location: Location) {
-        if let StatementKind::Intrinsic(operation) = &statement.kind
-            && let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**operation
-            && let Some(ty) = copy
-                .src
-                .ty(&self.body.local_decls, self.visit.walker.tcx)
-                .builtin_deref(true)
-        {
-            self.copied(ty);
-        }
-        self.super_statement(statement, location);
-    }
-
-    fn visit_terminator(&mut self, terminator: &Terminator<'tcx>, location: Location) {
-        let tcx = self.visit.walker.tcx;
-        if let Some((id, args)) = match &terminator.kind {
-            TerminatorKind::Call { func, .. } => func.const_fn_def(),
-            _ => None,
-        } && let Some(intrinsic) = tcx.intrinsic(id)
-            && matches!(
-                intrinsic.name.as_str(),
-                "copy" | "copy_nonoverlapping" | "read_via_copy" | "typed_swap_nonoverlapping"
-            )
-        {
-            self.copied(args.type_at(0));
-        }
-        self.super_terminator(terminator, location);
-    }
-
     fn visit_const_operand(&mut self, constant: &ConstOperand<'tcx>, _: Location) {
         let ty = constant.const_.ty();
         // a function item has no storage, and a plain number no address
@@ -303,6 +266,8 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
 pub(in crate::driver) enum Storage {
     /// Every reachable byte keeps its first value
     Fixed,
+    /// An address lies outside a pointer field of the declared type
+    UnknownView,
     /// The program can change it
     Mutable(String),
     /// Another language defines it
@@ -366,15 +331,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn record_sources(
         &mut self,
-        shown: Vec<Shown>,
+        shown: Vec<(Exposure, String)>,
         constants: Vec<ConstOperand<'tcx>>,
         span: Span,
     ) {
-        for Shown {
-            exposure,
-            operation,
-        } in shown
-        {
+        for (exposure, operation) in shown {
             let site = self.walker.locate(span, Operation::Source(exposure));
             self.expose(exposure, operation, site);
         }
@@ -389,6 +350,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 .storage(self.walker.env(self.context), value, constant.span)
             {
                 Some(Storage::Fixed) => {}
+                Some(Storage::UnknownView) => self.missing_source(
+                    UnknownReason::UnsupportedOperation,
+                    format!("pointer in constant `{raw}`"),
+                    site,
+                ),
                 Some(Storage::Mutable(name)) => self.expose(Exposure::Shared, name, site),
                 Some(Storage::Foreign(name)) => {
                     self.missing_source(UnknownReason::RawFfi, name, site);
@@ -408,7 +374,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         }
         let fact = match exposure {
             // the bytes may hold no padding and no address at all, which their type does not say
-            Exposure::Bytes => Fact::Unknown(Unknown {
+            Exposure::Bytes | Exposure::Field => Fact::Unknown(Unknown {
                 reason: UnknownReason::UnsupportedOperation,
                 dimension: UnknownDimension::Variation,
             }),
@@ -516,12 +482,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             let operation = format!("storage without its type, for the allocator `{name}`");
             self.missing_source(UnknownReason::UnsupportedOperation, operation, site.clone());
         }
-        let caller = self.frames.first().copied().unwrap_or(self.instance);
-        if self.walker.rules.is_trusted_item(caller) {
-            return;
-        }
         let env = self.walker.env(self.context);
         if let Some(operation) = self.walker.rules.returns_failure(env, callee) {
+            let caller = self.frames.first().copied().unwrap_or(self.instance);
+            // a library function that reports the failure is judged in turn at its own call
+            if self.walker.rules.returns_failure(env, caller).is_some() {
+                return;
+            }
             self.expose(Exposure::Failure, operation, site);
         }
     }
@@ -539,11 +506,25 @@ impl<'tcx> Walker<'tcx> {
         span: Span,
     ) -> Option<Storage> {
         let value = value?;
+        // the pinned I/O constants encode a static SimpleMessage as a pointer to ()
+        if let Const::Unevaluated(item, _) = value
+            && item.promoted.is_none()
+            && matches!(
+                self.rules.trusted_key(item.def).as_deref(),
+                Some(
+                    "core::io::error::Error::READ_EXACT_EOF"
+                        | "core::io::error::Error::WRITE_ALL_EOF"
+                        | "core::io::error::Error::INVALID_UTF8"
+                )
+            )
+        {
+            return Some(Storage::Fixed);
+        }
         let evaluated = match value {
             Const::Val(value, _) => Some(value),
             Const::Ty(..) | Const::Unevaluated(..) => value.eval(self.tcx, env, span).ok(),
         };
-        match evaluated {
+        let storage = match evaluated {
             Some(ConstValue::Scalar(Scalar::Ptr(pointer, _))) => {
                 Some(self.behind(pointer.provenance.alloc_id()))
             }
@@ -554,7 +535,14 @@ impl<'tcx> Walker<'tcx> {
                 Some(Storage::Fixed)
             }
             None => is_fixed(self.tcx, env, value.ty()).then_some(Storage::Fixed),
+        }?;
+        if matches!(storage, Storage::Fixed)
+            && let Some(evaluated) = evaluated
+            && !super::stored::matches(self.tcx, env, value.ty(), evaluated)
+        {
+            return Some(Storage::UnknownView);
         }
+        Some(storage)
     }
 
     fn behind(&mut self, first: AllocId) -> Storage {
@@ -624,7 +612,7 @@ fn is_fixed<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool
             ty::FnDef(..) => {}
             ty::Tuple(fields) => pending.extend(fields.iter()),
             ty::Array(inner, _) | ty::Slice(inner) | ty::Pat(inner, _) => pending.push(inner),
-            ty::Ref(_, inner, mutability) if mutability.is_not() => pending.push(inner),
+            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::TypeId) => {}
             ty::Adt(adt, args) if !adt.is_union() && !adt.is_unsafe_cell() => {
                 for field in adt.all_fields() {
                     let field = field.ty(tcx, args);

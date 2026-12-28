@@ -2536,6 +2536,338 @@
       ]
     },
     {
+      "path": "crate::memory::wide_length",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::wide_length_from_address",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::wide_cast",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::wide_union",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::constant_links",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::constant_cast",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::constant_bytes",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::constant_call",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::constant_field",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": []
+    },
+    {
+      "path": "crate::memory::constant_safe",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::field_value",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::field_numbers",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::neighbor",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::neighbor_nonnull",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::field_escape",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::field_library",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::type_id<T>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::table_views",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::enum_table",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::enum_address",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::read_tail",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::write_tail",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::tail_header",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::non_null_item",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::non_null_address",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::object_size",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::object_table",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::object_address",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
       "path": "crate::tree_keys",
       "effects": [],
       "allocation": {
@@ -3188,6 +3520,500 @@
         {
           "kind": "no-block"
         },
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::write_bytes",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::read_bytes",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::read_cursor",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::read_unknown",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_cell",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_first",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_reference",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_replace",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_nonnull",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_swap",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::atomic_unknown",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::inspect<T>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::inspect_number",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::inspect_atomic",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::inspect_pair<T>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::inspect_unknown<T>",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::hex_number",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::pointer_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::wide_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::list_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::uppercase",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::shared_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::text_buffer",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::cell_view",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::cast_load",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::fence",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::static_pointer",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::box_round_trip",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::exact",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::write_slice",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::sorted_entries",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::swap_cells",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::update_shared",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::share_box",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::share_vec",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::empty_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::edit_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::timed_text",
+      "effects": [
+        "clock"
+      ],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::invalid_data",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::reserve_error",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::filter_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
         {
           "kind": "deterministic"
         }

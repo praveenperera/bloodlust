@@ -47,10 +47,10 @@ const EXPECTED: [(Area, usize); 19] = [
     (Area::Features, 23),
     (Area::Rust101, 33),
     (Area::Maps, 63),
-    (Area::Variation, 265),
+    (Area::Variation, 334),
     (Area::Waiting, 93),
     (Area::Generic, 27),
-    (Area::Stack, 37),
+    (Area::Stack, 46),
 ];
 
 /// Cargo builds that run at the same time

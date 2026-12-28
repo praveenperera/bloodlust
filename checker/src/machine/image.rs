@@ -55,9 +55,24 @@ pub enum Word {
     /// Address inside of this file, as the linker laid it out
     Address(u64),
     /// Address that the loader finds in another file
-    Import(String),
+    Import(Import),
     /// Result of anything else that the loader does
     Unknown,
+}
+
+/// Name that the loader looks up in other files
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub name: String,
+    /// Version that the linker found, when this file has no definition of its own
+    pub version: Option<Version>,
+}
+
+/// Version of a name in a library, which the loader requires as well
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub library: String,
+    pub name: String,
 }
 
 #[derive(Debug)]
@@ -77,11 +92,18 @@ pub struct Image<'data> {
     /// Memory that the loader protects before the program starts
     protected: Range<u64>,
     relocations: BTreeMap<u64, Word>,
-    functions: BTreeMap<u64, String>,
+    functions: BTreeMap<u64, Function>,
     stack_records: BTreeMap<u64, u64>,
     jump_tables: BTreeMap<u64, u64>,
     /// Position and size of the section with the entry tables
     pub entries: Option<Range<u64>>,
+}
+
+/// Function in the symbol table
+#[derive(Debug)]
+struct Function {
+    name: String,
+    size: u64,
 }
 
 impl<'data> Image<'data> {
@@ -244,8 +266,15 @@ impl<'data> Image<'data> {
     pub fn name(&self, address: u64) -> String {
         self.functions
             .get(&address)
-            .cloned()
-            .unwrap_or_else(|| format!("{address:#x}"))
+            .map_or_else(|| format!("{address:#x}"), |function| function.name.clone())
+    }
+
+    /// Names the function around an instruction, unless the symbols are gone
+    ///
+    /// A jump at the end of one function can lead into another one
+    pub fn name_around(&self, address: u64) -> Option<&str> {
+        let (start, function) = self.functions.range(..=address).next_back()?;
+        (address - start < function.size).then_some(&function.name)
     }
 
     /// Frame size that LLVM recorded for a function
@@ -280,19 +309,35 @@ fn relocations<'data>(
                     continue;
                 };
                 let symbols = sections.symbols(LE, data, elf::SHT_DYNSYM)?;
+                let versions = sections.versions(LE, data)?;
                 for relocation in relocations {
                     let word = match relocation.r_type(LE, false) {
                         elf::R_X86_64_RELATIVE => Word::Address(relocation.r_addend(LE) as u64),
                         _ => {
                             // the definition can come from another file even when this one has one
-                            let name = relocation
-                                .symbol(LE, false)
-                                .and_then(|index| {
-                                    let symbol = symbols.symbol(index).ok()?;
-                                    symbol.name(LE, symbols.strings()).ok()
+                            let import = relocation.symbol(LE, false).and_then(|index| {
+                                let symbol = symbols.symbol(index).ok()?;
+                                let name = symbol.name(LE, symbols.strings()).ok()?;
+                                let version = versions
+                                    .as_ref()
+                                    .filter(|_| symbol.is_undefined(LE))
+                                    .and_then(|table| {
+                                        table.version(table.version_index(LE, index).into()).ok()?
+                                    });
+                                let text =
+                                    |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+
+                                Some(Import {
+                                    name: text(name),
+                                    version: version.and_then(|version| {
+                                        Some(Version {
+                                            library: text(version.file()?),
+                                            name: text(version.name()),
+                                        })
+                                    }),
                                 })
-                                .map(|name| String::from_utf8_lossy(name).into_owned());
-                            name.map_or(Word::Unknown, Word::Import)
+                            });
+                            import.map_or(Word::Unknown, Word::Import)
                         }
                     };
                     if found.insert(relocation.r_offset(LE), word).is_some() {
@@ -310,7 +355,7 @@ fn relocations<'data>(
 fn functions<'data>(
     sections: &SectionTable<'data, Header>,
     data: &'data [u8],
-) -> Result<BTreeMap<u64, String>, ImageError> {
+) -> Result<BTreeMap<u64, Function>, ImageError> {
     let symbols = sections.symbols(LE, data, elf::SHT_SYMTAB)?;
     let mut found = BTreeMap::new();
     for symbol in symbols.iter() {
@@ -318,7 +363,10 @@ fn functions<'data>(
             let name = String::from_utf8_lossy(symbol.name(LE, symbols.strings())?);
             found
                 .entry(symbol.st_value(LE))
-                .or_insert_with(|| format!("{:#}", demangle(&name)));
+                .or_insert_with(|| Function {
+                    name: format!("{:#}", demangle(&name)),
+                    size: symbol.st_size(LE),
+                });
         }
     }
 

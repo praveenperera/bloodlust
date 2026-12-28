@@ -17,6 +17,373 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::non_null_item", Area::Variation),
+    breaks(
+        "crate::memory::non_null_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "HIDDEN"),
+        )],
+    ),
+    holds("crate::memory::object_size", Area::Variation),
+    holds("crate::memory::object_table", Area::Variation),
+    breaks(
+        "crate::memory::object_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "size_of_val(OBJECTS[i])"),
+        )],
+    ),
+    holds("crate::memory::read_tail", Area::Variation),
+    holds("crate::memory::write_tail", Area::Variation),
+    breaks(
+        "crate::memory::tail_header",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Tail",
+            (MEMORY, "&raw const t.head"),
+        )],
+    ),
+    breaks(
+        "crate::timed_text",
+        Area::Variation,
+        &[varies(
+            &["::retain"],
+            "std::time::Instant::now",
+            (VARIATION, "Instant::now() < deadline"),
+        )],
+    ),
+    breaks(
+        "crate::reserve_error",
+        Area::Variation,
+        &[varies(
+            &[],
+            "storage that is left, from `<core::io::error::Error as core::convert::From>::from`",
+            (VARIATION, "std::io::Error::from(error)"),
+        )],
+    ),
+    breaks(
+        "crate::filter_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &["::retain"],
+            "call through fn(char) -> bool",
+            (VARIATION, "text.retain(keep)"),
+        )],
+    ),
+    holds("crate::sorted_entries", Area::Variation),
+    holds("crate::swap_cells", Area::Variation),
+    holds("crate::update_shared", Area::Variation),
+    holds("crate::share_box", Area::Variation),
+    holds("crate::share_vec", Area::Variation),
+    holds("crate::empty_text", Area::Variation),
+    holds("crate::edit_text", Area::Variation),
+    holds("crate::invalid_data", Area::Variation),
+    generic(holds("crate::memory::type_id<T>", Area::Variation), &[]),
+    holds("crate::memory::table_views", Area::Variation),
+    holds("crate::memory::enum_table", Area::Variation),
+    breaks(
+        "crate::memory::enum_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "HIDDEN"),
+        )],
+    ),
+    holds("crate::exact", Area::Variation),
+    holds("crate::write_slice", Area::Variation),
+    holds("crate::cell_view", Area::Variation),
+    holds("crate::box_round_trip", Area::Variation),
+    breaks(
+        "crate::cast_load",
+        Area::Variation,
+        &[varies(
+            &["::load"],
+            "core::intrinsics::atomic_load",
+            (VARIATION, ".load(Ordering::Relaxed)"),
+        )],
+    ),
+    breaks(
+        "crate::fence",
+        Area::Variation,
+        &[varies(
+            &["::fence"],
+            "core::intrinsics::atomic_fence",
+            (VARIATION, "std::sync::atomic::fence(Ordering::SeqCst)"),
+        )],
+    ),
+    breaks(
+        "crate::static_pointer",
+        Area::Variation,
+        &[varies(
+            &[],
+            "mutable static `matrix_variation::COUNTER`",
+            (VARIATION, "COUNTER.as_ptr()"),
+        )],
+    ),
+    holds("crate::text_buffer", Area::Variation),
+    holds("crate::hex_number", Area::Variation),
+    breaks(
+        "crate::pointer_text",
+        Area::Variation,
+        &[varies(
+            &["::new_pointer"],
+            "core::fmt::rt::Argument::<'_>::new_pointer",
+            (VARIATION, "format!(\"{value:p}\")"),
+        )],
+    ),
+    breaks(
+        "crate::wide_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::to_string", "::_fmt"],
+            "core::fmt::num::<impl u128>::_fmt",
+            (VARIATION, "value.to_string()"),
+        )],
+    ),
+    breaks(
+        "crate::list_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::new_debug", "::debug_list"],
+            "core::fmt::Formatter::<'_>::debug_list",
+            (VARIATION, "format!(\"{values:?}\")"),
+        )],
+    ),
+    breaks(
+        "crate::uppercase",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::to_uppercase"],
+            "alloc::str::<impl str>::to_uppercase",
+            (VARIATION, "value.to_uppercase()"),
+        )],
+    ),
+    holds("crate::shared_text", Area::Variation),
+    generic(holds("crate::inspect<T>", Area::Variation), &[]),
+    generic(holds("crate::inspect_pair<T>", Area::Variation), &[]),
+    holds("crate::inspect_number", Area::Variation),
+    holds("crate::inspect_atomic", Area::Variation),
+    generic(
+        breaks(
+            "crate::inspect_unknown<T>",
+            Area::Variation,
+            &[finding(
+                "BL201",
+                "function-pointer",
+                &[],
+                "call through for<'a> fn(&'a T)",
+                (VARIATION, "read(value)"),
+            )],
+        ),
+        &[],
+    ),
+    holds("crate::atomic_cell", Area::Variation),
+    holds("crate::atomic_first", Area::Variation),
+    holds("crate::atomic_reference", Area::Variation),
+    holds("crate::atomic_replace", Area::Variation),
+    holds("crate::atomic_nonnull", Area::Variation),
+    holds("crate::atomic_swap", Area::Variation),
+    breaks(
+        "crate::atomic_unknown",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through for<'a> fn(",
+            (VARIATION, "take(value)"),
+        )],
+    ),
+    holds("crate::memory::field_value", Area::Variation),
+    holds("crate::memory::field_numbers", Area::Variation),
+    breaks(
+        "crate::memory::neighbor",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (
+                MEMORY,
+                "unsafe { (&raw const (*start).count).add(1).read() }",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::neighbor_nonnull",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (
+                MEMORY,
+                "let field = NonNull::new_unchecked((&raw const (*start).count).cast_mut());",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::field_escape",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (MEMORY, "&raw const node.count"),
+        )],
+    ),
+    holds("crate::memory::field_library", Area::Variation),
+    holds("crate::memory::constant_links", Area::Variation),
+    holds("crate::memory::constant_safe", Area::Variation),
+    breaks(
+        "crate::memory::constant_cast",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "unsafe { DISGUISED.read() }"),
+        )],
+    ),
+    breaks(
+        "crate::memory::constant_bytes",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "unsafe { WORD.assume_init() }"),
+        )],
+    ),
+    breaks(
+        "crate::memory::constant_call",
+        Area::Variation,
+        &[
+            finding(
+                "BL201",
+                "function-pointer",
+                &[],
+                "call through fn(*const *const u32) -> usize",
+                (MEMORY, "CHANGED(&raw const link)"),
+            ),
+            finding(
+                "BL202",
+                "unsupported-operation (variation)",
+                &[],
+                "pointer in constant",
+                (MEMORY, "CHANGED(&raw const link)"),
+            ),
+        ],
+    ),
+    breaks(
+        "crate::memory::constant_field",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through fn(*const *const u32) -> usize",
+            (MEMORY, "(TABLE.1)(&raw const link)"),
+        )],
+    ),
+    holds("crate::memory::wide_length", Area::Variation),
+    breaks(
+        "crate::memory::wide_length_from_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "`[*const u8; 2]` seen as `*const [u8]`",
+            (
+                MEMORY,
+                "let wide: *const [u8] = unsafe { transmute([p, p]) };",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::wide_cast",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &["::cast"],
+            "`*const [*const u8; 2]` seen as `*const *const [u8]`",
+            (
+                MEMORY,
+                "unsafe { (&raw const pair).cast::<*const [u8]>().read() }.len()",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::wide_union",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "field of the union `matrix_variation::memory::Wide`",
+            (MEMORY, "unsafe { view.slice }.len()"),
+        )],
+    ),
+    holds("crate::write_bytes", Area::Variation),
+    breaks(
+        "crate::read_bytes",
+        Area::Variation,
+        &[varies(
+            &["::read_to_end"],
+            "storage that is left, from `alloc::vec::Vec::try_reserve`",
+            (VARIATION, "std::io::Read::read_to_end(&mut bytes, to)"),
+        )],
+    ),
+    breaks(
+        "crate::read_cursor",
+        Area::Variation,
+        &[varies(
+            &["::read_to_end"],
+            "storage that is left, from `alloc::vec::Vec::try_reserve`",
+            (VARIATION, "std::io::Read::read_to_end(from, to)"),
+        )],
+    ),
+    breaks(
+        "crate::read_unknown",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &[],
+            "dynamic call of <dyn alloc::io::read::Read as alloc::io::read::Read>::read_to_end",
+            (VARIATION, "from.read_to_end(to)"),
+        )],
+    ),
     breaks(
         "crate::hidden::mix",
         Area::Variation,
@@ -558,7 +925,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &[],
-                "storage of an atomic",
+                "core::intrinsics::atomic_xsub",
                 (VARIATION, "thread::current().id()"),
             ),
             finding(
@@ -655,56 +1022,22 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::load"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "value.load(Ordering::Relaxed)"),
         )],
     ),
     holds("crate::atomic_owned", Area::Variation),
-    breaks(
-        "crate::atomic_pointer",
-        Area::Variation,
-        &[varies(
-            &["::as_ptr"],
-            "storage of an atomic",
-            (VARIATION, "unsafe { *value.as_ptr() }"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_pointer_item",
-        Area::Variation,
-        &[varies(
-            &["::map", "::as_ptr"],
-            "storage of an atomic",
-            (VARIATION, "value.map(AtomicU32::as_ptr).is_some()"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_view",
-        Area::Variation,
-        &[finding(
-            "BL202",
-            "unsupported-operation (variation)",
-            &["::cast"],
-            "`*const core::sync::atomic::Atomic<u32>` seen as `*const u32`",
-            (VARIATION, "std::ptr::from_ref(value).cast::<u32>()"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_copy",
-        Area::Variation,
-        &[varies(
-            &["::read"],
-            "copy of an atomic",
-            (VARIATION, "ptr::read(value)"),
-        )],
-    ),
+    holds("crate::atomic_pointer", Area::Variation),
+    holds("crate::atomic_pointer_item", Area::Variation),
+    holds("crate::atomic_view", Area::Variation),
+    holds("crate::atomic_copy", Area::Variation),
     holds("crate::atomic_taken", Area::Variation),
     breaks(
         "crate::lock",
         Area::Variation,
         &[varies(
             &["::lock"],
-            "storage of an atomic",
+            "std::sys::sync::mutex::futex::Mutex::lock_contended",
             (VARIATION, "value.lock().map_or(0, |value| *value)"),
         )],
     ),
@@ -713,7 +1046,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::try_read"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "value.try_read().is_ok()"),
         )],
     ),
@@ -722,7 +1055,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::strong_count"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "Arc::strong_count(value)"),
         )],
     ),
@@ -732,7 +1065,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::drop"],
-                "storage of an atomic",
+                "core::intrinsics::atomic_xsub",
                 (VARIATION, "drop(value);"),
             ),
             finding(
@@ -750,7 +1083,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::upgrade"],
-                "storage of an atomic",
+                "core::intrinsics::atomic_load",
                 (VARIATION, "value.upgrade().is_some()"),
             ),
             finding(

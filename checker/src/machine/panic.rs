@@ -1,0 +1,742 @@
+//! Follows the code of one entry and everything it calls, and looks for the start of a panic
+//!
+//! Every panic ends in the unwinder, in an abort, in a call of the panic hook or in an instruction
+//! that stops the program. None of these is ever known code, so a start that the reader does not
+//! recognize leaves a gap. Knowing the starts only turns an unknown answer into a finding
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
+    num::NonZeroU32,
+};
+
+use iced_x86::Register;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    gap::{Gap, GapReason},
+    image::{Image, Import, Version, Word},
+    stack::callee_start,
+    state::{CALLEE_SAVED, State},
+    step::{Exit, Outside},
+    value::{Place, StackAddress, Symbol, Value},
+    walk::{End, Stuck, Walk},
+};
+use crate::graph::SourceLocation;
+
+/// Most places that one answer lists
+const MAX_SITES: usize = 16;
+
+/// Most source lines of one place, where the compiler merged the ends of several panics
+const MAX_SOURCES: usize = 16;
+
+/// Most functions that are entered inside of each other. Others are followed later
+const MAX_NESTED: usize = 128;
+
+/// Most blocks that are followed in one function, counting each round of a loop
+///
+/// The largest functions that compilers write need a few thousand. Only a loop that moves the stack
+/// pointer needs many more, and a caller cannot rely on those anyway
+const MAX_FUNCTION: usize = 20_000;
+
+/// Most blocks that are followed for one entry
+const MAX_ENTRY: usize = 1_000_000;
+
+/// Functions of a library that return to their caller and call no code of the program
+struct Known {
+    library: &'static str,
+    /// Version of the names, where another one behaves differently
+    version: Option<&'static str>,
+    names: &'static [&'static str],
+}
+
+/// Reviewed functions of the GNU C library. None of them takes a function pointer
+///
+/// The second file has numeric functions. The versions that are not here, such as `atan2` and the
+/// older `exp`, can report an error through `matherr`, which a program can define
+const KNOWN: [Known; 6] = [
+    Known {
+        library: "libc.so.6",
+        version: None,
+        names: &[
+            "aligned_alloc",
+            "bcmp",
+            "calloc",
+            "free",
+            "malloc",
+            "memchr",
+            "memcmp",
+            "memcpy",
+            "memmove",
+            "memset",
+            "posix_memalign",
+            "realloc",
+            "strlen",
+        ],
+    },
+    Known {
+        library: "libm.so.6",
+        version: Some("GLIBC_2.2.5"),
+        names: &[
+            "atan", "atanf", "cbrt", "cbrtf", "ceil", "ceilf", "cos", "cosf", "expm1", "expm1f",
+            "floor", "floorf", "fma", "fmaf", "log1p", "log1pf", "rint", "rintf", "round",
+            "roundf", "sin", "sincos", "sincosf", "sinf", "tan", "tanf", "tanh", "tanhf", "trunc",
+            "truncf",
+        ],
+    },
+    Known {
+        library: "libm.so.6",
+        version: Some("GLIBC_2.27"),
+        names: &["exp2f", "expf", "log2f", "logf", "powf"],
+    },
+    Known {
+        library: "libm.so.6",
+        version: Some("GLIBC_2.29"),
+        names: &["exp", "exp2", "log", "log2", "pow"],
+    },
+    Known {
+        library: "libm.so.6",
+        version: Some("GLIBC_2.35"),
+        names: &["hypot", "hypotf"],
+    },
+    Known {
+        library: "libm.so.6",
+        version: Some("GLIBC_2.38"),
+        names: &["fmod", "fmodf"],
+    },
+];
+
+/// Imports that do not return, so that the bytes after the call can belong to another function
+///
+/// This never makes an answer better, because such a call already leaves a gap
+const FINAL: [&str; 6] = [
+    "_Unwind_Resume",
+    "__stack_chk_fail",
+    "_exit",
+    "abort",
+    "exit",
+    "pthread_exit",
+];
+
+/// Registers with the first arguments of a call under the System V ABI
+const ARGUMENTS: [Register; 6] = [
+    Register::RDI,
+    Register::RSI,
+    Register::RDX,
+    Register::RCX,
+    Register::R8,
+    Register::R9,
+];
+
+/// Answer to the question whether a call of an entry can start or resume a panic
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PanicAnswer {
+    /// All code was followed, and no panic starts in it
+    Absent,
+    /// Some path leads to the start of a panic, although no execution has to take it
+    Possible {
+        /// First places that start one, each with a shortest path
+        sites: Vec<PanicSite>,
+        /// Number of all such places
+        total: usize,
+        /// Code that could not be followed, which can lead to further places
+        gap: Option<Gap>,
+    },
+    /// No start of a panic was found, but some code could not be followed
+    Unknown(Gap),
+}
+
+/// Call or jump after which the program cannot continue without a panic
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanicSite {
+    /// Address of the instruction, as the linker laid out the file
+    pub address: u64,
+    /// Functions from the entry to the start of the panic
+    pub path: Vec<String>,
+    /// Lines that the panic message can name, as far as they are known
+    ///
+    /// There are several where the compiler merged equal code, where the place is in a function with
+    /// several callers, and where it calls a function that can panic in several ways
+    pub sources: Vec<SourceLocation>,
+}
+
+/// Follows entries of one file, and keeps what it learns about each function
+pub struct PanicReader<'image, 'data> {
+    image: &'image Image<'data>,
+    /// Compiler items that start a panic, by their address
+    starts: &'image BTreeMap<u64, String>,
+    functions: BTreeMap<u64, Function>,
+    /// Functions whose result relies on a summary that changed since
+    outdated: BTreeSet<u64>,
+    nested: usize,
+    followed: usize,
+}
+
+/// Function of the file, with the result of its last visit
+#[derive(Debug)]
+struct Function {
+    /// Whether some path returns. A function that calls itself starts without one, and each path
+    /// that is found makes its callers wait for another visit
+    returns: bool,
+    /// Registers of the caller that every return gives back
+    preserved: Vec<Register>,
+    /// Functions that rely on the two fields above
+    callers: BTreeSet<u64>,
+    /// A later condition on the inputs of a contract would leave out exactly one of these, the
+    /// failure of its own check
+    calls: BTreeMap<Call, Arguments>,
+    gap: Option<(u64, GapReason)>,
+    code: BTreeSet<u64>,
+}
+
+/// Call of a known function, or a jump to the start of a panic
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Call {
+    address: u64,
+    callee: u64,
+}
+
+/// Source lines in the arguments of a call, on any path to it
+///
+/// A function with `#[track_caller]` gets the line of its caller as its last argument
+type Arguments = [Lines; ARGUMENTS.len()];
+
+/// Function and call that lead to each function on a shortest path, and nothing for the entry
+type Parents = BTreeMap<u64, Option<(u64, Call)>>;
+
+/// Ways from the functions of one entry to the start of a panic
+struct Ways {
+    /// Calls to the nearest start, for each function that can reach one
+    distances: BTreeMap<u64, usize>,
+    /// Calls that lead into each function
+    callers: BTreeMap<u64, Vec<(u64, Call)>>,
+}
+
+/// Source lines that a panic can name
+#[derive(Debug, Clone, Default)]
+struct Lines {
+    known: Vec<SourceLocation>,
+    /// Arguments of the calling function that carry a line which its callers know
+    passed: BTreeSet<usize>,
+}
+
+impl Lines {
+    fn is_empty(&self) -> bool {
+        self.known.is_empty() && self.passed.is_empty()
+    }
+
+    fn know(&mut self, lines: &[SourceLocation]) {
+        for line in lines {
+            if !self.known.contains(line) {
+                self.known.push(line.clone());
+            }
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.know(&other.known);
+        self.passed.extend(&other.passed);
+    }
+}
+
+impl Default for Function {
+    fn default() -> Self {
+        Self {
+            returns: false,
+            preserved: CALLEE_SAVED.to_vec(),
+            callers: BTreeSet::new(),
+            calls: BTreeMap::new(),
+            gap: None,
+            code: BTreeSet::new(),
+        }
+    }
+}
+
+impl Function {
+    /// Adds a call, or another path to one that is known
+    fn call(&mut self, call: Call, arguments: &Arguments) {
+        let known = self.calls.entry(call).or_default();
+        for (known, argument) in known.iter_mut().zip(arguments) {
+            known.add(argument);
+        }
+    }
+
+    fn note(&mut self, address: u64, reason: GapReason) {
+        if self.gap.as_ref().is_none_or(|(known, _)| address < *known) {
+            self.gap = Some((address, reason));
+        }
+    }
+
+    fn give_back(&mut self, state: &State) {
+        self.returns = true;
+        self.preserved
+            .retain(|&register| state.is_restored(register));
+    }
+}
+
+impl<'image, 'data> PanicReader<'image, 'data> {
+    pub fn new(image: &'image Image<'data>, starts: &'image BTreeMap<u64, String>) -> Self {
+        Self {
+            image,
+            starts,
+            functions: BTreeMap::new(),
+            outdated: BTreeSet::new(),
+            nested: 0,
+            followed: 0,
+        }
+    }
+
+    /// Follows one entry and returns its answer with the addresses of all instructions on the way
+    pub fn answer(&mut self, entry: u64) -> (PanicAnswer, BTreeSet<u64>) {
+        self.followed = 0;
+        self.function(entry);
+        while let Some(start) = self.outdated.pop_first() {
+            self.follow(start);
+        }
+
+        self.conclude(entry)
+    }
+
+    /// Follows a function that is not known yet
+    fn function(&mut self, start: u64) {
+        if self.functions.contains_key(&start) {
+            return;
+        }
+        self.functions.insert(start, Function::default());
+        if self.nested == MAX_NESTED {
+            self.outdated.insert(start);
+        } else {
+            self.follow(start);
+        }
+    }
+
+    /// Visits a function with what is known about its callees now
+    ///
+    /// A summary only ever loses promises. When no function is outdated, each summary covers one
+    /// more visit with the summaries of all callees, so it holds for calls of any depth
+    fn follow(&mut self, start: u64) {
+        let mut found = Function::default();
+        if self.followed >= MAX_ENTRY {
+            found.note(start, GapReason::Limit);
+            return self.learn(start, found, BTreeSet::new());
+        }
+        self.nested += 1;
+        let mut walk = Walk::new(self.image, start, MAX_FUNCTION);
+        while let Some(end) = walk.advance() {
+            match end {
+                Ok(end) => self.end(start, &mut found, &mut walk, end),
+                Err(Stuck { address, reason }) => found.note(address, reason),
+            }
+        }
+        self.nested -= 1;
+        self.followed += walk.followed;
+        self.learn(start, found, walk.code);
+    }
+
+    /// Replaces the result of a function, and gives up the promises that no longer hold
+    fn learn(&mut self, start: u64, found: Function, code: BTreeSet<u64>) {
+        let known = self.functions.get_mut(&start).expect("inserted before");
+        let returns = known.returns || found.returns;
+        let mut preserved = known.preserved.clone();
+        preserved.retain(|register| found.preserved.contains(register));
+        if (returns, &preserved) != (known.returns, &known.preserved) {
+            self.outdated.extend(&known.callers);
+        }
+        *known = Function {
+            returns,
+            preserved,
+            callers: std::mem::take(&mut known.callers),
+            code,
+            ..found
+        };
+    }
+
+    fn end(&mut self, start: u64, found: &mut Function, walk: &mut Walk<'_, '_>, end: End) {
+        let End {
+            address,
+            next,
+            exit,
+        } = end;
+        match exit {
+            Exit::Jump(targets) => {
+                for (target, state) in targets {
+                    if self.starts.contains_key(&target) {
+                        let callee = target;
+                        let arguments = self.arguments(&state);
+                        found.call(Call { address, callee }, &arguments);
+                    } else {
+                        walk.enter(target, state);
+                    }
+                }
+            }
+            Exit::Call(callees, mut after) => {
+                if let Err(reason) = callee_start(&after) {
+                    return found.note(address, reason);
+                }
+                let arguments = self.arguments(&after);
+                let mut kept = CALLEE_SAVED.to_vec();
+                let mut comes_back = false;
+                for callee in callees {
+                    found.call(Call { address, callee }, &arguments);
+                    if self.starts.contains_key(&callee) {
+                        continue;
+                    }
+                    self.function(callee);
+                    let summary = self.functions.get_mut(&callee).expect("just followed");
+                    summary.callers.insert(start);
+                    // a function that never returns says nothing about later code
+                    if summary.returns {
+                        comes_back = true;
+                        kept.retain(|register| summary.preserved.contains(register));
+                    }
+                }
+                if comes_back {
+                    after.call(address, |register| kept.contains(&register));
+                    walk.resume(next, after);
+                }
+            }
+            Exit::Outside(outside) => {
+                if !outside.import.as_ref().is_some_and(is_known) {
+                    found.note(address, outside.reason());
+                }
+                let import = outside.import.as_ref();
+                if import.is_some_and(|import| FINAL.contains(&&*import.name)) {
+                    return;
+                }
+                // after a gap this only looks for more places that start a panic
+                let Outside {
+                    is_call, mut state, ..
+                } = outside;
+                if !is_call {
+                    // the target returns to the caller of this function
+                    if state.stack_pointer() == Some(StackAddress::ENTRY) {
+                        found.give_back(&state);
+                    } else {
+                        found.note(address, GapReason::UnbalancedReturn);
+                    }
+                    return;
+                }
+                if let Err(reason) = callee_start(&state) {
+                    return found.note(address, reason);
+                }
+                state.call(address, |_| true);
+                walk.resume(next, state);
+            }
+            Exit::Return(state) => found.give_back(&state),
+            Exit::Stop => found.note(address, GapReason::Trap),
+        }
+    }
+
+    fn arguments(&self, state: &State) -> Arguments {
+        ARGUMENTS.map(|register| {
+            let mut lines = Lines::default();
+            match state.register(register) {
+                Value::Symbol(Symbol {
+                    origin, bits: 64, ..
+                }) if origin.address == 0 => {
+                    let is_passed =
+                        |argument: &Register| origin.place == Place::Register(argument.number());
+                    lines.passed.extend(ARGUMENTS.iter().position(is_passed));
+                }
+                value => {
+                    let places = self.image.places(&value);
+                    let places = places.filter(|places| places.len() <= MAX_SOURCES);
+                    let known = places
+                        .and_then(|places| places.iter().map(|&place| self.line(place)).collect());
+                    lines.known = known.unwrap_or_default();
+                }
+            }
+            lines
+        })
+    }
+
+    /// Reads a [`std::panic::Location`], whose layout belongs to the reviewed compiler
+    fn line(&self, place: u64) -> Option<SourceLocation> {
+        let word = |offset, size| self.image.constant(place.checked_add(offset)?, size);
+        let number = |offset, size| match word(offset, size) {
+            Some(Word::Number(number)) => Some(number),
+            _ => None,
+        };
+        let name = match word(0, 8)? {
+            Word::Address(address) => self.image.addresses([address]),
+            Word::Number(number) => Value::number(number),
+            Word::Import(_) | Word::Unknown => return None,
+        };
+        let &[name] = self.image.places(&name)? else {
+            return None;
+        };
+        let size = usize::try_from(number(8, 8)?).ok()?;
+        let bytes = self.image.initial(name, size.checked_add(1)?)?;
+        let (&0, file) = bytes.split_last()? else {
+            return None;
+        };
+        let position = |offset| NonZeroU32::new(u32::try_from(number(offset, 4)?).ok()?);
+        let file = str::from_utf8(file).ok()?;
+        if file.is_empty() || file.contains(char::is_control) {
+            return None;
+        }
+
+        Some(SourceLocation {
+            file: file.to_owned(),
+            line: position(16)?,
+            column: position(20)?,
+        })
+    }
+
+    /// Joins the results of all functions that the entry can reach
+    fn conclude(&self, entry: u64) -> (PanicAnswer, BTreeSet<u64>) {
+        // the program can also go on behind a call that always panics, when it catches the panic
+        let (reached, parents) = self.order(entry, |_| true);
+        let ways = self.ways(&reached);
+        let mut known = BTreeMap::new();
+        let mut code = BTreeSet::new();
+        for start in &reached {
+            code.extend(&self.functions[start].code);
+        }
+        let gap = reached.iter().find_map(|&start| {
+            let (address, reason) = self.functions[&start].gap.as_ref()?;
+            Some(Gap {
+                reason: reason.clone(),
+                address: *address,
+                path: self.names(&trail(&parents, start), start, *address),
+            })
+        });
+
+        let is_last = |call: Call| {
+            self.starts.contains_key(&call.callee)
+                || !self.functions[&call.callee].returns
+                    && ways.distances.contains_key(&call.callee)
+        };
+        let (order, parents) = self.order(entry, |call| !is_last(call));
+        let mut sites = Vec::new();
+        let mut total = 0;
+        for start in order {
+            let calls = self.functions[&start].calls.iter();
+            for (&call, arguments) in calls.filter(|&(&call, _)| is_last(call)) {
+                total += 1;
+                if sites.len() < MAX_SITES {
+                    let before = trail(&parents, start);
+                    sites.push(self.site(&before, start, call, arguments, &ways, &mut known));
+                }
+            }
+        }
+
+        let answer = match gap {
+            gap if !sites.is_empty() => PanicAnswer::Possible { sites, total, gap },
+            Some(gap) => PanicAnswer::Unknown(gap),
+            None => PanicAnswer::Absent,
+        };
+
+        (answer, code)
+    }
+
+    /// Lists the functions in the order of their distance from the entry, with the call that leads
+    /// to each on a shortest path
+    fn order(&self, entry: u64, enters: impl Fn(Call) -> bool) -> (Vec<u64>, Parents) {
+        let mut order = vec![entry];
+        let mut parents = BTreeMap::from([(entry, None)]);
+        let mut position = 0;
+        while let Some(&start) = order.get(position) {
+            position += 1;
+            for &call in self.functions[&start].calls.keys() {
+                if self.starts.contains_key(&call.callee) || !enters(call) {
+                    continue;
+                }
+                if let Entry::Vacant(parent) = parents.entry(call.callee) {
+                    parent.insert(Some((start, call)));
+                    order.push(call.callee);
+                }
+            }
+        }
+
+        (order, parents)
+    }
+
+    fn ways(&self, reached: &[u64]) -> Ways {
+        let mut callers = BTreeMap::<u64, Vec<(u64, Call)>>::new();
+        for start in reached {
+            for call in self.functions[start].calls.keys() {
+                callers
+                    .entry(call.callee)
+                    .or_default()
+                    .push((*start, *call));
+            }
+        }
+        let mut distances = BTreeMap::new();
+        let mut waiting = self
+            .starts
+            .keys()
+            .map(|&start| (start, 0))
+            .collect::<VecDeque<_>>();
+        while let Some((callee, distance)) = waiting.pop_front() {
+            for &(caller, _) in callers.get(&callee).into_iter().flatten() {
+                distances.entry(caller).or_insert_with(|| {
+                    waiting.push_back((caller, distance + 1));
+                    distance + 1
+                });
+            }
+        }
+
+        Ways { distances, callers }
+    }
+
+    /// Describes a place, with the path before it and the shortest way to the start of the panic
+    fn site(
+        &self,
+        before: &[(u64, Call)],
+        start: u64,
+        call: Call,
+        arguments: &Arguments,
+        ways: &Ways,
+        known: &mut BTreeMap<u64, Lines>,
+    ) -> PanicSite {
+        let mut calls = before.to_vec();
+        calls.push((start, call));
+        let mut callee = call.callee;
+        while !self.starts.contains_key(&callee) {
+            let distance = |call: &Call| {
+                if self.starts.contains_key(&call.callee) {
+                    0
+                } else {
+                    let distance = ways.distances.get(&call.callee);
+                    distance.copied().unwrap_or(usize::MAX)
+                }
+            };
+            let next = self.functions[&callee]
+                .calls
+                .keys()
+                .min_by_key(|call| distance(call));
+            let next = *next.expect("a function with a distance has a call that leads there");
+            calls.push((callee, next));
+            callee = next.callee;
+        }
+        let (&(last, last_call), others) = calls.split_last().expect("at least the site");
+        let mut path = self.names(others, last, last_call.address);
+        path.push(self.starts[&callee].clone());
+
+        let mut lines = self.lines_of_call(call, arguments, ways, known, 0);
+        let passed = std::mem::take(&mut lines.passed);
+        let mut waiting = passed
+            .into_iter()
+            .map(|index| (start, index))
+            .collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        while let Some((function, index)) = waiting.pop() {
+            if !seen.insert((function, index)) {
+                continue;
+            }
+            for (caller, call) in ways.callers.get(&function).into_iter().flatten() {
+                let argument = &self.functions[caller].calls[call][index];
+                lines.know(&argument.known);
+                waiting.extend(argument.passed.iter().map(|&index| (*caller, index)));
+            }
+        }
+
+        PanicSite {
+            address: call.address,
+            path,
+            sources: lines.known.into_iter().take(MAX_SOURCES).collect(),
+        }
+    }
+
+    /// Collects the lines of all panics that start in a call, as its function sees them
+    fn lines_of_call(
+        &self,
+        call: Call,
+        arguments: &Arguments,
+        ways: &Ways,
+        known: &mut BTreeMap<u64, Lines>,
+        depth: usize,
+    ) -> Lines {
+        if self.starts.contains_key(&call.callee) {
+            // the item that starts the panic has at most the format string before the line
+            let mut arguments = arguments[..3].iter().rev();
+            let line = arguments.find(|argument| !argument.is_empty());
+            return line.cloned().unwrap_or_default();
+        }
+
+        let mut lines = Lines::default();
+        let inner = self.lines_of_function(call.callee, ways, known, depth);
+        for &index in &inner.passed {
+            lines.add(&arguments[index]);
+        }
+        if inner.passed.is_empty() {
+            // the line can take a way through memory after this call passed it on
+            let mut arguments = arguments.iter().rev();
+            if let Some(line) = arguments.find(|argument| !argument.known.is_empty()) {
+                return line.clone();
+            }
+        }
+        lines.know(&inner.known);
+
+        lines
+    }
+
+    fn lines_of_function(
+        &self,
+        start: u64,
+        ways: &Ways,
+        known: &mut BTreeMap<u64, Lines>,
+        depth: usize,
+    ) -> Lines {
+        if let Some(lines) = known.get(&start) {
+            return lines.clone();
+        }
+        let mut lines = Lines::default();
+        if depth == MAX_NESTED || !ways.distances.contains_key(&start) {
+            return lines;
+        }
+        // a function that calls itself adds nothing new to its own lines
+        known.insert(start, Lines::default());
+        for (&call, arguments) in &self.functions[&start].calls {
+            lines.add(&self.lines_of_call(call, arguments, ways, known, depth + 1));
+        }
+        known.insert(start, lines.clone());
+
+        lines
+    }
+
+    /// Names the functions of these calls and the one around a last instruction
+    fn names(&self, calls: &[(u64, Call)], last: u64, address: u64) -> Vec<String> {
+        let mut names = Vec::new();
+        let calls = calls.iter().map(|(start, call)| (*start, call.address));
+        for (start, address) in calls.chain([(last, address)]) {
+            let name = self.image.name(start);
+            // a jump at the end of a function can lead into another one
+            let around = self.image.name_around(address).map(str::to_owned);
+            names.push(name);
+            names.extend(around.filter(|around| Some(around) != names.last()));
+        }
+
+        names
+    }
+}
+
+/// Whether the loader finds reviewed code for this name
+///
+/// The version belongs to the file that the linker saw. A function of the program or of another
+/// library with the same name has none, or the name of that library
+fn is_known(import: &Import) -> bool {
+    let Some(Version { library, name }) = &import.version else {
+        return false;
+    };
+
+    KNOWN.iter().any(|known| {
+        known.library == library
+            && known.version.is_none_or(|version| version == name)
+            && known.names.contains(&&*import.name)
+    })
+}
+
+/// Lists the calls from the entry to a function
+fn trail(parents: &Parents, mut start: u64) -> Vec<(u64, Call)> {
+    let mut calls = Vec::new();
+    while let Some((caller, call)) = parents[&start] {
+        calls.push((caller, call));
+        start = caller;
+    }
+    calls.reverse();
+
+    calls
+}

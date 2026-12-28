@@ -350,6 +350,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL107` | A root with `no_block` can reach an operation that may wait | 1 |
 | `BL108` | A root with `deterministic` can reach a listed source of variation | 1 |
 | `BL109` | The bound in the executable is larger than the stack limit | 1 |
+| `BL110` | A path in the executable leads from a function with `no_panic` to the start of a panic | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
 | `BL301` | An expected root was not found | 2 |
@@ -490,13 +491,13 @@ For [several targets](cli.md#several-targets), the inventory and result each con
 
 ## Stack bounds of an executable
 
-[`cargo bloodlust build`](cli.md#build) compares each `budget(stack = n)` with an upper bound for the stack that the function uses in one finished executable.
+[`cargo bloodlust build`](cli.md#build) compares each `budget(stack = n)` with an upper bound for the stack that the function uses in one finished executable. It answers `no_panic` from the same file, with the same table and the same way to follow code. The section [Find the start of a panic](#find-the-start-of-a-panic) has the differences.
 
 ### Keep and find the functions
 
 The command runs `cargo build` with the driver as the compiler. `BLOODLUST_MACHINE_REQUEST` names a file that lists the executable and all libraries of the workspace by package, target and directory of the manifest. The driver finds the functions through the markers of their contracts, so no name has to be passed in. It compiles the crates as usual and makes three additions.
 
-1. Each listed crate gets one static in the section `bloodlust_entries`, with a pointer to a table of its functions with a stack limit. The linker has to keep both and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are. A crate without a stack limit gets an empty table, so a limit that disappears cannot look like a crate that was never read
+1. Each listed crate gets one static in the section `bloodlust_entries`, with a pointer to a table of its functions with a stack limit or `no_panic`. The linker has to keep both and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are. A crate without such a contract gets an empty table, so one that disappears cannot look like a crate that was never read
 2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
 3. After linking, the driver writes one record per listed crate with its contracts, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
 
@@ -516,13 +517,35 @@ There is no bound when a target or a change of the stack pointer is not known. T
 
 LLVM's frame sizes are never used as a bound. They leave out the space below the stack pointer. If one is larger than what the instructions use, there is no bound.
 
+### Find the start of a panic
+
+For `no_panic`, the table of the executable also has the addresses of four functions that start or resume every Rust panic: the compiler items `panic_fmt` and the panic handler, and `panic_with_hook` and `rust_panic` of the reviewed standard library. The driver takes them from the compiler, so a function of the program with one of these names changes nothing, and stripping only removes names from the output.
+
+**A pass does not rely on these addresses.** A panic ends in the unwinder, the panic hook, an abort or a trap. The reader knows none of them, so a panic that starts in another way, or a table with wrong addresses, leaves the answer unknown. The addresses only turn an unknown answer into a finding.
+
+The reader follows each function once and keeps a summary: whether it returns, and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. The code after a call that never returns is only reached when the program catches a panic, which already is a finding.
+
+These things can end a path without a gap:
+
+- A return, a jump to known code and an endless loop
+- A call of a reviewed function of the C library. The list is in `checker/src/machine/panic.rs`, with the library and, for numeric functions, the version that the linker recorded. A function of the program or of another library with the same name is not on it
+
+Everything else that cannot be followed is unknown, as for a bound. That includes `ud2` and `int3`, because the file does not show whether they stand for an abort or for a panic.
+
+A function with `#[track_caller]` gets the source line of its caller as an argument. The reader follows this argument back to the constant in the file. Some lines get lost on the way, for example when the program calculates which one to use. The finding then has the calls and no line.
+
+A program without the reviewed standard library has its own panic handler. The compiler can copy a short one, such as an endless loop, into any function, where nothing marks it as a handler. Every `no_panic` in such a program is therefore unknown.
+
+A condition on the inputs of a contract would belong to one call in one summary: the call that starts the panic of its own check. No contract can have one today.
+
 ### From the build to the shipped file
 
 The build runs in the [private cache](cli.md#dependency-cache) under its lock. The listed crates are compiled in every run. The command reads the executable once, compares these bytes with the hash in the record, compares all contracts with the reviewed file, judges the bytes, and then writes exactly them to the target directory. It never judges a file that was there before. `verify` repeats the judgment from the records in the report.
 
-### What a bound assumes
+### What a bound and `no_panic` assume
 
 - Unsafe code and assembly keep the rules of Rust and of the ABI. They do not write to registers that the compiler saved in the frame, and they use nothing more than 128 bytes below the stack pointer through a calculated address
+- At run time, the loader finds the libraries that the linker saw. Nothing such as `LD_PRELOAD` puts another function in place of a reviewed one
 - The recorded jump table sizes are right. An index beyond the table would already be undefined behavior
 - The loader applies the relocations and makes the protected data read-only before the program starts
 - Signal handlers and the kernel use other stack space, which is not counted
@@ -540,7 +563,7 @@ The build runs in the [private cache](cli.md#dependency-cache) under its lock. T
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |
 | Analysis and formats | `checker/src/{policy,graph,report}.rs`, `checker/tests/graph_analysis.rs`, `checker/tests/golden/` |
-| [Stack bounds](#stack-bounds-of-an-executable) | `checker/src/machine.rs`, `checker/src/machine/`, `checker/src/driver/entries.rs`, `checker/tests/machine.rs`, `checker/tests/machine/` |
+| [Stack bounds and `no_panic`](#stack-bounds-of-an-executable) | `checker/src/machine.rs`, `checker/src/machine/`, `checker/src/driver/entries.rs`, `checker/tests/machine.rs`, `checker/tests/machine/` |
 | Command | `checker/src/command.rs`, `checker/src/command/`, `checker/tests/command_protocol.rs` |
 | Consumers and their expected results | [`fixtures/`](../fixtures/README.md), `checker/tests/e2e_matrix.rs`, `checker/tests/e2e_matrix/` |
 

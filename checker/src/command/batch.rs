@@ -12,7 +12,8 @@ use super::{
     CheckArguments, CheckStatus, CommandError, SelectionError, Session, describe_features,
     describe_target, encode, failure, inventory, print_error, read_expectation, reconcile,
     selection::{ContractAccess, UnsupportedLibrary},
-    summary, write_result,
+    summary::{self, Unjudged},
+    write_result,
 };
 use crate::{
     policy::{
@@ -340,8 +341,8 @@ struct Totals {
     errors: usize,
     passed: usize,
     failed: usize,
-    /// Contracts whose stack limit needs a finished executable
-    stack_limits: usize,
+    /// Clauses that need a finished executable
+    unjudged: Unjudged,
 }
 
 impl Totals {
@@ -355,7 +356,7 @@ impl Totals {
         match report.as_ref() {
             CheckReport::Complete { report, .. } => {
                 self.judged += usize::from(report.verdict() != Verdict::RunTimeOnly);
-                self.stack_limits += summary::stack_limits(report);
+                self.unjudged.add(report);
                 for root in report.roots() {
                     match root.verdict() {
                         Verdict::RunTimeOnly => {}
@@ -381,18 +382,17 @@ impl Totals {
             errors,
             passed,
             failed,
-            stack_limits,
+            unjudged,
         } = self;
         let contracts = if passed + failed == 0 {
             "no contracts were judged".to_owned()
         } else {
             format!("contracts passed {passed}, failed {failed}")
         };
-        let unjudged = if stack_limits == 0 {
+        let unjudged = if unjudged.is_empty() {
             String::new()
         } else {
-            let limits = summary::describe_stack_limits(stack_limits);
-            format!(". This covers the source only, {limits} not judged")
+            format!(". This covers the source only, {unjudged} not judged")
         };
         print_error(&format!(
             "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}{unjudged}\n"

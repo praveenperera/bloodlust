@@ -1,7 +1,7 @@
 //! Plain text explanation of a result, which never relies on color
 
 use std::{
-    fmt::{self, Write},
+    fmt::{self, Display, Formatter, Write},
     path::Path,
 };
 
@@ -15,10 +15,11 @@ use crate::{
         UnknownDimension,
     },
     machine::{
-        BuildReport, ExecutableReport, Frame, Gap, GapReason, Judgment, RootStack, StackBound,
-        StackVerdict, TargetIdentity, TargetMismatch, TargetStacks, UnitBuild,
+        BuildReport, ExecutableReport, ExecutableVerdict, Frame, Gap, GapReason, Judgment,
+        PanicAnswer, PanicJudgment, PanicSite, RootPanic, RootStack, StackBound, TargetAnswers,
+        TargetIdentity, TargetMismatch, UnitBuild,
     },
-    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract},
+    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract, RootPath},
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DiagnosticCode, DriverReport, Evidence, Finding,
@@ -54,8 +55,12 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             .any(|check| check.outcome() == Outcome::Finding);
         let label = match root.verdict() {
             Verdict::RunTimeOnly => "run-time only",
-            // the word alone would claim the stack limit as well
-            Verdict::Pass if root.declared().stack.is_some() => "pass (source only)",
+            Verdict::Pass
+                if root.declared().executable_clause().is_some()
+                    || !matches!(root.declared().conditions, Conditions::None) =>
+            {
+                "pass (source only)"
+            }
             Verdict::Pass => "pass",
             Verdict::Fail if is_violated => {
                 violated += 1;
@@ -107,6 +112,8 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         "scope: contracts only. Run `cargo build` to check code generation and linking."
     )?;
     let noun = if roots == 1 { "contract" } else { "contracts" };
+    let mut unjudged = Unjudged::default();
+    unjudged.add(report);
     match report.verdict() {
         Verdict::RunTimeOnly => writeln!(out, "result: no source checks requested"),
         Verdict::Pass
@@ -115,21 +122,21 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
                 .iter()
                 .any(|r| !matches!(r.declared().conditions, Conditions::None)) =>
         {
-            let stack = match stack_limits(report) {
-                0 => String::new(),
-                count => format!(", {} not judged", describe_stack_limits(count)),
+            let pending = if unjudged.is_empty() {
+                String::new()
+            } else {
+                format!(", {unjudged} not judged")
             };
             writeln!(
                 out,
-                "result: source checks passed for {roots} {noun}, run-time checks not run{stack}"
+                "result: source checks passed for {roots} {noun}, run-time checks not run{pending}"
             )
         }
-        Verdict::Pass if stack_limits(report) > 0 => {
+        Verdict::Pass if !unjudged.is_empty() => {
             let verb = if roots == 1 { "holds" } else { "hold" };
             writeln!(
                 out,
-                "result: pass in the source, {roots} {noun} {verb} there. {} not judged",
-                describe_stack_limits(stack_limits(report))
+                "result: pass in the source, {roots} {noun} {verb} there. {unjudged} not judged"
             )
         }
         Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
@@ -141,7 +148,7 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     }
 }
 
-/// Explains the stack limits of one executable
+/// Explains the answers about one executable
 pub(super) fn describe_executable(report: &BuildReport) -> String {
     let mut text = String::new();
     // writing to a string cannot fail
@@ -161,7 +168,7 @@ pub(super) fn describe_executable(report: &BuildReport) -> String {
 pub(super) fn describe_verified(report: &ExecutableReport, path: &Path) -> String {
     let mut text = String::new();
     let _ =
-        write_stacks(&mut text, report).and_then(|()| write_stack_result(&mut text, report, path));
+        write_answers(&mut text, report).and_then(|()| write_file_result(&mut text, report, path));
 
     text
 }
@@ -171,12 +178,12 @@ fn write_executable(
     report: &ExecutableReport,
     not_built: &[TargetIdentity],
 ) -> fmt::Result {
-    write_stacks(out, report)?;
+    write_answers(out, report)?;
     // Cargo builds a library before it knows whether the program mentions it
     let unlinked = report
         .targets()
         .iter()
-        .filter(|target| !target.in_executable && target.build.limits().next().is_some());
+        .filter(|target| !target.in_executable && target.build.entries().next().is_some());
     let unlinked = unlinked.map(|target| (&target.build.package, &target.build.target));
     let absent = not_built
         .iter()
@@ -184,21 +191,26 @@ fn write_executable(
     for (package, target) in unlinked.chain(absent) {
         writeln!(
             out,
-            "not judged: package `{package}`, {} has stack limits, but it is no part of this executable",
+            "not judged: package `{package}`, {} has contracts about an executable, but it is no part of this one",
             describe_target(target)
         )?;
     }
     writeln!(
         out,
-        "scope: stack limits in this file only. Run `cargo bloodlust check` for all other clauses."
+        "scope: stack limits and `no_panic` in this file only. Run `cargo bloodlust check` for all other clauses."
     )?;
-    write_stack_result(out, report, &report.path)
+    write_file_result(out, report, &report.path)
 }
 
-fn write_stacks(out: &mut String, report: &ExecutableReport) -> fmt::Result {
+fn write_answers(out: &mut String, report: &ExecutableReport) -> fmt::Result {
     for target in report.targets() {
-        let TargetStacks { build, stacks, .. } = target;
-        if stacks.is_empty() {
+        let TargetAnswers {
+            build,
+            stacks,
+            panics,
+            ..
+        } = target;
+        if stacks.is_empty() && panics.is_empty() {
             continue;
         }
         writeln!(
@@ -212,6 +224,16 @@ fn write_stacks(out: &mut String, report: &ExecutableReport) -> fmt::Result {
         for root in stacks {
             write_stack(out, root, build)?;
         }
+        for root in panics {
+            write_panics(out, root, build)?;
+        }
+    }
+    // a reader who needs a program that keeps running must not take a pass for one
+    if report.panics().next().is_some() {
+        writeln!(
+            out,
+            "no_panic: a pass excludes the start of a Rust panic, also one that the function would catch. It does not exclude an abort, a failed allocation, an endless loop, a signal or too little stack."
+        )?;
     }
 
     Ok(())
@@ -246,30 +268,133 @@ fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Re
             for function in &gap.path {
                 writeln!(out, "    {function}")?;
             }
-            if let Some(help) = stack_help(gap, root, build) {
-                writeln!(out, "  help: {help}")?;
-            }
+            write_help(out, stack_help(gap, root, build))?;
         }
     }
 
     Ok(())
 }
 
-/// Says what a person can change, where that is known
+fn write_panics(out: &mut String, root: &RootPanic, build: &UnitBuild) -> fmt::Result {
+    let path = root.path();
+    let code = root.code().map(DiagnosticCode::as_str).unwrap_or_default();
+    match root.answer() {
+        PanicAnswer::Absent => {
+            writeln!(out, "pass {path}")?;
+            writeln!(out, "  no_panic: no path leads to a panic")
+        }
+        PanicAnswer::Possible { sites, total, gap } => {
+            writeln!(out, "FAIL {path}")?;
+            let noun = if *total == 1 { "place" } else { "places" };
+            writeln!(out, "  {code} a call can panic, {total} {noun} found")?;
+            for PanicSite { path, sources, .. } in sites {
+                let name = |SourceLocation { file, line, column }: &SourceLocation| {
+                    format!("{file}:{line}:{column}")
+                };
+                let lines = sources.iter().map(name).collect::<Vec<_>>();
+                let lines = if lines.is_empty() {
+                    "unknown line".to_owned()
+                } else {
+                    lines.join(" or ")
+                };
+                writeln!(out, "    {lines}: {}", path.join(" -> "))?;
+            }
+            if *total > sites.len() {
+                writeln!(out, "    and {} more", total - sites.len())?;
+            }
+            if let Some(gap) = gap {
+                writeln!(out, "  also unknown: {gap}")?;
+            }
+            // a shared panic path need not identify which guard failed
+            if let Some(contract) = contract_for(build, root.path()) {
+                let (requires, ensures) = contract.conditions.expressions();
+                for (name, text) in [("requires", requires), ("ensures", ensures)] {
+                    if let Some(text) = text {
+                        writeln!(
+                            out,
+                            "  condition: {name}({text}) also counts if its check remains in this file"
+                        )?;
+                    }
+                }
+            }
+            write_help(out, panic_help(root, build))
+        }
+        PanicAnswer::Unknown(gap) => {
+            writeln!(out, "UNKNOWN {path}")?;
+            writeln!(out, "  {code} a panic cannot be excluded: {}", gap.reason)?;
+            for function in &gap.path {
+                writeln!(out, "    {function}")?;
+            }
+            write_help(out, unknown_panic_help(gap, build))
+        }
+    }
+}
+
+fn write_help(out: &mut String, help: Option<&str>) -> fmt::Result {
+    help.map_or(Ok(()), |help| writeln!(out, "  help: {help}"))
+}
+
+/// Says what a person can change about a panic, where that is known
+fn panic_help(root: &RootPanic, build: &UnitBuild) -> Option<&'static str> {
+    if contract_for(build, root.path()).is_some_and(has_guard) {
+        return Some(
+            "the run-time guard of this contract can panic. `no_alloc(static)` has no guard",
+        );
+    }
+
+    is_unoptimized(build).then_some(NOT_OPTIMIZED)
+}
+
+fn unknown_panic_help(gap: &Gap, build: &UnitBuild) -> Option<&'static str> {
+    if is_unoptimized(build) {
+        return Some(NOT_OPTIMIZED);
+    }
+    if gap.path.iter().any(|name| name.contains("alloc::rust_oom")) {
+        return Some(
+            "a failed allocation calls a hook that the program can replace. `try_reserve` returns an error instead",
+        );
+    }
+    match gap.reason {
+        GapReason::Import(_) => Some(LIBRARY_CODE),
+        GapReason::IndirectCall | GapReason::IndirectJump => Some(OPEN_CALL),
+        _ => None,
+    }
+}
+
+const NOT_OPTIMIZED: &str = "this build is not optimized, so checks that never fail are still there. `--release` removes most of them";
+const LIBRARY_CODE: &str = "code in a dynamic library cannot be followed. Avoid this call";
+const OPEN_CALL: &str = "a call through a function pointer or trait object can lead anywhere. Use a direct or generic call";
+
+fn is_unoptimized(build: &UnitBuild) -> bool {
+    build.inputs.optimize == "No"
+}
+
+fn contract_for<'a>(build: &'a UnitBuild, path: &RootPath) -> Option<&'a Contract> {
+    build
+        .contracts
+        .iter()
+        .find(|known| known.path == *path)
+        .map(|known| &known.contract)
+}
+
+/// Whether the macro added an allocation guard
+fn has_guard(contract: &Contract) -> bool {
+    matches!(
+        contract.allocation.check_mode(),
+        AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
+    )
+}
+
+/// Says what a person can change about a missing bound, where that is known
 fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static str> {
-    if build.inputs.optimize == "No" {
+    if is_unoptimized(build) {
         return Some("this build is not optimized. `--release` usually gives a bound");
     }
     if gap.path.iter().any(|name| name.contains("panicking::")) {
-        let mut contracts = build.contracts.iter();
-        let contract = &contracts.find(|known| known.path == *root.path())?.contract;
-        let has_guard = matches!(
-            contract.allocation.check_mode(),
-            AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
-        );
+        let contract = contract_for(build, root.path())?;
         return Some(if !matches!(contract.conditions, Conditions::None) {
             "a path that can panic has no bound. This includes any condition check that can still fail in this build"
-        } else if has_guard {
+        } else if has_guard(contract) {
             "a path that can panic has no bound, and the run-time guard of this contract can panic. `no_alloc(static)` has no guard"
         } else {
             "a path that can panic has no bound. Remove the panic, for example with `get` instead of an index"
@@ -280,42 +405,58 @@ fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static
         GapReason::Import(name) if name.starts_with("mem") => Some(
             "clearing or copying many bytes calls the C library. A small fixed size needs no call",
         ),
-        GapReason::Import(_) => {
-            Some("code in a dynamic library cannot be followed. Avoid this call")
-        }
-        GapReason::IndirectCall | GapReason::IndirectJump => Some(
-            "a call through a function pointer or trait object can lead anywhere. Use a direct or generic call",
-        ),
+        GapReason::Import(_) => Some(LIBRARY_CODE),
+        GapReason::IndirectCall | GapReason::IndirectJump => Some(OPEN_CALL),
         GapReason::Recursion => Some("replace the recursion with a loop"),
         _ => None,
     }
 }
 
-fn write_stack_result(out: &mut String, report: &ExecutableReport, path: &Path) -> fmt::Result {
-    let count = |judgment| {
-        let outcomes = report.stacks().map(RootStack::outcome);
-        outcomes.filter(|outcome| *outcome == judgment).count()
-    };
-    let total = report.stacks().count();
-    let noun = if total == 1 {
+fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -> fmt::Result {
+    let limits = report.stacks().count();
+    let panics = report.panics().count();
+    let stack_noun = if limits == 1 {
         "stack limit"
     } else {
         "stack limits"
     };
     match report.verdict() {
-        StackVerdict::Pass if total == 1 => {
-            writeln!(out, "result: pass, 1 stack limit holds in this file")?
+        ExecutableVerdict::Pass => {
+            let subject = match (limits, panics) {
+                (1, 0) => "1 stack limit holds".to_owned(),
+                (_, 0) => format!("all {limits} stack limits hold"),
+                (0, 1) => "1 `no_panic` holds".to_owned(),
+                (0, _) => format!("all {panics} `no_panic` hold"),
+                _ => format!("{limits} {stack_noun} and {panics} `no_panic` hold"),
+            };
+            writeln!(out, "result: pass, {subject} in this file")?;
         }
-        StackVerdict::Pass => writeln!(
-            out,
-            "result: pass, all {total} stack limits hold in this file"
-        )?,
-        StackVerdict::Fail => writeln!(
-            out,
-            "result: fail, {} of {total} {noun} exceeded, {} without a bound",
-            count(Judgment::Exceeded),
-            count(Judgment::Unknown)
-        )?,
+        ExecutableVerdict::Fail => {
+            let mut parts = Vec::new();
+            if limits > 0 {
+                let count = |judgment| {
+                    let outcomes = report.stacks().map(RootStack::outcome);
+                    outcomes.filter(|outcome| *outcome == judgment).count()
+                };
+                parts.push(format!(
+                    "{} of {limits} {stack_noun} exceeded, {} without a bound",
+                    count(Judgment::Exceeded),
+                    count(Judgment::Unknown)
+                ));
+            }
+            if panics > 0 {
+                let count = |judgment| {
+                    let outcomes = report.panics().map(RootPanic::outcome);
+                    outcomes.filter(|outcome| *outcome == judgment).count()
+                };
+                parts.push(format!(
+                    "{} of {panics} `no_panic` with a path to a panic, {} could not be decided",
+                    count(PanicJudgment::Finding),
+                    count(PanicJudgment::Unknown)
+                ));
+            }
+            writeln!(out, "result: fail, {}", parts.join(", "))?;
+        }
     }
     writeln!(out, "file: {}", path.display())?;
     writeln!(out, "sha256: {}", report.executable())
@@ -334,16 +475,45 @@ fn write_target_mismatches(out: &mut String, targets: &[TargetMismatch]) -> fmt:
     write_mismatch_result(out)
 }
 
-/// Counts the contracts that only a finished executable can judge completely
-pub(super) fn stack_limits(report: &DriverReport) -> usize {
-    let declared = report.roots().iter().map(RootReport::declared);
-    declared.filter(|contract| contract.stack.is_some()).count()
+/// Counts the clauses that only a finished executable can answer
+#[derive(Default)]
+pub(super) struct Unjudged {
+    stack: usize,
+    no_panic: usize,
 }
 
-pub(super) fn describe_stack_limits(count: usize) -> String {
-    match count {
-        1 => "1 stack limit was".to_owned(),
-        _ => format!("{count} stack limits were"),
+impl Unjudged {
+    pub(super) fn add(&mut self, report: &DriverReport) {
+        for contract in report.roots().iter().map(RootReport::declared) {
+            self.stack += usize::from(contract.stack.is_some());
+            self.no_panic += usize::from(contract.no_panic);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.stack + self.no_panic == 0
+    }
+}
+
+/// Subject and verb, as in "1 stack limit was"
+impl Display for Unjudged {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let counts = [
+            (self.stack, "stack limit", "stack limits"),
+            (self.no_panic, "`no_panic`", "`no_panic`"),
+        ];
+        let named = counts
+            .iter()
+            .filter(|(count, ..)| *count > 0)
+            .map(|(count, one, many)| format!("{count} {}", if *count == 1 { one } else { many }))
+            .collect::<Vec<_>>();
+        let verb = if self.stack + self.no_panic == 1 {
+            "was"
+        } else {
+            "were"
+        };
+
+        write!(f, "{} {verb}", named.join(" and "))
     }
 }
 
@@ -547,6 +717,12 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             out,
             "  stack: the limit of {limit} {} was not judged. `cargo bloodlust build` judges it in the finished executable",
             if limit == 1 { "byte" } else { "bytes" }
+        )?;
+    }
+    if root.declared().no_panic {
+        writeln!(
+            out,
+            "  no_panic: was not judged. `cargo bloodlust build` judges it in the finished executable"
         )?;
     }
 

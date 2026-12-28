@@ -212,6 +212,7 @@ impl FirstEntry {
                     no_block: false,
                     deterministic: false,
                     stack: None,
+                    no_panic: false,
                 },
             })
             .collect();

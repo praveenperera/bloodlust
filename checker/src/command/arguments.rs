@@ -47,7 +47,7 @@ Commands:
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
   review     Show how the contracts differ from the expectation file, and update it with --accept
-  build      Build one executable and judge the stack limits in exactly that file. Ship this file
+  build      Build one executable and judge stack limits and `no_panic` in exactly that file
   verify     Judge the same executable again and compare it with the report of `build`
 
 Repeat -p, --lib and --bin to check several targets in one build.
@@ -223,7 +223,7 @@ pub enum UsageError {
     #[error("select one target with `--lib` or `--bin <name>`")]
     NoTarget,
     /// `build` was given several packages or executables, or none
-    #[error("`build` needs exactly one `{0}`, because a stack limit is judged in one executable")]
+    #[error("`build` needs exactly one `{0}`, because its contracts are about one executable")]
     NotOneExecutable(&'static str),
     /// `--release` was combined with `--profile`
     #[error("`--release` and `--profile` cannot be combined")]

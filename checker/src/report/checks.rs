@@ -23,6 +23,8 @@ pub enum Clause {
     Deterministic,
     /// `budget(stack = ...)`
     Stack,
+    /// `no_panic`
+    NoPanic,
     /// Entry condition
     Requires,
     /// Exit condition
@@ -145,12 +147,16 @@ impl RootReport {
         if declared.deterministic {
             checks.push(graph(Clause::Deterministic));
         }
+        let executable = |clause| Check {
+            clause,
+            evidence: Basis::Executable,
+            outcome: Outcome::NotRun,
+        };
         if declared.stack.is_some() {
-            checks.push(Check {
-                clause: Clause::Stack,
-                evidence: Basis::Executable,
-                outcome: Outcome::NotRun,
-            });
+            checks.push(executable(Clause::Stack));
+        }
+        if declared.no_panic {
+            checks.push(executable(Clause::NoPanic));
         }
 
         let (requires, ensures) = declared.conditions.expressions();

@@ -1153,6 +1153,40 @@ fn a_stack_limit_is_not_run_and_never_a_plain_pass() {
             .contains("the limit of 512 bytes was not judged")
     );
 
+    // `no_panic` is kept apart in the same way, alone and next to a limit
+    for (clauses, checks, result) in [
+        (
+            json!([{"kind": "no-panic"}]),
+            vec!["no-panic"],
+            "result: pass in the source, 3 contracts hold there. 1 `no_panic` was not judged\n",
+        ),
+        (
+            json!([{"kind": "stack", "limit": 512}, {"kind": "no-panic"}]),
+            vec!["stack", "no-panic"],
+            "result: pass in the source, 3 contracts hold there. 1 stack limit and 1 `no_panic` were not judged\n",
+        ),
+    ] {
+        let mut other = Setup::new("no-panic");
+        other.report["roots"][1]["declared"]["clauses"] = clauses.clone();
+        other.expect["roots"][1]["clauses"] = clauses;
+        for clause in checks {
+            let list = other.report["roots"][1]["checks"].as_array_mut().unwrap();
+            list.push(check(clause, "executable", "not-run"));
+        }
+        let checked = other.check();
+        checked.complete(0);
+        let stderr = &checked.stderr;
+        assert!(
+            stderr.contains("pass (source only) crate::host_time\n"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("  no_panic: was not judged. `cargo bloodlust build` judges it in the finished executable\n"),
+            "{stderr}"
+        );
+        assert!(stderr.contains(result), "{stderr}");
+    }
+
     for (clauses, found) in [
         (stack(513), "budget(stack = 513)"),
         (json!([]), "effects(clock)\n"),
@@ -2501,8 +2535,8 @@ fn review_never_approves_without_a_readable_file_for_the_target() {
         ("schema", |v| v["schema"] = json!(3), "schema 3"),
         (
             "clause",
-            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-panic"}]),
-            "unknown variant `no-panic`",
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-unwind"}]),
+            "unknown variant `no-unwind`",
         ),
         (
             "field",

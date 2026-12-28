@@ -15,6 +15,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
 - `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `budget(stack = n)` limits the [stack of a call](docs/rules-and-limits.md#stack-limits), which `cargo bloodlust build` judges in the finished executable
+- `no_panic` excludes [every path to a panic](docs/rules-and-limits.md#no-panic) in the finished executable, which `cargo bloodlust build` judges too
 - `no_block` rejects operations that [may wait](docs/rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O
 - `deterministic` rejects listed [sources of variation](docs/rules-and-limits.md#sources-of-variation), such as addresses, hash order, atomics and float arithmetic
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns

@@ -26,6 +26,8 @@ use crate::harness::{Built, Workspace, clean, mark, source, toolchain};
 
 #[path = "machine/harness.rs"]
 mod harness;
+#[path = "machine/panics.rs"]
+mod panics;
 #[path = "machine/programs.rs"]
 mod programs;
 

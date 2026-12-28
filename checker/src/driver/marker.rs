@@ -93,11 +93,14 @@ enum MarkerProblem {
     #[error("field `{0}` is missing")]
     MissingField(&'static str),
     #[error(
-        "`stack` needs a function with one body, not a generic function. Move the limit to a function that calls it with concrete types"
+        "`{0}` needs a function with one body, not a generic function. Move it to a function that calls this one with concrete types"
     )]
-    GenericStack,
-    #[error("`stack` needs a function with one body, not {0}")]
-    UnsupportedStack(&'static str),
+    Generic(&'static str),
+    #[error("`{clause}` needs a function with one body, not {what}")]
+    WithoutBody {
+        clause: &'static str,
+        what: &'static str,
+    },
     #[error(transparent)]
     Contract(#[from] MarkerError),
     #[error(transparent)]
@@ -184,12 +187,12 @@ fn read_attributes(
         let path = root_path(tcx, def_id).map_err(|error| fail(error.into()))?;
         let form = root_form(tcx, def_id, &contract);
         // an executable has one body to measure or many, so the source check already refuses these
-        if contract.stack.is_some() {
+        if let Some(clause) = contract.executable_clause() {
             match form {
                 RootForm::Concrete => {}
-                RootForm::Generic => return Err(fail(MarkerProblem::GenericStack)),
+                RootForm::Generic => return Err(fail(MarkerProblem::Generic(clause))),
                 RootForm::Unsupported(what) => {
-                    return Err(fail(MarkerProblem::UnsupportedStack(what)));
+                    return Err(fail(MarkerProblem::WithoutBody { clause, what }));
                 }
             }
         }
@@ -254,6 +257,7 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         no_block: clauses.no_block.is_some(),
         deterministic: clauses.deterministic.is_some(),
         stack: clauses.stack,
+        no_panic: clauses.no_panic.is_some(),
     };
 
     Ok(Contract::try_from(record)?)
@@ -269,6 +273,7 @@ struct Clauses {
     no_block: Option<()>,
     deterministic: Option<()>,
     stack: Option<u64>,
+    no_panic: Option<()>,
 }
 
 fn set<T>(slot: &mut Option<T>, value: T) -> bool {
@@ -336,6 +341,7 @@ impl<'a> Tokens<'a> {
                 "no_block" => set(&mut clauses.no_block, ()),
                 "deterministic" => set(&mut clauses.deterministic, ()),
                 "stack" => set(&mut clauses.stack, list.assigned(Tokens::integer)?),
+                "no_panic" => set(&mut clauses.no_panic, ()),
                 "requires" => set(&mut clauses.requires, list.assigned(Tokens::string)?),
                 "ensures" => set(&mut clauses.ensures, list.assigned(Tokens::string)?),
                 _ => return Err(MarkerProblem::UnknownClause(clause)),

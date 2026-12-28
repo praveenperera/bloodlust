@@ -1,4 +1,4 @@
-use bloodlust_checker::graph::{Fact, UnknownDimension};
+use bloodlust_checker::graph::{Fact, NodeBody, UnknownDimension, Variation};
 
 use super::{
     Checked, ExpansionLimits, Reached, Source, Workspace, analyze_with, marked, try_analyze_in,
@@ -239,6 +239,24 @@ fn only_bytes_with_a_value_may_change_their_type() {
         "niche",
         "union",
         "view",
+        "atomic",
+        "atomics",
+        "atomic_union",
+        "atomic_field",
+        "atomic_enum",
+        "atomic_pointer",
+        "atomic_copy",
+        "atomic_copy_method",
+        "atomic_copy_unaligned",
+        "atomic_copy_array",
+        "atomic_copy_field",
+        "atomic_copy_enum",
+        "atomic_copy_kept",
+        "atomic_copy_closure",
+        "atomic_copy_transmute",
+        "atomic_copy_to",
+        "atomic_copy_over",
+        "atomic_copy_maybe",
         "atomic_owned",
         "atomic_moved",
         "atomic_replaced",
@@ -254,15 +272,7 @@ fn only_bytes_with_a_value_may_change_their_type() {
             "{path}"
         );
     }
-    for path in [
-        "option",
-        "tuple",
-        "atomic",
-        "atomics",
-        "atomic_union",
-        "atomic_field",
-        "atomic_enum",
-    ] {
+    for path in ["option", "tuple"] {
         let (known, unknown) = varies(&format!("crate::{path}"));
         assert_eq!((known.len(), unknown.len()), (0, 1), "{path}: {unknown:?}");
         let is_named =
@@ -273,26 +283,10 @@ fn only_bytes_with_a_value_may_change_their_type() {
         varies("crate::pointer").0,
         ["address of a pointer as a number"]
     );
-    assert_eq!(varies("crate::atomic_pointer").0, ["storage of an atomic"]);
-    for path in [
-        "atomic_copy",
-        "atomic_copy_method",
-        "atomic_copy_unaligned",
-        "atomic_copy_array",
-        "atomic_copy_field",
-        "atomic_copy_enum",
-        "atomic_copy_kept",
-        "atomic_copy_closure",
-        "atomic_copy_transmute",
-        "atomic_copy_to",
-        "atomic_copy_over",
-        "atomic_copy_maybe",
-        "mutex_copy",
-    ] {
-        let (known, _) = varies(&format!("crate::{path}"));
-        assert!(
-            known.contains(&"copy of an atomic".to_owned()),
-            "{path}: {known:?}"
-        );
-    }
+    // consuming a mutex reads its poison flag with a relaxed load
+    let mutex = checked.root("crate::mutex_copy");
+    assert!(mutex.nodes.iter().any(|node| {
+        node.label.contains("atomic_load")
+            && matches!(&node.body, NodeBody::Reviewed(leaf) if leaf.variation == Variation::Possible)
+    }), "{}", mutex.dump());
 }

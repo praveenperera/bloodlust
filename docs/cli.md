@@ -197,7 +197,7 @@ An expectation file of version 0.3 has schema 1, which `check` rejects. `review 
 
 ## `build`
 
-Builds one executable and judges every [stack limit](rules-and-limits.md#stack-limits) in exactly that file.
+Builds one executable and judges every [stack limit](rules-and-limits.md#stack-limits) and every [`no_panic`](rules-and-limits.md#no-panic) in exactly that file.
 
 ```sh
 cargo bloodlust build --manifest-path fixtures/Cargo.toml -p packet-agent \
@@ -215,7 +215,7 @@ bloodlust: package `packet-codec`, lib `packet_codec`, release profile, features
 pass crate::checksum
   stack: at most 0 of 64 bytes
          0 packet_codec::checksum
-scope: stack limits in this file only. Run `cargo bloodlust check` for all other clauses.
+scope: stack limits and `no_panic` in this file only. Run `cargo bloodlust check` for all other clauses.
 result: pass, all 2 stack limits hold in this file
 file: /work/fixtures/target/bloodlust/release/packet-agent
 sha256: aa7b78fe3a3272b3bd0566681d7df8c1a1df7154687f3142e9b5e91eed24da5c
@@ -234,13 +234,15 @@ The command takes the options of `check` with these differences.
 
 **What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
 
-The file can list targets of other executables too. If one with a stack limit is not a part of this program, the output names it as not judged.
+The file can list targets of other executables too. If one with a stack limit or `no_panic` is not a part of this program, the output names it as not judged.
 
 **What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
 
 **Where the files go.** The program is written to `bloodlust/<profile>/<name>` in the target directory of the project, with `debug` for the dev profile. If `--json`, `--expect` or `--manifest-path` names that file, the command refuses to run. Everything else stays in the [private cache](#dependency-cache), so your next `cargo build` compiles nothing again. An older program at this place is removed before the build starts. A new one appears after every complete judgment, also when a limit does not hold, so you can inspect it. Separate debug files of `split-debuginfo` are not copied.
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
+
+A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the source line and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
 
 ## `verify`
 
@@ -256,9 +258,9 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits and all `no_panic` hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit. Also a `review` that shows a difference |
+| 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -339,6 +341,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `deterministic` | `deterministic` |
 | `requires`, `ensures` | [Input and result checks](rules-and-limits.md#conditions) |
 | `stack` | `budget(stack = n)` |
+| `no-panic` | `no_panic` |
 
 `inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting`, `variation` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. The same holds for `variation` and a contract without `deterministic`. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
 
@@ -353,7 +356,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, run-time budgets and conditions remain `not-run`. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`. A check with no judged contracts exits 2.
+For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`. A check with no judged contracts exits 2.
 
 `findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
 
@@ -388,7 +391,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `inventory-mismatch` | `schema`, `targets` with `package`, `target` and `mismatches` | 2 |
 | `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
-`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, and `stacks` with a result for each limit. The bound is only here and never in the expectation file, because it changes with the compiler and the code.
+`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, `stacks` with a result for each limit, and `panics` with one for each `no_panic`. The bound is only here and never in the expectation file, because it changes with the compiler and the code.
 
 ```json
 {
@@ -407,7 +410,33 @@ A result from an earlier run is removed before a new check starts, so an interru
 }
 ```
 
-`outcome` is `pass`, `exceeded` or `unknown`. Without a bound, `bound` has the kind `unknown` with `reason`, `address` and the names in `path`. `not_built` lists reviewed targets with a stack limit that Cargo did not build for this program.
+`outcome` is `pass`, `exceeded` or `unknown`. Without a bound, `bound` has the kind `unknown` with `reason`, `address` and the names in `path`.
+
+An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unknown`, the `code` and an `answer`.
+
+```json
+{
+  "path": "crate::indexed",
+  "outcome": "finding",
+  "code": "BL110",
+  "answer": {
+    "kind": "possible",
+    "sites": [
+      {
+        "address": 84027,
+        "path": ["packet_panics::indexed", "core::panicking::panic_bounds_check", "core::panicking::panic_fmt"],
+        "sources": [{"file": "packet-agent/src/bin/packet-panics.rs", "line": 31, "column": 5}]
+      }
+    ],
+    "total": 1,
+    "gap": null
+  }
+}
+```
+
+`total` counts all places, also those that `sites` leaves out. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
+
+`not_built` lists reviewed targets with a stack limit or `no_panic` that Cargo did not build for this program.
 
 ## Codes
 
@@ -421,6 +450,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `BL107` | A `no_block` contract can [wait](rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O | 1 |
 | `BL108` | A `deterministic` contract can reach a listed [source of variation](rules-and-limits.md#sources-of-variation) | 1 |
 | `BL109` | The bound in the executable is larger than the [stack limit](rules-and-limits.md#stack-limits) | 1 |
+| `BL110` | A call of a function with [`no_panic`](rules-and-limits.md#no-panic) can start a panic in the executable | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |
@@ -566,9 +596,9 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
 | `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
 | `editable dependencies are checked again each time` | See [Editable build scripts](#editable-build-scripts) |
-| `cannot judge a stack limit with` | The option adds code that does not ship, or leaves code generation to the linker. Remove it for `build` |
+| `cannot judge a contract about the executable with` | The option adds code that does not ship, or leaves code generation to the linker. Remove it for `build` |
 | `names the file of the judged program` | Give `--json`, `--expect` or `--manifest-path` another path than the program that `build` writes |
-| `no function in ... has a stack limit` | Add `budget(stack = n)` to a function of this program, or use `cargo build` |
+| ``no function in ... has a stack limit or `no_panic` `` | Add `budget(stack = n)` or `no_panic` to a function of this program, or use `cargo build` |
 | `the executable changed after the build` | The report belongs to another file. Take both from the same run of `build` |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |
 

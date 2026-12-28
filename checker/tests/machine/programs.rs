@@ -301,3 +301,145 @@ fn statement(text: &mut String, random: &mut Random, number: usize, part: u64) {
     };
     writeln!(text, "    {line}").unwrap();
 }
+
+/// Functions per program of [`risky`], all of them entries
+pub const RISKY: usize = 40;
+
+/// Writes a program whose functions panic for some numbers, or for none
+///
+/// Each one checks something about numbers whose limits the compiler sometimes knows. `main` runs one
+/// of them by its name and prints a line for each panic
+pub fn risky(seed: u64) -> String {
+    let mut random = Random(seed ^ 0x5157);
+    let mut text = String::from(
+        "#![allow(warnings)]
+use std::{cell::RefCell, hint::black_box, panic::{self, AssertUnwindSafe}};
+
+static WORDS: [u64; 11] = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5];
+static TEXT: &str = \"a\\u{e4}b\\u{f6}c\";
+struct Check(u64, u64);
+impl Drop for Check { fn drop(&mut self) { if self.0 == self.1 { panic!(\"dropped\") } } }
+trait Act { fn act(&self, n: u64) -> u64; }
+unsafe extern \"C\" { fn prctl(option: i32, value: u64) -> i32; }
+
+",
+    );
+    for number in 0..RISKY {
+        let inline = random.pick(&["#[inline(never)]", "#[inline(never)]", "", "#[cold]"]);
+        writeln!(
+            text,
+            "#[entry]\n{inline}\nfn f{number}(n: u64) -> u64 {{\n    let mut x = n;"
+        )
+        .unwrap();
+        for part in 0..=random.below(2) {
+            let line = risk(&mut random, number, part);
+            writeln!(text, "    {line}").unwrap();
+        }
+        text.push_str("    x\n}\n\n");
+    }
+    let names = (0..RISKY)
+        .map(|number| format!("(\"f{number}\", f{number})"))
+        .collect::<Vec<_>>();
+    writeln!(
+        text,
+        "fn main() {{
+    let functions: [(&str, fn(u64) -> u64); {RISKY}] = [{}];
+    let name = std::env::args().nth(1).unwrap();
+    let (_, function) = functions.iter().find(|(known, _)| *known == name).unwrap();
+    unsafe {{ prctl(4, 0) }};
+    panic::set_hook(Box::new(|info| println!(\"panic {{}}\", info.location().unwrap())));
+    for n in (0..70).chain([100, 127, 128, 255, 256, 1000, 1 << 31, 1 << 32, 1 << 63, u64::MAX - 1, u64::MAX]) {{
+        println!(\"call\");
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| black_box(function)(n)));
+    }}
+    println!(\"done\");
+}}",
+        names.join(", ")
+    )
+    .unwrap();
+
+    text
+}
+
+/// Writes one statement that can panic, depending on the random numbers in it
+fn risk(random: &mut Random, number: usize, part: u64) -> String {
+    let small = random.below(13) + 1;
+    let limit = random.below(13) + 1;
+    let any = random.below(70);
+    let value = random.pick(&["x", "n", "(x ^ n)", "(x >> 3)", "black_box(x)"]);
+    let earlier = if number == 0 {
+        "u64::reverse_bits".to_owned()
+    } else {
+        format!("f{}", random.below(number as u64))
+    };
+    let statement = match random.below(30) {
+        // positions in arrays and slices
+        0 => format!("x ^= WORDS[({value} % {small}) as usize];"),
+        1 => format!("x ^= black_box(&WORDS[..])[({value} % {small}) as usize];"),
+        2 => format!("if {value} < {limit} {{ x ^= WORDS[({value}) as usize]; }}"),
+        3 => format!("x ^= WORDS.get(({value} % {small}) as usize).copied().unwrap_or({any});"),
+        4 => format!(
+            "x ^= WORDS[({value} % {limit}) as usize..].iter().take({small}).sum::<u64>();"
+        ),
+        5 => format!(
+            "let a = ({value} % {limit}) as usize; let b = a + ({value} % 3) as usize; if b < 12 {{ x ^= WORDS[a..b].len() as u64; }}"
+        ),
+        // arithmetic
+        6 => format!("x = {any} / ({value} % {limit} + {});", random.below(2)),
+        7 => format!("x = ({value} % {small}).strict_sub({value} % {limit});"),
+        8 => format!("x = ({value} & 0xff).strict_mul({any});"),
+        9 => format!("x = u64::from(u8::try_from({value} % {}).unwrap());", any * 8 + 1),
+        10 => format!("x = {value}.checked_sub({any}).map_or({any}, |x| x / 3);"),
+        11 => format!("x = 1u64.strict_shl(({value} % {}) as u32);", any + 1),
+        // options and results
+        12 => format!("x = {value}.checked_add({any}).expect(\"room\");"),
+        13 => format!("x ^= WORDS.iter().position(|w| *w == {value} % {limit}).unwrap() as u64;"),
+        14 => "x ^= WORDS.iter().max().copied().unwrap_or_else(|| panic!(\"no {n}\"));".to_owned(),
+        15 => format!("x ^= \"{any}\".parse::<u64>().unwrap() ^ {value};"),
+        // text
+        16 => format!("x ^= TEXT[({value} % {limit}) as usize..].len() as u64;"),
+        17 => format!(
+            "x ^= TEXT.get(({value} % {limit}) as usize..).map_or(0, |t| t.chars().count() as u64);"
+        ),
+        // choices
+        18 => format!("match {value} % {small} {{ 0 => x ^= 1, 5 => unreachable!(), 7 => x += {any} % 2, _ => {{}} }}"),
+        19 => format!("assert!({value} % {small} != {limit}, \"{{x}}\");"),
+        20 => format!("if {value} == {any} {{ panic::panic_any(x) }}"),
+        // code that runs somewhere else
+        21 => format!("let check = Check({value} % {small}, {limit}); x ^= black_box(&check).1;"),
+        22 => format!(
+            "#[inline(never)] fn run{part}(n: u64, f: impl Fn(u64) -> u64) -> u64 {{ f(n) ^ 1 }} x = run{part}({value}, |n| WORDS[(n % {small}) as usize]);"
+        ),
+        23 => format!(
+            "#[inline(never)] extern \"C\" fn c{part}(n: u64) -> u64 {{ {any} / (n % {limit} + 1) }} x ^= c{part}({value});"
+        ),
+        24 => format!("x ^= panic::catch_unwind(|| 60 / (n % {limit})).unwrap_or(3);"),
+        25 => format!(
+            "static T{part}: [fn(u64) -> u64; 3] = [{earlier}, u64::count_zeros_or, {earlier}]; x ^= T{part}[({value} % 3) as usize](n);"
+        )
+        .replace("u64::count_zeros_or", "u64::swap_bytes"),
+        26 => format!(
+            "struct A{part}(u64); impl Act for A{part} {{ #[inline(never)] fn act(&self, i: u64) -> u64 {{ self.0 / (i % {limit}) }} }} let a: &dyn Act = &A{part}(x); x ^= a.act(n | {});",
+            random.below(2)
+        ),
+        27 => format!(
+            "#[inline(never)] fn down{part}(n: u64) -> u64 {{ if n == {any} {{ 0 }} else if n == 0 {{ WORDS[{small}] }} else {{ black_box(down{part}(n - 1)) ^ n }} }} x ^= down{part}({value} % 64);"
+        )
+        .replace("WORDS[12]", "WORDS[n as usize + 12]")
+        .replace("WORDS[13]", "WORDS[n as usize + 13]")
+        .replace("WORDS[11]", "WORDS[n as usize + 11]"),
+        // borrows and copies
+        28 => format!(
+            "let c = RefCell::new(x); let held = ({value} % {small} == {limit}).then(|| c.borrow_mut()); x ^= *black_box(&c).borrow(); drop(held);"
+        ),
+        _ => format!(
+            "let mut a = [n; 16]; a[..({value} % 17) as usize].copy_from_slice(&[x; 17][..({value} % 17) as usize]); a.sort_unstable(); x ^= black_box(&a)[({value} % {}) as usize];",
+            random.below(2) + 16
+        ),
+    };
+    if random.below(4) == 0 {
+        format!("{statement} x ^= {earlier}({value});")
+    } else {
+        statement
+    }
+}

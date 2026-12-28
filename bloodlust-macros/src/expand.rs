@@ -78,7 +78,9 @@ pub fn contract(
     let expansion = match (policy, Function::try_from(&parsed)) {
         (Ok(policy), Ok(function)) => (|| {
             if policy.stack.is_some() {
-                function.require_one_body()?;
+                function.require_one_body("a stack limit")?;
+            } else if policy.no_panic {
+                function.require_one_body("`no_panic`")?;
             }
             let mut helper = None;
             for attr in function
@@ -253,12 +255,14 @@ fn marker(policy: &Policy, guards: Option<&Guards>) -> TokenStream {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> stack = #limit)
     });
+    let no_panic = policy.no_panic.then(|| quote_spanned!(span=> no_panic));
     let clauses = copies
         .into_iter()
         .chain(steps)
         .chain(no_block)
         .chain(deterministic)
         .chain(stack)
+        .chain(no_panic)
         .chain(
             guards
                 .and_then(|g| g.requires.as_ref())
@@ -352,6 +356,7 @@ mod tests {
             "effects(clock, fs)",
             "effects(), no_alloc(static)",
             "effects(), budget(stack = 64)",
+            "effects(), no_panic",
         ] {
             let result = contract(tokens(args), item.clone(), Markers::Omit, |_| {
                 panic!("static checking needs no runtime")
@@ -468,7 +473,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 23);
+        assert_eq!(cases.len(), 26);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

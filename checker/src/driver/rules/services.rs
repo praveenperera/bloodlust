@@ -24,6 +24,11 @@ pub(super) const SERVICES: &[Rule] = families! {
         "alloc::io::buffered::bufwriter::BufWriter::flush_buf::BufGuard": remaining;
         "<alloc::io::buffered::bufwriter::BufWriter::flush_buf::BufGuard as core::ops::drop::Drop>": drop;
         "core::slice::memchr": memrchr_aligned;
+        // extends the layout of the two counts by the value size and rounds up for alignment
+        "alloc::rcs::rc": rc_inner_layout_for_value_layout;
+        // the guards restore the length or remove a byte range. Neither runs the predicate
+        "<alloc::string::String::retain::SetLenOnDrop as core::ops::drop::Drop>": drop;
+        "<alloc::string::Drain as core::ops::drop::Drop>": drop;
     }
     "net::tcp-accept", NET, false, Complete => {
         "<std::net::tcp::Incoming as core::iter::traits::iterator::Iterator>": next;

@@ -9,7 +9,8 @@ use std::{
 };
 
 use bloodlust_checker::machine::{
-    Artifact, EntryStack, MACHINE_REQUEST_ENV, MachineRequest, StackBound, UnitRecord,
+    Artifact, EntryPanic, EntryStack, MACHINE_REQUEST_ENV, MachineRequest, PanicAnswer, StackBound,
+    UnitRecord,
 };
 use object::{Object, ObjectSegment};
 use serde_json::{Value, json};
@@ -118,9 +119,9 @@ impl Drop for Workspace {
     }
 }
 
-/// Copies a source file and gives each function with `#[entry]` a stack limit
+/// Copies a source file and gives each function with `#[entry]` a stack limit and `no_panic`
 pub fn mark(from: &Path, to: &Path) {
-    const LIMIT: &str = "#[bloodlust_check_build::v2(schema = 2, effects(), alloc = \"unlimited\", clauses(stack = 7))]";
+    const LIMIT: &str = "#[bloodlust_check_build::v2(schema = 2, effects(), alloc = \"unlimited\", clauses(stack = 7, no_panic))]";
 
     let text = fs::read_to_string(from).unwrap();
     // several threads can compile the same file, so none of them may see a part of it
@@ -198,6 +199,21 @@ impl Built {
             .collect()
     }
 
+    /// Returns the answer about panics of each entry by its path below the crate root
+    pub fn panics(&self) -> BTreeMap<String, EntryPanic> {
+        let artifact = Artifact::open(&self.bytes, &self.records)
+            .unwrap_or_else(|error| panic!("{}: {error}", self.program.display()));
+
+        artifact
+            .panics()
+            .into_iter()
+            .map(|panic| {
+                let name = panic.entry.as_str().trim_start_matches("crate::");
+                (name.to_owned(), panic)
+            })
+            .collect()
+    }
+
     /// Runs the program and returns what each measured function did
     pub fn measure(&self) -> BTreeMap<String, Measured> {
         let output = clean(&mut Command::new(&self.program)).output().unwrap();
@@ -231,7 +247,8 @@ impl Built {
             .collect()
     }
 
-    /// Runs the program and requires that no bound is too small and no executed code was missed
+    /// Runs the program and requires that no bound is too small and no executed code was missed,
+    /// neither under a bound nor under an answer without a panic
     ///
     /// A bound that only leaves out a read below the stack pointer passes, because the measurement
     /// does not see it. The controls have their exact bounds for that
@@ -240,6 +257,14 @@ impl Built {
     pub fn compare(&self) -> BTreeMap<String, (u64, u64)> {
         let stacks = self.stacks();
         let measured = self.measure();
+        for (name, EntryPanic { answer, code, .. }) in self.panics() {
+            let missed = measured[&name].code.difference(&code).collect::<Vec<_>>();
+            assert!(
+                answer != PanicAnswer::Absent || missed.is_empty(),
+                "{name} in {:?}: missed {missed:x?}",
+                self.program
+            );
+        }
         let mut bounded = BTreeMap::new();
         for (name, stack) in &stacks {
             let Measured {

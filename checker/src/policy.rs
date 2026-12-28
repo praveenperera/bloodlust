@@ -716,6 +716,8 @@ pub struct Contract {
     pub deterministic: bool,
     /// Maximum bytes of stack below a call, which only a finished executable can show
     pub stack: Option<u64>,
+    /// Forbid every path to the start of a panic, which only a finished executable can show
+    pub no_panic: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -736,6 +738,7 @@ enum ClauseWire {
     NoBlock {},
     Deterministic {},
     Stack { limit: u64 },
+    NoPanic {},
     Requires { text: Predicate },
     Ensures { text: Predicate },
 }
@@ -765,6 +768,7 @@ impl From<Contract> for ContractWire {
             .deterministic
             .then_some(ClauseWire::Deterministic {});
         let stack = contract.stack.map(|limit| ClauseWire::Stack { limit });
+        let no_panic = contract.no_panic.then_some(ClauseWire::NoPanic {});
         let (requires, ensures) = contract.conditions.expressions();
 
         Self {
@@ -776,6 +780,7 @@ impl From<Contract> for ContractWire {
                 .chain(no_block)
                 .chain(deterministic)
                 .chain(stack)
+                .chain(no_panic)
                 .chain(requires.cloned().map(|text| ClauseWire::Requires { text }))
                 .chain(ensures.cloned().map(|text| ClauseWire::Ensures { text }))
                 .collect(),
@@ -796,6 +801,7 @@ impl TryFrom<ContractWire> for Contract {
             no_block: false,
             deterministic: false,
             stack: None,
+            no_panic: false,
         };
         let (mut requires, mut ensures) = (None, None);
         for clause in wire.clauses {
@@ -812,6 +818,9 @@ impl TryFrom<ContractWire> for Contract {
                     std::mem::replace(&mut contract.deterministic, true),
                 ),
                 ClauseWire::Stack { limit } => ("stack", contract.stack.replace(limit).is_some()),
+                ClauseWire::NoPanic {} => {
+                    ("no-panic", std::mem::replace(&mut contract.no_panic, true))
+                }
                 ClauseWire::Requires { text } => ("requires", requires.replace(text).is_some()),
                 ClauseWire::Ensures { text } => ("ensures", ensures.replace(text).is_some()),
             };
@@ -852,13 +861,26 @@ impl Contract {
             && !self.steps
             && !self.no_block
             && !self.deterministic
-            && self.stack.is_none()
+            && self.executable_clause().is_none()
         {
             Conditions::Only(predicates.into())
         } else {
             return Err(ClauseError::MissingEffects);
         };
         Ok(self)
+    }
+}
+
+impl Contract {
+    /// Name of the first clause that only a finished executable can answer
+    pub fn executable_clause(&self) -> Option<&'static str> {
+        if self.stack.is_some() {
+            Some("stack")
+        } else if self.no_panic {
+            Some("no_panic")
+        } else {
+            None
+        }
     }
 }
 
@@ -896,6 +918,9 @@ impl Display for Contract {
         }
         if self.deterministic {
             f.write_str(", deterministic")?;
+        }
+        if self.no_panic {
+            f.write_str(", no_panic")?;
         }
         let (requires, ensures) = self.conditions.expressions();
         let mut sep = if self.checks_source() { ", " } else { "" };
@@ -941,6 +966,8 @@ pub struct MarkerRecord {
     pub copies: Option<u64>,
     /// Value of `stack`, when present
     pub stack: Option<u64>,
+    /// Presence of `no_panic`
+    pub no_panic: bool,
 }
 
 /// Marker attribute that does not describe a contract
@@ -1007,6 +1034,7 @@ impl TryFrom<MarkerRecord> for Contract {
             no_block: record.no_block,
             deterministic: record.deterministic,
             stack: record.stack,
+            no_panic: record.no_panic,
         };
         Ok(contract.with_conditions(
             !record.run_time_only,
@@ -1342,14 +1370,14 @@ mod tests {
 
     #[test]
     fn invalid_expectations_are_rejected() {
-        let rejected = |edit: fn(&mut Value), message: &str| {
+        fn rejected(edit: impl FnOnce(&mut Value), message: &str) {
             let mut value: Value = from_str(FRAME_DEMO).unwrap();
             edit(&mut value);
             let error = from_value::<ExpectationFile>(value)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(message), "{error}");
-        };
+        }
 
         rejected(
             |v| v["roots"][0]["copies"] = json!(0),
@@ -1368,8 +1396,8 @@ mod tests {
             "root `crate::draw`: clause `steps` is listed more than once",
         );
         rejected(
-            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-panic"}]),
-            "unknown variant `no-panic`",
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-unwind"}]),
+            "unknown variant `no-unwind`",
         );
         rejected(
             |v| {
@@ -1381,16 +1409,21 @@ mod tests {
             |v| v["roots"][0]["effects"] = Value::Null,
             "only a contract with just",
         );
-        rejected(
-            |v| {
-                v["roots"][0]["effects"] = Value::Null;
-                v["roots"][0]["allocation"] = json!({"kind":"unlimited"});
-                v["roots"][0]["clauses"] = json!([
-                    {"kind":"stack","limit":0}, {"kind":"requires","text":"true"}
-                ]);
-            },
-            "only a contract with just",
-        );
+        for clause in [
+            json!({"kind":"stack","limit":0}),
+            json!({"kind":"no-panic"}),
+        ] {
+            rejected(
+                |v| {
+                    v["roots"][0]["effects"] = Value::Null;
+                    v["roots"][0]["allocation"] = json!({"kind":"unlimited"});
+                    v["roots"][0]["clauses"] = json!([
+                        clause, {"kind":"requires","text":"true"}
+                    ]);
+                },
+                "only a contract with just",
+            );
+        }
         rejected(
             |v| v["roots"][0]["clauses"] = json!([{"kind":"ensures","text":" "}]),
             "not a valid condition text",
@@ -1482,6 +1515,7 @@ mod tests {
             no_block: false,
             deterministic: false,
             stack: None,
+            no_panic: false,
         };
 
         assert_eq!(
@@ -1493,6 +1527,7 @@ mod tests {
                 no_block: false,
                 deterministic: false,
                 stack: None,
+                no_panic: false,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()
@@ -1531,6 +1566,7 @@ mod tests {
             no_block: true,
             deterministic: true,
             stack: Some(512),
+            no_panic: true,
         };
         let stored = json!({
             "effects": ["clock"],
@@ -1541,6 +1577,7 @@ mod tests {
                 {"kind": "no-block"},
                 {"kind": "deterministic"},
                 {"kind": "stack", "limit": 512},
+                {"kind": "no-panic"},
             ],
         });
 
@@ -1548,7 +1585,7 @@ mod tests {
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block, deterministic"
+            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block, deterministic, no_panic"
         );
         let plain = Contract {
             conditions: Default::default(),
@@ -1559,6 +1596,7 @@ mod tests {
             no_block: false,
             deterministic: false,
             stack: None,
+            no_panic: false,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }
