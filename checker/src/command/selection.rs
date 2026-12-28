@@ -298,7 +298,7 @@ fn locked_metadata(
         .env("RUSTC_WORKSPACE_WRAPPER", "");
     features.apply(&mut command);
 
-    let output = run.path("metadata.json");
+    let output = run.metadata();
     process::run("cargo metadata", &mut command, &output, deadline)
         .map_err(SelectionError::Metadata)?;
 

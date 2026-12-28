@@ -252,7 +252,7 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 cargo bloodlust build --manifest-path Cargo.toml -p demo --bin demo --release --expect stack.json --json target/stack.json
 ```
 
-It judges the stack limits of the binary and of the workspace libraries in it, and nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
+It judges the stack limits of the binary and of the workspace libraries in it, and reports values that must be finished like `check` does. It judges nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts or such values that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
 
 `BL109` means that the bound is larger than the limit, not that a run was seen to need so much. The bytes in front of each function show where it comes from. `BL201` means that there is no bound, and `help` says what to change where that is known. Both exit with 1. Don't raise a limit to hide an unknown, because it stays unknown.
 

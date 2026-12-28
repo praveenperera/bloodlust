@@ -22,7 +22,7 @@ use bloodlust_checker::{
     policy::{AllocationPolicy, FeatureSet, Profile, Service, Target, TargetKind},
     report::{
         Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, DriverRequest,
-        GraphSize,
+        GraphSize, ProgramPart,
     },
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -165,6 +165,7 @@ impl Workspace {
         // only the selected unit enables the attribute namespace
         let cargo = CargoUnit {
             bin_name: None,
+            directory: None,
             package: Some(source.package.to_owned()),
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             is_primary: source.name == "sample",
@@ -1499,6 +1500,7 @@ fn runtime_candidates_require_the_exact_cargo_package_and_version() {
     ] {
         let cargo = CargoUnit {
             bin_name: None,
+            directory: None,
             package: Some(name.into()),
             version: version.map(str::to_owned),
             is_primary: false,
@@ -1722,6 +1724,7 @@ fn request(kind: TargetKind, report_path: PathBuf) -> DriverRequest {
         profile: Profile::Dev,
         must_finish: BTreeSet::new(),
         can_receive_duty: false,
+        program_part: None,
     }
 }
 
@@ -1740,6 +1743,7 @@ fn only_the_requested_unit_is_selected() {
         let options = UnitOptions::parse(&args).unwrap();
         let cargo = CargoUnit {
             bin_name: None,
+            directory: None,
             package: Some(package.to_owned()),
             version: None,
             is_primary,
@@ -1826,6 +1830,42 @@ fn only_the_requested_unit_is_selected() {
 }
 
 #[test]
+fn a_library_of_a_program_is_found_by_its_directory() {
+    let args = "--crate-name frame_demo --crate-type lib --target=x86_64-unknown-linux-gnu";
+    let args = args.split(' ').map(OsString::from).collect::<Vec<_>>();
+    let options = UnitOptions::parse(&args).unwrap();
+    let is_selected = |directory: &str, is_primary| {
+        let cargo = CargoUnit {
+            package: Some("frame-demo".to_owned()),
+            directory: Some(directory.into()),
+            is_primary,
+            ..CargoUnit::default()
+        };
+        let request = DriverRequest {
+            program_part: Some(ProgramPart {
+                directory: "/work/frame-demo".into(),
+                sources_path: "/run/sources.json".into(),
+            }),
+            ..request(TargetKind::Lib, "/run/report.json".into())
+        };
+        let requests = Requests::One(Box::new(request));
+        let unit = Unit::classify(&options, &cargo, requests).unwrap();
+        matches!(
+            unit,
+            Unit::Target {
+                request: Some(_),
+                ..
+            }
+        )
+    };
+
+    assert!(is_selected("/work/frame-demo", false));
+    // another package can have the same name, even the one that Cargo was asked for
+    assert!(!is_selected("/work/vendor/frame-demo", false));
+    assert!(!is_selected("/work/vendor/frame-demo", true));
+}
+
+#[test]
 fn forwarded_units_never_receive_markers_or_crate_attributes() {
     let invocation = Invocation {
         rustc: OsString::from("/pin/rustc"),
@@ -1860,13 +1900,13 @@ fn a_second_report_is_refused() {
     let size = GraphSize::default();
     let report = DriverReport::new(build, Vec::new(), BTreeSet::new(), size, None).unwrap();
 
-    super::write_report(&path, &report).unwrap();
+    super::write_new(&path, &report).unwrap();
     let written = fs::read(&path).unwrap();
     assert_eq!(
         serde_json::from_slice::<DriverReport>(&written).unwrap(),
         report
     );
-    let error = super::write_report(&path, &report).unwrap_err();
+    let error = super::write_new(&path, &report).unwrap_err();
     assert!(error.to_string().starts_with("cannot create the report"));
     assert_eq!(fs::read(&path).unwrap(), written);
 }

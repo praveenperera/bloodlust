@@ -19,6 +19,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - Reports use schema 4 with rules version 10. Install the matching checker
 - `budget(stack = n)` [limits the bytes of stack](docs/rules-and-limits.md#stack-limits) that a call uses with everything that it calls. The new command [`cargo bloodlust build`](docs/cli.md#build) builds one x86-64 Linux executable, [follows its machine code](docs/architecture.md#stack-bounds-of-an-executable) and judges every limit in exactly the file that it then writes to `target/bloodlust/`. A bound above the limit has the new code `BL109`. Code that cannot be followed completely, such as a path that can panic, is unknown and never a pass
 - `cargo bloodlust check` lists a stack limit as `not-run` with the evidence `executable`, and says `pass (source only)` for such a contract
+- `cargo bloodlust build` also reports values that are not finished, for the program and the workspace libraries in it
 - [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
 - Two checks of the same target at the same moment no longer end with `cargo reused an earlier build of the selected target`. A rare case, and never a wrong pass
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first

@@ -8,7 +8,7 @@
 
 use std::{
     env, fs, io,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, absolute},
     process::ExitCode,
     sync::OnceLock,
 };
@@ -20,7 +20,7 @@ use bloodlust_checker::{
         MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
     },
     policy::{CompilerCommit, ExpectedRoot, TargetKind},
-    report::EMIT_MARKERS_ENV,
+    report::{EMIT_MARKERS_ENV, SourceFiles},
 };
 use rustc_abi::{Align, Size};
 use rustc_ast::ast::{self, Mutability};
@@ -99,6 +99,10 @@ pub enum EntryError {
     LinkerPlugin,
     #[error("the crate is no library or executable with a file on disk")]
     Output,
+    #[error(
+        "the source files changed while `cargo bloodlust build` ran, so its two steps read different ones. Run it again"
+    )]
+    ChangedSources,
     #[error("cannot write the record or read the executable `{path}`")]
     File { path: PathBuf, source: io::Error },
 }
@@ -323,6 +327,11 @@ fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, Driver
         }
         _ => return Err(EntryError::Output.into()),
     };
+    if let Some(check) = &selected.unit.source_check
+        && check.sources != source_files(tcx)
+    {
+        return Err(EntryError::ChangedSources.into());
+    }
 
     Ok(Built {
         record: &selected.record,
@@ -397,7 +406,10 @@ fn unit_build(
     contracts: &[MarkedItem],
 ) -> Result<UnitBuild, DriverError> {
     let UnitRequest {
-        package, target, ..
+        package,
+        target,
+        source_check,
+        ..
     } = selected.unit.clone();
     let library = (target.kind == TargetKind::Lib).then(|| crate_id(tcx, LOCAL_CRATE));
     let contracts = contracts.iter().map(|item| ExpectedRoot {
@@ -412,7 +424,32 @@ fn unit_build(
         library,
         inputs: inputs(tcx, selected),
         contracts: contracts.collect(),
+        obligations: source_check.and_then(|check| check.obligations),
     })
+}
+
+/// Hashes the files of the package that rustc read for this crate
+pub fn source_files(tcx: TyCtxt<'_>) -> SourceFiles {
+    let package = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let is_own = |name: &FileName| {
+        let FileName::Real(name) = name else {
+            return false;
+        };
+        let path = name.local_path().and_then(|path| absolute(path).ok());
+        path.zip(package.as_ref())
+            .is_some_and(|(path, package)| path.starts_with(package))
+    };
+    let mut hashes = tcx
+        .sess
+        .source_map()
+        .files()
+        .iter()
+        .filter(|file| !file.is_imported() && is_own(&file.name))
+        .map(|file| file.src_hash.to_string())
+        .collect::<Vec<_>>();
+    hashes.sort();
+
+    SourceFiles(hashes)
 }
 
 fn crate_id(tcx: TyCtxt<'_>, krate: CrateNum) -> String {

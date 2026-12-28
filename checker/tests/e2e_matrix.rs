@@ -53,7 +53,7 @@ const EXPECTED: [(Area, usize); 20] = [
     (Area::Waiting, 93),
     (Area::Duties, 393),
     (Area::Generic, 27),
-    (Area::Stack, 37),
+    (Area::Stack, 43),
 ];
 
 /// Cargo builds that run at the same time

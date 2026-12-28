@@ -75,6 +75,11 @@ impl RunDirectory {
         self.path("request.json")
     }
 
+    /// Answer of `cargo metadata`, which is part of the key of a cached build
+    pub(super) fn metadata(&self) -> PathBuf {
+        self.path("metadata.json")
+    }
+
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }

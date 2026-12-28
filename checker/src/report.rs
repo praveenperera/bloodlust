@@ -1181,7 +1181,26 @@ pub struct DriverRequest {
     /// Whether a dependency can create a `Duty` and hand it to code of the package, which then need
     /// not name one
     pub can_receive_duty: bool,
+    /// Set when the crate is checked as a part of a program that is built later
+    pub program_part: Option<ProgramPart>,
 }
+
+/// Crate whose check has to be compared with the later build of a program
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramPart {
+    /// Directory of the manifest, which identifies a library that Cargo builds for the program only
+    pub directory: PathBuf,
+    /// Absolute path where the driver lists the [`SourceFiles`] of the crate
+    pub sources_path: PathBuf,
+}
+
+/// Hashes of the files of one package that the compiler read for a crate, in sorted order
+///
+/// Files that a build script generated are left out, because they can name the directory of the build
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SourceFiles(pub Vec<String>);
 
 /// Request that a driver cannot follow
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -1208,6 +1227,8 @@ struct DriverRequestWire {
     must_finish: BTreeSet<MustFinish>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     can_receive_duty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program_part: Option<ProgramPart>,
 }
 
 impl From<DriverRequest> for DriverRequestWire {
@@ -1222,6 +1243,7 @@ impl From<DriverRequest> for DriverRequestWire {
             profile: request.profile,
             must_finish: request.must_finish,
             can_receive_duty: request.can_receive_duty,
+            program_part: request.program_part,
         }
     }
 }
@@ -1246,6 +1268,7 @@ impl TryFrom<DriverRequestWire> for DriverRequest {
             profile: wire.profile,
             must_finish: wire.must_finish,
             can_receive_duty: wire.can_receive_duty,
+            program_part: wire.program_part,
         })
     }
 }

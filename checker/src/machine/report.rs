@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::{Artifact, EvidenceError, FileDigest, Judgment, StackBound, UnitBuild, UnitRecord};
 use crate::{
     policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
-    report::{DiagnosticCode, InventoryMismatches, ReportSchema, Verdict},
+    report::{DiagnosticCode, InventoryMismatches, Obligations, ReportSchema, Verdict},
 };
 
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -195,9 +195,20 @@ impl ExecutableReport {
         self.targets.iter().flat_map(|target| &target.stacks)
     }
 
-    /// Returns whether every stack limit holds in the file
+    /// Returns the crate-wide results for the sources of the crates that are in the file
+    pub fn obligations(&self) -> impl Iterator<Item = &Obligations> {
+        self.targets
+            .iter()
+            .filter(|target| target.in_executable)
+            .filter_map(|target| target.build.obligations.as_ref())
+    }
+
+    /// Returns whether every stack limit holds in the file, and no crate in it can lose a value that
+    /// must be finished
     pub fn verdict(&self) -> Verdict {
-        if self.stacks().all(|root| root.outcome() == Judgment::Pass) {
+        if self.stacks().all(|root| root.outcome() == Judgment::Pass)
+            && self.obligations().all(Obligations::is_kept)
+        {
             Verdict::Pass
         } else {
             Verdict::Fail

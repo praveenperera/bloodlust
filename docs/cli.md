@@ -232,9 +232,11 @@ The command takes the options of `check` with these differences.
 
 **What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`.
 
-**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
+**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts or values that must be finished, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
 
 The file can list targets of other executables too. If one with a stack limit is not a part of this program, the output names it as not judged.
+
+**Values that must be finished.** The [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) runs for the same crates, and a lost value is a `BL103` here too. It judges the sources before the program is built, with the settings of `check`, so each `build` also needs one `cargo check`. Both steps have to read the same source files, or the command ends with status 2. The hash of the build in the program covers this result, so `verify` refuses a report that somebody edited.
 
 **What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
 
@@ -256,7 +258,7 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits hold and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Every expected contract was judged and at least one failed |
 | 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit. Also a `review` that shows a difference |
 

@@ -512,15 +512,19 @@ For [several targets](cli.md#several-targets), the inventory and result each con
 
 [`cargo bloodlust build`](cli.md#build) compares each `budget(stack = n)` with an upper bound for the stack that the function uses in one finished executable.
 
+### Judge the values first
+
+Before that, the command runs one `cargo check` with the driver for the same crates and keeps the result about [values that must be finished](obligations.md). That search reads unoptimized bodies of every dependency, and such settings would change the shipped code. The request for the second step has the result and the hashes of the source files of each package that the driver read. The driver compares them with the ones that it reads now and refuses to build other sources. Generated files outside of the package are not compared, because they can name the directory of the build.
+
 ### Keep and find the functions
 
 The command runs `cargo build` with the driver as the compiler. `BLOODLUST_MACHINE_REQUEST` names a file that lists the executable and all libraries of the workspace by package, target and directory of the manifest. The driver finds the functions through the markers of their contracts, so no name has to be passed in. It compiles the crates as usual and makes three additions.
 
 1. Each listed crate gets one static in the section `bloodlust_entries`, with a pointer to a table of its functions with a stack limit. The linker has to keep both and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are. A crate without a stack limit gets an empty table, so a limit that disappears cannot look like a crate that was never read
 2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
-3. After linking, the driver writes one record per listed crate with its contracts, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
+3. After linking, the driver writes one record per listed crate with its contracts, the result about its values, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
 
-The static holds a hash of the record, which covers the package, the target, the contracts in their order, and all inputs. The driver identifies a library by the number that the compiler gives each crate of a build, so two libraries can have the same name. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused. A library that Cargo built but the program does not use has no table in it, which the record of the executable shows.
+The static holds a hash of the record, which covers the package, the target, the contracts in their order, the result about its values, and all inputs. The driver identifies a library by the number that the compiler gives each crate of a build, so two libraries can have the same name. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused. A library that Cargo built but the program does not use has no table in it, which the record of the executable shows.
 
 The markers in this build have the fixed namespace `bloodlust_check_build`, not one per run. The same sources in the same place therefore give the same file.
 

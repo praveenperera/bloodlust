@@ -9,7 +9,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target};
+use crate::{
+    policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target},
+    report::{Obligations, SourceFiles},
+};
 
 /// Environment variable with the path of a [`MachineRequest`]
 pub const MACHINE_REQUEST_ENV: &str = "BLOODLUST_MACHINE_REQUEST";
@@ -124,6 +127,21 @@ pub struct UnitRequest {
     pub target: Target,
     /// Directory of its manifest, because a foreign package can have the same name
     pub directory: PathBuf,
+    /// Result of the crate-wide check for the same sources, absent when nobody ran it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_check: Option<SourceCheck>,
+}
+
+/// What the ordinary check found in a crate before its machine code exists
+///
+/// That check needs other compiler settings, which would change the machine code
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceCheck {
+    /// Values of the crate that must be finished, absent when it has none
+    pub obligations: Option<Obligations>,
+    /// Files that the check read. The build stops when it reads others
+    pub sources: SourceFiles,
 }
 
 impl MachineRequest {
@@ -184,6 +202,10 @@ pub struct UnitBuild {
     /// Every contract in the crate, where those with a stack limit have the slots of the table in
     /// this order
     pub contracts: Vec<ExpectedRoot>,
+    /// Result of the crate-wide check of its sources, absent when the crate has no value that must be
+    /// finished
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obligations: Option<Obligations>,
 }
 
 impl UnitBuild {

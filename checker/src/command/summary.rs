@@ -130,6 +130,15 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     }
 }
 
+fn describe_places(outcome: ObligationOutcome, places: usize) -> String {
+    match outcome {
+        ObligationOutcome::Pass => "every value is finished".to_owned(),
+        ObligationOutcome::NoOwner => "no value to finish".to_owned(),
+        ObligationOutcome::Fail if places == 1 => "1 place can lose a value".to_owned(),
+        ObligationOutcome::Fail => format!("{places} places can lose a value"),
+    }
+}
+
 /// Judges the contracts and the whole crate in one line
 fn write_result(
     out: &mut String,
@@ -156,12 +165,7 @@ fn write_result(
         ),
     };
     let places = result.findings().len();
-    let crate_wide = match result.outcome() {
-        ObligationOutcome::Pass => "every value is finished".to_owned(),
-        ObligationOutcome::NoOwner => "no value to finish".to_owned(),
-        ObligationOutcome::Fail if places == 1 => "1 place can lose a value".to_owned(),
-        ObligationOutcome::Fail => format!("{places} places can lose a value"),
-    };
+    let crate_wide = describe_places(result.outcome(), places);
 
     writeln!(out, "result: {verdict}, {contracts}, {crate_wide}")
 }
@@ -213,17 +217,27 @@ fn write_executable(
             describe_target(target)
         )?;
     }
+    let duties = if report.obligations().next().is_some() {
+        ", and values that must be finished in its sources"
+    } else {
+        " only"
+    };
     writeln!(
         out,
-        "scope: stack limits in this file only. Run `cargo bloodlust check` for all other clauses."
+        "scope: stack limits in this file{duties}. Run `cargo bloodlust check` for all other clauses."
     )?;
     write_stack_result(out, report, &report.path)
 }
 
 fn write_stacks(out: &mut String, report: &ExecutableReport) -> fmt::Result {
     for target in report.targets() {
-        let TargetStacks { build, stacks, .. } = target;
-        if stacks.is_empty() {
+        let TargetStacks {
+            build,
+            in_executable,
+            stacks,
+        } = target;
+        let obligations = build.obligations.as_ref().filter(|_| *in_executable);
+        if stacks.is_empty() && obligations.is_none() {
             continue;
         }
         writeln!(
@@ -236,6 +250,9 @@ fn write_stacks(out: &mut String, report: &ExecutableReport) -> fmt::Result {
         )?;
         for root in stacks {
             write_stack(out, root, build)?;
+        }
+        if let Some(result) = obligations {
+            obligations::write(out, result)?;
         }
     }
 
@@ -325,21 +342,33 @@ fn write_stack_result(out: &mut String, report: &ExecutableReport, path: &Path) 
     } else {
         "stack limits"
     };
-    match report.verdict() {
-        Verdict::Pass if total == 1 => {
-            writeln!(out, "result: pass, 1 stack limit holds in this file")?
+    let verdict = match report.verdict() {
+        Verdict::Pass => "pass",
+        Verdict::Fail => "fail",
+    };
+    let stacks = if count(Judgment::Pass) == total {
+        match total {
+            1 => "1 stack limit holds in this file".to_owned(),
+            _ => format!("all {total} stack limits hold in this file"),
         }
-        Verdict::Pass => writeln!(
-            out,
-            "result: pass, all {total} stack limits hold in this file"
-        )?,
-        Verdict::Fail => writeln!(
-            out,
-            "result: fail, {} of {total} {noun} exceeded, {} without a bound",
+    } else {
+        format!(
+            "{} of {total} {noun} exceeded, {} without a bound",
             count(Judgment::Exceeded),
             count(Judgment::Unknown)
-        )?,
-    }
+        )
+    };
+    let outcomes = report.obligations().map(Obligations::outcome);
+    let duties = outcomes.reduce(|one, other| match (one, other) {
+        (ObligationOutcome::Fail, _) | (_, ObligationOutcome::Fail) => ObligationOutcome::Fail,
+        (ObligationOutcome::Pass, _) | (_, ObligationOutcome::Pass) => ObligationOutcome::Pass,
+        (ObligationOutcome::NoOwner, ObligationOutcome::NoOwner) => ObligationOutcome::NoOwner,
+    });
+    let places = report.obligations().map(|result| result.findings().len());
+    let duties = duties
+        .map(|outcome| format!(", {}", describe_places(outcome, places.sum())))
+        .unwrap_or_default();
+    writeln!(out, "result: {verdict}, {stacks}{duties}")?;
     writeln!(out, "file: {}", path.display())?;
     writeln!(out, "sha256: {}", report.executable())
 }

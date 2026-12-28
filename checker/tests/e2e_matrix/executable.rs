@@ -22,11 +22,12 @@ use crate::{
 };
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 8] = [
+pub const JOBS: [(&str, Sequence); 9] = [
     ("limits that hold", limits_that_hold),
     ("limits without a pass", limits_without_a_pass),
     ("another build than the judged one", other_builds),
     ("contracts that changed", changed_contracts),
+    ("values that must be finished", values_to_finish),
     ("libraries with one name", libraries_with_one_name),
     ("ordinary builds next to it", ordinary_builds),
     ("files at one place", files_at_one_place),
@@ -508,6 +509,114 @@ fn changed_contracts(profile: Profile) -> Vec<Control> {
         control(profile, "two contracts with one name"),
         control(profile, "library without a reviewed entry"),
         control(profile, "dynamic library"),
+    ]
+}
+
+/// The build reports a lost value like `check`, and its result belongs to the file
+fn values_to_finish(profile: Profile) -> Vec<Control> {
+    const DUTY: &str = "bloodlust::linear::Duty";
+
+    let consumer = Consumer::new("stack-duties");
+    let build = |json| Request::agent(profile, json).run(&consumer);
+    let requires = |built: &Built, lines: &[&str]| {
+        for line in lines {
+            assert!(built.stderr.contains(line), "{line}\n{}", built.stderr);
+        }
+    };
+    let main = "fn main() {\n";
+    let report = "struct Report(bloodlust::linear::Duty);\n\nimpl Report {\n    fn send(self) {\n        self.0.fulfil();\n    }\n}\n\n";
+    let original = consumer.edit(
+        AGENT,
+        main,
+        &format!("{report}{main}    Report(bloodlust::linear::Duty::new()).send();\n"),
+    );
+    let reason = build("unreviewed.json").refusal();
+    assert!(reason.contains("BL304"), "{reason}");
+
+    let text = fs::read_to_string(consumer.fixtures().join(EXPECT)).unwrap();
+    let mut reviewed: Value = serde_json::from_str(&text).unwrap();
+    reviewed["targets"][0]["must_finish"] = json!([DUTY]);
+    consumer.write(EXPECT, &reviewed.to_string());
+    let kept = build("kept.json");
+    // without optimization the stack limits have no bound
+    let (status, verdict) = match profile {
+        Profile::Dev => (Some(1), "fail"),
+        Profile::Release => (Some(0), "pass"),
+    };
+    assert_eq!(kept.status, status, "{}", kept.stderr);
+    requires(
+        &kept,
+        &[
+            "pass whole crate, must finish: bloodlust::linear::Duty\n",
+            "in this file, and values that must be finished in its sources.",
+            ", every value is finished\n",
+        ],
+    );
+    assert_eq!(run_program(&kept.program), "sum 84\n");
+
+    // the application and its library lose one each
+    consumer.edit(AGENT, "::new()).send();", "::new());");
+    let library = consumer.edit(
+        CODEC,
+        "/// Appends the checksum",
+        "pub fn leak() {\n    std::mem::forget(bloodlust::linear::Duty::new());\n}\n\n/// Appends the checksum",
+    );
+    reviewed["targets"][1]["must_finish"] = json!([DUTY]);
+    consumer.write(EXPECT, &reviewed.to_string());
+    let lost = build("lost.json");
+    assert_eq!(lost.status, Some(1), "{}", lost.stderr);
+    let lines = [
+        "BL103: packet_agent::main can drop an unfinished value",
+        "BL103: packet_codec::leak gives an unfinished value away",
+        ", 2 places can lose a value\n",
+    ];
+    requires(&lost, &lines);
+    assert!(lost.stderr.contains("result: fail, "), "{}", lost.stderr);
+    let (status, stderr) = verify(&consumer, &lost.program, &lost.json);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(lines.iter().all(|line| stderr.contains(line)), "{stderr}");
+
+    // a report without the findings is not the one of this file
+    let mut forged = lost.result.clone();
+    for target in forged["report"]["targets"].as_array_mut().unwrap() {
+        let result = &mut target["build"]["obligations"];
+        result["findings"] = json!([]);
+        result["outcome"] = json!("pass");
+    }
+    forged["report"]["verdict"] = json!(verdict);
+    consumer.write("forged.json", &forged.to_string());
+    let (status, stderr) = verify(
+        &consumer,
+        &lost.program,
+        &consumer.fixtures().join("forged.json"),
+    );
+    assert_eq!(status, Some(2), "{stderr}");
+    let reason = "the executable has no entries of `packet-agent` from the recorded build";
+    assert!(stderr.contains(reason), "{stderr}");
+
+    // both steps have to read the same files, and this script changes one before each of them
+    consumer.write(CODEC, &library);
+    consumer.write(
+        AGENT,
+        &original.replace(main, &format!("mod stamp;\n\n{main}")),
+    );
+    consumer.write(EXPECT, &text);
+    consumer.write("packet-agent/src/stamp.rs", "");
+    consumer.write(
+        "packet-agent/build.rs",
+        "use std::fs;\n\nfn main() {\n    let old = fs::read_to_string(\"src/stamp.rs\").unwrap();\n    fs::write(\"src/stamp.rs\", format!(\"{old}// once more\\n\")).unwrap();\n}\n",
+    );
+    let changed = build("changed.json");
+    changed.refusal();
+    requires(&changed, &["the source files changed while"]);
+
+    vec![
+        control(profile, "values that nobody reviewed"),
+        control(profile, "finished value"),
+        control(profile, "value that the program loses"),
+        control(profile, "value that a library loses"),
+        control(profile, "edited result about the values"),
+        control(profile, "sources that change during the build"),
     ]
 }
 

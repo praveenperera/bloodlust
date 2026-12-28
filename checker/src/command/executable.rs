@@ -1,13 +1,18 @@
 //! One finished executable, whose stack limits are judged in exactly its bytes
+//!
+//! Values that must be finished are judged in its sources, by the same check as in `check`. It runs
+//! first and on its own, because its compiler settings would change the shipped code
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    slice,
 };
 
 use super::{
     CheckStatus, CommandError, SelectionError,
-    analysis::{AnalysisError, CargoBuild, Compiled, at},
+    analysis::{AnalysisError, CargoBuild, Compiled, SourceBuild, at, read_report},
     arguments::{BuildArguments, TargetSelector, VerifyArguments},
     batch::{self, Entry, label},
     compare, describe_features, environment, foreign_features, output,
@@ -21,11 +26,11 @@ use super::{
 };
 use crate::{
     machine::{
-        BuildReport, ExecutableReport, MACHINE_REQUEST_ENV, MachineRequest, TargetIdentity,
-        TargetMismatch, UnitBuild, UnitRecord, UnitRequest,
+        BuildReport, ExecutableReport, MACHINE_REQUEST_ENV, MachineRequest, SourceCheck,
+        TargetIdentity, TargetMismatch, UnitBuild, UnitRecord, UnitRequest,
     },
     policy::{Profile, ProfileName, TargetKind},
-    report::{ReportSchema, Verdict},
+    report::{DriverRequest, Obligations, ProgramPart, ReportSchema, Verdict},
 };
 
 /// Bytes of the linked file and the records of everything in it
@@ -100,7 +105,8 @@ fn judge(arguments: &BuildArguments) -> Result<BuildReport, CommandError> {
     // an earlier program must not look like the result of a run that fails
     output::discard(&path).map_err(write_error(&path))?;
 
-    let Linked { bytes, records } = link(arguments, &plan, &toolchain, &run, deadline)?;
+    let checks = check_sources(arguments, &plan, &toolchain, &run, deadline)?;
+    let Linked { bytes, records } = link(arguments, &plan, checks, &toolchain, &run, deadline)?;
     if let Some(targets) = differences(&reviewed, &records)? {
         return Ok(BuildReport::InventoryMismatch {
             schema: ReportSchema,
@@ -138,10 +144,80 @@ fn destination(target_directory: &Path, arguments: &BuildArguments) -> PathBuf {
         .join(arguments.bin.as_str())
 }
 
+/// Runs the check of the sources for every crate that Cargo needs for the executable
+///
+/// The result is in the order of the units and has nothing for a crate that Cargo left out
+fn check_sources(
+    arguments: &BuildArguments,
+    executable: &ExecutablePlan,
+    toolchain: &Toolchain,
+    resolved: &RunDirectory,
+    deadline: Deadline,
+) -> Result<Vec<Option<SourceCheck>>, CommandError> {
+    // both steps write files with the same names
+    let run = RunDirectory::create()?;
+    let metadata = run.metadata();
+    fs::copy(resolved.metadata(), &metadata).map_err(at(&metadata))?;
+    let plan = &executable.plan;
+    let requests = plan
+        .units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| DriverRequest {
+            run_id: run.id().clone(),
+            report_path: run.path(&format!("report-{index}.json")),
+            package: unit.package.clone(),
+            target: unit.target.clone(),
+            host: toolchain.pin.host.clone(),
+            // nobody reads this field here, and Cargo gets the real name below
+            profile: Profile::Release,
+            must_finish: unit.must_finish.clone(),
+            can_receive_duty: unit.can_receive_duty,
+            program_part: Some(ProgramPart {
+                directory: unit.directory.clone(),
+                sources_path: run.path(&format!("sources-{index}.json")),
+            }),
+        })
+        .collect();
+    let check = SourceBuild {
+        manifest_path: &arguments.manifest_path,
+        packages: Some(slice::from_ref(&executable.executable)),
+        targets: &BTreeSet::from([TargetSelector::Bin(arguments.bin.clone())]),
+        features: &arguments.features,
+        profile: arguments.profile.as_str(),
+        outer: None,
+    };
+    let (compiled, requests) = check.run(requests, plan, toolchain, &run, deadline)?;
+    let checks = requests
+        .into_iter()
+        .zip(&plan.units)
+        .enumerate()
+        .map(|(index, (request, unit))| {
+            let Some(artifact) = compiled.artifact(unit, &request.report_path)? else {
+                return Ok(None);
+            };
+            let path = run.path(&format!("sources-{index}.json"));
+            let sources = fs::read(&path).map_err(at(&path))?;
+            let sources = serde_json::from_slice(&sources).map_err(AnalysisError::InvalidReport)?;
+            let features = parse_features(artifact.features.clone())?;
+            let report = read_report(request, features, toolchain)?;
+
+            Ok(Some(SourceCheck {
+                obligations: report.obligations().cloned(),
+                sources,
+            }))
+        })
+        .collect::<Result<_, AnalysisError>>()?;
+    compiled.publish();
+
+    Ok(checks)
+}
+
 /// Builds the executable and reads it together with its records, while no other run can change them
 fn link(
     arguments: &BuildArguments,
     executable: &ExecutablePlan,
+    checks: Vec<Option<SourceCheck>>,
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
@@ -149,7 +225,7 @@ fn link(
     let plan = &executable.plan;
     let request = MachineRequest {
         records: run.path("records"),
-        units: plan.units.iter().map(request).collect(),
+        units: plan.units.iter().zip(checks).map(request).collect(),
     };
     let request_path = run.request();
     let content = serde_json::to_vec(&request).map_err(AnalysisError::Request)?;
@@ -185,6 +261,11 @@ fn link(
     for (unit, requested) in plan.units.iter().zip(&request.units) {
         let path = request.record_path(requested);
         if let Some(record) = record(&compiled, unit, &path, toolchain, &mut bytes)? {
+            if requested.source_check.is_none() {
+                return Err(
+                    AnalysisError::MissingReport(label(&unit.package, &unit.target)).into(),
+                );
+            }
             records.push(record);
         }
     }
@@ -196,11 +277,12 @@ fn link(
     })
 }
 
-fn request(unit: &SelectedUnit) -> UnitRequest {
+fn request((unit, source_check): (&SelectedUnit, Option<SourceCheck>)) -> UnitRequest {
     UnitRequest {
         package: unit.package.clone(),
         target: unit.target.clone(),
         directory: unit.directory.clone(),
+        source_check,
     }
 }
 
@@ -278,11 +360,11 @@ fn differences(
             .iter()
             .find(|entry| entry.identity() == (&build.package, &build.target));
         let Some(entry) = entry else {
-            if build.contracts.is_empty() {
+            if build.contracts.is_empty() && build.obligations.is_none() {
                 continue;
             }
             return Err(CommandError::Coverage(format!(
-                "missing {}. The file has to list every library of this workspace with contracts that Cargo builds for the executable, also when the program does not use it",
+                "missing {}. The file has to list every library of this workspace with contracts or values that must be finished that Cargo builds for the executable, also when the program does not use it",
                 label(&build.package, &build.target)
             )));
         };
@@ -298,11 +380,12 @@ fn differences(
                 label(&build.package, &build.target)
             )));
         };
+        let watch = build.obligations.as_ref().map(Obligations::watch);
         let found = build
             .contracts
             .iter()
             .map(|root| (&root.path, root.contract));
-        if let Some(mismatches) = compare(roots, found, None, None) {
+        if let Some(mismatches) = compare(roots, found, entry.must_finish(), watch) {
             targets.push(TargetMismatch {
                 package: build.package.clone(),
                 target: build.target.clone(),

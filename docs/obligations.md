@@ -266,6 +266,8 @@ Any other name or key is an error. If the crate has no function that holds such 
 
 An [expectation file](cli.md#expectation-file) lists the followed types in `must_finish`. A build that follows others gives `BL304`, for example after the last duty or the line in the manifest was removed. A crate with this list needs no contract.
 
+[`cargo bloodlust build`](cli.md#build) runs the same check for the crates of a program with stack limits and reports a lost value there too.
+
 ## What is not noticed
 
 By the check:
