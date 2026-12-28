@@ -321,7 +321,7 @@ The driver records block successors and events while it walks each instance. It 
 
 The bounds use the same method table and failure mode as the service graph. A first access to thread-local storage can call an initializer before the method. If initialization panics, the method can still drop the closure. The checker includes the method on this path as an upper bound. A hash table's rehash guard can drop zero or more elements during cleanup. One graph edge to the element destructor becomes a loop in the control flow.
 
-A copy review is independent of the service rule. Missing reviews yield unknown counts. A copy operation in the report includes the buffer type and a call path. See [counts](counts.md) for the units and controls.
+A rule that replaces a body hides everything in it, so each fact has its own review in `checker/src/driver/rules/facts.rs`. A service rule says nothing about copies or loops. A rule without a review for a fact makes that fact unknown, and a new rule starts without any. A copy operation in the report includes the buffer type and a call path. See [counts](counts.md) for the units and controls.
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 

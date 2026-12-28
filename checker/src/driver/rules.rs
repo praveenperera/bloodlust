@@ -4,6 +4,8 @@
 //! reviewed library loaded from the compiler's own sysroot, or a verified build of the reviewed
 //! runtime. A user function, module or crate with the same name never matches
 
+#[path = "rules/facts.rs"]
+pub mod facts;
 #[path = "rules/intrinsics.rs"]
 mod intrinsics;
 #[path = "rules/inventory.rs"]

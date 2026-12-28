@@ -26,91 +26,28 @@ use rustc_middle::{
 use rustc_span::def_id::DefId;
 
 use super::{
-    rules::{RuleBook, RuleMatch},
+    rules::{
+        RuleBook, RuleMatch,
+        facts::{Reviewed, Transfers},
+    },
     walk::Walker,
 };
-
-enum Review {
-    Follow,
-    Resize,
-    Formatting,
-    Missing,
-}
-
-/// Closed list of reviewed summaries. A new service rule conveys no evidence about copies
-fn review(rule: &RuleMatch) -> Review {
-    match rule.id.as_str() {
-        // the initializer, user callback and any displaced value have their own edges
-        "tls::register" if !rule.may_allocate => Review::Follow,
-        "tls::local-key" => Review::Follow,
-        // these container rules are partial. Follow the actual allocator and element code
-        "support::zero-sized"
-        | "alloc::vec-with-capacity"
-        | "alloc::vec-push"
-        | "alloc::vec-reserve"
-        | "alloc::vec-extend"
-        | "alloc::raw-vec-grow"
-        | "alloc::raw-vec-allocate"
-        | "alloc::string-grow"
-        | "alloc::string-with-capacity"
-        | "alloc::slice-to-vec" => Review::Follow,
-        // the allocator can move a live region even when the caller keeps the same handle
-        "alloc::global-grow"
-        | "alloc::global-realloc"
-        | "alloc::global-shrink"
-        | "alloc::system-grow"
-        | "alloc::system-realloc" => Review::Resize,
-        // these primitives create empty storage or release it. Raw copies are charged at the caller
-        "alloc::global-alloc"
-        | "alloc::global-alloc-zeroed"
-        | "alloc::system-alloc"
-        | "alloc::system-alloc-zeroed"
-        | "alloc::box-new"
-        | "alloc::string-clone"
-        | "support::deallocate"
-        | "support::memory-intrinsic"
-        | "support::storage-exhaustion"
-        | "support::panic-machinery"
-        | "support::process-termination"
-        | "meter::enter-budget"
-        | "meter::budget-guard-drop"
-        | "support::text-scan"
-        | "support::number-text"
-        | "support::integer-arithmetic"
-        | "support::time-arithmetic"
-        | "support::error-kind"
-        | "support::cpu-features"
-        // the Linux seed fills fresh storage from the operating system
-        | "fs::hash-seed"
-        | "support::lock"
-        | "clock::instant-now"
-        | "clock::instant-elapsed"
-        | "clock::system-time-now"
-        | "clock::system-time-elapsed"
-        | "format::argument"
-        | "fs::handle-drop"
-        | "net::handle-drop"
-        | "stdio::handle-drop"
-        | "process::pipe-drop" => Review::Follow,
-        // formatting is not duplication. An opaque sink can grow arbitrarily
-        "alloc::format" | "alloc::string-format" => Review::Formatting,
-        _ => Review::Missing,
-    }
-}
 
 /// Only complete rulings replace the allocator implementation. An observation at a call
 /// can also come from a partial rule whose body was inlined into its caller
 pub(super) fn record_rule(rule: &RuleMatch, events: &mut Vec<Event>, at_leaf: bool) {
-    match review(rule) {
-        Review::Resize if at_leaf => events.push(Event::Count(Metric::Relocation)),
-        Review::Follow | Review::Resize => {}
-        Review::Formatting => {
+    match rule.transfers() {
+        Reviewed::As(Transfers::Resize) if at_leaf => {
+            events.push(Event::Count(Metric::Relocation));
+        }
+        Reviewed::As(Transfers::None | Transfers::Resize) => {}
+        Reviewed::As(Transfers::Formatting) => {
             events.push(Event::Unknown(
                 Fact::Count(Metric::Relocation),
                 UnknownReason::OpaqueDependency,
             ));
         }
-        Review::Missing => {
+        Reviewed::Unreviewed => {
             for metric in [Metric::Copy, Metric::Relocation] {
                 events.push(Event::Unknown(
                     Fact::Count(metric),

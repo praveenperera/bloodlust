@@ -2230,7 +2230,7 @@ package `frame-demo`, bin `frame-demo`
 
 #[test]
 fn review_brings_a_file_of_the_first_schema_up_to_date() {
-    let mut setup = Setup::new("review-schema");
+    let mut setup = Setup::new("review-first-schema");
     setup.expect["schema"] = json!(1);
     for root in setup.expect["roots"].as_array_mut().unwrap() {
         root.as_object_mut().unwrap().remove("clauses");
@@ -2255,7 +2255,7 @@ fn review_brings_a_file_of_the_first_schema_up_to_date() {
     setup.expect["roots"][0]["copies"] = json!(0);
     setup.expect["roots"][0]["steps"] = json!(true);
     let (shown, _) = review(&setup, false);
-    assert_eq!(shown.code, Some(2));
+    assert_eq!(shown.code, Some(2), "{}", shown.stderr);
     assert!(
         shown.stdout.contains(
             "  ~ crate::draw\n      reviewed: effects(), no_alloc, no_copy, steps\n      \
@@ -2295,7 +2295,7 @@ fn review_never_approves_without_a_readable_file_for_the_target() {
         ),
     ];
     for (name, edit, reason) in cases {
-        let mut setup = Setup::new(&format!("review-{name}"));
+        let mut setup = Setup::new(&format!("review-invalid-{name}"));
         edit(&mut setup.expect);
         let (outcome, file) = review(&setup, true);
         outcome.unrecorded_failure(reason);

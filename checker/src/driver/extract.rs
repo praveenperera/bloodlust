@@ -14,7 +14,15 @@ use bloodlust_checker::{
 use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
 
 use super::{
-    assembly::Assembly, charges, copies, guard::Guard, rules::RuleMatch, walk::Walker, work,
+    assembly::Assembly,
+    charges, copies,
+    guard::Guard,
+    rules::{
+        RuleMatch,
+        facts::{Requests, Reviewed},
+    },
+    walk::Walker,
+    work,
 };
 
 /// Independent facts that an opaque call can hide
@@ -31,28 +39,16 @@ fn unknown(reason: UnknownReason) -> Vec<Event> {
 
 fn leaf(rule: &RuleMatch) -> Vec<Event> {
     let mut events = Vec::new();
-    if rule.may_allocate {
-        // the reviewed storage operations take at most one request. A service can take many
-        events.push(match rule.id.as_str() {
-            "alloc::global-alloc"
-            | "alloc::global-alloc-zeroed"
-            | "alloc::global-realloc"
-            | "alloc::global-grow"
-            | "alloc::global-shrink"
-            | "alloc::box-new"
-            | "alloc::string-clone"
-            | "alloc::system-alloc"
-            | "alloc::system-alloc-zeroed"
-            | "alloc::system-realloc"
-            | "alloc::system-grow" => Event::Count(Metric::Allocation),
-            _ => Event::Unknown(
-                Fact::Count(Metric::Allocation),
-                UnknownReason::OpaqueDependency,
-            ),
-        });
+    match rule.requests() {
+        Reviewed::As(Requests::None) => {}
+        Reviewed::As(Requests::AtMostOne) => events.push(Event::Count(Metric::Allocation)),
+        Reviewed::Unreviewed => events.push(Event::Unknown(
+            Fact::Count(Metric::Allocation),
+            UnknownReason::OpaqueDependency,
+        )),
     }
     copies::record_rule(rule, &mut events, true);
-    work::review(rule, &mut events);
+    work::record_rule(rule, &mut events);
     events
 }
 

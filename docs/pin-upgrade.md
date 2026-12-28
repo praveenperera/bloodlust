@@ -17,7 +17,7 @@ The library and macros require Rust 1.100 or later. Run `just check-install` onc
 | [`checker/toolchain-pin.json`](../checker/toolchain-pin.json) | Channel, commit, host and components. The command and the recipes read it |
 | `checker/src/driver.rs`, `checker/src/driver/` | The only code that uses compiler interfaces |
 | `checker/src/driver/rules.rs` | How the checker matches definitions, types and layouts |
-| `checker/src/driver/rules/` | Standard library paths, service rules and reviewed intrinsics |
+| `checker/src/driver/rules/` | Standard library paths, service rules, reviewed intrinsics, and what each rule says about heap requests, copies and loops |
 | `checker/src/driver/copies.rs`, `checker/src/driver/copies/` | Logical copies, relocations, iterator consumers and library loops |
 | `checker/src/command/unit.rs`, `checker/src/command/automatic/dependencies.rs` | Cargo arguments, unit fingerprints and rustc environment records |
 | `checker/tests/command_protocol.rs`, tests in `checker/src/command/toolchain.rs` and `checker/src/driver/tests.rs`, `checker/tests/golden/` | Fixed copies of the channel or commit |
