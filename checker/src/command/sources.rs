@@ -163,6 +163,11 @@ impl Sources {
         self.runtime_inputs.contains(id) || !self.origins.contains_key(id)
     }
 
+    // only a known package name can rule out the driver's runtime version check
+    pub(super) fn may_be_runtime(&self, id: &PackageId) -> bool {
+        self.names.get(id).is_none_or(|name| name == "bloodlust")
+    }
+
     pub(super) fn reuse(&self, id: &PackageId) -> Reuse {
         if self.expanders.contains(id) {
             Reuse::Rebuild

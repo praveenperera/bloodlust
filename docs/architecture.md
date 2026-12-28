@@ -411,12 +411,12 @@ The command runs `cargo check` from the verified toolchain. Rustc writes depende
 
 Cargo can replace a compiler's environment with values from a build script. The command therefore puts a link to `cargo-bloodlust` in the private run directory and gives Cargo that path as its wrapper. The launcher finds the driver path, sysroot and expected settings beside the link, using its program name. A build script cannot redirect this lookup with `rustc-env`. The command checks the archive driver's SHA-256 before the first probe, as for a direct launch.
 
-The launcher compares the settings that the command supplies before it starts the driver. A conflict stops the build and names the variable. The library path is the exception. The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
+The launcher checks the settings needed to start the driver and select its request. A conflict stops the build and names the variable. The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
 
 | Variable | Value |
 |---|---|
 | `RUSTC` | Absolute path of the verified compiler |
-| `CARGO` | Path of the selected Cargo. Cargo supplies its own executable path to the compiler, even when started through a script |
+| `CARGO` | Path of the selected Cargo. A script can set the crate's value because Cargo is already running |
 | `SYSROOT` | Sysroot of that compiler |
 | `LD_LIBRARY_PATH` | Cargo's value, including any change from the package's build script |
 | `BLOODLUST_DRIVER_LIB` | Set by the launcher to the sysroot's `lib` directory for driver startup only. A package cannot supply it |
@@ -424,12 +424,24 @@ The launcher compares the settings that the command supplies before it starts th
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of the link for this run |
 | `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` | Empty and unset, respectively |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
-| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile |
+| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile. A script can set the crate's value after Cargo chooses the compiler arguments |
 | `RUSTC_BOOTSTRAP` | Unset |
 | `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` | Unset. The [driver](#marker-attribute-schema-2) sets both only for a selected unit |
 | `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST` | Path of the request file for source analysis or for linking, respectively. The other is unset |
 
-The command also checks Cargo's build script records. It rejects directives that set `CARGO`, `CARGO_INCREMENTAL`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `CARGO_MANIFEST_DIR`, `CARGO_PRIMARY_PACKAGE`, `CARGO_BIN_NAME`, `CARGO_CRATE_NAME` or `OUT_DIR`. In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file. The wrapper also checks any `BLOODLUST_DRIVER` override against the one at enable time.
+The command checks Cargo's build script records against the package IDs from Cargo metadata. A crate keeps its script's values unless they can change which code the driver checks.
+
+| Variable | Effect of a build script directive |
+|---|---|
+| `CARGO_PKG_NAME` | Rejected because this name selects both the package under review and the runtime |
+| `CARGO_PKG_VERSION` | Rejected for `bloodlust` because the driver uses the version to recognize the runtime. Other packages can add a revision. Missing metadata cannot rule out the runtime |
+| `CARGO_MANIFEST_DIR` | Rejected because the directory identifies the package and its source files in an executable |
+| `CARGO_PRIMARY_PACKAGE` | Rejected on a dependency that could appear to be a selected package. Only the presence of the marker matters |
+| `CARGO_BIN_NAME` | Rejected for packages in the selection because the exact binary name distinguishes targets that share a Rust crate name |
+| `CARGO_CRATE_NAME` | Passed through because Cargo already sets it on compiler units and the driver reads the name from `--crate-name` |
+| `OUT_DIR` | Rejected for the selected package in automatic mode because its directory identifies the outer build script's fingerprint |
+
+In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file. The wrapper also checks any `BLOODLUST_DRIVER` override against the one at enable time.
 
 The analysis driver sets its own incremental directory for the selected unit.
 It keeps rustc queries under that unit's output directory in the verified

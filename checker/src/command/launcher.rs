@@ -44,13 +44,14 @@ pub(super) fn install(
         .env("CARGO_BUILD_RUSTC_WRAPPER", &wrapper)
         .env("RUSTC_WORKSPACE_WRAPPER", "");
 
-    // Cargo supplies its own executable path (even behind a shim), package variables and jobserver
+    // Cargo has already chosen its executable and incremental mode before it starts a compiler
     let settings = command
         .get_envs()
         .filter_map(|(name, value)| {
             let name = name.to_str()?;
-            (name != "CARGO" && (value.is_some() || environment::RESERVED.contains(&name)))
-                .then(|| (name.to_owned(), value.map(OsString::from)))
+            (!matches!(name, "CARGO" | "CARGO_INCREMENTAL")
+                && (value.is_some() || environment::RESERVED.contains(&name)))
+            .then(|| (name.to_owned(), value.map(OsString::from)))
         })
         .collect();
     let launch = Launch {

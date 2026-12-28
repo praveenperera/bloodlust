@@ -16,6 +16,7 @@ cd "$work"
 cp "$repo/Cargo.lock" .
 cat >Cargo.toml <<TOML
 [workspace]
+exclude = ["tagged", "runtime"]
 [package]
 name = "probe"
 edition = "2024"
@@ -64,14 +65,14 @@ cargo check --release
 sed -i 's/{ env!/{ let _ = std::time::Instant::now(); env!/' src/main.rs
 if cargo check --release >log 2>&1; then cat log; exit 1; fi
 grep -F BL101 log
-for name in CARGO_PKG_NAME BLOODLUST_DRIVER; do
+for name in CARGO_PKG_NAME BLOODLUST_DRIVER OUT_DIR; do
     printf 'fn main() { println!("cargo:rustc-env=LD_LIBRARY_PATH=/script lib::/other"); println!("cargo:rustc-env=%s=changed"); }\n' "$name" >build.rs
     if cargo check --release >log 2>&1; then cat log; exit 1; fi
     grep -F "$name" log
 done
 cargo bloodlust disable
 sed -i 's/let _ = std::time::Instant::now(); //;s|/script lib::/other|/caller/lib|' src/main.rs
-for name in BLOODLUST_DRIVER_REQUEST BLOODLUST_MACHINE_REQUEST SYSROOT BLOODLUST_EMIT_MARKERS CARGO_BIN_NAME CARGO; do
+for name in BLOODLUST_DRIVER_REQUEST BLOODLUST_MACHINE_REQUEST SYSROOT BLOODLUST_EMIT_MARKERS CARGO_BIN_NAME; do
     printf 'fn main() { println!("cargo::rustc-env=%s=changed"); }\n' "$name" >build.rs
     code=0
     "${check[@]}" >log 2>&1 || code=$?
@@ -104,3 +105,57 @@ compare_builds
 unset LD_LIBRARY_PATH
 cargo clean -p probe --release
 compare_builds
+
+# both the selected crate and a dependency can attach a revision to their version
+mkdir -p tagged/src
+echo 'tagged = { path = "tagged" }' >>Cargo.toml
+printf '[package]\nname="tagged"\nedition="2024"\n' >tagged/Cargo.toml
+cat >tagged/build.rs <<'RS'
+fn main() {
+    println!("cargo::rustc-env=CARGO_PKG_VERSION=1.2.3+dep");
+    println!("cargo::rustc-env=CARGO_CRATE_NAME=custom");
+    println!("cargo::rustc-env=CARGO_BIN_NAME=helper");
+    println!("cargo::rustc-env=CARGO_INCREMENTAL=1");
+    println!("cargo::rustc-env=CARGO=/project/cargo");
+}
+RS
+cat >tagged/src/lib.rs <<'RS'
+pub const TAG: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("CARGO_CRATE_NAME"),
+    " ", env!("CARGO_INCREMENTAL"), " ", env!("CARGO"), " ", env!("CARGO_BIN_NAME"));
+RS
+cat >build.rs <<'RS'
+fn main() {
+    println!("cargo::rustc-env=CARGO_PKG_VERSION=2.0.0+app");
+    println!("cargo::rustc-env=CARGO_PRIMARY_PACKAGE=primary");
+}
+RS
+cat >src/main.rs <<'RS'
+#[bloodlust::contract(effects(), no_panic)]
+fn value() -> &'static str { env!("CARGO_PKG_VERSION") }
+const _: () = assert!(matches!(env!("CARGO_PKG_VERSION").as_bytes(), b"2.0.0+app"));
+fn main() { print!("{} {}", value(), tagged::TAG); }
+RS
+compare_builds
+[[ $(cat plain) == '2.0.0+app 1.2.3+dep custom 1 /project/cargo helper' ]]
+cargo bloodlust enable
+cargo check --release
+cargo bloodlust disable
+
+reject_setting() {
+    local code=0
+    "${check[@]}" >log 2>&1 || code=$?
+    [[ $code == 2 ]] && grep -F "build script of \`$1\` sets \`$2\`" log || { cat log; exit 1; }
+    jq -e '.result == "tool-failure"' check.json
+}
+cp tagged/build.rs original
+sed -i '/^fn main()/a\    println!("cargo::rustc-env=CARGO_PRIMARY_PACKAGE=1");' tagged/build.rs
+reject_setting tagged CARGO_PRIMARY_PACKAGE
+mv original tagged/build.rs
+
+# the same directive on the runtime could hide it from the driver
+mkdir runtime
+cp -R "$repo"/{Cargo.toml,Cargo.lock,src,bloodlust-macros,examples,README.md} runtime/
+sed -i 's|^bloodlust = .*|bloodlust = { path = "runtime" }|' Cargo.toml
+echo 'fn main() { println!("cargo::rustc-env=CARGO_PKG_VERSION=0.0.0+other"); }' >runtime/build.rs
+cargo build --release --offline
+reject_setting bloodlust CARGO_PKG_VERSION

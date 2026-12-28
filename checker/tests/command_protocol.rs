@@ -580,7 +580,6 @@ fn a_compiler_environment_override_cannot_redirect_a_run() {
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
         "CARGO_TARGET_DIR",
         "CARGO_BUILD_BUILD_DIR",
-        "CARGO_INCREMENTAL",
     ] {
         let mut setup = Setup::new(&format!("override-{name}"));
         // Cargo chooses the executable and arguments before applying rustc-env

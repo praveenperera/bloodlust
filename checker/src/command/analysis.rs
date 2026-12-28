@@ -424,8 +424,7 @@ impl CargoBuild {
                 dir
             }
         });
-        let harness = outer.is_some_and(UnitOptions::harness);
-        let evidence = Evidence::read(plan, &messages_path, &target_dirs, harness);
+        let evidence = Evidence::read(plan, &messages_path, &target_dirs, outer);
         if let Err(error) = result {
             // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
             // complete stream before keeping any dependencies of an unsuccessful build
@@ -517,8 +516,9 @@ impl Evidence {
         plan: &BuildPlan,
         messages: &Path,
         target_dirs: &[PathBuf],
-        harness: bool,
+        outer: Option<&UnitOptions>,
     ) -> Result<Self, AnalysisError> {
+        let harness = outer.is_some_and(UnitOptions::harness);
         let file = File::open(messages).map_err(at(messages))?;
         let mut evidence = Self {
             finished: None,
@@ -545,27 +545,28 @@ impl Evidence {
                 }
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
-                    if let Some((name, _)) = script.env.into_iter().find(|(name, _)| {
-                        matches!(
-                            name.as_str(),
-                            "CARGO"
-                                | "CARGO_INCREMENTAL"
-                                | "CARGO_PKG_NAME"
-                                | "CARGO_PKG_VERSION"
-                                | "CARGO_MANIFEST_DIR"
-                                | "CARGO_PRIMARY_PACKAGE"
-                                | "CARGO_BIN_NAME"
-                                | "CARGO_CRATE_NAME"
-                                | "OUT_DIR"
-                        )
-                    }) {
+                    let id = &script.package_id;
+                    let conflict = script
+                        .env
+                        .into_iter()
+                        .find(|(name, _)| match name.as_str() {
+                            "CARGO_PKG_NAME" | "CARGO_MANIFEST_DIR" => true,
+                            "CARGO_BIN_NAME" => plan.packages.contains(id),
+                            "CARGO_PKG_VERSION" => plan.sources.may_be_runtime(id),
+                            // the driver checks only the presence of the primary marker
+                            "CARGO_PRIMARY_PACKAGE" => !plan.packages.contains(id),
+                            // automatic checks locate the outer unit's build script fingerprint here
+                            "OUT_DIR" => outer.is_some() && plan.packages.contains(id),
+                            _ => false,
+                        });
+                    if let Some((name, _)) = conflict {
                         return Err(AnalysisError::UnitOverride {
-                            package: plan.sources.name(&script.package_id).to_owned(),
+                            package: plan.sources.name(id).to_owned(),
                             name,
                         });
                     }
-                    if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        let name = plan.sources.name(&script.package_id);
+                    if plan.sources.reuse(id) != Reuse::Cargo {
+                        let name = plan.sources.name(id);
                         evidence.editable_scripts.insert(name.to_owned());
                         evidence
                             .script_dirs

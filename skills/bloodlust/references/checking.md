@@ -17,7 +17,7 @@ The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.3/doc
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
-Keep the package's `LD_LIBRARY_PATH`. The driver finds the compiler libraries itself. If a check names a conflicting compiler setting, look for `cargo:rustc-env` in the build script and remove the override of that setting. After changing `BLOODLUST_DRIVER`, disable and enable automatic checks again.
+Keep the package's `LD_LIBRARY_PATH`. The driver finds the compiler libraries itself. A build script can set `CARGO_PKG_VERSION` unless the package is named `bloodlust`. If a check names a conflicting compiler setting, look for `cargo:rustc-env` in the build script and remove the override of that setting. After changing `BLOODLUST_DRIVER`, disable and enable automatic checks again.
 
 ## Inventory, review, check
 
