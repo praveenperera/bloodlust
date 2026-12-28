@@ -188,7 +188,7 @@ Each selected target has its own contract roots. Dependencies outside the select
 
 | Path | May name compiler types |
 |---|---|
-| `checker/src/lib.rs`, `policy.rs`, `graph.rs`, `report.rs`, `command.rs`, `command/` | No |
+| `checker/src/lib.rs`, `policy.rs`, `graph.rs`, `report.rs`, `command.rs`, `command/`, `machine.rs`, `machine/` | No |
 | `checker/src/bin/cargo-bloodlust.rs` | No |
 | `checker/src/bin/bloodlust-driver.rs`, `driver.rs`, `driver/` | Yes |
 
@@ -473,6 +473,40 @@ The command requests a driver report for every candidate binary. Cargo artifacts
 
 For [several targets](cli.md#several-targets), the inventory and result each contain a `targets` array. Each result entry names the package and target and gives its `outcome`. A reviewed empty target produces `no-contracts` and contributes no judgment. A library of an unsupported type can have that outcome only if no normal dependency path reaches `bloodlust` or `bloodlust-macros`. Otherwise its inventory has `"roots": null` and its outcome is a tool failure. Only complete results count toward the contract totals. Any error, inventory mismatch or absence of judgments gives status 2. Otherwise a failed contract gives status 1 and all passes give status 0.
 
+## Stack bounds of an executable
+
+The checker library can give an upper bound for the stack that a function uses in a finished executable. No contract or command uses this yet.
+
+### Keep and find the functions
+
+A build with `BLOODLUST_MACHINE_REQUEST` names functions of the executable and of libraries in it. The driver compiles the crates as usual and makes three additions.
+
+1. Each crate with requests gets one static, a table of pointers to these functions in the section `bloodlust_entries`. The linker has to keep the table and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are
+2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
+3. After linking, the driver writes one record per requested crate with the compiler, options, linker, source hashes and crates that it saw. The record of the executable has the SHA-256 of the file
+
+The table holds a hash of the record, which covers the package, the target, the names of the functions in their order, and all inputs. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused.
+
+The driver refuses generic functions, coverage and profiling builds, `-C linker-plugin-lto` for the executable, and targets other than `x86_64-unknown-linux-gnu`.
+
+### Follow the code
+
+The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame, addresses in the file and small sets of numbers. The loader decides where the file is in memory, so an address in it counts as a number only when the file has a fixed place. Otherwise the distance between two addresses is known, but no comparison of an address with a number. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
+
+The bound is the largest distance from the stack pointer on entry down to any byte that is used or reserved. It includes return addresses, alignment, and the 128 bytes that a function can use below its stack pointer. The function's own return address does not count.
+
+There is no bound when a target or a change of the stack pointer is not known. This covers dynamic libraries, recursion, function pointers and trait objects that the machine code does not fix, system calls, breakpoints, frames with a run-time size, and jumps or returns that Intel and AMD processors execute differently. A path that can panic reaches the panic hook, so it has no bound either. LLVM can also add calls to `memset` and `memcpy` in the C library. Unoptimized code therefore rarely has a bound.
+
+LLVM's frame sizes are never used as a bound. They leave out the space below the stack pointer. If one is larger than what the instructions use, there is no bound.
+
+### What a bound assumes
+
+- Unsafe code and assembly keep the rules of Rust and of the ABI. They do not write to registers that the compiler saved in the frame, and they use nothing more than 128 bytes below the stack pointer through a calculated address
+- The recorded jump table sizes are right. An index beyond the table would already be undefined behavior
+- The loader applies the relocations and makes the protected data read-only before the program starts
+- Signal handlers and the kernel use other stack space, which is not counted
+- A signal handler does not change the registers of the code that it interrupted and does not jump out of it. An instruction that the processor always refuses, such as `ud2`, therefore ends the path
+
 ## Where to find each part
 
 | Part | Files |
@@ -485,6 +519,7 @@ For [several targets](cli.md#several-targets), the inventory and result each con
 | Contract macro | `bloodlust-macros/src/`, `tests/contract_ui.rs`, `tests/ui/contract/` |
 | Compiler driver and rules | `checker/src/driver.rs`, `checker/src/driver/` |
 | Analysis and formats | `checker/src/{policy,graph,report}.rs`, `checker/tests/graph_analysis.rs`, `checker/tests/golden/` |
+| [Stack bounds](#stack-bounds-of-an-executable) | `checker/src/machine.rs`, `checker/src/machine/`, `checker/src/driver/entries.rs`, `checker/tests/machine.rs`, `checker/tests/machine/` |
 | Command | `checker/src/command.rs`, `checker/src/command/`, `checker/tests/command_protocol.rs` |
 | Consumers and their expected results | [`fixtures/`](../fixtures/README.md), `checker/tests/e2e_matrix.rs`, `checker/tests/e2e_matrix/` |
 

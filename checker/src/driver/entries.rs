@@ -1,0 +1,478 @@
+//! Keeps requested functions in an ordinary executable and records how it was built
+//!
+//! The driver adds one static to the crate that owns the functions. Its value is a table of
+//! function pointers that only the compiler can write, because the paths of private functions are
+//! not visible from the crate root. The linker has to keep the table, so it also has to keep a body
+//! of every function in it, even when each call was inlined. Names, linkage and inlining of the
+//! functions stay as they are
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::OnceLock,
+};
+
+use bloodlust_checker::{
+    command::unit::UnitOptions,
+    machine::{
+        BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
+        MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
+    },
+    policy::{CompilerCommit, RootPath, TargetKind},
+};
+use rustc_abi::{Align, Size};
+use rustc_ast::ast::{self, Mutability};
+use rustc_codegen_ssa::back::link::linker_and_flavor;
+use rustc_driver::{Callbacks, Compilation};
+use rustc_hir::{
+    def::DefKind,
+    def_id::{DefId, LOCAL_CRATE, LocalDefId},
+};
+use rustc_interface::{
+    DEFAULT_QUERY_PROVIDERS,
+    interface::{Compiler, Config},
+};
+use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
+    mir::interpret::{
+        Allocation, CTFE_ALLOC_SALT, CtfeProvenance, EvalStaticInitializerRawResult, Pointer,
+        Scalar, alloc_range,
+    },
+    ty::{
+        Instance, TyCtxt,
+        print::{with_crate_prefix, with_no_trimmed_paths, with_no_visible_paths},
+    },
+};
+use rustc_parse::{
+    lexer::StripTokens,
+    new_parser_from_source_str,
+    parser::{AllowConstBlockItems, ForceCollect},
+};
+use rustc_session::{
+    config::{LinkerPluginLto, Lto, OutFileName},
+    output::out_filename,
+};
+use rustc_span::{FileName, Symbol};
+use rustc_structures::CrateType;
+use thiserror::Error;
+
+use super::{
+    DriverError, compile, replace, standard, utf8_env,
+    wrapper::{Invocation, WrappedCompiler, WrapperError},
+};
+
+/// Name of the added static, which a crate with the same name at its root cannot also declare
+const TABLE: &str = "__BLOODLUST_ENTRIES";
+
+/// The only target whose machine code the reader knows
+const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+
+/// Words in front of the function pointers: the magic number, the build digest and the count
+const HEADER_WORDS: usize = 6;
+
+// rustc's query providers are function pointers, and each driver process compiles one crate
+static SELECTED: OnceLock<Selected> = OnceLock::new();
+
+#[derive(Debug)]
+struct Selected {
+    unit: UnitRequest,
+    record: PathBuf,
+    compiler: CompilerCommit,
+}
+
+/// Request or build that cannot give evidence about an executable
+#[derive(Debug, Error)]
+pub enum EntryError {
+    #[error("cannot read the machine request")]
+    Request(#[source] io::Error),
+    #[error("the machine request is invalid")]
+    Parse(#[source] serde_json::Error),
+    #[error("entries need the target {TRIPLE}, this build is for {0}")]
+    Target(String),
+    #[error("`{0}` adds code that the shipped program does not have")]
+    Instrumented(&'static str),
+    #[error("`-C linker-plugin-lto` leaves code generation to the linker")]
+    LinkerPlugin,
+    #[error("the crate is no library or executable with a file on disk")]
+    Output,
+    #[error("no function `{0}` in this crate")]
+    Missing(RootPath),
+    #[error("`{0}` names more than one function")]
+    Ambiguous(RootPath),
+    #[error(
+        "`{0}` is generic, so it has no single body. Name a function that calls it with concrete types"
+    )]
+    Generic(RootPath),
+    #[error("cannot write the record or read the executable `{path}`")]
+    File { path: PathBuf, source: io::Error },
+}
+
+/// Runs this process for a machine build when the environment asks for one
+pub fn requested() -> Result<Option<ExitCode>, DriverError> {
+    let Some(path) = utf8_env(MACHINE_REQUEST_ENV)? else {
+        return Ok(None);
+    };
+    let text = fs::read(&path).map_err(EntryError::Request)?;
+    let request: MachineRequest = serde_json::from_slice(&text).map_err(EntryError::Parse)?;
+
+    run(&request, &path).map(Some)
+}
+
+fn run(request: &MachineRequest, path: &str) -> Result<ExitCode, DriverError> {
+    let mut args = env::args_os().skip(1);
+    let rustc = args.next().ok_or(WrapperError::MissingCompiler)?;
+    let args = args.collect::<Vec<_>>();
+    let options = UnitOptions::parse(&args).map_err(WrapperError::from)?;
+    let invocation = Invocation { rustc, args };
+    // host tools are not part of the executable, and Cargo gives them no triple
+    if options.target().is_none() {
+        return Err(replace(invocation.command()));
+    }
+
+    let package = utf8_env("CARGO_PKG_NAME")?;
+    let selected = request
+        .units
+        .iter()
+        .find(|unit| options.selects(package.as_deref(), &unit.package, &unit.target));
+    if let Some(unit) = selected {
+        SELECTED
+            .set(Selected {
+                unit: unit.clone(),
+                record: request.record_path(unit),
+                compiler: WrappedCompiler::query(&invocation.rustc)?.commit,
+            })
+            .expect("one crate per process");
+    }
+    let mut callbacks = Keep {
+        request: path.to_owned(),
+        built: None,
+        failure: None,
+    };
+    let status = compile(&invocation, &mut callbacks)?;
+    if let Some(error) = callbacks.failure {
+        return Err(error);
+    }
+    if status == ExitCode::SUCCESS
+        && let Some(built) = callbacks.built
+    {
+        built.record()?;
+    }
+
+    Ok(status)
+}
+
+struct Keep {
+    request: String,
+    built: Option<Built>,
+    failure: Option<DriverError>,
+}
+
+/// Selected crate whose code is being generated
+struct Built {
+    record: &'static Path,
+    unit: UnitBuild,
+    /// Path of the linked file, absent for a library
+    executable: Option<PathBuf>,
+}
+
+impl Built {
+    /// Writes the record after the linker is done, because it holds the hash of the executable
+    fn record(self) -> Result<(), EntryError> {
+        let record = self.record;
+        let named = |path: &Path| {
+            let path = path.to_owned();
+            move |source| EntryError::File { path, source }
+        };
+        let executable = self
+            .executable
+            .map(|path| fs::read(&path).map_err(named(&path)))
+            .transpose()?
+            .map(|bytes| FileDigest::of(&bytes));
+        let text = serde_json::to_vec_pretty(&UnitRecord {
+            build: self.unit,
+            executable,
+        })
+        .map_err(EntryError::Parse)?;
+
+        fs::write(record, text).map_err(named(record))
+    }
+}
+
+impl Callbacks for Keep {
+    fn config(&mut self, config: &mut Config) {
+        // both sections come from the compiler of every crate, and the linker keeps them
+        config.opts.unstable_opts.emit_stack_sizes = true;
+        config
+            .opts
+            .cg
+            .llvm_args
+            .push("-emit-jump-table-sizes-section".to_owned());
+        if SELECTED.get().is_none() {
+            return;
+        }
+        // rustc tracks neither the request nor the overridden queries
+        config.opts.incremental = None;
+        let request = self.request.clone();
+        config.track_state = Some(Box::new(move |session| {
+            session
+                .file_depinfo
+                .borrow_mut()
+                .insert(Symbol::intern(&request));
+        }));
+        config.override_queries = Some(|_, providers| {
+            providers.queries.codegen_fn_attrs = |tcx, id| {
+                let mut attributes = (DEFAULT_QUERY_PROVIDERS.queries.codegen_fn_attrs)(tcx, id);
+                if is_table(tcx, id.to_def_id()) {
+                    attributes.flags |= CodegenFnAttrFlags::USED_LINKER;
+                    attributes.link_section = Some(Symbol::intern(ENTRY_SECTION));
+                }
+                attributes
+            };
+            providers.queries.eval_static_initializer = |tcx, id| {
+                if is_table(tcx, id.to_def_id()) {
+                    table(tcx)
+                } else {
+                    (DEFAULT_QUERY_PROVIDERS.queries.eval_static_initializer)(tcx, id)
+                }
+            };
+        });
+    }
+
+    fn after_crate_root_parsing(
+        &mut self,
+        compiler: &Compiler,
+        krate: &mut ast::Crate,
+    ) -> Compilation {
+        if let Some(selected) = SELECTED.get()
+            && !selected.unit.entries.is_empty()
+        {
+            let words = HEADER_WORDS + selected.unit.entries.len();
+            // the value is replaced before anything reads it
+            let source = format!("static {TABLE}: [usize; {words}] = [0; {words}];");
+            let item = new_parser_from_source_str(
+                &compiler.sess.psess,
+                FileName::Custom("bloodlust entries".to_owned()),
+                source,
+                StripTokens::Nothing,
+            )
+            .ok()
+            .and_then(|mut parser| {
+                parser
+                    .parse_item(ForceCollect::No, AllowConstBlockItems::No)
+                    .ok()?
+            });
+            krate.items.push(item.expect("one static item"));
+        }
+
+        Compilation::Continue
+    }
+
+    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        if tcx.dcx().has_errors().is_some() {
+            return Compilation::Continue;
+        }
+        let Some(selected) = SELECTED.get() else {
+            return Compilation::Continue;
+        };
+        match prepare(tcx, selected) {
+            Ok(built) => {
+                self.built = Some(built);
+                Compilation::Continue
+            }
+            Err(error) => {
+                self.failure = Some(error);
+                Compilation::Stop
+            }
+        }
+    }
+}
+
+/// Refuses builds without a readable result, before any code is generated
+fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, DriverError> {
+    let session = tcx.sess;
+    WrappedCompiler {
+        commit: selected.compiler.clone(),
+    }
+    .require_linked(session.cfg_version)?;
+    standard::verify(tcx)?;
+
+    let triple = session.opts.target_triple.tuple();
+    if triple != TRIPLE {
+        return Err(EntryError::Target(triple.to_owned()).into());
+    }
+    if session.instrument_coverage() {
+        return Err(EntryError::Instrumented("-C instrument-coverage").into());
+    }
+    if session.opts.cg.profile_generate.enabled() {
+        return Err(EntryError::Instrumented("-C profile-generate").into());
+    }
+    // Cargo uses the same option for a library that rustc itself optimizes with the executable
+    let is_executable = selected.unit.target.kind == TargetKind::Bin;
+    if is_executable && !matches!(session.opts.cg.linker_plugin_lto, LinkerPluginLto::Disabled) {
+        return Err(EntryError::LinkerPlugin.into());
+    }
+    for name in &selected.unit.entries {
+        resolve(tcx, name)?;
+    }
+
+    let executable = match (selected.unit.target.kind, tcx.crate_types()) {
+        (TargetKind::Lib, types) if types.contains(&CrateType::Rlib) => None,
+        (TargetKind::Bin, [CrateType::Executable]) => {
+            let outputs = tcx.output_filenames(());
+            let name = tcx.crate_name(LOCAL_CRATE);
+            match out_filename(session, CrateType::Executable, outputs, name) {
+                OutFileName::Real(path) => Some(path),
+                OutFileName::Stdout => return Err(EntryError::Output.into()),
+            }
+        }
+        _ => return Err(EntryError::Output.into()),
+    };
+
+    Ok(Built {
+        record: &selected.record,
+        unit: unit_build(tcx, selected),
+        executable,
+    })
+}
+
+fn is_table(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    id.is_local()
+        && tcx
+            .opt_parent(id)
+            .is_some_and(|parent| parent.is_crate_root())
+        && tcx
+            .opt_item_name(id)
+            .is_some_and(|name| name.as_str() == TABLE)
+}
+
+/// Finds the function that a path names, whatever its visibility
+fn resolve(tcx: TyCtxt<'_>, name: &RootPath) -> Result<LocalDefId, EntryError> {
+    let path = |id: LocalDefId| {
+        with_no_trimmed_paths!(with_no_visible_paths!(with_crate_prefix!(
+            tcx.def_path_str(id)
+        )))
+    };
+    let mut found = tcx.hir_crate_items(()).definitions().filter(|&id| {
+        matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) && path(id) == name.as_str()
+    });
+    let id = found
+        .next()
+        .ok_or_else(|| EntryError::Missing(name.clone()))?;
+    if found.next().is_some() {
+        return Err(EntryError::Ambiguous(name.clone()));
+    }
+    if tcx.generics_of(id).requires_monomorphization(tcx) {
+        return Err(EntryError::Generic(name.clone()));
+    }
+
+    Ok(id)
+}
+
+/// Builds the value of the added static
+fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
+    let selected = SELECTED.get().expect("the table exists only with entries");
+    let entries = &selected.unit.entries;
+    let mut bytes = ENTRY_TABLE_MAGIC.to_vec();
+    bytes.extend(unit_build(tcx, selected).digest().bytes());
+    bytes.extend((entries.len() as u64).to_le_bytes());
+    let pointers = bytes.len();
+    bytes.resize(8 * (HEADER_WORDS + entries.len()), 0);
+
+    let mut table = Allocation::from_bytes(bytes, Align::EIGHT, Mutability::Mut, ());
+    for (index, name) in entries.iter().enumerate() {
+        // `prepare` reports the error, and it runs before any code is generated
+        let Ok(id) = resolve(tcx, name) else { continue };
+        let instance = Instance::mono(tcx, id.to_def_id());
+        let function = tcx.reserve_and_set_fn_alloc(instance, CTFE_ALLOC_SALT);
+        let pointer = Pointer::new(CtfeProvenance::from(function), Size::ZERO);
+        let slot = alloc_range(
+            Size::from_bytes(pointers + 8 * index),
+            Size::from_bytes(8u64),
+        );
+        table
+            .write_scalar(&tcx, slot, Scalar::from_pointer(pointer, &tcx))
+            .expect("the slot is inside the table");
+    }
+    table.mutability = Mutability::Not;
+
+    Ok(tcx.mk_const_alloc(table))
+}
+
+/// Describes this compilation for the table and for the record
+fn unit_build(tcx: TyCtxt<'_>, selected: &Selected) -> UnitBuild {
+    let UnitRequest {
+        package,
+        target,
+        entries,
+    } = selected.unit.clone();
+
+    UnitBuild {
+        package,
+        target,
+        inputs: inputs(tcx, selected),
+        entries,
+    }
+}
+
+fn inputs(tcx: TyCtxt<'_>, selected: &Selected) -> BuildInputs {
+    let session = tcx.sess;
+    let options = &session.opts;
+    let mut target_features = session
+        .internal_target_features
+        .iter()
+        .map(|feature| feature.to_string())
+        .collect::<Vec<_>>();
+    target_features.sort();
+    let mut sources = session
+        .source_map()
+        .files()
+        .iter()
+        // the file of the added static has no content of the user
+        .filter(|file| !file.is_imported() && !matches!(file.name, FileName::Custom(_)))
+        .map(|file| file.src_hash.to_string())
+        .collect::<Vec<_>>();
+    sources.sort();
+    let mut crates = tcx
+        .crates(())
+        .iter()
+        .map(|&krate| LinkedCrate {
+            name: tcx.crate_name(krate).to_string(),
+            hash: tcx.crate_hash(krate).to_string(),
+        })
+        .collect::<Vec<_>>();
+    crates.sort();
+
+    BuildInputs {
+        compiler: selected.compiler.clone(),
+        triple: options.target_triple.tuple().to_owned(),
+        optimize: format!("{:?}", options.optimize),
+        panic: session.panic_strategy().desc().to_owned(),
+        lto: match session.lto() {
+            Lto::No => "off",
+            Lto::Thin => "thin",
+            Lto::ThinLocal => "thin-local",
+            Lto::Fat => "fat",
+        }
+        .to_owned(),
+        codegen_units: session.codegen_units().as_usize(),
+        overflow_checks: session.overflow_checks(),
+        red_zone: !options
+            .cg
+            .no_redzone
+            .unwrap_or(session.target.disable_redzone),
+        relocation_model: session.relocation_model().desc().to_owned(),
+        cpu: options
+            .cg
+            .target_cpu
+            .clone()
+            .unwrap_or_else(|| session.target.cpu.to_string()),
+        target_features,
+        linker: linker_and_flavor(session).0.display().to_string(),
+        link_args: options.cg.link_args.clone(),
+        // the variant for crate hashes leaves out the paths of this build
+        options: format!("{:016x}", options.dep_tracking_hash(true).as_u64()),
+        sources,
+        crates,
+    }
+}
