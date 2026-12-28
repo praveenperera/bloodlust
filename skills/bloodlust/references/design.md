@@ -193,8 +193,11 @@ error[E0277]: the `?` operator can only be used in a closure that returns `Resul
 
 After 0.3.3, `linear::Duty` in a struct marks a value that has to be finished wherever it goes. A dropped one panics at run time, and `cargo bloodlust check` reports each path that can lose one, without a contract.
 
-```rust,ignore
-use bloodlust::linear::{Duty, Unfinished, drain};
+```rust
+use bloodlust::linear::{Duty, drain};
+
+#[derive(Debug)]
+pub struct EmptyUpload;
 
 pub struct Upload {
     rows: Vec<String>,
@@ -202,16 +205,30 @@ pub struct Upload {
 }
 
 impl Upload {
+    pub fn open(rows: Vec<String>) -> Self {
+        let duty = Duty::new();
+        Self { rows, duty }
+    }
+
     pub fn finish(self) -> Result<usize, EmptyUpload> {
         // the upload is over either way, so the duty ends before the step that can fail
         let Self { rows, duty } = self;
         duty.fulfil();
-        if rows.is_empty() { Err(EmptyUpload) } else { Ok(rows.len()) }
+        if rows.is_empty() {
+            return Err(EmptyUpload);
+        }
+        Ok(rows.len())
     }
 
     pub fn abort(self) {
         self.duty.fulfil();
     }
+}
+
+fn main() {
+    let upload = Upload::open(vec!["row".to_owned()]);
+    assert_eq!(upload.finish().unwrap(), 1);
+    drain(vec![Upload::open(Vec::new())], Upload::abort);
 }
 ```
 

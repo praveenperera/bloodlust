@@ -153,12 +153,7 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
 
-The manifest can ask for the same check of threads and buffered writers. Only these two names are valid.
-
-```toml
-[package.metadata.bloodlust]
-must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
-```
+The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid.
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
