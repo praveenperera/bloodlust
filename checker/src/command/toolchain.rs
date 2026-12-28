@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
-    environment::{self, CargoEnvironment, DRIVER, PIN_CARGO, PIN_HOME, PIN_RUSTC},
+    environment::{CargoEnvironment, DRIVER, PIN_CARGO, PIN_HOME, PIN_RUSTC},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
+    unit::RESERVED,
 };
 use crate::policy::{CompilerCommit, HostTriple};
 
@@ -250,13 +251,14 @@ impl Toolchain {
         toolchain.verify_driver()?;
 
         // a driver without its compiler libraries fails here with a clear cause
+        let mut command = toolchain.environment.command(&toolchain.driver);
+        toolchain.apply(&mut command);
         let mut probe = super::launcher::driver(
-            toolchain.environment.command(&toolchain.driver),
+            command,
             &toolchain.sysroot,
             toolchain.environment.get("LD_LIBRARY_PATH"),
         );
         probe.arg(&toolchain.rustc).arg("-vV");
-        toolchain.apply(&mut probe);
         let version = ask(DRIVER_NAME, &mut probe).map_err(|error| {
             ToolchainError::DriverProbe(toolchain.pin.channel.clone(), Box::new(error))
         })?;
@@ -329,7 +331,7 @@ impl Toolchain {
     }
 
     fn apply(&self, command: &mut Command) {
-        for name in environment::RESERVED {
+        for name in RESERVED {
             command.env_remove(name);
         }
         command

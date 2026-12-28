@@ -27,7 +27,6 @@ cat >build.rs <<'RS'
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo:rustc-env=LD_LIBRARY_PATH=/script lib::/other");
-    println!("cargo:rustc-env=BLOODLUST_DRIVER_LIB=/wrong");
 }
 RS
 cat >src/main.rs <<'RS'
@@ -54,6 +53,33 @@ compare_builds() {
     cmp plain checked
     cargo bloodlust verify --artifact target/bloodlust/release/probe --report build.json
 }
+reject_private_path() {
+    local code=0
+    "$@" >log 2>&1 || code=$?
+    if [[ $code == 0 ]] || ! grep -F 'compiler setting `BLOODLUST_DRIVER_LIB` changed' log; then
+        echo "private path $origin failed, exit $code" >&2
+        cat log >&2
+        exit 1
+    fi
+}
+mkdir -p .cargo
+cp build.rs original
+cargo metadata --format-version 1 >/dev/null
+for origin in script config; do
+    cargo bloodlust enable
+    if [[ $origin == script ]]; then
+        sed -i '/^fn main()/a\    println!("cargo::rustc-env=BLOODLUST_DRIVER_LIB=/wrong");' build.rs
+    else
+        printf '\n[env]\nBLOODLUST_DRIVER_LIB="/wrong"\n' >>.cargo/config.toml
+    fi
+    reject_private_path "${check[@]}"
+    jq -e '.result == "tool-failure"' check.json
+    reject_private_path cargo check --release
+    cargo bloodlust disable
+    cp original build.rs
+    rm -f .cargo/config.toml
+done
+rm original
 compare_builds
 [[ $(cat plain) == '/script lib::/other' ]]
 cargo bloodlust inventory "${unit[@]}" --out found.json

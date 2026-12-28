@@ -16,8 +16,21 @@ use crate::{
     report::DriverRequest,
 };
 
-/// Crate library path saved across exec, empty for absent or prefixed with `=` for present
-pub const DRIVER_LIB: &str = "BLOODLUST_DRIVER_LIB";
+// the command must clear and check every private name, including those it sets after Cargo
+macro_rules! private_settings {
+    ($($shared:path),+; $($(#[$doc:meta])* $name:ident = $value:literal;)+) => {
+        $($(#[$doc])* pub const $name: &str = $value;)+
+        pub(super) const RESERVED: &[&str] = &[$($shared,)+ $($name,)+];
+    };
+}
+
+private_settings! {
+    crate::report::REQUEST_ENV, crate::machine::MACHINE_REQUEST_ENV, crate::report::EMIT_MARKERS_ENV;
+    /// Attribute namespace for marker expansion
+    MARKER_TOOL = "BLOODLUST_MARKER_TOOL";
+    /// Crate library path saved across exec, empty for absent or prefixed with `=` for present
+    DRIVER_LIB = "BLOODLUST_DRIVER_LIB";
+}
 
 /// How Cargo separates the selected targets from dependencies of host tools
 #[derive(Debug, Serialize, Deserialize)]

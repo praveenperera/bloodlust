@@ -3,6 +3,7 @@
 use std::{env, sync::OnceLock};
 
 use bloodlust_checker::{
+    command::unit::MARKER_TOOL,
     policy::{AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath},
     report::EMIT_MARKERS_ENV,
 };
@@ -41,7 +42,7 @@ pub unsafe fn request(name: &str) {
     // SAFETY: the caller guarantees that no other thread uses the environment
     unsafe {
         env::set_var(EMIT_MARKERS_ENV, "1");
-        env::set_var("BLOODLUST_MARKER_TOOL", namespace(name));
+        env::set_var(MARKER_TOOL, namespace(name));
     }
 }
 

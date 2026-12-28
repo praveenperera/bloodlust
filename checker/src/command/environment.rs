@@ -12,19 +12,6 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{
-    machine::MACHINE_REQUEST_ENV,
-    report::{EMIT_MARKERS_ENV, REQUEST_ENV},
-};
-
-/// Only the command and driver can select a request or enable marker expansion
-pub(super) const RESERVED: [&str; 4] = [
-    REQUEST_ENV,
-    MACHINE_REQUEST_ENV,
-    EMIT_MARKERS_ENV,
-    "BLOODLUST_MARKER_TOOL",
-];
-
 /// Pinned compiler to use instead of searching for one
 pub(super) const PIN_RUSTC: &str = "BLOODLUST_PIN_RUSTC";
 

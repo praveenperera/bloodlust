@@ -13,10 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     analysis::{AnalysisError, at},
-    environment,
     run_directory::RunDirectory,
     toolchain::Toolchain,
-    unit::DRIVER_LIB,
+    unit::{DRIVER_LIB, RESERVED},
 };
 
 const WRAPPER: &str = "bloodlust-launch";
@@ -46,8 +45,9 @@ pub(super) fn install(
 
     // Cargo has already chosen the compiler, wrapper, output paths and compiler arguments
     // after env_clear(), a removed setting has no entry in get_envs()
-    let settings = environment::RESERVED
-        .into_iter()
+    let settings = RESERVED
+        .iter()
+        .copied()
         .map(|name| {
             let value = command
                 .get_envs()
