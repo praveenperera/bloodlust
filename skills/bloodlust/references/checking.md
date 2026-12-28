@@ -153,6 +153,10 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 An allocation failure can reach the caller as an I/O error, even for `read_to_end` on a byte slice. A raw field pointer in your code can reach another field. The checker can report this as `BL202` even when you only read the first field. If text conversion or formatting gives `BL201` with `opaque-dependency`, check which library function has no visible body.
 
+After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
+
+The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid.
+
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
@@ -221,7 +225,7 @@ help: restore the contracts, or review the change and update the expectation fil
 result: not judged, the contracts differ from the expectation file
 ```
 
-`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed.
+`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed.
 
 ## Stack limits
 
@@ -250,7 +254,7 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 cargo bloodlust build --manifest-path Cargo.toml -p demo --bin demo --release --expect stack.json --json target/stack.json
 ```
 
-It judges the stack limits and `no_panic` of the binary and of the workspace libraries in it, and nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
+It judges the stack limits and `no_panic` of the binary and of the workspace libraries in it, and reports values that must be finished like `check` does. It judges nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts or such values that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
 
 `BL109` means that the bound is larger than the limit, not that a run was seen to need so much. The bytes in front of each function show where it comes from. `BL201` means that there is no bound, and `help` says what to change where that is known. Both exit with 1. Don't raise a limit to hide an unknown, because it stays unknown.
 

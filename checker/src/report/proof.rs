@@ -4,7 +4,7 @@ use vstd::{prelude::*, std_specs::convert::TryFromSpecImpl};
 
 use super::{
     CheckScope, DiagnosticCode, DriverReport, DriverReportWire, Evidence, Finding, Inferred,
-    LimitPlaces, ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
+    LimitPlaces, Obligations, ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
 };
 use crate::{
     graph::proof::{fact_of, holds, is_forbidden},
@@ -109,9 +109,14 @@ impl DriverReport {
         self.roots@
     }
 
+    pub open(super) spec fn crate_wide(self) -> Option<Obligations> {
+        self.obligations
+    }
+
     /// Whether the verdict on the whole target is a pass
     pub open spec fn passes(self) -> bool {
-        all_pass(self.all_roots(), self.all_roots().len() as int)
+        &&& all_pass(self.all_roots(), self.all_roots().len() as int)
+        &&& self.crate_wide() matches Some(obligations) ==> obligations.keeps_all()
     }
 }
 

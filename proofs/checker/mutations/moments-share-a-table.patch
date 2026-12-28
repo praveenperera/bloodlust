@@ -1,0 +1,12 @@
+property: lost values
+fails in: get
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -322,5 +322,5 @@
+         match state.moment {
+             Moment::Normal => self.normal[state.body],
+-            Moment::Unwinding => self.unwinding[state.body],
++            Moment::Unwinding => self.normal[state.body],
+         }
+     }

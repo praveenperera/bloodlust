@@ -1,0 +1,232 @@
+//! Reviewed library operations that move values where the compiler cannot follow the ownership
+//!
+//! Most of the standard library needs no entry. Its bodies are visited like any other code, and one
+//! that only moves values keeps every one of them visible. An operation that goes through raw memory
+//! is unknown until its source was read and it is listed here
+
+use bloodlust_checker::graph::duty::Escape;
+
+/// What a reviewed operation does with the values it receives
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Summary {
+    /// It returns, stores or visibly drops each of them, also where its body uses raw memory
+    Keeps,
+    /// It gives them away without an end
+    Escapes(Escape),
+    /// It can make a collection forget what is inside, through a reference to the collection
+    Forgets,
+    /// It runs its first type argument on a new thread, or drops it when no thread can start
+    Spawns,
+    /// It runs its first type argument on this thread and returns the result or the panic
+    Catches,
+    /// It returns the result of a finished thread
+    Joins,
+}
+
+/// Returns the review of a definition of the standard library
+pub fn summary(key: &str) -> Option<Summary> {
+    SUMMARIES
+        .iter()
+        .find(|(path, _)| *path == key)
+        .map(|(_, summary)| *summary)
+}
+
+/// Definition paths with their review, grouped by what they do
+pub const SUMMARIES: &[(&str, Summary)] = &[
+    ("std::thread::functions::spawn", Summary::Spawns),
+    ("std::thread::builder::Builder::spawn", Summary::Spawns),
+    ("std::thread::scoped::Scope::spawn", Summary::Spawns),
+    (
+        "std::thread::builder::Builder::spawn_scoped",
+        Summary::Spawns,
+    ),
+    ("std::panic::catch_unwind", Summary::Catches),
+    ("std::panicking::catch_unwind", Summary::Catches),
+    ("std::thread::join_handle::JoinHandle::join", Summary::Joins),
+    (
+        "std::thread::scoped::ScopedJoinHandle::join",
+        Summary::Joins,
+    ),
+    ("core::mem::forget", Summary::Escapes(Escape::Forgotten)),
+    (
+        "core::mem::manually_drop::ManuallyDrop::new",
+        Summary::Escapes(Escape::Forgotten),
+    ),
+    ("alloc::boxed::Box::leak", Summary::Escapes(Escape::Leaked)),
+    ("alloc::vec::Vec::leak", Summary::Escapes(Escape::Leaked)),
+    (
+        "alloc::boxed::Box::into_raw",
+        Summary::Escapes(Escape::RawOwnership),
+    ),
+    (
+        "alloc::boxed::Box::into_non_null",
+        Summary::Escapes(Escape::RawOwnership),
+    ),
+    (
+        "alloc::vec::Vec::into_raw_parts",
+        Summary::Escapes(Escape::RawOwnership),
+    ),
+    ("core::ptr::write", Summary::Escapes(Escape::RawOwnership)),
+    (
+        "alloc::rcs::rc::Rc::new",
+        Summary::Escapes(Escape::SharedOwnership),
+    ),
+    (
+        "alloc::rcs::arc::Arc::new",
+        Summary::Escapes(Escape::SharedOwnership),
+    ),
+    ("alloc::vec::Vec::set_len", Summary::Forgets),
+    ("core::mem::replace", Summary::Keeps),
+    ("core::mem::swap", Summary::Keeps),
+    ("core::mem::take", Summary::Keeps),
+    // the vector writes and reads its buffer, and its length always counts what is inside
+    ("alloc::vec::Vec::push", Summary::Keeps),
+    ("alloc::vec::Vec::push_mut", Summary::Keeps),
+    ("alloc::vec::Vec::insert", Summary::Keeps),
+    ("alloc::vec::Vec::insert_mut", Summary::Keeps),
+    ("alloc::vec::Vec::pop", Summary::Keeps),
+    ("alloc::vec::Vec::remove", Summary::Keeps),
+    ("alloc::vec::Vec::try_remove", Summary::Keeps),
+    ("alloc::vec::Vec::swap_remove", Summary::Keeps),
+    ("alloc::vec::Vec::append", Summary::Keeps),
+    ("alloc::vec::Vec::split_off", Summary::Keeps),
+    ("alloc::vec::Vec::truncate", Summary::Keeps),
+    ("alloc::vec::Vec::clear", Summary::Keeps),
+    ("alloc::vec::Vec::drain", Summary::Keeps),
+    ("alloc::vec::Vec::extend_desugared", Summary::Keeps),
+    ("alloc::vec::Vec::extend_trusted", Summary::Keeps),
+    ("alloc::vec::Vec::extend_trusted::{0}", Summary::Keeps),
+    (
+        "<alloc::vec::Vec as core::iter::traits::collect::IntoIterator>::into_iter",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::Vec as core::iter::traits::collect::FromIterator>::from_iter",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::Vec as core::iter::traits::collect::Extend>::extend",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::Vec as core::ops::drop::Drop>::drop",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>::next",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>::fold",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>::try_fold",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::into_iter::IntoIter as core::ops::drop::Drop>::drop",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::vec::drain::Drain as core::ops::drop::Drop>::drop",
+        Summary::Keeps,
+    ),
+    // the ring buffer does the same
+    (
+        "alloc::collections::vec_deque::VecDeque::push_back",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::push_front",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::pop_back",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::pop_front",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::insert",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::remove",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::append",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::split_off",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::truncate",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::collections::vec_deque::VecDeque::write_iter::{0}",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::collections::vec_deque::VecDeque as core::iter::traits::collect::Extend>::extend",
+        Summary::Keeps,
+    ),
+    (
+        "<alloc::collections::vec_deque::VecDeque as core::convert::From>::from",
+        Summary::Keeps,
+    ),
+    // every conversion moves or clones the elements, also the ones from a ring buffer or a box
+    (
+        "<alloc::vec::Vec as core::convert::From>::from",
+        Summary::Keeps,
+    ),
+    // the storage changes its owner and its form, with the same length
+    ("alloc::slice::[]::into_vec", Summary::Keeps),
+    ("alloc::vec::Vec::into_boxed_slice", Summary::Keeps),
+    (
+        "alloc::boxed::box_assume_init_into_vec_unsafe",
+        Summary::Keeps,
+    ),
+    ("core::slice::[]::swap", Summary::Keeps),
+    // the iterator over an array owns the part that was not returned
+    (
+        "<[;] as core::iter::traits::collect::IntoIterator>::into_iter",
+        Summary::Keeps,
+    ),
+    // the destructor of a box frees only the storage, after the content has ended
+    ("core::intrinsics::align_of_val", Summary::Keeps),
+    ("core::intrinsics::size_of_val", Summary::Keeps),
+    // the caller gets the file and the bytes that were not written, so nothing is hidden
+    (
+        "alloc::io::buffered::bufwriter::BufWriter::into_parts",
+        Summary::Keeps,
+    ),
+    // these write to a place that is known to be empty and skip its destructor
+    ("alloc::boxed::Box::new", Summary::Keeps),
+    ("core::option::Option::get_or_insert_with", Summary::Keeps),
+];
+
+/// Returns the reviewed paths that no definition of the sysroot has
+#[cfg(test)]
+pub fn unbound_paths(tcx: rustc_middle::ty::TyCtxt<'_>) -> Vec<&'static str> {
+    let book = super::super::rules::RuleBook::new(tcx);
+    let keys = super::super::rules::definitions(&book)
+        .map(|(_, key)| key)
+        .collect::<std::collections::HashSet<_>>();
+
+    SUMMARIES
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| !keys.contains(*path))
+        .collect()
+}

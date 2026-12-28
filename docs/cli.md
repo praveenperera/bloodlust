@@ -232,9 +232,11 @@ The command takes the options of `check` with these differences.
 
 **What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`.
 
-**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
+**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts or values that must be finished, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
 
 The file can list targets of other executables too. If one with a stack limit or `no_panic` is not a part of this program, the output names it as not judged.
+
+**Values that must be finished.** The [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) runs for the same crates, and a lost value is a `BL103` here too. It judges the sources before the program is built, with the settings of `check`, so each `build` also needs one `cargo check`. Both steps have to read the same source files, or the command ends with status 2. The hash of the build in the program covers this result, so `verify` refuses a report that somebody edited.
 
 **What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
 
@@ -258,7 +260,7 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits and all `no_panic` hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits and all `no_panic` hold, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Every expected contract was judged and at least one failed |
 | 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
@@ -282,7 +284,8 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 
 - `target.kind` is `lib` or `bin`, and `target.name` is the Cargo target name
 - `features` lists exactly the features that are enabled in the package, including `default`
-- `roots` lists every function with a contract, at least one
+- `roots` lists every function with a contract. It can be empty only with `must_finish`
+- `must_finish` lists the types that the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) follows, such as `["bloodlust::linear::Duty"]`. A crate without such a check leaves the field out, and an empty list is an error
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}`, `no_block` is `{"kind": "no-block"}` and `budget(stack = 256)` is `{"kind": "stack", "limit": 256}`
 
@@ -442,6 +445,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 |---|---|---|
 | `BL101` | The function can use a service that it does not declare | 1 |
 | `BL102` | The function declares a limit of zero and can allocate | 1 |
+| `BL103` | A value that [must be finished](obligations.md#find-lost-values-before-the-program-runs) can be dropped or given away on a normal path. This belongs to the whole crate and not to a contract | 1 |
 | `BL104` | The function can make more logical copies than its limit, or repeat a copy without a bound | 1 |
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
@@ -454,6 +458,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 | `BL301` | An expected contract was not found | 2 |
 | `BL302` | A contract is not in the expectation file | 2 |
 | `BL303` | A contract differs from the reviewed one | 2 |
+| `BL304` | The crate-wide check follows other types than the reviewed ones, or none | 2 |
 
 `BL201` and `BL202` mean unknown, not proven wrong.
 

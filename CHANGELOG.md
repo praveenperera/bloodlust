@@ -4,6 +4,10 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
+- `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
+- [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`
+- An expectation file can list the followed types in `must_finish`. The new code `BL304` means that a build follows others. Such a file needs no contract
 - The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
 - `BL104` and `BL106` name every call in your code that leads to a copy or a new step budget, with their number, in the terminal, the compiler errors and the JSON result. Before, two calls of the same library function showed up as one
 - [`cargo bloodlust review`](docs/cli.md#review) shows how the contracts differ from the expectation file and updates it with `--accept`
@@ -16,6 +20,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - `budget(stack = n)` [limits the bytes of stack](docs/rules-and-limits.md#stack-limits) that a call uses with everything that it calls. The new command [`cargo bloodlust build`](docs/cli.md#build) builds one x86-64 Linux executable, [follows its machine code](docs/architecture.md#stack-bounds-of-an-executable) and judges every limit in exactly the file that it then writes to `target/bloodlust/`. A bound above the limit has the new code `BL109`. Code that cannot be followed completely, such as a path that can panic, is unknown and never a pass
 - `no_panic` says that a call [cannot start or resume a panic](docs/rules-and-limits.md#no-panic), not even one that it would catch. `cargo bloodlust build` judges it in the machine code of the finished executable. A path to a panic has the new code `BL110` and names the source line. Code that cannot be followed is unknown and never a pass. A pass does not exclude an abort, an endless loop or a failed allocation
 - `cargo bloodlust check` lists a stack limit and `no_panic` as `not-run` with the evidence `executable`, and says `pass (source only)` for such a contract
+- `cargo bloodlust build` also reports values that are not finished, for the program and the workspace libraries in it
 - [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
 - Two checks of the same target at the same moment no longer end with `cargo reused an earlier build of the selected target`. A rare case, and never a wrong pass
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first

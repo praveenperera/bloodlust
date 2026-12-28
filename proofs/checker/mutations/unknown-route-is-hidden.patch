@@ -1,0 +1,12 @@
+property: lost values
+fails in: index
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -645,5 +645,5 @@
+         let routes = Routes {
+             known: route(bodies, start, Certainty::Known),
+-            unknown: route(bodies, start, Certainty::Unknown),
++            unknown: None,
+         };
+         #[cfg(verus_only)]

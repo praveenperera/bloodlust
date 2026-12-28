@@ -40,6 +40,10 @@ name = "scoped_encoder"
 required-features = ["linear"]
 
 [[example]]
+name = "obligations"
+required-features = ["linear"]
+
+[[example]]
 name = "scratch_intersection"
 required-features = ["contract", "budget", "scratch"]
 

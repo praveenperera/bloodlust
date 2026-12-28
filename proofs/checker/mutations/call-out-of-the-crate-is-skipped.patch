@@ -1,0 +1,12 @@
+property: lost values
+fails in: add_exits
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -814,5 +814,5 @@
+ ) {
+     let transfers = &bodies[state.body].transfers;
+-    let mut index = 0;
++    let mut index = 1;
+     #[cfg_attr(verus_only, verus_spec(
+         invariant

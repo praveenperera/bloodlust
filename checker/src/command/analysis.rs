@@ -16,7 +16,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    arguments::{Packages, Selection, TargetSelector},
+    arguments::{FeatureSelection, Packages, Selection, TargetSelector},
     cache::{Build, Refused},
     messages::Style,
     process::{self, Deadline, ProcessError, Transcript},
@@ -29,7 +29,7 @@ use super::{
     unit::{Requests, UnitOptions},
 };
 use crate::{
-    policy::{FeatureSet, PackageName, Profile, Target, TargetKind},
+    policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
     report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 
@@ -163,10 +163,7 @@ pub(super) fn analyze(
     deadline: Deadline,
     outer: Option<&UnitOptions>,
 ) -> Result<Analysis, AnalysisError> {
-    let request_path = run.request();
-    // --target changes which flags reach host tools, even for the host triple
-    let explicit = outer.is_none_or(|options| options.target().is_some());
-    let mut requests = plan
+    let requests = plan
         .units
         .iter()
         .enumerate()
@@ -181,75 +178,28 @@ pub(super) fn analyze(
             target: unit.target.clone(),
             host: toolchain.pin.host.clone(),
             profile: selection.profile,
+            must_finish: unit.must_finish.clone(),
+            can_receive_duty: unit.can_receive_duty,
+            program_part: None,
         })
-        .collect::<Vec<_>>();
-    let batch = if requests.len() == 1 {
-        let only = Box::new(requests.remove(0));
-        if explicit {
-            Requests::One(only)
-        } else {
-            Requests::Implicit { implicit: only }
-        }
-    } else {
-        Requests::Many(requests)
+        .collect();
+    let check = SourceBuild {
+        manifest_path: &selection.manifest_path,
+        packages: match selection.packages {
+            Packages::Workspace => None,
+            Packages::Named(_) => Some(&plan.packages),
+        },
+        targets: &selection.targets,
+        features: &selection.features,
+        // always named, because `build.profile` can change the default
+        profile: match (outer.is_some_and(UnitOptions::harness), selection.profile) {
+            (true, Profile::Dev) => "test",
+            (true, Profile::Release) => "bench",
+            (false, profile) => profile_name(profile),
+        },
+        outer,
     };
-    let content = serde_json::to_vec(&batch).map_err(AnalysisError::Request)?;
-    let requests = batch.into_requests();
-    fs::write(&request_path, content).map_err(at(&request_path))?;
-    if requests
-        .iter()
-        .any(|request| fs::symlink_metadata(&request.report_path).is_ok())
-    {
-        return Err(AnalysisError::StaleReport);
-    }
-
-    let mut command = toolchain.cargo();
-    command
-        .args(["check", "--locked", "--manifest-path"])
-        .arg(&selection.manifest_path);
-    // the full ID stays unambiguous when a dependency has the same name
-    match selection.packages {
-        Packages::Workspace => {
-            command.arg("--workspace");
-        }
-        Packages::Named(_) => {
-            for package in &plan.packages {
-                command.args(["-p", &package.repr]);
-            }
-        }
-    }
-    if explicit {
-        command.args(["--target", toolchain.pin.host.as_str()]);
-    }
-    if outer.is_none() {
-        command.env("CARGO_INCREMENTAL", "0");
-    }
-    command
-        .args(["--config", "build.rustc-workspace-wrapper=\"\""])
-        .env("RUSTC_WRAPPER", &toolchain.driver)
-        .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
-        .env("RUSTC_WORKSPACE_WRAPPER", "")
-        // the driver requests markers for the selected unit only, so build scripts must not inherit it
-        .env_remove(EMIT_MARKERS_ENV)
-        .env(REQUEST_ENV, &request_path);
-    for target in &selection.targets {
-        target.apply(&mut command);
-    }
-    selection.features.apply(&mut command);
-    // always named, because `build.profile` can change the default
-    let harness = outer.is_some_and(UnitOptions::harness);
-    let profile = match (harness, selection.profile) {
-        (true, Profile::Dev) => "test",
-        (true, Profile::Release) => "bench",
-        (false, profile) => profile_name(profile),
-    };
-    command.args(["--profile", profile]);
-    let build = CargoBuild {
-        program: "cargo check",
-        command,
-        is_explicit: explicit,
-    };
-    let compiled = build.run(plan, toolchain, run, deadline, outer)?;
+    let (compiled, requests) = check.run(requests, plan, toolchain, run, deadline)?;
     let mut analysis = Analysis::default();
     for (request, unit) in requests.into_iter().zip(&plan.units) {
         match compiled.artifact(unit, &request.report_path)? {
@@ -278,6 +228,103 @@ pub(super) fn analyze(
     }
     compiled.publish();
     Ok(analysis)
+}
+
+/// One `cargo check` with the driver as the compiler
+pub(super) struct SourceBuild<'a> {
+    pub(super) manifest_path: &'a Path,
+    /// Selected packages, or the whole workspace
+    pub(super) packages: Option<&'a [PackageId]>,
+    pub(super) targets: &'a BTreeSet<TargetSelector>,
+    pub(super) features: &'a FeatureSelection,
+    /// Name for `--profile`
+    pub(super) profile: &'a str,
+    /// Options of an automatic check inside another build
+    pub(super) outer: Option<&'a UnitOptions>,
+}
+
+impl SourceBuild<'_> {
+    /// Sends one request per unit of the plan and returns them with the finished build
+    pub(super) fn run<'a>(
+        &self,
+        mut requests: Vec<DriverRequest>,
+        plan: &'a BuildPlan,
+        toolchain: &Toolchain,
+        run: &'a RunDirectory,
+        deadline: Deadline,
+    ) -> Result<(Compiled<'a>, Vec<DriverRequest>), AnalysisError> {
+        let request_path = run.request();
+        // --target changes which flags reach host tools, even for the host triple
+        let explicit = self.outer.is_none_or(|options| options.target().is_some());
+        let batch = if requests.len() == 1 {
+            let only = Box::new(requests.remove(0));
+            if explicit {
+                Requests::One(only)
+            } else {
+                Requests::Implicit { implicit: only }
+            }
+        } else {
+            Requests::Many(requests)
+        };
+        let content = serde_json::to_vec(&batch).map_err(AnalysisError::Request)?;
+        let requests = batch.into_requests();
+        fs::write(&request_path, content).map_err(at(&request_path))?;
+        if requests
+            .iter()
+            .any(|request| fs::symlink_metadata(&request.report_path).is_ok())
+        {
+            return Err(AnalysisError::StaleReport);
+        }
+
+        let mut command = toolchain.cargo();
+        command
+            .args(["check", "--locked", "--manifest-path"])
+            .arg(self.manifest_path);
+        // the full ID stays unambiguous when a dependency has the same name
+        match self.packages {
+            None => {
+                command.arg("--workspace");
+            }
+            Some(packages) => {
+                for package in packages {
+                    command.args(["-p", &package.repr]);
+                }
+            }
+        }
+        if explicit {
+            command.args(["--target", toolchain.pin.host.as_str()]);
+        }
+        if self.outer.is_none() {
+            command.env("CARGO_INCREMENTAL", "0");
+        }
+        command
+            .args(["--config", "build.rustc-workspace-wrapper=\"\""])
+            .env("RUSTC_WRAPPER", &toolchain.driver)
+            .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            // the driver requests markers for the selected unit only, so build scripts must not inherit it
+            .env_remove(EMIT_MARKERS_ENV)
+            .env(REQUEST_ENV, &request_path);
+        for target in self.targets {
+            target.apply(&mut command);
+        }
+        self.features.apply(&mut command);
+        command.args(["--profile", self.profile]);
+        let build = CargoBuild {
+            program: "cargo check",
+            command,
+            is_explicit: explicit,
+        };
+        let compiled = build.run(plan, toolchain, run, deadline, self.outer)?;
+
+        Ok((compiled, requests))
+    }
+}
+
+fn join(names: &BTreeSet<MustFinish>) -> String {
+    let names = names.iter().map(|name| name.path()).collect::<Vec<_>>();
+
+    format!("[{}]", names.join(", "))
 }
 
 /// Cargo command that runs the driver as the compiler, without an output directory yet
@@ -403,11 +450,12 @@ impl CargoBuild {
     }
 }
 
-fn read_report(
+pub(super) fn read_report(
     request: DriverRequest,
     features: FeatureSet,
     toolchain: &Toolchain,
 ) -> Result<DriverReport, AnalysisError> {
+    let must_finish = request.must_finish;
     let report_path = request.report_path;
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -432,6 +480,18 @@ fn read_report(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
+    let followed = report
+        .obligations()
+        .map(|obligations| obligations.watch().must_finish().clone())
+        .unwrap_or_default();
+    if followed != must_finish {
+        return Err(AnalysisError::ForeignReport {
+            field: "must-finish types",
+            expected: join(&must_finish),
+            found: join(&followed),
+        });
+    }
+
     Ok(report)
 }
 

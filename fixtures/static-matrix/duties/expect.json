@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "package": "matrix-duties",
+  "target": {
+    "kind": "lib",
+    "name": "matrix_duties"
+  },
+  "features": [],
+  "roots": [],
+  "must_finish": [
+    "bloodlust::linear::Duty"
+  ]
+}

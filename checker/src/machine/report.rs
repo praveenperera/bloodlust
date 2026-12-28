@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
-    report::{DiagnosticCode, InventoryMismatches, ReportSchema, Verdict},
+    report::{DiagnosticCode, InventoryMismatches, Obligations, ReportSchema, Verdict},
 };
 
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -234,12 +234,22 @@ impl ExecutableReport {
         self.targets.iter().flat_map(|target| &target.panics)
     }
 
-    /// Returns whether every clause about the executable holds in the file
+    /// Returns the crate-wide results for the sources of the crates that are in the file
+    pub fn obligations(&self) -> impl Iterator<Item = &Obligations> {
+        self.targets
+            .iter()
+            .filter(|target| target.in_executable)
+            .filter_map(|target| target.build.obligations.as_ref())
+    }
+
+    /// Returns whether every clause about the executable holds in the file, and no crate in it can
+    /// lose a value that must be finished
     pub fn verdict(&self) -> Verdict {
         let mut stacks = self.stacks().map(RootStack::outcome);
         let mut panics = self.panics().map(RootPanic::outcome);
         if stacks.all(|outcome| outcome == Judgment::Pass)
             && panics.all(|outcome| outcome == PanicJudgment::Pass)
+            && self.obligations().all(Obligations::is_kept)
         {
             Verdict::Pass
         } else {

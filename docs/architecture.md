@@ -36,6 +36,7 @@ The wrapper compares the source path with the selected Cargo target. It follows 
 - `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `Steps`, `StepsExhausted`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
+- `linear::{Disconnected, Duty, Queue, Receiver, Sender, Unfinished, drain, finish_writer, try_drain}`
 - `__private::{BudgetGuard, enter_budget, guard}`, hidden and reserved for the macro
 
 `Limits` cannot be empty. `Limits::NONE` means zero requests and zero bytes, not an absent limit. `SetupError` and `IncompleteReason` can gain variants. `Run` and `Excess` cannot.
@@ -136,7 +137,34 @@ What a budget covers is listed in [Rules and limits](rules-and-limits.md#what-a-
 - Neither handle can be copied, constructed, sent to another thread or taken out of its scope.
 - An abort stores its cause next to the result of the cleanup, so neither error hides the other.
 
-The module contains no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
+This protocol needs no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
+
+### Obligations
+
+`linear::Duty` is the part that travels, described in [Values that must be finished](obligations.md).
+
+- `bloodlust::linear::duty::Duty` has the only destructor that notices a lost obligation, and it is not generic. A value is dropped too early exactly when that destructor runs. Every other type in the module gets the property from a duty inside its values
+- `drain`, `try_drain` and `Queue` contain no normal path on which they drop a value of the user. `drain` therefore frees the emptied vector as a `Vec<MaybeUninit<T>>`, which is the only unsafe code of the module
+- `Queue` lends its ends instead of sharing its storage in an `Arc`. The last `Arc` would have to drop the values that are left
+
+[`tests/linear_duty.rs`](../tests/linear_duty.rs) runs all of this, also under Miri.
+
+The driver looks for lost values in the whole crate, in `checker/src/driver/duties.rs` and `checker/src/graph/duty.rs`. This walk is separate from the one of the contracts.
+
+| Decision | Reason |
+|---|---|
+| The result is a field of the report and never a root | A root is a promise in the source. Nobody wrote one here |
+| It exists only when an expression of the crate has a type that leads to a `Duty`, or the manifest asks for another type | `linear` is a default feature, so most crates that can name a `Duty` never use one. They get no output and no walk |
+| The type is found by its definition in the verified runtime, with its one destructor that is not generic | Any crate can spell a type `Duty` |
+| Every function of the crate is a start, also one that nothing calls | A loss is a mistake where it is written. A library has callers that the check cannot see |
+| Generic code is visited because of what its arguments can select, never because of what they mention | No type says what a body does. A generic function can create the value itself and hand it to an implementation for every `T`. The driver therefore visits each instance outside of the standard library that has a type or constant argument, and each one of the standard library with an argument from outside. Without such an argument, the library can only select code of its own |
+| The methods of a trait object and the end of an owned one are judged at the coercion, whatever its type is | Nobody who calls the object can see what is behind it |
+| A crate that never names a `Duty` is searched when a dependency uses the runtime, and only a finding becomes a result | The dependency can hand its value to code of the crate |
+| A state is a function with the moment in which it runs, `Normal` or `Unwinding` | A duty stays silent while the thread unwinds. A caught panic returns to the moment of the caller, and a new thread starts in `Normal` |
+| A drop of a type counts, whatever its value is | The compiler has no proof that a vector is empty. `drain`, `Queue` and destructuring have no such drop |
+| Library code is followed like other code, and raw memory in it is unknown until somebody read the operation | [`library.rs`](../checker/src/driver/duties/library.rs) lists the reviewed ones. The review ends where a closure or a trait method of the caller runs |
+| A finding points into the crate, with the shortest way to the loss behind it | The last call of the crate is the place to change |
+| Known losses and gaps never hide each other | A gap is not fixed by fixing a loss at the same call |
 
 ## Marker attribute, schema 2
 
@@ -335,6 +363,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 |---|---|---|
 | `BL101` | The root can use a service it does not declare | 1 |
 | `BL102` | The root has a zero limit and can allocate | 1 |
+| `BL103` | A normal path of the crate can lose a value that must be finished. No root is involved | 1 |
 | `BL104` | The logical copy count exceeds the limit, repeats or overflows | 1 |
 | `BL105` | A cycle can skip every successful step charge | 1 |
 | `BL106` | A call creates a step budget inside a `steps` contract | 1 |
@@ -347,6 +376,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL301` | An expected root was not found | 2 |
 | `BL302` | A root was found that is not in the expectation file | 2 |
 | `BL303` | A root has another policy than the reviewed one | 2 |
+| `BL304` | The crate-wide check follows other types than the reviewed ones, or none | 2 |
 
 | Unknown reasons | Code |
 |---|---|
@@ -357,7 +387,7 @@ An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or
 
 ### Expectation file, schema 2
 
-[`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
+[`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. The optional `must_finish` lists the types of the crate-wide check, and a file with it can have no root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
@@ -446,9 +476,10 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit and a new budget. Unknown counts and cycles that skip the charge have only `paths` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
+| `obligations` | Result of the [crate-wide check](#obligations): `must_finish`, `functions`, `owners`, `findings`, `open` and `outcome`, which is `pass`, `fail` or `no-owner`. Absent when the crate does not ask for it |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
-| `verdict` | `pass` when every root passes, otherwise `fail` |
+| `verdict` | `pass` when every root passes and `obligations` has no finding, otherwise `fail` |
 
 For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 
@@ -482,15 +513,19 @@ For [several targets](cli.md#several-targets), the inventory and result each con
 
 [`cargo bloodlust build`](cli.md#build) compares each `budget(stack = n)` with an upper bound for the stack that the function uses in one finished executable. It answers `no_panic` from the same file, with the same table and the same way to follow code. The section [Find the start of a panic](#find-the-start-of-a-panic) has the differences.
 
+### Judge the values first
+
+Before that, the command runs one `cargo check` with the driver for the same crates and keeps the result about [values that must be finished](obligations.md). That search reads unoptimized bodies of every dependency, and such settings would change the shipped code. The request for the second step has the result and the hashes of the source files of each package that the driver read. The driver compares them with the ones that it reads now and refuses to build other sources. Generated files outside of the package are not compared, because they can name the directory of the build.
+
 ### Keep and find the functions
 
 The command runs `cargo build` with the driver as the compiler. `BLOODLUST_MACHINE_REQUEST` names a file that lists the executable and all libraries of the workspace by package, target and directory of the manifest. The driver finds the functions through the markers of their contracts, so no name has to be passed in. It compiles the crates as usual and makes three additions.
 
 1. Each listed crate gets one static in the section `bloodlust_entries`, with a pointer to a table of its functions with a stack limit or `no_panic`. The linker has to keep both and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are. A crate without such a contract gets an empty table, so one that disappears cannot look like a crate that was never read
 2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
-3. After linking, the driver writes one record per listed crate with its contracts, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
+3. After linking, the driver writes one record per listed crate with its contracts, the result about its values, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
 
-The static holds a hash of the record, which covers the package, the target, the contracts in their order, and all inputs. The driver identifies a library by the number that the compiler gives each crate of a build, so two libraries can have the same name. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused. A library that Cargo built but the program does not use has no table in it, which the record of the executable shows.
+The static holds a hash of the record, which covers the package, the target, the contracts in their order, the result about its values, and all inputs. The driver identifies a library by the number that the compiler gives each crate of a build, so two libraries can have the same name. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused. A library that Cargo built but the program does not use has no table in it, which the record of the executable shows.
 
 The markers in this build have the fixed namespace `bloodlust_check_build`, not one per run. The same sources in the same place therefore give the same file.
 

@@ -80,6 +80,8 @@ An unknown about allocation alone does not fail a contract that sets no limit of
 
 The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
 
+The search for [values that must be finished](obligations.md#find-lost-values-before-the-program-runs) has its own proofs. For every graph, it reports nothing exactly when no path from a function of the crate leads to a loss in normal execution. Each reported place has a real path to a real loss. A callee on a cleanup path runs in the unwinding state, and a new thread starts in the normal one. A call that can lead to a known loss and to an unknown one is reported for both. If the report has a finding there, the whole report fails. The report then sorts its findings by their place in the source. That step is outside the proof, and tests cover that it keeps every finding.
+
 ### How the checker finds the places
 
 The driver supplies the owner of each body and an identity for each positioned operation. It combines the original span with the operation in the generic body, before substituting concrete types. A copy at a call has the identity of that call. For example, a loop can call both `into_iter` and `next` at the same span. Without a position the analysis uses the visit and the index in the list of calls or operations.
@@ -93,6 +95,7 @@ A forward search visits all functions reachable from the contract. In each local
 The combined verdict proof starts with the reported counts and step coverage. It does not prove that the compiler driver found every operation, that a reviewed library routine has its stated behavior or that a marked edge always spends a step. The [measurement controls](counts.md#measured-controls) check finite bounds on sample inputs.
 
 - **The graph itself.** If the driver misses a call or a fact, the analysis cannot know. The driver is covered by tests on real programs
+- **Where a value can go.** The driver decides which drops and calls involve a value that must be finished. Tests on real programs cover it, with one that loses the value and one that keeps it for each kind of code
 - **The rules about the standard library.** They are reviewed by people. A wrong rule gives a wrong fact. [Rules and limits](rules-and-limits.md) lists them
 - **Uniqueness of the count and shortest distances.** The proof covers inclusion of every place. A separate implementation walks forward from each call on 5,000 generated graphs and compares the distinct places, counts and path lengths. A test checks that a normal drop wins a tie with its cleanup copy in both orders. Other ties can depend on the order of calls. Tests also check the counts of rule hits
 - **Compiler names, owners and place identities.** The proof starts with the graph that the driver supplies. Tests on real reports check calls in a macro and a loop, drops of the same and different types at one closing brace, generic calls across instances and a dependency called by the standard library
@@ -137,6 +140,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [45 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 17 of them, the recorded operations must also differ from the model
-- **Checker.** [65 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [83 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

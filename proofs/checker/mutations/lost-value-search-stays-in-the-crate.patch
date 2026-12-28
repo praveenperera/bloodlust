@@ -1,0 +1,12 @@
+property: lost values
+fails in: search
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -472,5 +472,5 @@
+                 assert(next == proof::after(*transfer, state));
+             }
+-            if area == Area::Everywhere || bodies[next.body].owner != Owner::Local {
++            if area == Area::Everywhere || bodies[next.body].owner == Owner::StandardLibrary {
+                 #[cfg(verus_only)]
+                 proof! { assert(proof::moves(bodies@, area, state, next)); }

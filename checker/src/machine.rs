@@ -20,7 +20,8 @@ mod walk;
 pub use self::{
     build::{
         BuildDigest, BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
-        MACHINE_MARKERS, MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
+        MACHINE_MARKERS, MACHINE_REQUEST_ENV, MachineRequest, SourceCheck, UnitBuild, UnitRecord,
+        UnitRequest,
     },
     evidence::{Artifact, EntryPanic, EntryStack, EvidenceError},
     gap::{Gap, GapReason},

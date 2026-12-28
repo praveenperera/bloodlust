@@ -13,6 +13,8 @@ mod charges;
 mod copies;
 #[path = "driver/diagnostics.rs"]
 mod diagnostics;
+#[path = "driver/duties.rs"]
+mod duties;
 #[path = "driver/entries.rs"]
 mod entries;
 #[path = "driver/extract.rs"]
@@ -65,6 +67,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::ErrorOutputType;
 use rustc_span::{Symbol, def_id::CrateNum};
+use serde::Serialize;
 use thiserror::Error;
 
 use self::{
@@ -115,6 +118,8 @@ enum DriverError {
     Graph(#[from] GraphError),
     #[error("invalid compiler control flow")]
     Bounds(#[from] bloodlust_checker::bounds::InputError),
+    #[error("the standard library has no type `{0}`")]
+    MissingType(&'static str),
     #[error("the compiler reported an invalid feature")]
     Feature(#[from] InvalidValue),
     #[error("the compiler repeated a feature")]
@@ -291,14 +296,22 @@ impl SelectedUnit {
             features: observed_features(tcx)?,
             profile: self.request.profile,
         };
+        if let Some(part) = &self.request.program_part {
+            write_new(&part.sources_path, &entries::source_files(tcx))?;
+        }
         let report = DriverReport::new(
             build,
             analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
+            duties::check(
+                tcx,
+                &self.request.must_finish,
+                self.request.can_receive_duty,
+            )?,
         )?;
 
-        write_report(&self.request.report_path, &report)
+        write_new(&self.request.report_path, &report)
     }
 }
 
@@ -362,13 +375,13 @@ fn observed_features(tcx: TyCtxt<'_>) -> Result<FeatureSet, DriverError> {
     Ok(FeatureSet::try_from(names)?)
 }
 
-/// Creates the report, refusing to replace the one of another matching unit
-fn write_report(path: &Path, report: &DriverReport) -> Result<(), DriverError> {
+/// Creates a result file, refusing to replace the one of another matching unit
+fn write_new(path: &Path, content: &impl Serialize) -> Result<(), DriverError> {
     let create_error = |source| DriverError::CreateReport {
         path: path.display().to_string(),
         source,
     };
-    let text = serde_json::to_vec_pretty(report)?;
+    let text = serde_json::to_vec_pretty(content)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -6,13 +6,16 @@ use std::{
     str::FromStr,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 pub mod proof;
+pub mod watch;
+
+pub use watch::{MustFinish, Watch, parse_must_finish};
 
 #[cfg(verus_only)]
 verus! {
@@ -1010,6 +1013,7 @@ pub struct ExpectationFile {
     target: Target,
     features: FeatureSet,
     roots: Vec<ExpectedRoot>,
+    must_finish: Option<Watch>,
 }
 
 /// Expectation file that cannot serve as an inventory
@@ -1020,8 +1024,8 @@ pub enum ExpectationError {
         "expectation schema {0} is not supported, expected {EXPECTATION_SCHEMA}. `cargo bloodlust review` updates the file"
     )]
     Schema(u32),
-    /// The file names no root
-    #[error("an expectation file needs at least one root")]
+    /// The file names no root and no value that must be finished
+    #[error("an expectation file needs at least one root or a `must_finish` list")]
     NoRoots,
     /// A root is listed twice
     #[error("root `{0}` is listed more than once")]
@@ -1036,14 +1040,15 @@ impl ExpectationFile {
     ///
     /// # Errors
     ///
-    /// Fails when `roots` is empty or repeats a path
+    /// Fails when there is nothing to expect or `roots` repeats a path
     pub fn new(
         package: PackageName,
         target: Target,
         features: FeatureSet,
         roots: Vec<ExpectedRoot>,
+        must_finish: Option<Watch>,
     ) -> Result<Self, ExpectationError> {
-        if roots.is_empty() {
+        if roots.is_empty() && must_finish.is_none() {
             return Err(ExpectationError::NoRoots);
         }
 
@@ -1059,6 +1064,7 @@ impl ExpectationFile {
             target,
             features,
             roots,
+            must_finish,
         })
     }
 
@@ -1095,9 +1101,14 @@ impl ExpectationFile {
         &self.features
     }
 
-    /// Returns the roots, never empty and without repeated paths
+    /// Returns the roots without repeated paths, which can only be none next to [`Self::must_finish`]
     pub fn roots(&self) -> &[ExpectedRoot] {
         &self.roots
+    }
+
+    /// Returns the values that the crate-wide check follows, or `None` without that check
+    pub const fn must_finish(&self) -> Option<&Watch> {
+        self.must_finish.as_ref()
     }
 }
 
@@ -1132,6 +1143,19 @@ struct ExpectationWire {
     target: Target,
     features: FeatureSet,
     roots: Vec<ExpectedRoot>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    must_finish: Option<Watch>,
+}
+
+/// Reads a field that is present, where null is a mistake
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1187,6 +1211,7 @@ impl From<ExpectationFile> for ExpectationWire {
             target: file.target,
             features: file.features,
             roots: file.roots,
+            must_finish: file.must_finish,
         }
     }
 }
@@ -1195,7 +1220,13 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
     type Error = ExpectationError;
 
     fn try_from(wire: ExpectationWire) -> Result<Self, Self::Error> {
-        Self::new(wire.package, wire.target, wire.features, wire.roots)
+        Self::new(
+            wire.package,
+            wire.target,
+            wire.features,
+            wire.roots,
+            wire.must_finish,
+        )
     }
 }
 

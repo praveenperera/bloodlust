@@ -3044,3 +3044,6 @@ fn messages_follow_the_color_settings_of_cargo() {
         .complete(0);
     assert!(setup.calls().contains(PLAIN));
 }
+
+#[path = "command_protocol/obligations.rs"]
+mod obligations;

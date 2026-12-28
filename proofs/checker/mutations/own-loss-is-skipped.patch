@@ -1,0 +1,12 @@
+property: lost values
+fails in: add_losses
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -774,5 +774,5 @@
+         forall|i: int| 0 <= i < places@.len() ==> proof::is_place(bodies@, roots@, #[trigger] places@[i]),
+     ))]
+-    for loss in 0..count {
++    for loss in 1..count {
+         let place = Place {
+             chain: copy(chain),

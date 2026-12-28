@@ -1,0 +1,12 @@
+property: lost values
+fails in: route
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -568,5 +568,5 @@
+         let loss = match state.moment {
+             Moment::Normal => first_loss(&bodies[state.body].losses, certainty),
+-            Moment::Unwinding => None,
++            Moment::Unwinding => first_loss(&bodies[state.body].losses, certainty),
+         };
+         if let Some(loss) = loss {

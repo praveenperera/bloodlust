@@ -28,7 +28,8 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sources=(checker/src/lib.rs checker/src/graph.rs checker/src/policy.rs checker/src/report.rs
-    checker/src/{quantities,work}.rs checker/src/{graph,policy,report,quantities}/proof.rs)
+    checker/src/{quantities,work}.rs checker/src/graph/duty.rs checker/src/report/duties.rs
+    checker/src/{graph,graph/duty,policy,report,quantities}/proof.rs)
 
 # everything that is believed instead of proven, so a new entry needs a decision here and in the docs
 awk '
@@ -63,7 +64,8 @@ fi
 echo "verus $verus_version: $summary"
 
 echo "testing the assumption about orders, and comparing the analysis with a second implementation"
-tests=(derived_orders_are_lawful generated_graphs_agree_with_the_reference)
+tests=(derived_orders_are_lawful generated_graphs_agree_with_the_reference
+    duties::generated_owners_agree_with_the_reference)
 cargo +stable test --manifest-path checker/Cargo.toml --locked --test graph_analysis -- \
     --exact "${tests[@]}" > "$work/tests.log" 2>&1 || { cat "$work/tests.log" >&2; exit 1; }
 if ! grep -q "^test result: ok. ${#tests[@]} passed" "$work/tests.log"; then

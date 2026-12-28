@@ -1,0 +1,12 @@
+property: lost values
+fails in: add
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -1003,4 +1003,6 @@
+             }
+             self.by_place.insert(id.0, findings.len());
++        } else {
++            return;
+         }
+         findings.push(finding);

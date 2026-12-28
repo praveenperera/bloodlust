@@ -1,0 +1,12 @@
+property: lost values
+fails in: add_exits
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -852,5 +852,5 @@
+                 proof! { assert(proof::is_exit_place(bodies@, places@[before.len() as int], index as int, Certainty::Known)); }
+             }
+-            if let Some(route) = &routes.unknown {
++            if let (None, Some(route)) = (&routes.known, &routes.unknown) {
+                 let place = exit(chain, index, route);
+                 #[cfg(verus_only)]

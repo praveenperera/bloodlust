@@ -18,6 +18,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `no_block` rejects operations that [may wait](docs/rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O
 - `deterministic` rejects listed [sources of variation](docs/rules-and-limits.md#sources-of-variation), such as addresses, hash order, atomics and float arithmetic
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
+- `linear::Duty` marks a value that has to be finished wherever it goes, and the checker reports each path that loses one
 
 Runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
@@ -52,7 +53,7 @@ To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlus
 |---|---|---|
 | `contract` | `#[contract(effects(...))]` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
 | `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
-| `linear` | `linear::run` and its types | nothing |
+| `linear` | `linear::run`, `Duty`, `Queue`, `drain` and `finish_writer` | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
 | `steps` | [`Steps`](docs/steps.md), a work budget with a recoverable error | nothing |
 
@@ -202,6 +203,19 @@ fn main() {
     assert_eq!(cleanup, Err("cannot remove the partial file"));
 }
 ```
+
+### Values that travel
+
+A value that you store, return or send to another thread cannot stay in one scope. Put a `linear::Duty` into its struct. Every path then has to fulfil it.
+
+```rust,ignore
+pub struct Upload {
+    rows: Vec<String>,
+    duty: Duty,
+}
+```
+
+`cargo bloodlust check` looks at the whole crate and reports each normal path that drops such a value or gives it away (`BL103`), without a contract and also in code that never runs. Without the checker, a lost value panics when it is dropped. [Values that must be finished](docs/obligations.md) has the guide.
 
 ## Static checks
 
