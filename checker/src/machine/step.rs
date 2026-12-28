@@ -7,7 +7,7 @@ use iced_x86::{
 
 use super::{
     gap::GapReason,
-    image::{Image, Import, PAGE, Word},
+    image::{Image, Import, Word},
     state::{Comparison, Limits, Relation, State},
     value::{MAX_KNOWN, StackAddress, Value, mask},
 };
@@ -358,15 +358,17 @@ impl<'image, 'data> Machine<'image, 'data> {
             return Value::unknown(index.is_local());
         }
 
-        // the limits of an address of local storage list addresses in the stack, except for a small
-        // number that selects something in this file
-        let is_in_file = matches!(start, Value::Image(_))
-            || table.is_some_and(|&table| self.image.initial(table, 1).is_some());
-        if index.is_local() && !(is_in_file && high < PAGE) {
+        let addresses = start.add(&scaled(&Value::known(low..=high), scale));
+        // the stack lies outside of the file, so only a list inside of it excludes local storage
+        let is_in_file = || {
+            let places = self.image.places(&addresses);
+            places.is_some_and(|places| places.iter().all(|&place| self.image.contains(place)))
+        };
+        if index.is_local() && !is_in_file() {
             return Value::Local;
         }
 
-        start.add(&scaled(&Value::known(low..=high), scale))
+        addresses
     }
 
     /// Reads up to eight bytes, zero-extended

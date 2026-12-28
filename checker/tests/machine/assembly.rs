@@ -272,10 +272,20 @@ functions! {
         "mov rcx, rsp", "or rcx, 0", "movabs rax, 0x7fff000000a8", "cmp rcx, rax", "jne 2f",
         "mov rax, -100", "mov byte ptr [rax + rcx], 1", "2:", "mov eax, 1", "ret",
     ];
+    /// Selects something in the file with a part of the address
+    address_part_in_file = call_address_part_in_file: [
+        "mov rcx, rsp", "and ecx, 1", "lea rax, [rip + {table}]", "sub rsp, 8",
+        "call [rax + rcx*8]", "add rsp, 8", "ret",
+    ] (table = sym TABLE);
+    /// Can leave the file, on a path that no input takes
+    address_part_behind_file = call_address_part_behind_file: [
+        "test rsp, rsp", "jne 2f", "mov rcx, rsp", "and ecx, 511", "lea rax, [rip + _end - 8]",
+        "mov byte ptr [rax + rcx], 1", "2:", "mov eax, 1", "ret",
+    ];
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 49] = [
+    let entries: [(&str, measure::Entry); 51] = [
         ("call_16", call_16),
         ("call_64", call_64),
         ("call_256", call_256),
@@ -327,6 +337,8 @@ fn main() {
         ("call_highest_bit", call_highest_bit),
         ("call_address_as_index", call_address_as_index),
         ("call_known_address_as_index", call_known_address_as_index),
+        ("call_address_part_in_file", call_address_part_in_file),
+        ("call_address_part_behind_file", call_address_part_behind_file),
         // a trap on the other stack would end the measurement
         ("call_switched", |n| n),
     ];

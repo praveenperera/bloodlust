@@ -18,9 +18,7 @@ use super::{build::ENTRY_SECTION, value::Value};
 const LE: LittleEndian = LittleEndian;
 
 /// The loader protects whole pages, so a page that is only partly read-only stays writable
-///
-/// The first page of a program is never in use
-pub const PAGE: u64 = 4096;
+const PAGE: u64 = 4096;
 
 type Header = elf::FileHeader64<LittleEndian>;
 
@@ -67,7 +65,7 @@ pub enum Word {
 #[derive(Debug)]
 struct Relocation {
     size: u64,
-    /// What the first eight bytes hold afterwards
+    /// What the word at its address holds afterwards
     word: Word,
 }
 
@@ -122,6 +120,8 @@ pub struct Version {
 struct Segment<'data> {
     address: u64,
     bytes: &'data [u8],
+    /// Size in memory, where bytes after those of the file start as zero
+    size: u64,
     is_writable: bool,
     is_executable: bool,
 }
@@ -212,6 +212,7 @@ impl<'data> Image<'data> {
                     let segment = Segment {
                         address: program.p_vaddr(LE),
                         bytes,
+                        size: program.p_memsz(LE),
                         is_writable: program.p_flags(LE).contains(elf::PF_W),
                         is_executable: program.p_flags(LE).contains(elf::PF_X),
                     };
@@ -290,6 +291,15 @@ impl<'data> Image<'data> {
             let offset = usize::try_from(address.checked_sub(segment.address)?).ok()?;
             let rest = segment.bytes.get(offset..)?;
             (!rest.is_empty()).then_some((segment, rest))
+        })
+    }
+
+    /// Whether an address belongs to the memory of this file
+    pub fn contains(&self, address: u64) -> bool {
+        self.segments.iter().any(|segment| {
+            address
+                .checked_sub(segment.address)
+                .is_some_and(|offset| offset < segment.size)
         })
     }
 
@@ -452,6 +462,26 @@ fn relocations<'data>(
                 let symbols = sections.symbols(LE, data, elf::SHT_DYNSYM)?;
                 let versions = sections.versions(LE, data)?;
                 for relocation in relocations {
+                    let size = match relocation.r_type(LE, false) {
+                        elf::R_X86_64_NONE => continue,
+                        elf::R_X86_64_8 | elf::R_X86_64_PC8 => 1,
+                        elf::R_X86_64_16 | elf::R_X86_64_PC16 => 2,
+                        elf::R_X86_64_32
+                        | elf::R_X86_64_32S
+                        | elf::R_X86_64_PC32
+                        | elf::R_X86_64_DTPOFF32
+                        | elf::R_X86_64_TPOFF32
+                        | elf::R_X86_64_SIZE32 => 4,
+                        elf::R_X86_64_TLSDESC => 16,
+                        // the loader copies a variable of another file with the size in this one
+                        elf::R_X86_64_COPY => relocation
+                            .symbol(LE, false)
+                            .and_then(|index| symbols.symbol(index).ok())
+                            .map(|symbol| symbol.st_size(LE))
+                            .ok_or_else(|| ImageError::Invalid("copy without a name".into()))?,
+                        // no other type changes more
+                        _ => 8,
+                    };
                     let word = match relocation.r_type(LE, false) {
                         elf::R_X86_64_RELATIVE => Word::Address(relocation.r_addend(LE) as u64),
                         // only these store the address of the name itself
@@ -484,17 +514,6 @@ fn relocations<'data>(
                             import.map_or(Word::Unknown, Word::Import)
                         }
                         _ => Word::Unknown,
-                    };
-                    let size = match relocation.r_type(LE, false) {
-                        // the loader copies a variable of another file with the size in this one
-                        elf::R_X86_64_COPY => relocation
-                            .symbol(LE, false)
-                            .and_then(|index| symbols.symbol(index).ok())
-                            .map(|symbol| symbol.st_size(LE))
-                            .ok_or_else(|| ImageError::Invalid("copy without a name".into()))?,
-                        elf::R_X86_64_TLSDESC => 16,
-                        // no other type changes more
-                        _ => 8,
                     };
                     found.push((relocation.r_offset(LE), Relocation { size, word }));
                 }
@@ -607,6 +626,7 @@ pub(super) mod test_support {
             segments: vec![Segment {
                 address: 0,
                 bytes,
+                size: bytes.len() as u64,
                 is_writable: false,
                 is_executable: true,
             }],
@@ -641,6 +661,8 @@ mod tests {
     #[test]
     fn relocations_cover_all_their_bytes() {
         let found = Relocations::new([(64, unknown(16)), (80, unknown(8))]).unwrap();
+        // fields next to each other do not overlap
+        Relocations::new([(64, unknown(4)), (68, unknown(4))]).unwrap();
         for (address, size, expected) in [
             (56, 8, None),
             (57, 8, Some(64)),
@@ -672,7 +694,14 @@ mod tests {
         .unwrap();
         // this linker reserves the bytes in the file, where they are zero
         let output = Command::new("cc")
-            .args(["-O1", "-fno-pic", "-no-pie", "-fuse-ld=bfd", "-o"])
+            .args([
+                "-O1",
+                "-fno-pic",
+                "-no-pie",
+                "-fuse-ld=bfd",
+                "-Wl,-z,relro",
+                "-o",
+            ])
             .args([&program, &source])
             .output()
             .unwrap();
