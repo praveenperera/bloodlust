@@ -12,11 +12,21 @@
     {
       "path": "crate::draw",
       "scope": {"kind": "concrete"},
-      "declared": {"effects": [], "allocation": {"kind": "none"}, "clauses": []},
+      "declared": {
+        "effects": [], "allocation": {"kind": "none"},
+        "clauses": [
+          {"kind": "stack", "limit": 512},
+          {"kind": "requires", "text": "n > 0"},
+          {"kind": "ensures", "text": "| r | r == n"}
+        ]
+      },
       "checks": [
         {"clause": "services", "evidence": "source", "outcome": "finding"},
         {"clause": "allocation", "evidence": "source", "outcome": "unknown"},
-        {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"}
+        {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"},
+        {"clause": "stack", "evidence": "executable", "outcome": "not-run"},
+        {"clause": "requires", "evidence": "run-time", "outcome": "not-run"},
+        {"clause": "ensures", "evidence": "run-time", "outcome": "not-run"}
       ],
       "inferred": {
         "effects": ["clock"],

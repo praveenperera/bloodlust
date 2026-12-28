@@ -10,6 +10,10 @@
 //! cargo bloodlust review --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     --expect <path> [--accept] [--timeout <seconds>]
+//! cargo bloodlust build --manifest-path <path> -p <package> --bin <name>
+//!     [--release | --profile <name>] [--features <list>] [--no-default-features] [--all-features]
+//!     --expect <path> --json <path> [--timeout <seconds>]
+//! cargo bloodlust verify --artifact <path> --report <path>
 //! cargo bloodlust --version
 //! ```
 
@@ -25,6 +29,7 @@ mod cache;
 mod config;
 mod diagnostics;
 mod environment;
+mod executable;
 mod messages;
 mod output;
 mod process;
@@ -55,10 +60,11 @@ use self::{
     toolchain::Toolchain,
 };
 use crate::{
-    policy::{ExpectationError, ExpectationFile, ExpectedRoot},
+    machine::{EvidenceError, VerifyError},
+    policy::{Contract, ExpectationError, ExpectationFile, ExpectedRoot, FeatureSet, RootPath},
     report::{
-        CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, NoMismatch,
-        ReportSchema, Verdict, Witness,
+        CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, ReportSchema, Verdict,
+        Witness,
     },
 };
 
@@ -172,6 +178,41 @@ pub enum CommandError {
     /// The build produced no trustworthy evidence
     #[error(transparent)]
     Analysis(#[from] AnalysisError),
+    /// The judged program and another file of the run would have one place
+    #[error("`{option}` names the file of the judged program, `{}`. Use another path", path.display())]
+    ProgramReplacesFile {
+        /// Option with the same path
+        option: &'static str,
+        /// Where the program goes
+        path: PathBuf,
+    },
+    /// The executable has nothing that `build` can judge
+    #[error(
+        "no function in {0} has a stack limit. Add `budget(stack = <bytes>)` to a contract, or use `cargo build`"
+    )]
+    NoStackLimit(String),
+    /// The records of the driver do not describe the finished executable
+    #[error("the stack limits cannot be judged in the finished executable")]
+    Evidence(#[from] EvidenceError),
+    /// The report of `build` does not describe the file next to it
+    #[error("the report does not match the executable")]
+    Verify(#[from] VerifyError),
+    /// A file given to `verify` cannot be read
+    #[error("cannot read `{}`", path.display())]
+    ReadEvidence {
+        /// File given by `--artifact` or `--report`
+        path: PathBuf,
+        /// Cause
+        source: io::Error,
+    },
+    /// The file of `--report` is not a complete result of `build`
+    #[error("`{}` is no complete report of `cargo bloodlust build`", path.display())]
+    InvalidReport {
+        /// File given by `--report`
+        path: PathBuf,
+        /// Cause
+        source: serde_json::Error,
+    },
     /// The target has no contracts to list
     #[error("{0} has no contracts to list")]
     NothingToList(String, #[source] ExpectationError),
@@ -226,6 +267,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, Comm
         Ok(Invocation::Check(arguments)) => run_check(&arguments),
         Ok(Invocation::Inventory(arguments)) => run_inventory(&arguments),
         Ok(Invocation::Review(arguments)) => review::run(&arguments),
+        Ok(Invocation::Build(arguments)) => executable::build(&arguments),
+        Ok(Invocation::Verify(arguments)) => executable::verify(&arguments),
         Err(Rejected { error, json }) => match json {
             Some(json) => Err(record_failure(&json, error.into())),
             None => Err(error.into()),
@@ -278,13 +321,19 @@ fn judge(
         .iter()
         .all(|feature| resolved.iter().any(|resolved| resolved == feature));
     if !is_possible {
-        return Err(foreign_features(reviewed, describe_features(resolved)));
+        return Err(foreign_features(
+            reviewed.features(),
+            describe_features(resolved),
+        ));
     }
 
     let report = session.analyze_for(outer)?.reports.remove(0);
     let built = &report.build().features;
     if reviewed.features() != built {
-        return Err(foreign_features(reviewed, describe_features(built)));
+        return Err(foreign_features(
+            reviewed.features(),
+            describe_features(built),
+        ));
     }
 
     Ok(reconcile(reviewed.roots(), report))
@@ -415,21 +464,40 @@ fn require_same(
     }
 }
 
-fn foreign_features(reviewed: &ExpectationFile, selected: String) -> CommandError {
+fn foreign_features(reviewed: &FeatureSet, selected: String) -> CommandError {
     CommandError::ForeignExpectation {
         field: "features",
-        reviewed: describe_features(reviewed.features()),
+        reviewed: describe_features(reviewed),
         selected,
     }
 }
 
-/// Compares the reviewed roots with the discovered ones, and judges only when they are the same
+/// Judges only when the reviewed roots are the discovered ones
 fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
-    let mut discovered = report
+    let discovered = report
         .roots()
         .iter()
-        .map(|root| (root.path(), root.declared()))
-        .collect::<BTreeMap<_, _>>();
+        .map(|root| (root.path(), root.declared()));
+
+    match compare(reviewed, discovered) {
+        Some(mismatches) => CheckReport::InventoryMismatch {
+            schema: ReportSchema,
+            mismatches,
+            report,
+        },
+        None => CheckReport::Complete {
+            schema: ReportSchema,
+            report,
+        },
+    }
+}
+
+/// Lists every difference between the reviewed roots and the discovered ones
+fn compare<'a>(
+    reviewed: &[ExpectedRoot],
+    discovered: impl Iterator<Item = (&'a RootPath, &'a Contract)>,
+) -> Option<InventoryMismatches> {
+    let mut discovered = discovered.collect::<BTreeMap<_, _>>();
     let mut mismatches = Vec::new();
     for ExpectedRoot { path, contract } in reviewed {
         match discovered.remove(path) {
@@ -448,17 +516,7 @@ fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
             .map(|path| InventoryMismatch::Unexpected { path: path.clone() }),
     );
 
-    match InventoryMismatches::try_from(mismatches) {
-        Ok(mismatches) => CheckReport::InventoryMismatch {
-            schema: ReportSchema,
-            mismatches,
-            report,
-        },
-        Err(NoMismatch) => CheckReport::Complete {
-            schema: ReportSchema,
-            report,
-        },
-    }
+    InventoryMismatches::try_from(mismatches).ok()
 }
 
 /// Writes a failure to the result file and returns the error to show

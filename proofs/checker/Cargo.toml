@@ -13,14 +13,9 @@ test = false
 doctest = false
 
 [dependencies]
-blake3 = "1"
-cargo_metadata = "0.23"
-color-eyre = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
 thiserror = "2"
-toml_edit = "0.25"
 vstd = "=0.0.0-2026-12-20-0236"
 
 [package.metadata.verus]

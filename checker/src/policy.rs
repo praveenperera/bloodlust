@@ -108,6 +108,24 @@ parsed_string!(
 );
 
 parsed_string!(
+    /// Name of a Cargo profile, which can be one of the project
+    ProfileName,
+    "profile name",
+    is_cargo_name
+);
+
+impl From<Profile> for ProfileName {
+    fn from(profile: Profile) -> Self {
+        let name = match profile {
+            Profile::Dev => "dev",
+            Profile::Release => "release",
+        };
+
+        Self(name.to_owned())
+    }
+}
+
+parsed_string!(
     /// Name of a Cargo feature
     FeatureName,
     "feature name",
@@ -696,6 +714,8 @@ pub struct Contract {
     pub no_block: bool,
     /// Forbid every listed source of variation
     pub deterministic: bool,
+    /// Maximum bytes of stack below a call, which only a finished executable can show
+    pub stack: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -715,6 +735,7 @@ enum ClauseWire {
     Steps {},
     NoBlock {},
     Deterministic {},
+    Stack { limit: u64 },
     Requires { text: Predicate },
     Ensures { text: Predicate },
 }
@@ -743,6 +764,7 @@ impl From<Contract> for ContractWire {
         let deterministic = contract
             .deterministic
             .then_some(ClauseWire::Deterministic {});
+        let stack = contract.stack.map(|limit| ClauseWire::Stack { limit });
         let (requires, ensures) = contract.conditions.expressions();
 
         Self {
@@ -753,6 +775,7 @@ impl From<Contract> for ContractWire {
                 .chain(steps)
                 .chain(no_block)
                 .chain(deterministic)
+                .chain(stack)
                 .chain(requires.cloned().map(|text| ClauseWire::Requires { text }))
                 .chain(ensures.cloned().map(|text| ClauseWire::Ensures { text }))
                 .collect(),
@@ -772,6 +795,7 @@ impl TryFrom<ContractWire> for Contract {
             steps: false,
             no_block: false,
             deterministic: false,
+            stack: None,
         };
         let (mut requires, mut ensures) = (None, None);
         for clause in wire.clauses {
@@ -787,6 +811,7 @@ impl TryFrom<ContractWire> for Contract {
                     "deterministic",
                     std::mem::replace(&mut contract.deterministic, true),
                 ),
+                ClauseWire::Stack { limit } => ("stack", contract.stack.replace(limit).is_some()),
                 ClauseWire::Requires { text } => ("requires", requires.replace(text).is_some()),
                 ClauseWire::Ensures { text } => ("ensures", ensures.replace(text).is_some()),
             };
@@ -827,6 +852,7 @@ impl Contract {
             && !self.steps
             && !self.no_block
             && !self.deterministic
+            && self.stack.is_none()
         {
             Conditions::Only(predicates.into())
         } else {
@@ -858,6 +884,7 @@ impl Display for Contract {
             Some(limit) => budget.push(format!("copies = {limit}")),
             None => {}
         }
+        budget.extend(self.stack.map(|limit| format!("stack = {limit}")));
         if !budget.is_empty() {
             write!(f, ", budget({})", budget.join(", "))?;
         }
@@ -912,6 +939,8 @@ pub struct MarkerRecord {
     pub deterministic: bool,
     /// Value of `copies`, when present
     pub copies: Option<u64>,
+    /// Value of `stack`, when present
+    pub stack: Option<u64>,
 }
 
 /// Marker attribute that does not describe a contract
@@ -977,6 +1006,7 @@ impl TryFrom<MarkerRecord> for Contract {
             steps: record.steps,
             no_block: record.no_block,
             deterministic: record.deterministic,
+            stack: record.stack,
         };
         Ok(contract.with_conditions(
             !record.run_time_only,
@@ -1079,7 +1109,8 @@ impl From<FeatureSet> for Vec<FeatureName> {
 }
 
 /// Root and policy that a reviewer accepted
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ExpectedRootWire", into = "ExpectedRootWire")]
 pub struct ExpectedRoot {
     /// Path of the root
     pub path: RootPath,
@@ -1216,7 +1247,7 @@ struct ExpectationWire {
     package: PackageName,
     target: Target,
     features: FeatureSet,
-    roots: Vec<ExpectedRootWire>,
+    roots: Vec<ExpectedRoot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1229,32 +1260,50 @@ struct ExpectedRootWire {
     clauses: Vec<ClauseWire>,
 }
 
+impl From<ExpectedRoot> for ExpectedRootWire {
+    fn from(ExpectedRoot { path, contract }: ExpectedRoot) -> Self {
+        let ContractWire {
+            effects,
+            allocation,
+            clauses,
+        } = contract.into();
+
+        Self {
+            path,
+            effects,
+            allocation,
+            clauses,
+        }
+    }
+}
+
+impl TryFrom<ExpectedRootWire> for ExpectedRoot {
+    type Error = ExpectationError;
+
+    fn try_from(root: ExpectedRootWire) -> Result<Self, Self::Error> {
+        let contract = Contract::try_from(ContractWire {
+            effects: root.effects,
+            allocation: root.allocation,
+            clauses: root.clauses,
+        });
+        match contract {
+            Ok(contract) => Ok(Self {
+                path: root.path,
+                contract,
+            }),
+            Err(clause) => Err(ExpectationError::DuplicateClause(root.path, clause)),
+        }
+    }
+}
+
 impl From<ExpectationFile> for ExpectationWire {
     fn from(file: ExpectationFile) -> Self {
-        let roots = file
-            .roots
-            .into_iter()
-            .map(|ExpectedRoot { path, contract }| {
-                let ContractWire {
-                    effects,
-                    allocation,
-                    clauses,
-                } = contract.into();
-                ExpectedRootWire {
-                    path,
-                    effects,
-                    allocation,
-                    clauses,
-                }
-            })
-            .collect();
-
         Self {
             schema: ExpectationSchema,
             package: file.package,
             target: file.target,
             features: file.features,
-            roots,
+            roots: file.roots,
         }
     }
 }
@@ -1263,26 +1312,7 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
     type Error = ExpectationError;
 
     fn try_from(wire: ExpectationWire) -> Result<Self, Self::Error> {
-        let roots = wire
-            .roots
-            .into_iter()
-            .map(|root| {
-                let contract = Contract::try_from(ContractWire {
-                    effects: root.effects,
-                    allocation: root.allocation,
-                    clauses: root.clauses,
-                });
-                match contract {
-                    Ok(contract) => Ok(ExpectedRoot {
-                        path: root.path,
-                        contract,
-                    }),
-                    Err(clause) => Err(ExpectationError::DuplicateClause(root.path, clause)),
-                }
-            })
-            .collect::<Result<_, _>>()?;
-
-        Self::new(wire.package, wire.target, wire.features, roots)
+        Self::new(wire.package, wire.target, wire.features, wire.roots)
     }
 }
 
@@ -1349,6 +1379,16 @@ mod tests {
         );
         rejected(
             |v| v["roots"][0]["effects"] = Value::Null,
+            "only a contract with just",
+        );
+        rejected(
+            |v| {
+                v["roots"][0]["effects"] = Value::Null;
+                v["roots"][0]["allocation"] = json!({"kind":"unlimited"});
+                v["roots"][0]["clauses"] = json!([
+                    {"kind":"stack","limit":0}, {"kind":"requires","text":"true"}
+                ]);
+            },
             "only a contract with just",
         );
         rejected(
@@ -1441,6 +1481,7 @@ mod tests {
             steps: false,
             no_block: false,
             deterministic: false,
+            stack: None,
         };
 
         assert_eq!(
@@ -1451,6 +1492,7 @@ mod tests {
                 steps: false,
                 no_block: false,
                 deterministic: false,
+                stack: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()
@@ -1488,18 +1530,25 @@ mod tests {
             steps: true,
             no_block: true,
             deterministic: true,
+            stack: Some(512),
         };
         let stored = json!({
             "effects": ["clock"],
             "allocation": {"kind": "limited", "allocations": 2},
-            "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}, {"kind": "no-block"}, {"kind": "deterministic"}],
+            "clauses": [
+                {"kind": "copies", "limit": 1},
+                {"kind": "steps"},
+                {"kind": "no-block"},
+                {"kind": "deterministic"},
+                {"kind": "stack", "limit": 512},
+            ],
         });
 
         assert_eq!(to_value(&contract).unwrap(), stored);
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1), steps, no_block, deterministic"
+            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block, deterministic"
         );
         let plain = Contract {
             conditions: Default::default(),
@@ -1509,6 +1558,7 @@ mod tests {
             steps: false,
             no_block: false,
             deterministic: false,
+            stack: None,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }

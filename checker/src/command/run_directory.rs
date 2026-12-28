@@ -68,6 +68,13 @@ impl RunDirectory {
         &self.id
     }
 
+    /// File that the driver of every selected target reads
+    ///
+    /// Each compiled target depends on it, so Cargo has to build the target again once it is gone
+    pub(super) fn request(&self) -> PathBuf {
+        self.path("request.json")
+    }
+
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }

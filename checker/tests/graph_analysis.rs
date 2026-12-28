@@ -16,7 +16,10 @@ use bloodlust_checker::{
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
         UnknownReason, Variation, Waiting, analyze,
     },
-    policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
+    policy::{
+        AllocationLimits, AllocationPolicy, Conditions, Contract, Predicates, RuleId, Service,
+        ServiceSet,
+    },
     quantities::{Count, Counts, Position, Quantities},
     report::{
         DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
@@ -692,6 +695,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
         steps: false,
         no_block: false,
         deterministic: false,
+        stack: None,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -1467,7 +1471,12 @@ fn the_golden_report_is_reproduced() {
             variation: Variation::Never,
         }),
     );
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    let mut guarded = contract(&[], AllocationPolicy::None);
+    guarded.stack = Some(512);
+    guarded.conditions = Conditions::WithSource(
+        Predicates::Both("n > 0".parse().unwrap(), "| r | r == n".parse().unwrap()).into(),
+    );
+    sketch.root("crate::draw", guarded, draw);
     let budget = contract(&[], limited(Some(4), Some(4096)));
     sketch.root("crate::copy_frame", budget, copy);
 
@@ -1620,6 +1629,7 @@ impl Random {
             steps: self.below(2) == 0,
             no_block: self.below(2) == 0,
             deterministic: self.below(2) == 0,
+            stack: None,
             effects,
             allocation,
         }

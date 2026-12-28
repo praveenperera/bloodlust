@@ -1,0 +1,52 @@
+{
+  "targets": [
+    {
+      "schema": 2,
+      "package": "packet-agent",
+      "target": {
+        "kind": "bin",
+        "name": "packet-agent"
+      },
+      "features": [],
+      "roots": [
+        {
+          "path": "crate::decode",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "stack",
+              "limit": 256
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schema": 2,
+      "package": "packet-codec",
+      "target": {
+        "kind": "lib",
+        "name": "packet_codec"
+      },
+      "features": [],
+      "roots": [
+        {
+          "path": "crate::checksum",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "stack",
+              "limit": 64
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

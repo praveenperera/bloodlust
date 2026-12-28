@@ -32,6 +32,7 @@ A contract does not say that a function always returns the same result, is free 
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
+| `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -59,6 +60,31 @@ Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluat
 - With `ensures`, pass only integers, booleans and references. Return an owned `Copy` value. The macro uses a closure to catch normal exits. It rejects explicit `#[track_caller]`, borrowed return types, `impl Trait` results and `-> !` with this clause. Use an ordinary synchronous Rust function with a body. A `const fn` cannot run these checks.
 
 Only a contract made entirely of conditions may omit `effects(...)`. It makes no source claim. Add `effects()` to ask the checker to exclude services. All source checks include the guards under the usual rules for panic handling. No check assumes a condition holds. See [counts](counts.md) and the [Kani recipe](verification.md#conditions).
+
+Include `effects(...)` when you combine a condition with a [stack limit](#stack-limits). The bound includes the checks and the body inside the `ensures` closure. If a check can still panic in the executable, the bound is unknown. A source pass or a Kani proof cannot supply a missing stack bound.
+
+## Stack limits
+
+`budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it calls. It fits next to the other limits, as in `budget(allocations = 4, stack = 2048)`. The limit exists only for [`cargo bloodlust build`](cli.md#build). The program has no guard for it.
+
+```rust
+#[contract(effects(), no_alloc(static), budget(stack = 256))]
+fn decode(packet: &[u8; 32], mask: u8) -> Option<u32> {
+```
+
+The compiler decides how much stack a function needs, so only the machine code of one file can answer. A pass holds for calls of this function in that file. It says nothing about another build, even of the same source.
+
+- The count starts at the first instruction of the function. The return address, and arguments that the caller puts on its stack, belong to the caller
+- **Code that was inlined into a caller belongs to the limit of that caller.** The compiler can also make further copies of a small function, for example in another crate. The limit is about the copy that `build` keeps in the file for it. Put the limit on the outermost function that has to fit, such as the entry of a thread or a callback
+- To choose the size of a thread, add what the standard library and the kernel use before and next to your function. Signal handlers can run on the same stack
+- A path that can panic has no bound today, because the panic hook can run any code. An index, a division or `unwrap` that the compiler cannot rule out gives an unknown. Use `get`, checked arithmetic or a fixed size
+- The run-time guard of `no_alloc` and of heap budgets can panic. Use `no_alloc(static)` next to a stack limit
+- Recursion, calls through function pointers and most trait objects, and calls of dynamic libraries have no bound. For a large copy or cleared memory, the compiler calls `memcpy` or `memset` of the C library
+- Code without optimization rarely has a bound
+
+A function with a stack limit needs one body. The macro refuses type and const parameters and `impl Trait` arguments, and the checker refuses a method of a generic `impl` and an `async fn`. Put the limit on a function that calls the generic one with fixed types. Coverage and profiling builds, `-C linker-plugin-lto` and other targets than x86-64 Linux are refused.
+
+[How the bound is found](architecture.md#stack-bounds-of-an-executable) describes the method and its assumptions.
 
 ## Generic functions and methods
 

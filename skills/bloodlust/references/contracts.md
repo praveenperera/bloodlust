@@ -23,6 +23,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | A bounded number of buffer copies | `effects(), budget(copies = 1)`, or `no_copy` for none | Checks the syntax only | Fails when a path can copy more |
 | No wait for a lock, a thread, a timer or I/O | `effects(), no_block` | Checks the syntax only | Fails when an operation may wait |
 | No listed source of variation, such as addresses or hash order | `effects(), deterministic` | Checks the syntax only | Fails when an operation may vary |
+| A bounded stack for a call | `effects(), budget(stack = 2048)` | Checks the syntax only | Leaves it to `cargo bloodlust build`, which judges the finished executable |
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
@@ -47,6 +48,8 @@ Since 0.3.1, `steps` requires a successful charge on every cycle, including recu
 The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
 
 ## Code that must not wait
+
+`budget(stack = n)` is newer than 0.3.3. It limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. A condition that can still panic leaves the bound unknown.
 
 `no_block` is newer than 0.3.3. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
 

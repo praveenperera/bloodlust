@@ -1,0 +1,340 @@
+//! Stack limits judged in one finished executable
+//!
+//! The report keeps the records of the build, so the same file can be judged again with nothing but
+//! this report. See [`ExecutableReport::verify`]
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::{Artifact, EvidenceError, FileDigest, Judgment, StackBound, UnitBuild, UnitRecord};
+use crate::{
+    policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
+    report::{DiagnosticCode, InventoryMismatches, ReportSchema},
+};
+
+const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Result of judging stack limits in one file, independent of any run-time checks
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StackVerdict {
+    /// Every judged limit has a bound within its budget
+    Pass,
+    /// A bound exceeds its limit or cannot be established
+    Fail,
+}
+
+/// Content of the file that `cargo bloodlust build --json` writes, except for a failed run
+///
+/// That has the same form as [`crate::report::CheckReport::ToolFailure`]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum BuildReport {
+    /// The contracts match the reviewed ones and every stack limit was judged
+    Complete {
+        /// Always [`crate::report::REPORT_SCHEMA`]
+        schema: ReportSchema,
+        /// Judged file
+        report: Box<ExecutableReport>,
+        /// Reviewed targets with a stack limit that Cargo did not build for this executable
+        not_built: Vec<TargetIdentity>,
+    },
+    /// The contracts differ from the reviewed ones, so there is no judged file
+    InventoryMismatch {
+        /// Always [`crate::report::REPORT_SCHEMA`]
+        schema: ReportSchema,
+        /// Every target with a difference
+        targets: Vec<TargetMismatch>,
+    },
+}
+
+/// Library or executable of a package
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetIdentity {
+    /// Package of the target
+    pub package: PackageName,
+    /// Library or executable of that package
+    pub target: Target,
+}
+
+/// Contracts of one target that differ from the reviewed ones
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetMismatch {
+    /// Package of the target
+    pub package: PackageName,
+    /// Library or executable of that package
+    pub target: Target,
+    /// Every difference
+    pub mismatches: InventoryMismatches,
+}
+
+/// Every stack limit in one file, with its bound
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ExecutableWire", into = "ExecutableWire")]
+pub struct ExecutableReport {
+    /// Where the command wrote the file
+    pub path: PathBuf,
+    executable: FileDigest,
+    profile: ProfileName,
+    targets: Vec<TargetStacks>,
+}
+
+/// Stack limits of one crate that the project owns
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetStacks {
+    /// Compilation of the crate, with all of its contracts
+    pub build: UnitBuild,
+    /// Whether the crate is a part of the executable. Cargo also builds libraries that no source
+    /// file mentions, and the functions of such a library are not in the file
+    pub in_executable: bool,
+    /// One result for each stack limit of a crate in the executable
+    pub stacks: Vec<RootStack>,
+}
+
+/// Bound of one function, compared with its limit
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RootStackWire", into = "RootStackWire")]
+pub struct RootStack {
+    path: RootPath,
+    limit: u64,
+    bound: StackBound,
+}
+
+/// Report that does not describe the file next to it
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum VerifyError {
+    /// The file and the records do not belong together
+    #[error(transparent)]
+    Evidence(#[from] EvidenceError),
+    /// The file gives other results
+    #[error("the report contradicts the executable, which gives other results")]
+    Contradiction,
+}
+
+impl ExecutableReport {
+    /// Judges every stack limit of the recorded crates in the bytes of a file
+    ///
+    /// # Errors
+    ///
+    /// Fails when the records do not describe exactly this file
+    pub fn judge(
+        bytes: &[u8],
+        records: &[UnitRecord],
+        path: PathBuf,
+        profile: ProfileName,
+    ) -> Result<Self, EvidenceError> {
+        let artifact = Artifact::open(bytes, records)?;
+        let stacks = artifact.stacks();
+        let targets = records
+            .iter()
+            .map(|UnitRecord { build, .. }| {
+                let own = stacks
+                    .iter()
+                    .filter(|stack| stack.package == build.package && stack.target == build.target);
+
+                TargetStacks {
+                    build: build.clone(),
+                    in_executable: artifact.contains(build),
+                    stacks: own
+                        .map(|stack| RootStack {
+                            path: stack.entry.clone(),
+                            limit: stack.limit,
+                            bound: stack.stack.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+
+        Ok(Self {
+            path,
+            executable: FileDigest::of(bytes),
+            profile,
+            targets,
+        })
+    }
+
+    /// Judges the file again with the recorded crates, and requires the same report
+    ///
+    /// The table in the file identifies the contracts of each crate, so a changed limit in the
+    /// report is found as well
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bytes are another file or give other results
+    pub fn verify(&self, bytes: &[u8]) -> Result<(), VerifyError> {
+        let records = self
+            .targets
+            .iter()
+            .map(|target| UnitRecord {
+                build: target.build.clone(),
+                executable: (target.build.target.kind == TargetKind::Bin)
+                    .then_some(self.executable),
+            })
+            .collect::<Vec<_>>();
+        let found = Self::judge(bytes, &records, self.path.clone(), self.profile.clone())?;
+        if found == *self {
+            Ok(())
+        } else {
+            Err(VerifyError::Contradiction)
+        }
+    }
+
+    /// Returns the hash of the judged file
+    pub const fn executable(&self) -> FileDigest {
+        self.executable
+    }
+
+    /// Returns the Cargo profile of the build
+    pub const fn profile(&self) -> &ProfileName {
+        &self.profile
+    }
+
+    /// Returns the crates of the project that Cargo built for the executable
+    pub fn targets(&self) -> &[TargetStacks] {
+        &self.targets
+    }
+
+    /// Returns every judged stack limit
+    pub fn stacks(&self) -> impl Iterator<Item = &RootStack> {
+        self.targets.iter().flat_map(|target| &target.stacks)
+    }
+
+    /// Returns whether every stack limit holds in the file
+    pub fn verdict(&self) -> StackVerdict {
+        if self.stacks().all(|root| root.outcome() == Judgment::Pass) {
+            StackVerdict::Pass
+        } else {
+            StackVerdict::Fail
+        }
+    }
+}
+
+impl RootStack {
+    /// Returns the path of the function in its crate
+    pub const fn path(&self) -> &RootPath {
+        &self.path
+    }
+
+    /// Returns the bytes that the contract allows
+    pub const fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    /// Returns the bound in the judged file, or the reason why there is none
+    pub const fn bound(&self) -> &StackBound {
+        &self.bound
+    }
+
+    /// Compares the bound with the limit
+    pub fn outcome(&self) -> Judgment {
+        self.bound.judge(self.limit)
+    }
+
+    /// Returns the code of a limit that does not hold
+    pub fn code(&self) -> Option<DiagnosticCode> {
+        match self.outcome() {
+            Judgment::Pass => None,
+            Judgment::Exceeded => Some(DiagnosticCode::StackLimit),
+            Judgment::Unknown => Some(DiagnosticCode::UnresolvedCall),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutableWire {
+    checker: String,
+    path: PathBuf,
+    sha256: FileDigest,
+    profile: ProfileName,
+    targets: Vec<TargetStacks>,
+    verdict: StackVerdict,
+}
+
+/// Stored report whose fields contradict each other or this version
+#[derive(Debug, Error)]
+enum StoredError {
+    #[error("bloodlust-checker {0} wrote the report, but this is {CHECKER_VERSION}")]
+    Version(String),
+    #[error("a derived field does not match the facts of the report")]
+    DerivedField,
+}
+
+impl From<ExecutableReport> for ExecutableWire {
+    fn from(report: ExecutableReport) -> Self {
+        Self {
+            checker: CHECKER_VERSION.to_owned(),
+            verdict: report.verdict(),
+            path: report.path,
+            sha256: report.executable,
+            profile: report.profile,
+            targets: report.targets,
+        }
+    }
+}
+
+impl TryFrom<ExecutableWire> for ExecutableReport {
+    type Error = StoredError;
+
+    fn try_from(wire: ExecutableWire) -> Result<Self, Self::Error> {
+        if wire.checker != CHECKER_VERSION {
+            return Err(StoredError::Version(wire.checker));
+        }
+        let report = Self {
+            path: wire.path,
+            executable: wire.sha256,
+            profile: wire.profile,
+            targets: wire.targets,
+        };
+        if report.verdict() != wire.verdict {
+            return Err(StoredError::DerivedField);
+        }
+
+        Ok(report)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootStackWire {
+    path: RootPath,
+    limit: u64,
+    outcome: Judgment,
+    code: Option<DiagnosticCode>,
+    bound: StackBound,
+}
+
+impl From<RootStack> for RootStackWire {
+    fn from(root: RootStack) -> Self {
+        Self {
+            outcome: root.outcome(),
+            code: root.code(),
+            path: root.path,
+            limit: root.limit,
+            bound: root.bound,
+        }
+    }
+}
+
+impl TryFrom<RootStackWire> for RootStack {
+    type Error = StoredError;
+
+    fn try_from(wire: RootStackWire) -> Result<Self, Self::Error> {
+        let root = Self {
+            path: wire.path,
+            limit: wire.limit,
+            bound: wire.bound,
+        };
+        if (root.outcome(), root.code()) != (wire.outcome, wire.code) {
+            return Err(StoredError::DerivedField);
+        }
+
+        Ok(root)
+    }
+}

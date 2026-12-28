@@ -162,7 +162,7 @@ alloc   = 'alloc = "unlimited"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 clauses = "clauses(" [ clause { ", " clause } ] ")"
 clause  = "copies = " u64 | "steps" | "no_block" | "deterministic"
-        | "requires = " text | "ensures = " text
+        | "stack = " u64 | "requires = " text | "ensures = " text
 text    = normalized expression as a Rust string literal
 u64     = unsuffixed decimal integer literal
 ```
@@ -349,6 +349,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL106` | A call creates a step budget inside a `steps` contract | 1 |
 | `BL107` | A root with `no_block` can reach an operation that may wait | 1 |
 | `BL108` | A root with `deterministic` can reach a listed source of variation | 1 |
+| `BL109` | The bound in the executable is larger than the stack limit | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
 | `BL301` | An expected root was not found | 2 |
@@ -365,9 +366,9 @@ An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or
 ### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
-The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
+The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
-Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause.
+Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause. A stack limit always needs a service declaration. The executable verdict can only be `pass` or `fail`, even if another function in the same file has only run-time checks.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -489,19 +490,21 @@ For [several targets](cli.md#several-targets), the inventory and result each con
 
 ## Stack bounds of an executable
 
-The checker library can give an upper bound for the stack that a function uses in a finished executable. No contract or command uses this yet.
+[`cargo bloodlust build`](cli.md#build) compares each `budget(stack = n)` with an upper bound for the stack that the function uses in one finished executable.
 
 ### Keep and find the functions
 
-A build with `BLOODLUST_MACHINE_REQUEST` names functions of the executable and of libraries in it. The driver compiles the crates as usual and makes three additions.
+The command runs `cargo build` with the driver as the compiler. `BLOODLUST_MACHINE_REQUEST` names a file that lists the executable and all libraries of the workspace by package, target and directory of the manifest. The driver finds the functions through the markers of their contracts, so no name has to be passed in. It compiles the crates as usual and makes three additions.
 
-1. Each crate with requests gets one static, a table of pointers to these functions in the section `bloodlust_entries`. The linker has to keep the table and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are
+1. Each listed crate gets one static in the section `bloodlust_entries`, with a pointer to a table of its functions with a stack limit. The linker has to keep both and therefore a body of each function, also after inlining, LTO and stripping. Names, linkage and inlining stay as they are. A crate without a stack limit gets an empty table, so a limit that disappears cannot look like a crate that was never read
 2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
-3. After linking, the driver writes one record per requested crate with the compiler, options, linker, source hashes and crates that it saw. The record of the executable has the SHA-256 of the file
+3. After linking, the driver writes one record per listed crate with its contracts, features, compiler, options, linker, source hashes and the crates that it saw. The record of the executable has the SHA-256 of the file
 
-The table holds a hash of the record, which covers the package, the target, the names of the functions in their order, and all inputs. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused.
+The static holds a hash of the record, which covers the package, the target, the contracts in their order, and all inputs. The driver identifies a library by the number that the compiler gives each crate of a build, so two libraries can have the same name. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused. A library that Cargo built but the program does not use has no table in it, which the record of the executable shows.
 
-The driver refuses generic functions, coverage and profiling builds, `-C linker-plugin-lto` for the executable, and targets other than `x86_64-unknown-linux-gnu`.
+The markers in this build have the fixed namespace `bloodlust_check_build`, not one per run. The same sources in the same place therefore give the same file.
+
+The driver refuses functions without a single body, coverage and profiling builds, `-C linker-plugin-lto` for the executable, and targets other than `x86_64-unknown-linux-gnu`.
 
 ### Follow the code
 
@@ -512,6 +515,10 @@ The bound is the largest distance from the stack pointer on entry down to any by
 There is no bound when a target or a change of the stack pointer is not known. This covers dynamic libraries, recursion, function pointers and trait objects that the machine code does not fix, system calls, breakpoints, frames with a run-time size, and jumps or returns that Intel and AMD processors execute differently. A path that can panic reaches the panic hook, so it has no bound either. LLVM can also add calls to `memset` and `memcpy` in the C library. Unoptimized code therefore rarely has a bound.
 
 LLVM's frame sizes are never used as a bound. They leave out the space below the stack pointer. If one is larger than what the instructions use, there is no bound.
+
+### From the build to the shipped file
+
+The build runs in the [private cache](cli.md#dependency-cache) under its lock. The listed crates are compiled in every run. The command reads the executable once, compares these bytes with the hash in the record, compares all contracts with the reviewed file, judges the bytes, and then writes exactly them to the target directory. It never judges a file that was there before. `verify` repeats the judgment from the records in the report.
 
 ### What a bound assumes
 

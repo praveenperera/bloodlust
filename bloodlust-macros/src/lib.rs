@@ -11,8 +11,8 @@ mod expand;
 mod function;
 mod policy;
 
-/// Declares host services, heap and copy limits, step coverage, freedom from waits and freedom from
-/// listed sources of variation for a function
+/// Declares host services, heap, copy and stack limits, step coverage, freedom from waits and freedom
+/// from listed sources of variation for a function
 ///
 /// ```text
 /// #[contract(effects(<service>, ...))]
@@ -23,7 +23,7 @@ mod policy;
 /// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), no_block)]
 /// #[contract(effects(<service>, ...), deterministic)]
-/// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>))]
+/// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>, stack = <u64>))]
 /// ```
 ///
 /// Services are `fs`, `net`, `stdio`, `clock`, `env` and `process`, in any order. `effects(...)`
@@ -70,6 +70,12 @@ mod policy;
 /// normal return, with the original input values. Use primitive integers, booleans, shared slice
 /// lengths, lossless `from` conversions and checked arithmetic. Put `#[requires_fn(name)]` below
 /// the contract to generate a private input predicate for a proof or a caller
+///
+/// `budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it
+/// calls. Only `cargo bloodlust build` can judge it, because the limit is about the machine code of
+/// one finished executable. `cargo bloodlust check` lists it as not run. The function needs one
+/// body, so it cannot be generic, and it gets no run-time guard for the stack. A condition that
+/// can still panic in that executable leaves the stack bound unknown
 ///
 /// # Panics
 ///

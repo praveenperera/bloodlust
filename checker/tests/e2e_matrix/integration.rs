@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Runs one sequence and returns a control for each of its steps
-type Sequence = fn(Profile) -> Vec<Control>;
+pub type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
 pub const JOBS: [(&str, Sequence); 11] = [

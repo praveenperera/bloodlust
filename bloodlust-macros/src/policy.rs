@@ -137,6 +137,15 @@ pub struct Policy {
     pub no_block: bool,
     /// Forbid every listed source of variation
     pub deterministic: bool,
+    /// Maximum bytes of stack, which only the checker reads
+    pub stack: Option<u64>,
+}
+
+/// Limits inside of one `budget(...)`, at least one of them present
+struct Limits {
+    heap: Option<Budget>,
+    copies: Option<u64>,
+    stack: Option<u64>,
 }
 
 impl Parse for Policy {
@@ -149,6 +158,7 @@ impl Parse for Policy {
         let mut deterministic = false;
         let mut budget_seen = false;
         let mut copies = None;
+        let mut stack = None;
 
         comma_separated(input, |input| {
             let clause = Ident::parse_any(input)?;
@@ -214,13 +224,14 @@ impl Parse for Policy {
                     }
                     budget_seen = true;
                     let arguments = arguments(input, &clause, "`budget(allocations = 4)`")?;
-                    let (budget, limit) = parse_budget(&arguments, clause.span())?;
-                    if let Some(budget) = budget {
+                    let limits = parse_budget(&arguments, clause.span())?;
+                    if let Some(budget) = limits.heap {
                         set_allocation(&mut allocation, &clause, Allocation::Limited(budget))?;
                     }
-                    if let Some(limit) = limit {
+                    if let Some(limit) = limits.copies {
                         set_copies(&mut copies, &clause, limit)?;
                     }
+                    stack = limits.stack;
                 }
                 name => {
                     return Err(Error::new(
@@ -242,7 +253,8 @@ impl Parse for Policy {
                 || copies.is_some()
                 || steps
                 || no_block
-                || deterministic)
+                || deterministic
+                || stack.is_some())
         {
             return Err(Error::new(
                 Span::call_site(),
@@ -258,6 +270,7 @@ impl Parse for Policy {
             steps,
             no_block,
             deterministic,
+            stack,
         })
     }
 }
@@ -346,8 +359,9 @@ fn parse_services(input: ParseStream<'_>) -> Result<BTreeSet<Service>> {
     Ok(services)
 }
 
-fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<(Option<Budget>, Option<u64>)> {
+fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Limits> {
     let mut copies = None;
+    let mut stack = None;
     let mut allocations = None;
     let mut bytes = None;
 
@@ -357,11 +371,12 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<(Option<Budget>,
             "allocations" => &mut allocations,
             "bytes" => &mut bytes,
             "copies" => &mut copies,
+            "stack" => &mut stack,
             name => {
                 return Err(Error::new(
                     field.span(),
                     format!(
-                        "unknown budget field `{name}`, supported fields are `allocations`, `bytes` and `copies`"
+                        "unknown budget field `{name}`, supported fields are `allocations`, `bytes`, `copies` and `stack`"
                     ),
                 ));
             }
@@ -381,15 +396,20 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<(Option<Budget>,
         (Some(allocations), Some(bytes)) => Some(Budget::Both { allocations, bytes }),
         (Some(allocations), None) => Some(Budget::Allocations(allocations)),
         (None, Some(bytes)) => Some(Budget::Bytes(bytes)),
-        (None, None) if copies.is_some() => None,
+        (None, None) if copies.is_some() || stack.is_some() => None,
         _ => {
             return Err(Error::new(
                 clause,
-                "empty `budget()`, set `allocations`, `bytes` or `copies`",
+                "empty `budget()`, set `allocations`, `bytes`, `copies` or `stack`",
             ));
         }
     };
-    Ok((heap, copies))
+
+    Ok(Limits {
+        heap,
+        copies,
+        stack,
+    })
 }
 
 fn parse_limit(input: ParseStream<'_>) -> Result<u64> {
@@ -540,6 +560,15 @@ mod tests {
             ("requires(n>0), requires(n<5)", "duplicate `requires`"),
             ("ensures(|_|true), ensures(|_|false)", "duplicate `ensures`"),
             ("requires(n>0), steps", "missing `effects(...)`"),
+            (
+                "effects(), budget(stack = 1, stack = 1)",
+                "duplicate budget field `stack`",
+            ),
+            ("effects(), budget(stack = 1 << 9)", "expected `,`"),
+            (
+                "requires(true), budget(stack = 1)",
+                "missing `effects(...)`",
+            ),
             ("effects(), steps, steps", "duplicate `steps`"),
             ("effects(), no_block, no_block", "duplicate `no_block`"),
             ("effects(), no_block()", "expected `,`"),

@@ -77,6 +77,9 @@ pub fn contract(
 
     let expansion = match (policy, Function::try_from(&parsed)) {
         (Ok(policy), Ok(function)) => (|| {
+            if policy.stack.is_some() {
+                function.require_one_body()?;
+            }
             let mut helper = None;
             for attr in function
                 .attributes
@@ -246,11 +249,16 @@ fn marker(policy: &Policy, guards: Option<&Guards>) -> TokenStream {
     let deterministic = policy
         .deterministic
         .then(|| quote_spanned!(span=> deterministic));
+    let stack = policy.stack.map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> stack = #limit)
+    });
     let clauses = copies
         .into_iter()
         .chain(steps)
         .chain(no_block)
         .chain(deterministic)
+        .chain(stack)
         .chain(
             guards
                 .and_then(|g| g.requires.as_ref())
@@ -340,7 +348,11 @@ mod tests {
         let function = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8";
         let item = tokens(&format!("{function} {{ #![allow(unused)] x }}"));
         let expected = tokens(&format!("{function} {{ #![allow(unused)] {NOTE} x }}"));
-        for args in ["effects(clock, fs)", "effects(), no_alloc(static)"] {
+        for args in [
+            "effects(clock, fs)",
+            "effects(), no_alloc(static)",
+            "effects(), budget(stack = 64)",
+        ] {
             let result = contract(tokens(args), item.clone(), Markers::Omit, |_| {
                 panic!("static checking needs no runtime")
             });
@@ -390,6 +402,7 @@ mod tests {
             ("budget(bytes = 4096)", "bytes(4096)"),
             ("budget(bytes = 4_096, allocations = 4)", "both(4, 4096)"),
             ("budget(allocations = 0, bytes = 0)", "both(0, 0)"),
+            ("budget(stack = 64, allocations = 4)", "requests(4)"),
             (
                 "budget(bytes = 18446744073709551615)",
                 "bytes(18446744073709551615)",
@@ -455,7 +468,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 19);
+        assert_eq!(cases.len(), 23);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";
