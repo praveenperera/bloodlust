@@ -24,6 +24,7 @@ members = [
     "static-matrix/incomplete",
     "static-matrix/rust-101",
     "static-matrix/support",
+    "static-matrix/variation",
     "static-matrix/waiting",
     "system-demo",
     "transform-dep",

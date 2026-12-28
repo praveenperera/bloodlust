@@ -20,6 +20,7 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `static-matrix/clean` | Contracts that hold |
 | `static-matrix/effects` | Contracts that each reach one forbidden operation |
 | `static-matrix/incomplete` | Contracts that cannot be judged completely |
+| `static-matrix/variation` | Contracts with `deterministic` on sources of variation in calls, statements, callbacks and a dependency, next to about 170 ordinary operations that pass, some of them from `arrayvec` and `either` |
 | `static-matrix/waiting`, `static-matrix/engine` | Contracts with `no_block` on operations that wait, on ordinary code that does not, and a dependency that waits in a helper and a destructor |
 | `static-matrix/maps`, `static-matrix/hashbrown` | Map and set growth, seeding, recoverable allocation failure, user destructors and a dependency with the same name as a system library |
 | `static-matrix/rust-101` | Hash map and set lookups, calls through trait objects, foreign calling conventions, optimization attributes and library operations in Rust 1.101 |

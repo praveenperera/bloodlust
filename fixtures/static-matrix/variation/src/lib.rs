@@ -1,0 +1,378 @@
+//! Contracts that forbid listed sources of variation, next to operations that have one or that
+//! nobody reviewed
+
+pub mod everyday;
+pub mod hidden;
+pub mod memory;
+
+use std::{
+    alloc::{Layout, alloc, dealloc},
+    arch::asm,
+    cell::{Cell, UnsafeCell},
+    collections::{BTreeMap, HashMap},
+    env,
+    hash::{BuildHasherDefault, DefaultHasher},
+    mem::MaybeUninit,
+    process, ptr,
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock, RwLock, Weak,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use bl::{Scratch, ScratchVecExt, contract};
+
+/// Table with a fixed seed, whose order still depends on what it held before
+pub type Table = HashMap<u32, u32, BuildHasherDefault<DefaultHasher>>;
+
+/// Lists the keys of a tree, which have one order
+#[contract(effects(), deterministic)]
+pub fn tree_keys(tree: &BTreeMap<u32, u32>) -> Vec<u32> {
+    tree.keys().copied().collect()
+}
+
+/// Lists the keys of a table in the order of their hashes
+#[contract(effects(), deterministic)]
+pub fn table_keys(table: &HashMap<u32, u32>) -> Vec<u32> {
+    table.keys().copied().collect()
+}
+
+/// Lists the keys of a table without a random seed
+#[contract(effects(), deterministic)]
+pub fn fixed_table_keys(table: &Table) -> Vec<u32> {
+    table.keys().copied().collect()
+}
+
+/// Prints a table
+#[contract(effects(), deterministic)]
+pub fn table_debug(table: &Table) -> String {
+    format!("{table:?}")
+}
+
+/// Takes the entries out of a table behind two adapters
+#[contract(effects(), deterministic)]
+pub fn table_into_iter(table: Table) -> Option<u32> {
+    table
+        .into_iter()
+        .find_map(|(key, value)| (value > 1).then_some(key))
+}
+
+/// Finds one entry, although no order shows
+#[contract(effects(), deterministic)]
+pub fn table_get(table: &Table) -> Option<u32> {
+    table.get(&1).copied()
+}
+
+/// Reads the clock that the contract declares
+#[contract(effects(clock), deterministic)]
+pub fn clock(start: Instant) -> u128 {
+    start.elapsed().as_nanos()
+}
+
+/// Reads the clock without the clause
+#[contract(effects(clock))]
+pub fn clock_without_promise(start: Instant) -> u128 {
+    start.elapsed().as_nanos()
+}
+
+/// Reads the date
+#[contract(effects(clock), deterministic)]
+pub fn date() -> Option<Duration> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+}
+
+/// Compares two times from the caller, which reads no clock
+#[contract(effects(), deterministic)]
+pub fn times(start: Instant, end: Instant) -> Option<Duration> {
+    end.checked_duration_since(start)
+}
+
+/// Reads a variable
+#[contract(effects(env), deterministic)]
+pub fn variable() -> bool {
+    env::var_os("PRESET").is_some()
+}
+
+/// Reads a file
+#[contract(effects(fs), deterministic)]
+pub fn file() -> Option<Vec<u8>> {
+    std::fs::read("preset.bin").ok()
+}
+
+/// Asks for the number of the process
+#[contract(effects(process), deterministic)]
+pub fn process_id() -> u32 {
+    process::id()
+}
+
+/// Asks which thread runs
+#[contract(effects(), deterministic)]
+pub fn thread_id() -> thread::ThreadId {
+    thread::current().id()
+}
+
+/// Asks whether the thread unwinds
+#[contract(effects(), deterministic)]
+pub fn thread_panicking() -> bool {
+    thread::panicking()
+}
+
+thread_local! {
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Reads what earlier calls of this thread left
+#[contract(effects(), deterministic)]
+pub fn thread_local_cell() -> u32 {
+    DEPTH.replace(1)
+}
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+static NESTED: &AtomicUsize = &COUNTER;
+static TABLE: LazyLock<u32> = LazyLock::new(|| 7);
+static FIRST: OnceLock<u32> = OnceLock::new();
+static mut PLAIN: u32 = 0;
+
+struct Shared(UnsafeCell<u32>);
+
+// SAFETY: nobody writes the cell
+unsafe impl Sync for Shared {}
+
+static CELL: Shared = Shared(UnsafeCell::new(0));
+
+/// Reads a table that nothing can change
+#[contract(effects(), deterministic)]
+pub fn static_table(at: usize) -> u32 {
+    static TABLE: [u32; 4] = [1, 2, 3, 4];
+    TABLE[at & 3]
+}
+
+/// Counts its calls
+#[contract(effects(), deterministic)]
+pub fn static_atomic() -> usize {
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Reaches the counter through another static
+#[contract(effects(), deterministic)]
+pub fn static_nested() -> usize {
+    NESTED.load(Ordering::Relaxed)
+}
+
+/// Reads a mutable static
+#[contract(effects(), deterministic)]
+pub fn static_mutable() -> u32 {
+    // SAFETY: nobody writes the static
+    unsafe { PLAIN }
+}
+
+/// Reads a cell in a static without a call that could name it
+#[contract(effects(), deterministic)]
+pub fn static_cell() -> u32 {
+    // SAFETY: nobody writes the cell
+    unsafe { *CELL.0.get() }
+}
+
+/// Reads a value that the first use computes
+#[contract(effects(), deterministic)]
+pub fn static_lazy() -> u32 {
+    *TABLE
+}
+
+/// Keeps the value of whichever call came first
+#[contract(effects(), deterministic)]
+pub fn static_once(value: u32) -> u32 {
+    *FIRST.get_or_init(|| value)
+}
+
+/// Loads a value that another thread can change
+#[contract(effects(), deterministic)]
+pub fn atomic_load(value: &AtomicU32) -> u32 {
+    value.load(Ordering::Relaxed)
+}
+
+/// Reads an atomic value that no other thread can reach
+#[contract(effects(), deterministic)]
+pub fn atomic_owned(value: &mut AtomicU32) -> u32 {
+    *value.get_mut()
+}
+
+/// Takes a lock
+#[contract(effects(), deterministic)]
+pub fn lock(value: &Mutex<u32>) -> u32 {
+    value.lock().map_or(0, |value| *value)
+}
+
+/// Asks whether a lock is free
+#[contract(effects(), deterministic)]
+pub fn try_read(value: &RwLock<u32>) -> bool {
+    value.try_read().is_ok()
+}
+
+/// Counts owners that other threads can add
+#[contract(effects(), deterministic)]
+pub fn arc_count(value: &Arc<u32>) -> usize {
+    Arc::strong_count(value)
+}
+
+/// Drops the last owner only when no other thread has one
+#[contract(effects(), deterministic)]
+pub fn arc_drop(value: Arc<Vec<u32>>) {
+    drop(value);
+}
+
+/// Reaches a value only while another thread keeps it
+#[contract(effects(), deterministic)]
+pub fn arc_upgrade(value: &Weak<u32>) -> bool {
+    value.upgrade().is_some()
+}
+
+/// Compares floats, which has one result
+#[contract(effects(), deterministic)]
+pub fn float_compare(left: f64, right: f64) -> bool {
+    left < right && left.total_cmp(&right).is_lt()
+}
+
+/// Adds floats, which leaves the bits of a `NaN` open
+#[contract(effects(), deterministic)]
+pub fn float_add(left: f32, right: f32) -> u32 {
+    (left + right).to_bits()
+}
+
+/// Adds floats in an iterator
+#[contract(effects(), deterministic)]
+pub fn float_sum(values: &[f32]) -> f32 {
+    values.iter().sum()
+}
+
+/// Asks the library of the target for a sine
+#[contract(effects(), deterministic)]
+pub fn float_sin(value: f64) -> f64 {
+    value.sin()
+}
+
+/// Picks a float, and may pick either zero
+#[contract(effects(), deterministic)]
+pub fn float_min(left: f64, right: f64) -> f64 {
+    left.min(right)
+}
+
+/// Widens a float, which can change the bits of a `NaN`
+#[contract(effects(), deterministic)]
+pub fn float_widen(value: f32) -> u64 {
+    f64::from(value).to_bits()
+}
+
+/// Asks for storage and aborts without it
+#[contract(effects(), deterministic)]
+pub fn storage_abort(values: &mut Vec<u32>) {
+    values.reserve(64);
+}
+
+/// Shows whether storage was left
+#[contract(effects(), deterministic)]
+pub fn storage_try(values: &mut Vec<u32>) -> bool {
+    values.try_reserve(64).is_ok()
+}
+
+/// Shows whether storage was left through a pointer
+#[contract(effects(), deterministic)]
+pub fn storage_null(size: usize) -> bool {
+    let Ok(layout) = Layout::from_size_align(size.max(1), 1) else {
+        return false;
+    };
+    // SAFETY: the size is not zero, and the block goes back with the same layout
+    unsafe {
+        let block = alloc(layout);
+        if block.is_null() {
+            return false;
+        }
+        dealloc(block, layout);
+    }
+    true
+}
+
+/// Fills a vector on fixed storage, or ends the program
+#[contract(effects(), deterministic)]
+pub fn scratch_push(storage: &mut [MaybeUninit<u8>], from: &[u32]) -> usize {
+    let scratch = Scratch::new(storage);
+    let mut values = Vec::new_in(&scratch);
+    values.extend_from_slice(from);
+    values.len()
+}
+
+/// Shows whether fixed storage was left, which depends on the address of the buffer
+#[contract(effects(), deterministic)]
+pub fn scratch_try_push(storage: &mut [MaybeUninit<u8>]) -> bool {
+    let scratch = Scratch::new(storage);
+    let mut values = Vec::new_in(&scratch);
+    values.try_push(3_u64).is_ok()
+}
+
+/// Shows how much padding the address of the buffer needed
+#[contract(effects(), deterministic)]
+pub fn scratch_used(scratch: &Scratch<'_>) -> usize {
+    scratch.used()
+}
+
+/// Asks what the processor can do
+#[contract(effects(), deterministic)]
+pub fn processor() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+unsafe extern "C" {
+    safe fn getpid() -> i32;
+}
+
+/// Calls into another language
+#[contract(effects(), deterministic)]
+pub fn foreign() -> i32 {
+    getpid()
+}
+
+/// Calls into another language without the clause, and still fails for the services
+#[contract(effects())]
+pub fn foreign_without_promise() -> i32 {
+    getpid()
+}
+
+/// Runs instructions that promise to depend only on their operands
+#[contract(effects(), deterministic)]
+pub fn pure_assembly(value: u32) -> u32 {
+    double(value)
+}
+
+/// Runs the same instructions without the clause
+#[contract(effects(), no_alloc)]
+pub fn pure_assembly_without_promise(value: u32) -> u32 {
+    double(value)
+}
+
+#[inline(never)]
+fn double(value: u32) -> u32 {
+    let result;
+    // SAFETY: the instruction only doubles the register
+    unsafe {
+        asm!("lea {0:e}, [{1:r} + {1:r}]", out(reg) result, in(reg) value,
+            options(pure, nomem, nostack, preserves_flags));
+    }
+    result
+}
+
+/// Reads memory that the hardware can change
+#[contract(effects(), deterministic)]
+pub fn volatile(value: &u32) -> u32 {
+    // SAFETY: a reference points to a valid value
+    unsafe { ptr::read_volatile(value) }
+}
+
+/// Holds every promise at once
+#[contract(effects(), no_alloc, no_copy, steps, no_block, deterministic)]
+pub fn all_clauses(left: u32, right: u32) -> Option<u32> {
+    left.checked_mul(right)?.checked_div(3)
+}

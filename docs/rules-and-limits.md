@@ -537,6 +537,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `anstyle-parse` | 1.0.1 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `anstyle-query` | 1.1.6 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `anstyle-wincon` | 3.0.12 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `arrayvec` | 0.7.6 | MIT OR Apache-2.0 |  |  | direct |  |
 | `arrayvec` | 0.7.9 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `autocfg` | 1.5.2 | Apache-2.0 OR MIT |  | transitive | transitive | transitive |
 | `backtrace` | 0.3.77 | MIT OR Apache-2.0 |  | transitive |  | transitive |
@@ -565,7 +566,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |  | transitive |  |  |
-| `either` | 1.19.0 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `either` | 1.19.0 | MIT OR Apache-2.0 |  |  | direct |  |
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |  |  |  | transitive |
 | `eyre` | 0.6.14 | MIT OR Apache-2.0 |  | transitive | direct | transitive |
