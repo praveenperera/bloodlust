@@ -364,8 +364,12 @@ fn jump_tables(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
     };
     let mut found = BTreeMap::new();
     for &[address, count] in records {
-        let count = u64::from_le_bytes(count);
-        match found.entry(u64::from_le_bytes(address)) {
+        let (address, count) = (u64::from_le_bytes(address), u64::from_le_bytes(count));
+        // the linker keeps the records of functions that it removed, without an address
+        if address == 0 {
+            continue;
+        }
+        match found.entry(address) {
             Entry::Vacant(entry) => {
                 entry.insert(count);
             }

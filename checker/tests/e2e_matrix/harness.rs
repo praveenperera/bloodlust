@@ -4,7 +4,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command, Output},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Once,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use bloodlust_checker::{policy, report::CheckReport};
@@ -123,6 +126,7 @@ impl Drop for TempDir {
 /// Copy of the public crates and the consumers that a control may change
 pub struct Consumer {
     root: TempDir,
+    installed: Once,
 }
 
 impl Consumer {
@@ -132,7 +136,10 @@ impl Consumer {
             copy(&repository().join(part), &root.path("consumer").join(part));
         }
 
-        Self { root }
+        Self {
+            root,
+            installed: Once::new(),
+        }
     }
 
     pub fn fixtures(&self) -> PathBuf {
@@ -166,32 +173,11 @@ impl Consumer {
         profile: Profile,
         vars: &[(&str, &str)],
     ) -> Checked {
-        let tools = self.root.path("tools");
-        let unrelated = self.root.path("unrelated");
-        if !tools.exists() {
-            fs::create_dir(&tools).unwrap();
-            fs::create_dir(&unrelated).unwrap();
-            // another test can fork while an executable is open for writing and make
-            // exec return ETXTBSY. Only the copy process may hold those descriptors
-            let installed = clean_command(Path::new("/bin/cp"))
-                .args([binary(COMMAND), binary(DRIVER)])
-                .arg(&tools)
-                .output()
-                .unwrap();
-            assert!(installed.status.success(), "{installed:?}");
-        }
-        let names = fs::read_dir(&tools).unwrap().count();
-        assert_eq!(names, 2, "only the two binaries are installed");
-
-        let mut command = clean_command(&pinned_cargo());
-        command
-            .arg("bloodlust")
-            .current_dir(&unrelated)
-            .envs(vars.iter().copied())
-            .env(MARKERS, "1")
-            .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        let mut command = self.command();
+        command.envs(vars.iter().copied());
         let result = self.root.path("result.json");
         let checked = check(command, &self.fixtures(), selection, profile, &result);
+        let unrelated = self.root.path("unrelated");
         assert_eq!(
             fs::read_dir(&unrelated).unwrap().count(),
             0,
@@ -199,6 +185,41 @@ impl Consumer {
         );
 
         checked
+    }
+
+    /// Path in the directory of this copy, for files that are no part of the workspace
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.path(name)
+    }
+
+    /// Starts `cargo bloodlust` like a person who installed it, in an empty directory
+    pub fn command(&self) -> Command {
+        let tools = self.root.path("tools");
+        let unrelated = self.root.path("unrelated");
+        // two threads can start the command of one copy
+        self.installed.call_once(|| {
+            fs::create_dir(&tools).unwrap();
+            fs::create_dir(&unrelated).unwrap();
+            // another test can fork while an executable is open for writing and make
+            // exec return ETXTBSY. Only the copy process may hold those descriptors
+            let copied = clean_command(Path::new("/bin/cp"))
+                .args([binary(COMMAND), binary(DRIVER)])
+                .arg(&tools)
+                .output()
+                .unwrap();
+            assert!(copied.status.success(), "{copied:?}");
+        });
+        let names = fs::read_dir(&tools).unwrap().count();
+        assert_eq!(names, 2, "only the two binaries are installed");
+
+        let mut command = clean_command(&pinned_cargo());
+        command
+            .arg("bloodlust")
+            .current_dir(&unrelated)
+            .env(MARKERS, "1")
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+
+        command
     }
 }
 

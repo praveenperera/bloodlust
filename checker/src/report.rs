@@ -96,6 +96,9 @@ pub enum DiagnosticCode {
     /// A deterministic root can reach a listed source of variation
     #[serde(rename = "BL108")]
     PotentialVariation,
+    /// The bound of a function in the executable is larger than its stack limit
+    #[serde(rename = "BL109")]
+    StackLimit,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -128,6 +131,7 @@ impl DiagnosticCode {
             Self::FreshBudget => "BL106",
             Self::PotentialWait => "BL107",
             Self::PotentialVariation => "BL108",
+            Self::StackLimit => "BL109",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",

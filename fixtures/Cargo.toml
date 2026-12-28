@@ -12,6 +12,8 @@ members = [
     "fixed-storage",
     "frame-demo",
     "frame-renderer",
+    "packet-agent",
+    "packet-codec",
     "palette",
     "scene",
     "scratch-memory",

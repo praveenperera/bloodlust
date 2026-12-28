@@ -1,5 +1,7 @@
 //! One reviewed entry and one named outcome for each target of a shared build
 
+use std::collections::BTreeSet;
+
 use serde::{
     Deserialize, Serialize,
     de::{Error as _, IgnoredAny},
@@ -14,7 +16,8 @@ use super::{
 };
 use crate::{
     policy::{
-        ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target, Watch,
+        ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target,
+        TargetKind, Watch,
     },
     report::{CheckReport, DriverReport, ObligationOutcome, Obligations, ReportSchema, Verdict},
 };
@@ -44,6 +47,32 @@ pub(super) fn parse_entries<T>(
             parse(entry).map_err(|error| entry_error(file, entry, parse, error))
         })
         .collect()
+}
+
+/// Reads a file for one target or for several, and refuses a second entry for the same target
+pub(super) fn parse_any(file: &[u8]) -> serde_json::Result<Vec<Entry>> {
+    #[derive(Deserialize)]
+    struct Shape {
+        targets: Option<IgnoredAny>,
+    }
+
+    let shape: Shape = serde_json::from_slice(file)?;
+    let entries = if shape.targets.is_some() {
+        parse_entries(file, Entry::parse)?
+    } else {
+        vec![Entry::parse(file)?]
+    };
+    let mut seen = BTreeSet::new();
+    for (package, target) in entries.iter().map(Entry::identity) {
+        if !seen.insert((package, target.kind == TargetKind::Bin, &target.name)) {
+            let name = label(package, target);
+            return Err(serde_json::Error::custom(format!(
+                "{name} is listed more than once"
+            )));
+        }
+    }
+
+    Ok(entries)
 }
 
 impl Inventory {
@@ -328,6 +357,8 @@ struct Totals {
     failed: usize,
     crates_passed: usize,
     crates_failed: usize,
+    /// Contracts whose stack limit needs a finished executable
+    stack_limits: usize,
 }
 
 impl Totals {
@@ -341,6 +372,7 @@ impl Totals {
         match report.as_ref() {
             CheckReport::Complete { report, .. } => {
                 self.judged += 1;
+                self.stack_limits += summary::stack_limits(report);
                 for root in report.roots() {
                     match root.verdict() {
                         Verdict::Pass => self.passed += 1,
@@ -372,6 +404,7 @@ impl Totals {
             failed,
             crates_passed,
             crates_failed,
+            stack_limits,
         } = self;
         let crates = crates_passed + crates_failed;
         let mut contracts = if passed + failed == 0 {
@@ -384,8 +417,14 @@ impl Totals {
                 ", crate-wide checks passed {crates_passed}, failed {crates_failed}"
             ));
         }
+        let unjudged = if stack_limits == 0 {
+            String::new()
+        } else {
+            let limits = summary::describe_stack_limits(stack_limits);
+            format!(". This covers the source only, {limits} not judged")
+        };
         print_error(&format!(
-            "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}\n"
+            "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}{unjudged}\n"
         ));
         if errors > 0 || passed + failed + crates == 0 {
             CheckStatus::ToolFailure

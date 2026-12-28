@@ -42,21 +42,17 @@ impl Workspace {
         self.0.join(name)
     }
 
-    /// Writes a request for the entries of these units, given as package, kind and functions
-    pub fn request(
-        &self,
-        name: &str,
-        units: &[(&str, &str, &[&str])],
-    ) -> (PathBuf, MachineRequest) {
+    /// Writes a request for these units, given as package, kind and directory
+    pub fn request(&self, name: &str, units: &[(&str, &str, &str)]) -> (PathBuf, MachineRequest) {
         let records = self.path(&format!("{name}-records"));
         fs::create_dir(&records).unwrap();
         let units = units
             .iter()
-            .map(|(package, kind, entries)| {
+            .map(|(package, kind, directory)| {
                 json!({
                     "package": package,
                     "target": { "kind": kind, "name": package },
-                    "entries": entries,
+                    "directory": self.path(directory),
                 })
             })
             .collect::<Vec<_>>();
@@ -68,8 +64,8 @@ impl Workspace {
     }
 
     /// Compiles one file as the package `app`
-    pub fn compile(&self, name: &str, source: &Path, entries: &[&str], flags: &[&str]) -> Built {
-        let (output, request) = self.run(name, source, entries, flags);
+    pub fn compile(&self, name: &str, source: &Path, flags: &[&str]) -> Built {
+        let (output, request) = self.run(name, source, flags);
         assert!(output.status.success(), "{name} {flags:?} {output:?}");
         let program = self.path(name);
 
@@ -80,18 +76,15 @@ impl Workspace {
         }
     }
 
-    /// Runs the driver on one file, whether or not it accepts the request
-    pub fn run(
-        &self,
-        name: &str,
-        source: &Path,
-        entries: &[&str],
-        flags: &[&str],
-    ) -> (Output, MachineRequest) {
-        let (path, request) = self.request(name, &[("app", "bin", entries)]);
+    /// Runs the driver on one file, whether or not it accepts the file
+    pub fn run(&self, name: &str, source: &Path, flags: &[&str]) -> (Output, MachineRequest) {
+        let (path, request) = self.request(name, &[("app", "bin", "")]);
+        // a file in another directory would show up in the names of symbols and panics
+        let marked = self.path(source.file_name().unwrap().to_str().unwrap());
+        mark(source, &marked);
         let output = clean(&mut Command::new(DRIVER))
             .arg(toolchain().join("bin/rustc"))
-            .arg(source)
+            .arg(marked)
             .args([
                 "--crate-name",
                 "app",
@@ -111,6 +104,7 @@ impl Workspace {
             .arg(self.path(name))
             .env(MACHINE_REQUEST_ENV, path)
             .env("CARGO_PKG_NAME", "app")
+            .env("CARGO_MANIFEST_DIR", self.path(""))
             .output()
             .unwrap();
 
@@ -122,6 +116,19 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Copies a source file and gives each function with `#[entry]` a stack limit
+pub fn mark(from: &Path, to: &Path) {
+    const LIMIT: &str = "#[bloodlust_check_build::v2(schema = 2, effects(), alloc = \"unlimited\", clauses(stack = 7))]";
+
+    let text = fs::read_to_string(from).unwrap();
+    // several threads can compile the same file, so none of them may see a part of it
+    let text = text.replace("#[entry]", LIMIT);
+    if fs::read_to_string(to).is_ok_and(|present| present == text) {
+        return;
+    }
+    fs::write(to, text).unwrap();
 }
 
 /// Removes everything that the environment of this test could change

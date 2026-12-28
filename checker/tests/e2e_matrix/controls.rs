@@ -62,6 +62,8 @@ pub enum Area {
     Variation,
     /// Operations that can wait, their neighbors that cannot, and those that nobody reviewed
     Waiting,
+    /// Stack limits in finished executables
+    Stack,
 }
 
 /// One check and the judgment of every contract in its target

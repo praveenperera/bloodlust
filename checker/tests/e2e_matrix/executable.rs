@@ -1,0 +1,826 @@
+//! Stack limits in finished executables, and the attempts to get a pass from something else
+
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+    thread,
+};
+
+use bloodlust_checker::{
+    machine::{BuildReport, ExecutableReport, Judgment, StackBound},
+    report::CheckReport,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    Control,
+    controls::Area,
+    harness::{Consumer, Profile, stable_cargo},
+    integration::Sequence,
+};
+
+/// Every sequence with its name
+pub const JOBS: [(&str, Sequence); 8] = [
+    ("limits that hold", limits_that_hold),
+    ("limits without a pass", limits_without_a_pass),
+    ("another build than the judged one", other_builds),
+    ("contracts that changed", changed_contracts),
+    ("libraries with one name", libraries_with_one_name),
+    ("ordinary builds next to it", ordinary_builds),
+    ("files at one place", files_at_one_place),
+    ("libraries of another release", libraries_of_another_release),
+];
+
+const CODEC: &str = "packet-codec/src/lib.rs";
+const AGENT: &str = "packet-agent/src/main.rs";
+const EXPECT: &str = "packet-agent/expect.json";
+
+fn control(profile: Profile, name: &str) -> Control {
+    Control {
+        profile,
+        area: Area::Stack,
+        name: name.to_owned(),
+    }
+}
+
+/// Finished `cargo bloodlust build`
+struct Built {
+    status: Option<i32>,
+    result: Value,
+    stderr: String,
+    /// Result file, for `verify`
+    json: PathBuf,
+    /// Where the judged program has to be
+    program: PathBuf,
+}
+
+/// Arguments that differ between the builds of these tests
+struct Request<'a> {
+    bin: &'a str,
+    /// Expectation file below `fixtures/`
+    expect: &'a str,
+    /// Name of the result file
+    json: &'a str,
+    /// Options for the profile, and the directory that belongs to them
+    profile: (&'a [&'a str], &'a str),
+    vars: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> Request<'a> {
+    fn agent(profile: Profile, json: &'a str) -> Self {
+        Self {
+            bin: "packet-agent",
+            expect: EXPECT,
+            json,
+            profile: (profile.args(), profile.directory()),
+            vars: &[],
+        }
+    }
+
+    fn run(&self, consumer: &Consumer) -> Built {
+        let (output, stderr) = self.output(consumer);
+        let json = consumer.path(self.json);
+        let text = fs::read(&json).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
+        let target = consumer.path("consumer/fixtures/target");
+
+        Built {
+            status: output.code(),
+            result: serde_json::from_slice(&text).unwrap(),
+            stderr,
+            json,
+            program: target.join("bloodlust").join(self.profile.1).join(self.bin),
+        }
+    }
+
+    /// Returns the status and the messages, also of a run that cannot write its result
+    fn output(&self, consumer: &Consumer) -> (ExitStatus, String) {
+        let output = consumer
+            .command()
+            .envs(self.vars.iter().copied())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["build", "-p", "packet-agent", "--bin", self.bin])
+            .arg("--manifest-path")
+            .arg(consumer.fixtures().join("Cargo.toml"))
+            .arg("--expect")
+            .arg(consumer.fixtures().join(self.expect))
+            .arg("--json")
+            .arg(consumer.path(self.json))
+            .args(self.profile.0)
+            .output()
+            .unwrap();
+
+        (output.status, String::from_utf8(output.stderr).unwrap())
+    }
+}
+
+impl Built {
+    /// Returns the judged file, and requires that it is where the report and the output say
+    fn report(&self) -> ExecutableReport {
+        let report = serde_json::from_value(self.result.clone());
+        let Ok(BuildReport::Complete { report, .. }) = report else {
+            panic!("{report:?}\n{}", self.stderr);
+        };
+        assert_eq!(report.path, self.program);
+        for line in [
+            format!("file: {}\n", self.program.display()),
+            format!("sha256: {}\n", report.executable()),
+        ] {
+            assert!(self.stderr.contains(&line), "{line}\n{}", self.stderr);
+        }
+
+        *report
+    }
+
+    /// Returns the outcome and the bound of one contract
+    fn root(&self, package: &str, path: &str) -> (Judgment, StackBound) {
+        let report = self.report();
+        let mut targets = report.targets().iter();
+        let target = targets
+            .find(|target| target.build.package.as_str() == package)
+            .unwrap();
+        let mut stacks = target.stacks.iter();
+        let root = stacks.find(|root| root.path().as_str() == path).unwrap();
+
+        (root.outcome(), root.bound().clone())
+    }
+
+    /// Requires that nothing was judged and that no program is left, and returns the reason
+    fn refusal(&self) -> String {
+        assert_eq!(self.status, Some(2), "{}", self.stderr);
+        assert!(!self.program.exists(), "{}", self.stderr);
+        assert!(!self.stderr.contains("result: pass"), "{}", self.stderr);
+        match serde_json::from_value(self.result.clone()) {
+            Ok(CheckReport::ToolFailure { message, .. }) => message,
+            _ => self.stderr.clone(),
+        }
+    }
+}
+
+/// Runs `cargo bloodlust verify`
+fn verify(consumer: &Consumer, artifact: &Path, report: &Path) -> (Option<i32>, String) {
+    let output = consumer
+        .command()
+        .args(["verify", "--artifact"])
+        .arg(artifact)
+        .arg("--report")
+        .arg(report)
+        .output()
+        .unwrap();
+
+    (
+        output.status.code(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn run_program(program: &Path) -> String {
+    let output = Command::new(program).env_clear().output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The application and its library hold with optimization, and have no bound without it
+fn limits_that_hold(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-holds");
+    let checked = consumer
+        .command()
+        .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+        .args(["check", "-p", "packet-agent", "-p", "packet-codec"])
+        .args(["--lib", "--bin", "packet-agent", "--manifest-path"])
+        .arg(consumer.fixtures().join("Cargo.toml"))
+        .arg("--expect")
+        .arg(consumer.fixtures().join(EXPECT))
+        .arg("--json")
+        .arg(consumer.path("check.json"))
+        .args(profile.args())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(checked.stderr).unwrap();
+    assert_eq!(checked.status.code(), Some(0), "{stderr}");
+    for line in [
+        "pass (source only) crate::decode\n",
+        "pass (source only) crate::checksum\n",
+        "2 stack limits were not judged\n",
+    ] {
+        assert!(stderr.contains(line), "{line}\n{stderr}");
+    }
+
+    let built = Request::agent(profile, "result.json").run(&consumer);
+    let outcomes = [
+        built.root("packet-agent", "crate::decode"),
+        built.root("packet-codec", "crate::checksum"),
+    ];
+    match profile {
+        Profile::Dev => {
+            assert_eq!(built.status, Some(1), "{}", built.stderr);
+            assert!(outcomes.iter().all(|(own, _)| *own == Judgment::Unknown));
+            assert!(built.stderr.contains("help: this build is not optimized"));
+        }
+        Profile::Release => {
+            assert_eq!(built.status, Some(0), "{}", built.stderr);
+            for (outcome, bound) in &outcomes {
+                assert_eq!(*outcome, Judgment::Pass, "{bound:?}");
+            }
+            let StackBound::Within { bytes, path } = &outcomes[0].1 else {
+                unreachable!("a pass has a bound");
+            };
+            assert!(*bytes >= 32, "the readings of `decode` are on its stack");
+            assert_eq!(path[0].function, "packet_agent::decode");
+            assert_eq!(path.iter().map(|frame| frame.bytes).sum::<u64>(), *bytes);
+        }
+    }
+    assert_eq!(run_program(&built.program), "sum 84\n");
+
+    let (status, stderr) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, built.status, "{stderr}");
+
+    vec![
+        control(profile, "source check leaves the limits to the build"),
+        control(profile, "application function"),
+        control(profile, "library function in the application"),
+        control(profile, "verify repeats the result"),
+    ]
+}
+
+/// Every reason to withhold a pass, next to a function that has one
+fn limits_without_a_pass(profile: Profile) -> Vec<Control> {
+    use Judgment::{Exceeded, Pass, Unknown};
+
+    const LIBRARY: &str = "`memset` comes from another file";
+    const CALL: &str = "the targets of this call are not known";
+    const JUMP: &str = "the targets of this jump are not known";
+
+    let consumer = Consumer::new("stack-fails");
+    let built = Request {
+        bin: "packet-limits",
+        expect: "packet-agent/expect-limits.json",
+        ..Request::agent(profile, "result.json")
+    }
+    .run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+
+    let optimized = [
+        ("fits", Pass, ""),
+        ("oversized", Exceeded, ""),
+        ("cleared", Unknown, LIBRARY),
+        ("through_pointer", Unknown, JUMP),
+        ("indexed", Unknown, CALL),
+        ("recursive", Unknown, "the function can call itself"),
+        ("guarded", Unknown, CALL),
+    ];
+    let plain = [
+        ("fits", Unknown, CALL),
+        ("oversized", Unknown, LIBRARY),
+        ("cleared", Unknown, LIBRARY),
+        ("through_pointer", Unknown, CALL),
+        ("indexed", Unknown, CALL),
+        ("recursive", Unknown, "the function can call itself"),
+        ("guarded", Unknown, CALL),
+    ];
+    let expected = match profile {
+        Profile::Dev => plain,
+        Profile::Release => optimized,
+    };
+    let controls = expected.map(|(name, outcome, reason)| {
+        let (found, bound) = built.root("packet-agent", &format!("crate::{name}"));
+        assert_eq!(found, outcome, "{name}: {bound:?}");
+        if let StackBound::Unknown(gap) = &bound {
+            assert_eq!(gap.reason.to_string(), reason, "{name}");
+        }
+        control(profile, name)
+    });
+    if profile == Profile::Release {
+        let text = &built.stderr;
+        assert!(text.contains("FAIL crate::oversized\n  BL109 the bound of "));
+        assert!(text.contains(" bytes exceeds the limit of 64\n"), "{text}");
+        assert!(text.contains("the run-time guard of this contract can panic"));
+    }
+
+    controls.into()
+}
+
+/// Only the file of one build has its report, whatever else is at the same place
+fn other_builds(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-builds");
+    let expected = match profile {
+        Profile::Dev => Some(1),
+        Profile::Release => Some(0),
+    };
+    let first = Request::agent(profile, "first.json").run(&consumer);
+    assert_eq!(first.status, expected, "{}", first.stderr);
+    let bytes = fs::read(&first.program).unwrap();
+    let kept = consumer.path("kept");
+    fs::write(&kept, &bytes).unwrap();
+
+    // the second run finds the dependencies of the first, and still judges its own file
+    let again = Request::agent(profile, "again.json").run(&consumer);
+    assert_eq!(again.status, expected, "{}", again.stderr);
+    assert!(!again.stderr.contains("Compiling syn "), "{}", again.stderr);
+    assert!(again.stderr.contains("Compiling packet-codec "));
+    assert_eq!(fs::read(&again.program).unwrap(), bytes);
+
+    // another flag gives another file, which the first report does not cover
+    let flags = Request {
+        vars: &[("RUSTFLAGS", "-C force-frame-pointers=yes")],
+        ..Request::agent(profile, "flags.json")
+    }
+    .run(&consumer);
+    assert_eq!(flags.status, expected, "{}", flags.stderr);
+    assert_ne!(first.report().executable(), flags.report().executable());
+    let refuse = |artifact: &Path, report: &Path, reason: &str| {
+        let (status, stderr) = verify(&consumer, artifact, report);
+        assert_eq!(status, Some(2), "{stderr}");
+        assert!(stderr.contains(reason), "{reason}\n{stderr}");
+        assert!(!stderr.contains("result:"), "{stderr}");
+    };
+    refuse(
+        &flags.program,
+        &first.json,
+        "the executable changed after the build",
+    );
+
+    // a report that somebody edited
+    let forged = consumer.path("forged.json");
+    let forge = |change: fn(&mut Value), reason: &str| {
+        let mut result = first.result.clone();
+        change(&mut result["report"]);
+        fs::write(&forged, result.to_string()).unwrap();
+        refuse(&kept, &forged, reason);
+    };
+    forge(
+        |report| report["targets"][0]["build"]["contracts"][0]["clauses"][0]["limit"] = json!(9999),
+        "the executable has no entries of `packet-agent` from the recorded build",
+    );
+    forge(
+        |report| report["targets"][0]["stacks"][0]["path"] = json!("crate::other"),
+        "the report contradicts the executable",
+    );
+    forge(
+        |report| {
+            report["targets"].as_array_mut().unwrap().pop();
+        },
+        "which no record describes",
+    );
+    forge(
+        |report| report["checker"] = json!("0.0.1"),
+        "is no complete report",
+    );
+
+    // a changed dependency is judged again, although the application is the same
+    consumer.edit(
+        CODEC,
+        "    let mut hash = 0x811c_9dc5_u32;",
+        "    std::hint::black_box([0_u64; 12]);\n    let mut hash = 0x811c_9dc5_u32;",
+    );
+    let larger = Request::agent(profile, "larger.json").run(&consumer);
+    assert_eq!(larger.status, Some(1), "{}", larger.stderr);
+    if profile == Profile::Release {
+        let (outcome, bound) = larger.root("packet-codec", "crate::checksum");
+        assert_eq!(outcome, Judgment::Exceeded, "{bound:?}");
+    }
+
+    // a stripped program has no names, and stripping it later makes it another file
+    consumer.edit(
+        "Cargo.toml",
+        "[workspace.package]",
+        "[profile.small]\ninherits = \"release\"\nlto = true\nstrip = true\npanic = \"abort\"\n\n[workspace.package]",
+    );
+    let small = Request {
+        profile: (&["--profile", "small"], "small"),
+        ..Request::agent(profile, "small.json")
+    }
+    .run(&consumer);
+    let (outcome, bound) = small.root("packet-codec", "crate::checksum");
+    assert_eq!(outcome, Judgment::Exceeded, "{bound:?}");
+    assert_eq!(
+        small.root("packet-agent", "crate::decode").0,
+        Judgment::Pass
+    );
+    let stripped = consumer.path("stripped");
+    let status = Command::new("strip")
+        .arg(&kept)
+        .arg("-o")
+        .arg(&stripped)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    refuse(
+        &stripped,
+        &first.json,
+        "the executable changed after the build",
+    );
+
+    vec![
+        control(profile, "second build reuses no judgment"),
+        control(profile, "changed compiler flag"),
+        control(profile, "edited report"),
+        control(profile, "changed dependency"),
+        control(profile, "stripped program"),
+        control(profile, "program that was stripped later"),
+    ]
+}
+
+/// A contract that differs from the reviewed one ends the build without a program
+fn changed_contracts(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-contracts");
+    let build = || Request::agent(profile, "result.json").run(&consumer);
+    assert!(build().program.exists());
+    let changed = |file: &str, from: &str, to: &str, codes: &[&str]| {
+        let original = consumer.edit(file, from, to);
+        let reason = build().refusal();
+        for code in codes {
+            assert!(reason.contains(code), "{code}\n{reason}");
+        }
+        consumer.write(file, &original);
+    };
+
+    let library = "budget(stack = 64)";
+    changed(CODEC, library, "budget(stack = 65)", &["BL303"]);
+    changed(CODEC, &format!(", {library}"), "", &["BL303"]);
+    let contract = "#[contract(effects(), no_alloc(static), budget(stack = 256))]\n";
+    changed(AGENT, contract, "", &["BL301: crate::decode"]);
+    let agent = fs::read_to_string(consumer.fixtures().join(AGENT)).unwrap();
+    consumer.write(AGENT, &agent.replace("decode(", "decoded("));
+    let reason = build().refusal();
+    for code in ["BL301: crate::decode is", "BL302: crate::decoded has"] {
+        assert!(reason.contains(code), "{code}\n{reason}");
+    }
+    consumer.write(AGENT, &agent);
+    let main = "fn main() {\n";
+    changed(
+        AGENT,
+        main,
+        &format!("{contract}fn late() {{}}\n\n{main}    late();\n"),
+        &["BL302: crate::late"],
+    );
+
+    // two functions in blocks of one function differ only in their order
+    let twins = format!(
+        "fn twins() {{\n    {{\n        {contract}        fn twin() {{}}\n        twin();\n    }}\n    {{\n        {contract}        fn twin() {{}}\n        twin();\n    }}\n}}\n\n{main}    twins();\n"
+    );
+    changed(
+        AGENT,
+        main,
+        &twins,
+        &[
+            "BL302: crate::twins::twin has",
+            "BL302: crate::twins::twin#1 has",
+        ],
+    );
+
+    // a file for the application alone leaves out the contract of the library
+    let reviewed: Value =
+        serde_json::from_str(&fs::read_to_string(consumer.fixtures().join(EXPECT)).unwrap())
+            .unwrap();
+    consumer.write("alone.json", &reviewed["targets"][0].to_string());
+    let alone = Request {
+        expect: "alone.json",
+        ..Request::agent(profile, "alone-result.json")
+    };
+    let reason = alone.run(&consumer).refusal();
+    assert!(
+        reason.contains("missing package `packet-codec`, lib `packet_codec`"),
+        "{reason}"
+    );
+
+    // the driver has no record of a dynamic library, so its limits must not go unnoticed
+    consumer.edit(
+        "packet-codec/Cargo.toml",
+        "[dependencies]",
+        "[lib]\ncrate-type = [\"dylib\"]\n\n[dependencies]",
+    );
+    let reason = build().refusal();
+    assert!(
+        reason.contains("cargo built package `packet-codec`, lib `packet_codec`"),
+        "{reason}"
+    );
+    assert!(reason.contains("needs the `rlib` crate type"), "{reason}");
+
+    vec![
+        control(profile, "raised limit"),
+        control(profile, "removed limit"),
+        control(profile, "removed contract"),
+        control(profile, "renamed function"),
+        control(profile, "added contract"),
+        control(profile, "two contracts with one name"),
+        control(profile, "library without a reviewed entry"),
+        control(profile, "dynamic library"),
+    ]
+}
+
+/// The name of a crate does not decide which library a contract belongs to
+fn libraries_with_one_name(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-names");
+    consumer.edit(
+        "packet-codec/Cargo.toml",
+        "[dependencies]",
+        "[lib]\nname = \"palette\"\n\n[dependencies]",
+    );
+    consumer.edit(
+        "palette/Cargo.toml",
+        "[features]",
+        "[dependencies]\nbloodlust = { path = \"../..\" }\n\n[features]",
+    );
+    consumer.edit(
+        "packet-agent/Cargo.toml",
+        "packet-codec = { path = \"../packet-codec\" }",
+        "packet_codec = { path = \"../packet-codec\", package = \"packet-codec\" }\ncolors = { path = \"../palette\", package = \"palette\" }",
+    );
+    let lock = consumer.edit(
+        "Cargo.lock",
+        "name = \"palette\"\nversion = \"0.0.0\"\n",
+        "name = \"palette\"\nversion = \"0.0.0\"\ndependencies = [\n \"bloodlust\",\n]\n",
+    );
+    assert!(lock.contains("name = \"packet-agent\""));
+    consumer.edit(
+        "Cargo.lock",
+        "dependencies = [\n \"bloodlust\",\n \"packet-codec\",\n]",
+        "dependencies = [\n \"bloodlust\",\n \"packet-codec\",\n \"palette\",\n]",
+    );
+    // the same path with another limit, which only the larger function exceeds
+    consumer.write(
+        "palette/src/lib.rs",
+        "use std::hint::black_box;\n\n#[bloodlust::contract(effects(), no_alloc(static), budget(stack = 16))]\npub fn checksum(value: u8) -> u64 {\n    black_box(&mut [u64::from(value); 8]).iter().sum()\n}\n",
+    );
+    consumer.edit(
+        AGENT,
+        "fn main() {\n",
+        "fn main() {\n    std::hint::black_box(colors::checksum(3));\n",
+    );
+    let text = fs::read_to_string(consumer.fixtures().join(EXPECT)).unwrap();
+    let mut reviewed: Value = serde_json::from_str(&text).unwrap();
+    let targets = reviewed["targets"].as_array_mut().unwrap();
+    let codec = targets
+        .iter_mut()
+        .find(|target| target["package"] == "packet-codec")
+        .unwrap();
+    codec["target"]["name"] = json!("palette");
+    let mut palette = codec.clone();
+    palette["package"] = json!("palette");
+    palette["roots"][0]["clauses"][0]["limit"] = json!(16);
+    targets.push(palette);
+    consumer.write(EXPECT, &reviewed.to_string());
+
+    let built = Request::agent(profile, "result.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let codec = built.root("packet-codec", "crate::checksum").0;
+    let palette = built.root("palette", "crate::checksum").0;
+    match profile {
+        Profile::Dev => assert_eq!((codec, palette), (Judgment::Unknown, Judgment::Unknown)),
+        Profile::Release => assert_eq!((codec, palette), (Judgment::Pass, Judgment::Exceeded)),
+    }
+
+    // without the call, Cargo still builds the library but the program has no part of it
+    consumer.edit(
+        AGENT,
+        "    std::hint::black_box(colors::checksum(3));\n",
+        "",
+    );
+    let unused = Request::agent(profile, "unused.json").run(&consumer);
+    let report = unused.report();
+    let palette = report
+        .targets()
+        .iter()
+        .find(|target| target.build.package.as_str() == "palette")
+        .unwrap();
+    assert!(!palette.in_executable && palette.stacks.is_empty());
+    let note = "not judged: package `palette`, lib `palette` has stack limits";
+    assert!(unused.stderr.contains(note), "{}", unused.stderr);
+
+    // Cargo built it, so its contracts still have to be in the reviewed file
+    let mut linked = reviewed.clone();
+    linked["targets"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|target| target["package"] != "palette");
+    consumer.write("linked.json", &linked.to_string());
+    let reason = Request {
+        expect: "linked.json",
+        ..Request::agent(profile, "linked-result.json")
+    }
+    .run(&consumer)
+    .refusal();
+    assert!(
+        reason.contains("missing package `palette`, lib `palette`"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("also when the program does not use it"),
+        "{reason}"
+    );
+
+    vec![
+        control(profile, "two libraries with one crate name"),
+        control(profile, "library that the program does not use"),
+        control(profile, "unused library without a reviewed entry"),
+    ]
+}
+
+/// The command leaves the files of Cargo alone, and two runs do not mix their results
+fn ordinary_builds(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-cargo");
+    let target = consumer.path("consumer/fixtures/target");
+    let cargo = || {
+        let output = stable_cargo(&target)
+            .args(["build", "--locked", "-p", "packet-agent", "--manifest-path"])
+            .arg(consumer.fixtures().join("Cargo.toml"))
+            .args(profile.args())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        stderr
+    };
+    assert!(cargo().contains("Compiling packet-agent "));
+    let plain = target.join(profile.directory()).join("packet-agent");
+    let before = fs::read(&plain).unwrap();
+
+    let [first, second] = thread::scope(|scope| {
+        let runs = ["first.json", "second.json"].map(|json| {
+            let consumer = &consumer;
+            scope.spawn(move || Request::agent(profile, json).run(consumer))
+        });
+        runs.map(|run| run.join().unwrap())
+    });
+    assert_eq!(
+        first.status, second.status,
+        "{}\n{}",
+        first.stderr, second.stderr
+    );
+    assert_eq!(first.report().executable(), second.report().executable());
+    let (status, stderr) = verify(&consumer, &second.program, &first.json);
+    assert_eq!(status, first.status, "{stderr}");
+
+    assert!(!cargo().contains("Compiling "), "Cargo has to build again");
+    assert_eq!(fs::read(&plain).unwrap(), before);
+    // the program of the ordinary build looks the same to a user, but nobody judged it
+    let (status, stderr) = verify(&consumer, &plain, &first.json);
+    assert_eq!(status, Some(2), "{stderr}");
+
+    // code that counts coverage is no part of the program that ships
+    let coverage = Request {
+        vars: &[("RUSTFLAGS", "-C instrument-coverage")],
+        ..Request::agent(profile, "coverage.json")
+    }
+    .run(&consumer);
+    let reason = coverage.refusal();
+    assert!(reason.contains("the build failed"), "{reason}");
+    assert!(
+        coverage
+            .stderr
+            .contains("cannot judge a stack limit with `-C instrument-coverage`"),
+        "{}",
+        coverage.stderr
+    );
+
+    vec![
+        control(profile, "two builds at the same time"),
+        control(profile, "ordinary build stays fresh"),
+        control(profile, "program of an ordinary build"),
+        control(profile, "coverage build"),
+    ]
+}
+
+/// The program, the result and the reviewed contracts each need a file of their own
+fn files_at_one_place(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-places");
+    let directory = format!("consumer/fixtures/target/bloodlust/{}", profile.directory());
+    let program = consumer.path(&directory).join("packet-agent");
+    let refused = |request: Request<'_>, option: &str| {
+        let built = request.run(&consumer);
+        assert_eq!(built.status, Some(2), "{}", built.stderr);
+        assert!(!built.stderr.contains("result: "), "{}", built.stderr);
+        let expected = format!("`{option}` names the file of the judged program");
+        assert!(built.stderr.contains(&expected), "{}", built.stderr);
+    };
+
+    // the directory does not exist before the first build
+    let plain = format!("{directory}/packet-agent");
+    let around = format!("consumer/fixtures/absent/../../../{directory}/./packet-agent");
+    for json in [&plain, &around] {
+        refused(Request::agent(profile, json), "--json");
+        assert!(fs::read(&program).unwrap().starts_with(b"{"), "no program");
+        fs::remove_file(&program).unwrap();
+        fs::remove_dir(program.parent().unwrap()).unwrap();
+    }
+
+    // a link can lead to that directory before it exists, here through a second link
+    symlink("linked", consumer.path("early")).unwrap();
+    symlink(program.parent().unwrap(), consumer.path("linked")).unwrap();
+    let (status, stderr) = Request::agent(profile, "early/packet-agent").output(&consumer);
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("`--json` names the file of the judged program"),
+        "{stderr}"
+    );
+    assert!(!program.exists(), "a refused run left a file");
+
+    let built = Request::agent(profile, "result.json").run(&consumer);
+    built.report();
+    refused(Request::agent(profile, "linked/packet-agent"), "--json");
+    assert!(
+        fs::read(&program).unwrap().starts_with(b"{"),
+        "the older program looks like the result of the refused run"
+    );
+
+    // the reviewed contracts must survive, whatever they are called
+    let reviewed = fs::read(consumer.fixtures().join(EXPECT)).unwrap();
+    fs::write(&program, &reviewed).unwrap();
+    let expect = format!("target/bloodlust/{}/packet-agent", profile.directory());
+    let request = Request {
+        expect: &expect,
+        ..Request::agent(profile, "reviewed.json")
+    };
+    let result = request.run(&consumer);
+    assert_eq!(result.status, Some(2), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("`--expect` names the file of the judged program"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(fs::read(&program).unwrap(), reviewed);
+
+    // a link to the program is replaced and not followed
+    symlink(&program, consumer.path("link.json")).unwrap();
+    let built = Request::agent(profile, "link.json").run(&consumer);
+    built.report();
+    let (status, stderr) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, built.status, "{stderr}");
+
+    vec![
+        control(profile, "result at the place of the program"),
+        control(profile, "reviewed contracts at the place of the program"),
+        control(profile, "result that was a link to the program"),
+    ]
+}
+
+/// Another release of the library matters only when its contracts are in the build
+fn libraries_of_another_release(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-release");
+    for (file, text) in [
+        (
+            "../../old/Cargo.toml",
+            "[package]\nname = \"bloodlust\"\nversion = \"0.0.1\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("../../old/src/lib.rs", ""),
+        (
+            "legacy/Cargo.toml",
+            "[package]\nname = \"legacy\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\nbloodlust = { path = \"../../../old\" }\n",
+        ),
+        ("legacy/src/lib.rs", "pub fn value() -> u8 {\n    3\n}\n"),
+    ] {
+        let path = consumer.fixtures().join(file);
+        fs::create_dir_all(consumer.fixtures().join("../../old/src")).unwrap();
+        fs::create_dir_all(consumer.fixtures().join("legacy/src")).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    consumer.edit(
+        "Cargo.toml",
+        "    \"palette\",\n",
+        "    \"legacy\",\n    \"palette\",\n",
+    );
+    let target = consumer.path("consumer/fixtures/target");
+    // adds the new packages to the lockfile and leaves the others alone
+    let lock = || {
+        let output = stable_cargo(&target)
+            .args([
+                "metadata",
+                "--offline",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
+            .arg(consumer.fixtures().join("Cargo.toml"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+    };
+    lock();
+    let unused = Request::agent(profile, "unused.json").run(&consumer);
+    assert_eq!(unused.report().targets().len(), 2);
+    assert!(!unused.stderr.contains("Compiling legacy "));
+
+    consumer.edit(
+        "packet-agent/Cargo.toml",
+        "packet-codec = { path = \"../packet-codec\" }",
+        "packet-codec = { path = \"../packet-codec\" }\nlegacy = { path = \"../legacy\" }",
+    );
+    lock();
+    let used = Request::agent(profile, "used.json").run(&consumer);
+    let reason = used.refusal();
+    assert!(
+        reason.contains("`legacy` uses bloodlust 0.0.1, but bloodlust-checker is "),
+        "{reason}"
+    );
+
+    vec![
+        control(profile, "unused member with another release"),
+        control(profile, "library with another release"),
+    ]
+}

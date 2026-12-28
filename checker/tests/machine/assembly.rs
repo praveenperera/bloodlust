@@ -1,13 +1,25 @@
 //! Machine code that a compiler rarely writes, next to a neighbor with one change
 //!
-//! Each function has the C calling convention and comes with a Rust function that calls it
+//! Each function has the C calling convention. Those that can be measured come with a Rust function
+//! that calls it
 
 use std::arch::naked_asm;
 
 type Function = extern "C" fn(u64) -> u64;
 
+macro_rules! wrapper {
+    ($name:ident _) => {};
+    ($name:ident $wrapper:ident) => {
+        #[entry]
+        #[inline(never)]
+        fn $wrapper(n: u64) -> u64 {
+            $name(n)
+        }
+    };
+}
+
 macro_rules! functions {
-    ($($(#[$note:meta])* $name:ident = $wrapper:ident: [$($line:tt),* $(,)?] $(($($operand:tt)*))?;)*) => {
+    ($($(#[$note:meta])* $name:ident = $wrapper:tt: [$($line:tt),* $(,)?] $(($($operand:tt)*))?;)*) => {
         $(
             $(#[$note])*
             #[unsafe(naked)]
@@ -15,10 +27,7 @@ macro_rules! functions {
                 naked_asm!($($line),* $(, $($operand)*)?)
             }
 
-            #[inline(never)]
-            fn $wrapper(n: u64) -> u64 {
-                $name(n)
-            }
+            wrapper!($name $wrapper);
         )*
     };
 }
@@ -109,8 +118,8 @@ functions! {
         "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
     ] (table = sym TABLE);
 
-    keeps_frame_pointer = call_keeps: ["push rbp", "mov ebp, 5", "pop rbp", "mov eax, 1", "ret"];
-    loses_frame_pointer = call_loses: ["lea rbp, [rbp - 64]", "mov eax, 1", "ret"];
+    keeps_frame_pointer = _: ["push rbp", "mov ebp, 5", "pop rbp", "mov eax, 1", "ret"];
+    loses_frame_pointer = _: ["lea rbp, [rbp - 64]", "mov eax, 1", "ret"];
     /// Needs the callee to give back the frame pointer
     trusting = call_trusting: [
         "push rbp", "mov rbp, rsp", "sub rsp, 64", "call {callee}", "mov rsp, rbp", "pop rbp",
@@ -250,7 +259,11 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 42] = [
+    let entries: [(&str, measure::Entry); 46] = [
+        ("call_16", call_16),
+        ("call_64", call_64),
+        ("call_256", call_256),
+        ("call_1024", call_1024),
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
