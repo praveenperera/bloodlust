@@ -162,6 +162,71 @@ fn only_bytes_with_a_value_may_change_their_type() {
         #[root] fn atomic_field(x: &Counted) -> &[u32; 2] { unsafe { transmute(x) } }
         #[root] fn atomic_enum(x: &Only) -> &u32 { unsafe { transmute(x) } }
         #[root] fn atomic_pointer(x: &AtomicU32) -> *mut u32 { x.as_ptr() }
+        #[repr(C, packed)] pub struct Packed(AtomicU32);
+        #[root] fn atomic_copy(x: &AtomicU32) -> u32 { unsafe { std::ptr::read(x) }.into_inner() }
+        #[root] fn atomic_copy_method(x: &AtomicU32) -> u32 {
+            unsafe { std::ptr::from_ref(x).read() }.into_inner()
+        }
+        #[root] fn atomic_copy_unaligned(x: *const Packed) -> u32 {
+            unsafe { std::ptr::read_unaligned(x.cast::<AtomicU32>()) }.into_inner()
+        }
+        #[root] fn atomic_copy_array(x: &[AtomicU32; 1]) -> u32 {
+            let [x] = unsafe { std::ptr::read(x) };
+            x.into_inner()
+        }
+        #[root] fn atomic_copy_field(x: &Counted) -> u32 {
+            unsafe { std::ptr::read(x) }.count.into_inner()
+        }
+        #[root] fn atomic_copy_enum(x: &Only) -> u32 {
+            let Only::One(x) = unsafe { std::ptr::read(x) };
+            x.into_inner()
+        }
+        #[root] fn atomic_copy_kept(x: &ManuallyDrop<AtomicU32>) -> u32 {
+            ManuallyDrop::into_inner(unsafe { std::ptr::read(x) }).into_inner()
+        }
+        #[root] fn atomic_copy_closure(x: &AtomicU32) -> u32 {
+            let read = |x: &AtomicU32| unsafe { std::ptr::read(x) };
+            read(x).into_inner()
+        }
+        #[root] fn atomic_copy_transmute(x: &AtomicU32) -> u32 {
+            unsafe { std::mem::transmute_copy::<_, AtomicU32>(x) }.into_inner()
+        }
+        #[root] fn atomic_copy_to(x: &AtomicU32) -> u32 {
+            let mut y = AtomicU32::new(0);
+            unsafe { std::ptr::copy_nonoverlapping(x, &mut y, 1) };
+            y.into_inner()
+        }
+        #[root] fn atomic_copy_over(x: &AtomicU32) -> u32 {
+            let mut y = AtomicU32::new(0);
+            unsafe { std::ptr::copy(x, &mut y, 1) };
+            y.into_inner()
+        }
+        #[root] fn atomic_copy_maybe(x: &MaybeUninit<AtomicU32>) -> u32 {
+            unsafe { x.assume_init_read() }.into_inner()
+        }
+        #[root] fn mutex_copy(x: &std::sync::Mutex<u32>) -> u32 {
+            unsafe { std::ptr::read(x) }.into_inner().unwrap_or(0)
+        }
+        #[root] fn atomic_replaced(x: &mut AtomicU32) -> u32 {
+            std::mem::replace(x, AtomicU32::new(0)).into_inner()
+        }
+        #[root] fn atomic_swapped(x: &mut AtomicU32) -> u32 {
+            let mut y = AtomicU32::new(0);
+            std::mem::swap(x, &mut y);
+            y.into_inner()
+        }
+        #[root] fn atomic_popped(x: &mut Vec<AtomicU32>) -> Option<u32> {
+            x.pop().map(AtomicU32::into_inner)
+        }
+        #[root] fn atomic_iterated(x: Vec<AtomicU32>) -> u32 {
+            let mut sum = 0;
+            for y in x { sum ^= y.into_inner(); }
+            sum
+        }
+        #[root] fn atomic_unboxed(x: Box<AtomicU32>) -> u32 { (*x).into_inner() }
+        #[root] fn cell_copy(x: &std::cell::Cell<u32>) -> u32 {
+            unsafe { std::ptr::read(x) }.into_inner()
+        }
         #[root] fn atomic_owned(x: &mut AtomicU32) -> u32 { *x.get_mut() }
         #[root] fn atomic_moved(x: AtomicU32) -> AtomicU32 { AtomicU32::new(x.into_inner()) }
         "#,
@@ -176,6 +241,12 @@ fn only_bytes_with_a_value_may_change_their_type() {
         "view",
         "atomic_owned",
         "atomic_moved",
+        "atomic_replaced",
+        "atomic_swapped",
+        "atomic_popped",
+        "atomic_iterated",
+        "atomic_unboxed",
+        "cell_copy",
     ] {
         assert_eq!(
             varies(&format!("crate::{path}")),
@@ -203,4 +274,25 @@ fn only_bytes_with_a_value_may_change_their_type() {
         ["address of a pointer as a number"]
     );
     assert_eq!(varies("crate::atomic_pointer").0, ["storage of an atomic"]);
+    for path in [
+        "atomic_copy",
+        "atomic_copy_method",
+        "atomic_copy_unaligned",
+        "atomic_copy_array",
+        "atomic_copy_field",
+        "atomic_copy_enum",
+        "atomic_copy_kept",
+        "atomic_copy_closure",
+        "atomic_copy_transmute",
+        "atomic_copy_to",
+        "atomic_copy_over",
+        "atomic_copy_maybe",
+        "mutex_copy",
+    ] {
+        let (known, _) = varies(&format!("crate::{path}"));
+        assert!(
+            known.contains(&"copy of an atomic".to_owned()),
+            "{path}: {known:?}"
+        );
+    }
 }

@@ -2880,6 +2880,18 @@
       ]
     },
     {
+      "path": "crate::atomic_copy",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
       "path": "crate::atomic_taken",
       "effects": [],
       "allocation": {
