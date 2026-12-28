@@ -16,7 +16,7 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 
 A broken build, a missing report or a crash of the checker is a tool failure with exit status 2. It says nothing about the contracts.
 
-A contract does not say that a function always returns the same result, is free of panics or isolated from other threads. Shared state, atomics and locks are allowed, unless [`no_block`](#waiting) excludes the locks that can wait or [`deterministic`](#sources-of-variation) excludes all of them.
+A contract does not say that a function always returns the same result, or that it is isolated from other threads. Only [`no_panic`](#no-panic) says something about panics. Shared state, atomics and locks are allowed, unless [`no_block`](#waiting) excludes the locks that can wait or [`deterministic`](#sources-of-variation) excludes all of them.
 
 ## What each part of a contract checks
 
@@ -32,6 +32,7 @@ A contract does not say that a function always returns the same result, is free 
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 | `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
+| `no_panic` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -57,6 +58,41 @@ The compiler decides how much stack a function needs, so only the machine code o
 A function with a stack limit needs one body. The macro refuses type and const parameters and `impl Trait` arguments, and the checker refuses a method of a generic `impl` and an `async fn`. Put the limit on a function that calls the generic one with fixed types. Coverage and profiling builds, `-C linker-plugin-lto` and other targets than x86-64 Linux are refused.
 
 [How the bound is found](architecture.md#stack-bounds-of-an-executable) describes the method and its assumptions.
+
+## No panic
+
+`no_panic` says that a call of this function in one finished executable cannot start or resume a Rust panic, not even one that it would catch itself. [`cargo bloodlust build`](cli.md#build) judges it, and the program has no guard for it.
+
+```rust
+#[contract(effects(), no_alloc(static), budget(stack = 256), no_panic)]
+fn reading(packet: &[u8; 32], index: usize) -> Option<u8> {
+```
+
+The source rarely shows whether a check can fail. `packet[index & 31]` has a check that the compiler removes, so the answer comes from the machine code of the shipped file. A pass holds for this file only, and another compiler or another option can bring a check back.
+
+| Result | Meaning |
+|---|---|
+| `pass` | Every instruction that a call can reach was followed, and none starts a panic |
+| `FAIL` with `BL110` | Some path leads to the start of a panic. The output names the source line where the file has it |
+| `UNKNOWN` with `BL201` | Some code could not be followed. This never becomes a pass |
+
+**A pass is not a promise that the program keeps running.** It does not exclude an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
+
+What to expect in practice:
+
+- An index, a division, `unwrap`, `RefCell::borrow_mut` or `copy_from_slice` is a finding unless the compiler can show that it never fails. Use `get`, `checked_div`, `try_borrow_mut`, or a condition that the compiler understands
+- Allocation is judged by the code that is there. `Vec::push` can panic when the capacity overflows, and a failed allocation calls a hook that the program can replace. `try_reserve` and `pop` pass with the system allocator
+- `sort` and `sort_unstable` are findings, because they panic when an order contradicts itself. The machine code does not show that the order of integers never does
+- Formatting is unknown, because `write!` calls through function pointers. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
+- The C library is known for copying, comparing and filling memory, for `malloc` and its relatives, and for numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call a function of the program when they report an error
+- Recursion and long loops are fine, when all of their code is known
+- The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
+- A build without optimization has checks for arguments that never fail. Use `--release`
+- A program without the standard library, with its own `#[panic_handler]`, gets no answer, because the compiler can copy a short handler into any function
+
+The functions that can have the clause are the same as for a [stack limit](#stack-limits), and so are the refused builds. Code that was inlined into a caller belongs to that caller.
+
+[How a panic is recognized](architecture.md#find-the-start-of-a-panic) describes the method and its assumptions.
 
 ## Generic functions and methods
 

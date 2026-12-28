@@ -23,6 +23,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | No wait for a lock, a thread, a timer or I/O | `effects(), no_block` | Checks the syntax only | Fails when an operation may wait |
 | No listed source of variation, such as addresses or hash order | `effects(), deterministic` | Checks the syntax only | Fails when an operation may vary |
 | A bounded stack for a call | `effects(), budget(stack = 2048)` | Checks the syntax only | Leaves it to `cargo bloodlust build`, which judges the finished executable |
+| No path to a panic | `effects(), no_panic` | Checks the syntax only | Leaves it to `cargo bloodlust build`, which judges the finished executable |
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
@@ -43,6 +44,8 @@ The checker does not look inside the global allocator. When a result lists `allo
 ## Code that must not wait
 
 `budget(stack = n)` is newer than 0.3.3. It limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits).
+
+`no_panic` is newer than 0.3.3 and also needs `cargo bloodlust build`. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
 
 `no_block` is newer than 0.3.3. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
 

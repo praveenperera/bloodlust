@@ -248,9 +248,33 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 cargo bloodlust build --manifest-path Cargo.toml -p demo --bin demo --release --expect stack.json --json target/stack.json
 ```
 
-It judges the stack limits of the binary and of the workspace libraries in it, and nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
+It judges the stack limits and `no_panic` of the binary and of the workspace libraries in it, and nothing else, so keep running `check`. The expectation file has to list every workspace library with contracts that Cargo builds for the binary, even one the program never uses. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
 
 `BL109` means that the bound is larger than the limit, not that a run was seen to need so much. The bytes in front of each function show where it comes from. `BL201` means that there is no bound, and `help` says what to change where that is known. Both exit with 1. Don't raise a limit to hide an unknown, because it stays unknown.
+
+## No panic
+
+After 0.3.3, `no_panic` excludes every path to a panic in one executable. `check` lists it as `not-run`. Judge it with the same `cargo bloodlust build` as a [stack limit](#stack-limits).
+
+```rust
+use bloodlust::contract;
+
+/// Reads the length in front of a message, and nothing when it is too short
+#[contract(effects(), no_alloc(static), no_panic)]
+fn message(bytes: &[u8]) -> Option<&[u8]> {
+    let (size, rest) = bytes.split_first_chunk::<2>()?;
+    rest.get(..usize::from(u16::from_be_bytes(*size)))
+}
+
+fn main() {
+    assert_eq!(message(&[0, 2, 7, 8, 9]), Some(&[7, 8][..]));
+    assert_eq!(message(&[0, 2, 7]), None);
+}
+```
+
+`BL110` lists each place that can panic with its source line and the calls to it. Change the code there, for example to `get`, a checked operation or a condition that the compiler understands. `BL201` means that some code could not be followed, such as a function pointer, a lock or `write!`. Don't call either result a false alarm without a reason from the source. Only a `--release` build is worth judging, because other builds keep checks that never fail. Next to plain `no_alloc`, the finding is the run-time guard, so write `no_alloc(static)`.
+
+A pass covers only panics. It says nothing about aborts, endless loops, signals or the stack.
 
 ## Exit status and setup errors
 
