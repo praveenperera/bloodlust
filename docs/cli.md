@@ -375,7 +375,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit, except for findings about copies and steps, whose [`paths`](#result-file) are examples. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 
