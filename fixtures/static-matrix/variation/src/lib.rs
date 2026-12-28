@@ -491,3 +491,34 @@ pub fn atomic_swap(n: u32) -> u32 {
 pub fn atomic_unknown(value: &AtomicU32, take: fn(&AtomicU32) -> u32) -> u32 {
     take(value)
 }
+
+/// Reads through a pointer without dropping a second copy of the value
+#[contract(effects(), deterministic)]
+pub fn inspect<T>(value: &T) {
+    // SAFETY: the reference supplies a live, aligned value and the duplicate is never used
+    std::mem::forget(unsafe { ptr::read(value) });
+}
+
+/// Copies a value whose storage is known at the call
+#[contract(effects(), deterministic)]
+pub fn inspect_number(value: &u32) {
+    inspect(value);
+}
+
+/// Copies a value that another thread could change
+#[contract(effects(), deterministic)]
+pub fn inspect_atomic(value: &AtomicU32) {
+    inspect(value);
+}
+
+/// Reads a pair with a field supplied by the caller
+#[contract(effects(), deterministic)]
+pub fn inspect_pair<T>(value: &(u32, T)) {
+    inspect(value);
+}
+
+/// Leaves the source of a copy unresolved
+#[contract(effects(), deterministic)]
+pub fn inspect_unknown<T>(value: &T, read: fn(&T)) {
+    read(value);
+}

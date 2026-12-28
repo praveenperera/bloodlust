@@ -251,8 +251,15 @@ impl<'tcx> Walker<'tcx> {
                 RootForm::Generic => {
                     let root = item.def_id.to_def_id();
                     let args = ty::GenericArgs::identity_for_item(self.tcx, root);
-                    self.callers
-                        .insert(root, Caller::new(self.tcx, root, item.path.clone()));
+                    self.callers.insert(
+                        root,
+                        Caller::new(
+                            self.tcx,
+                            root,
+                            item.path.clone(),
+                            item.contract.deterministic,
+                        ),
+                    );
                     self.intern(Invocation {
                         context: Context::Generic(root, None),
                         instance: Instance::new_raw(root, args),
@@ -394,6 +401,14 @@ impl<'tcx> Walker<'tcx> {
             .expect("registered generic root")
             .operations
             .insert(operation);
+    }
+
+    /// Returns the caller whose bounds and parameter names apply to this body
+    pub fn caller(&self, context: Context) -> Option<(DefId, &Caller<'tcx>)> {
+        let Context::Generic(root, _) = context else {
+            return None;
+        };
+        Some((root, &self.callers[&root]))
     }
 
     fn invocation_rule(&self, call: Invocation<'tcx>) -> Option<RuleMatch> {

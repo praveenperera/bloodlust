@@ -252,7 +252,7 @@ Unknown fields, unknown or repeated clauses, repeated roots, repeated features a
 
 `report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-4). `BL303` also has `expected` and `found`, the two policies.
 
-For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
+For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. With `deterministic`, a `call` entry such as `copy of T` also identifies a raw operation whose storage can contain an atomic. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
 
 The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 

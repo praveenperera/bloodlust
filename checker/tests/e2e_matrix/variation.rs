@@ -17,6 +17,38 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    generic(
+        holds("crate::inspect<T>", Area::Variation),
+        &[Operation::Call("copy of T")],
+    ),
+    generic(
+        holds("crate::inspect_pair<T>", Area::Variation),
+        &[Operation::Call("copy of (u32, T)")],
+    ),
+    holds("crate::inspect_number", Area::Variation),
+    breaks(
+        "crate::inspect_atomic",
+        Area::Variation,
+        &[varies(
+            &["::inspect", "::read"],
+            "copy of an atomic",
+            (VARIATION, "std::mem::forget(unsafe { ptr::read(value) })"),
+        )],
+    ),
+    generic(
+        breaks(
+            "crate::inspect_unknown<T>",
+            Area::Variation,
+            &[finding(
+                "BL201",
+                "function-pointer",
+                &[],
+                "call through for<'a> fn(&'a T)",
+                (VARIATION, "read(value)"),
+            )],
+        ),
+        &[],
+    ),
     holds("crate::atomic_cell", Area::Variation),
     holds("crate::atomic_first", Area::Variation),
     breaks(

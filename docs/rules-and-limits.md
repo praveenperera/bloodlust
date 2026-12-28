@@ -376,7 +376,7 @@ Some of these decisions are not obvious.
 - **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first
 - **A `HashMap` fails with a fixed hasher too.** Its order also depends on what the table held before. Use a `BTreeMap`
-- **A generic contract leaves the operations of its parameters to the caller.** They appear under `through its caller`. Check a concrete caller
+- **A generic contract leaves the operations of its parameters to the caller.** For example, a raw read of `T` lists `copy of T` under `through its caller`. Check a concrete caller. Copying a `u32` passes. Copying an `AtomicU32` fails
 - **Constants can hide casts.** The checker follows each stored pointer, including behind references. An address in a number, a union or a field with no known layout gives `BL202`. A call through a constant function pointer with a changed signature gives `BL201` for every contract. Lifetimes can differ and a safe function can have an unsafe pointer type
 - **A raw pointer to a field can reach its neighbors.** When the field and the enclosing storage have different contents, taking the pointer gives `BL202` even if you only read that field. This includes `Rc::as_ptr`. Use a reference, or read the field directly. Reviewed library operations that stay in the field can pass
 - **A wide pointer has a second part.** The checker distinguishes a slice length from a method table or another address. Reading two addresses as a slice pointer gives `BL202`

@@ -48,9 +48,24 @@ pub(super) fn is_atomic<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         .is_some_and(|adt| tcx.is_diagnostic_item(sym::Atomic, adt.did()))
 }
 
-/// Returns whether the storage of a value holds an atomic, outside of what it points to
-pub(super) fn holds_atomic<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
-    !ty.is_freeze(tcx, env) && Shapes { tcx, env }.holds_atomic(ty, 0)
+/// The strongest finding across the fields of a value, excluding what pointers lead to
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum AtomicStorage {
+    Plain,
+    Caller,
+    Unknown,
+    Present,
+}
+
+impl AtomicStorage {
+    pub(super) fn of<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        env: TypingEnv<'tcx>,
+        ty: Ty<'tcx>,
+        supplied: impl Fn(Ty<'tcx>) -> bool,
+    ) -> Self {
+        Shapes { tcx, env }.atomic_storage(ty, 0, &supplied)
+    }
 }
 
 struct Shapes<'tcx> {
@@ -138,21 +153,42 @@ impl<'tcx> Shapes<'tcx> {
         layout.is_sized().then(|| layout.size.bytes())
     }
 
-    fn holds_atomic(&self, ty: Ty<'tcx>, depth: usize) -> bool {
-        if depth == MAX_DEPTH || is_atomic(self.tcx, ty) {
-            return true;
+    fn atomic_storage(
+        &self,
+        ty: Ty<'tcx>,
+        depth: usize,
+        supplied: &impl Fn(Ty<'tcx>) -> bool,
+    ) -> AtomicStorage {
+        use AtomicStorage::{Caller, Plain, Present, Unknown};
+        if ty.is_freeze(self.tcx, self.env) {
+            return Plain;
         }
-        let within = |ty| self.holds_atomic(ty, depth + 1);
+        if depth == MAX_DEPTH || is_atomic(self.tcx, ty) {
+            return Present;
+        }
+        let within = |ty| self.atomic_storage(ty, depth + 1, supplied);
         match *ty.kind() {
             ty::Adt(adt, args) => adt
                 .all_fields()
-                .any(|field| self.field(field, args).is_none_or(within)),
+                .map(|field| self.field(field, args).map_or(Present, within))
+                .max()
+                .unwrap_or(Plain),
             ty::Array(element, _) | ty::Slice(element) | ty::Pat(element, _) => within(element),
-            ty::Tuple(fields) => fields.iter().any(within),
-            ty::Closure(_, args) => args.as_closure().upvar_tys().iter().any(within),
-            // the caller picks this type, and its concrete calls are judged on their own
-            ty::Param(_) | ty::Alias(..) => false,
-            _ => !ty.is_freeze(self.tcx, self.env),
+            ty::Tuple(fields) => fields.iter().map(within).max().unwrap_or(Plain),
+            ty::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .map(within)
+                .max()
+                .unwrap_or(Plain),
+            // a Copy type cannot contain an atomic by value
+            ty::Param(_) | ty::Alias(..) if self.tcx.type_is_copy_modulo_regions(self.env, ty) => {
+                Plain
+            }
+            ty::Param(_) | ty::Alias(..) if supplied(ty) => Caller,
+            ty::Param(_) | ty::Alias(..) => Unknown,
+            _ => Present,
         }
     }
 
