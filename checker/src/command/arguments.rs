@@ -28,7 +28,7 @@ Usage:
   cargo bloodlust disable
   cargo bloodlust check --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
-      --expect <path> --json <path> [--timeout <seconds>]
+      --expect <path> [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -83,7 +83,7 @@ pub(super) enum Invocation {
 pub(super) struct CheckArguments {
     pub(super) selection: Selection,
     pub(super) expect: PathBuf,
-    pub(super) json: PathBuf,
+    pub(super) json: Option<PathBuf>,
 }
 
 /// Arguments of `inventory`
@@ -528,7 +528,7 @@ impl Options {
     fn check(&self) -> Result<CheckArguments, UsageError> {
         Ok(CheckArguments {
             selection: self.selection()?,
-            json: self.json()?,
+            json: self.has(Flag::Json).then(|| self.json()).transpose()?,
             expect: self.required(Flag::Expect)?.into(),
         })
     }

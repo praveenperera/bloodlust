@@ -82,7 +82,7 @@ The path of a contract includes its modules, as in `crate::video::fade`.
 
 The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. After a change to a contract, run `cargo bloodlust review` with the selection options and `--expect expect.json`. It shows each difference and leaves the file alone. Add `--accept` only after someone has read that difference, because it approves whatever the code says now. Never use it to make a check pass. `inventory --out` never replaces a file. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
-The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
+The result goes to standard error, after Cargo's progress, and to the JSON file if you give `--json`. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
 
 ```sh
 cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --expect expect.json --json target/bloodlust.json

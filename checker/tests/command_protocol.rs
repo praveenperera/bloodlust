@@ -484,6 +484,31 @@ fn json_path(value: &mut Value, pointer: &str, new: Value) {
 // complete runs
 
 #[test]
+fn check_without_json_keeps_the_text_and_exit_status() {
+    for status in 0..=2 {
+        let mut setup = Setup::new(&format!("text-only-{status}"));
+        match status {
+            1 => fail_draw(
+                &mut setup.report,
+                "BL102",
+                json!({"kind":"potential-allocation"}),
+                json!({"effects":[], "may_allocate":true, "may_wait":false, "may_vary":false, "unknowns":[]}),
+            ),
+            2 => setup.expect = json!({}),
+            _ => {}
+        }
+        let text = setup.run(&CHECK[..11]);
+        assert_eq!(text.code, Some(status), "{}", text.stderr);
+        assert_eq!(text.result, "result of an earlier run");
+        let saved = setup.check();
+        assert_eq!(saved.code, text.code);
+        assert!(!text.stderr.is_empty());
+        assert_eq!(text.stderr, saved.stderr);
+        assert_eq!(text.stdout, saved.stdout);
+    }
+}
+
+#[test]
 fn passing_run_is_complete() {
     let setup = Setup::new("pass");
     let outcome = setup.check();
@@ -2260,7 +2285,7 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
         (&[], "a subcommand is missing"),
         (&["bloodlust"], "a subcommand is missing"),
         (&["bloodlust", "judge"], "unknown subcommand `judge`"),
-        (&CHECK[..11], "`--json` is required"),
+        (&CHECK[..12], "`--json` needs a value"),
         (&twice, "`--json` is given more than once"),
     ];
     for (args, reason) in cases {
@@ -2271,7 +2296,16 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
         assert!(!setup.path("other.json").exists());
     }
 
+    let mut build = CHECK[..11].to_vec();
+    build[1] = "build";
+    Setup::new("build-needs-json")
+        .run(&build)
+        .unrecorded_failure("`--json` is required");
     let help = Setup::new("help").run(&["bloodlust", "--help"]);
+    assert!(
+        help.stdout
+            .contains("--expect <path> [--json <path>] [--timeout <seconds>]")
+    );
     assert_eq!(help.code, Some(0));
     assert!(
         help.stdout

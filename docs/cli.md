@@ -121,7 +121,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | `--no-default-features` | Leave out the default features |
 | `--all-features` | Enable every feature. Cannot be combined with the two options above |
 | `--expect <path>` | Reviewed expectation file. Required, never written |
-| `--json <path>` | Result file, replaced in one step. Missing directories are created. Required |
+| `--json <path>` | Optional. Save the result in one step, creating missing directories. Without it, the text and exit status stay the same |
 | `--timeout <seconds>` | Limit for the whole run, 1800 by default |
 
 `--option=value` is accepted for the long options. Repeated package and target names count once. Other repeated options, unknown options, empty values and conflicting arguments are errors.
