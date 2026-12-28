@@ -9,7 +9,7 @@
 
 Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood) programming language to Rust. Put a contract on a function to say what it may do and how much, and Bloodlust checks it.
 
-- `requires` checks inputs and `ensures` checks results [on each call](docs/rules-and-limits.md#conditions), including in release builds
+- `requires` checks inputs and `ensures` checks results [on each call](docs/rules-and-limits.md#conditions), including in release builds. Use [Kani](docs/verification.md#conditions) to prove the same checks for a range of inputs
 - `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)

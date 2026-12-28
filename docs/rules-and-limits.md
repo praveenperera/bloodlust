@@ -56,7 +56,7 @@ Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluat
 - Give the result a new name or use `|_|`. Compare primitive results, or test a `Result` with `is_ok()` or `is_err()`, or an `Option` with `is_some()` or `is_none()`. There are no user functions, overloaded operators, macros, casts or indexing in conditions.
 - With `ensures`, pass only integers, booleans and references. Return an owned `Copy` value. The macro uses a closure to catch normal exits. It rejects explicit `#[track_caller]`, borrowed return types, `impl Trait` results and `-> !` with this clause. Use an ordinary synchronous Rust function with a body. A `const fn` cannot run these checks.
 
-Only a contract made entirely of conditions may omit `effects(...)`. It makes no source claim. Add `effects()` to ask the checker to exclude services. All source checks include the guards under the usual rules for panic handling. No check assumes a condition holds. See [counts](counts.md).
+Only a contract made entirely of conditions may omit `effects(...)`. It makes no source claim. Add `effects()` to ask the checker to exclude services. All source checks include the guards under the usual rules for panic handling. No check assumes a condition holds. See [counts](counts.md) and the [Kani recipe](verification.md#conditions).
 
 ## Generic functions and methods
 

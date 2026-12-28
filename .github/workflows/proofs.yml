@@ -16,6 +16,7 @@ on:
       - "Cargo.lock"
       - "src/**"
       - "tests/scratch_trace.rs"
+      - "bloodlust-macros/**"
       # analysis of the checker, and the test of its assumptions
       - "checker/Cargo.toml"
       - "checker/Cargo.lock"
@@ -117,6 +118,8 @@ jobs:
           cargo kani setup
       - name: just prove-steps
         run: just prove-steps
+      - name: just prove-conditions
+        run: just prove-conditions
 
   bounds:
     name: prove-bounds

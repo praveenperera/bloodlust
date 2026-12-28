@@ -36,6 +36,7 @@ You need none of this to use the library or the command. The proofs add no depen
 | Bounds | Adding, joining and comparing counts is right for all `u64` values. An overflow or an unknown never becomes a number | Kani |
 | Bounds | A count that satisfies the local rules is an upper bound for every finite execution. A cycle without a successful charge is always reported | Lean, on a model. [Tests](../checker/tests/bounds/README.md#reproduce) compare the solver with it |
 | Steps | [Each operation](steps.md#verify-the-accounting) spends exactly what it should, for every `u64` limit and balance. A loan cannot spend more than its parent has | Kani |
+| Conditions | [Three functions](#conditions) satisfy their result checks for all allowed inputs in the stated ranges. Their callers meet the requirements | Kani |
 
 - [**Kani**](https://model-checking.github.io/kani/) and [**Verus**](https://github.com/verus-lang/verus) prove the source that you compile, not a copy. Kani has bounds, which are listed below. Verus has none here, so its results hold for graphs of every size
 - [**Lean**](https://lean-lang.org) proves a [description of the allocator](../proofs/scratch/lean/Scratch/Model.lean), a model. It has no bounds, but it is not the code
@@ -69,6 +70,32 @@ The model is a separate text, so it has to be tied to the code. A test records a
 - The borrow checker ends every borrow before `reset` or the end of a scope. [Programs that must not compile](../tests/scratch_ui.rs) test this
 - A buffer does not wrap around the end of the address space, which Rust guarantees for every allocation
 - Kani does not check the aliasing rules for references. Miri checks them for the tests in this repository
+
+## Conditions
+
+Run `just prove-conditions` to check the [guarded functions and their callers](../proofs/conditions/lib.rs). The recipe tests them on stable Rust first. It then runs four Kani harnesses and requires all 15 covers.
+
+To check a function of your own, put `#[requires_fn(frame_input)]` directly below its `#[contract(...)]`. This generates a private function from the same input expression. It takes only the inputs the expression reads, in declaration order, without a receiver. For an inherent method, call the helper on the type. Without the extra attribute there is no helper. Ordinary contracts need no Kani dependency, feature or configuration.
+
+```rust,ignore
+#[cfg(kani)]
+#[kani::proof]
+fn payload() {
+    let n: u16 = kani::any();
+    kani::assume(frame_input(n));
+    kani::cover!(true, "entry");
+    let r = frame_end(n);
+    kani::cover!(true, "return");
+    kani::cover!(n == 0 && r == 7, "empty");
+    kani::cover!(n == 4096 && r == 4103, "full");
+}
+```
+
+Only the callee proof assumes the requirement. Its real function checks the result, including arithmetic, with the same assertion as a release build. In each caller, **assert** `frame_input(n)` before calling `frame_end(n)`. Never assume the result. Give the caller an independent input range so that an accidental restriction of the callee fails the proof.
+
+The examples cover all `u16` payload lengths, byte slices with symbolic contents and lengths from 0 through 9, and all `u8` positions of a method that changes its argument. The proof covers allowed inputs within those bounds. It does not establish that the written condition describes every intended use or that the macro works for every function.
+
+A missing harness, empty domain, missed cover, timeout or reachable unsupported operation gives no proof. Kani can list unsupported operations in unreachable code. It fails if the harness reaches them. The [recipe](../proofs/conditions/prove.sh) also rejects a wrong answer, a narrower domain, a contradiction and a missing return cover for each function.
 
 ## The checker
 
@@ -113,6 +140,7 @@ just prove          # everything
 just prove-checker  # the analysis of the checker
 just prove-scratch  # the scratch allocator
 just prove-steps    # the accounting of work budgets
+just prove-conditions  # input and result checks on real functions
 just prove-bounds   # the limits on counts and cycles
 ```
 
@@ -120,7 +148,7 @@ The proofs are not part of `just accept`, because most contributors do not have 
 
 | Tool | Needed for | Install |
 |---|---|---|
-| Kani 0.68.0 | Scratch, steps, bounds | `cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup` |
+| Kani 0.68.0 | Scratch, steps, bounds, conditions | `cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup` |
 | Lean | Scratch, bounds | [elan](https://elan.lean-lang.org), which picks the version from [`lean-toolchain`](../proofs/scratch/lean/lean-toolchain) |
 | Verus 0.2026.12.20.7c69201 | Checker | [The release](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.20.7c69201), with `verus` and `cargo-verus` on your `PATH` |
 
