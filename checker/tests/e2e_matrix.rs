@@ -23,13 +23,15 @@ use crate::{
 
 #[path = "e2e_matrix/controls.rs"]
 mod controls;
+#[path = "e2e_matrix/duties.rs"]
+mod duties;
 #[path = "e2e_matrix/harness.rs"]
 mod harness;
 #[path = "e2e_matrix/integration.rs"]
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 18] = [
+const EXPECTED: [(Area, usize); 19] = [
     (Area::Downstream, 28),
     (Area::Positive, 13),
     (Area::ServiceFamily, 8),
@@ -47,6 +49,7 @@ const EXPECTED: [(Area, usize); 18] = [
     (Area::Maps, 63),
     (Area::Variation, 265),
     (Area::Waiting, 93),
+    (Area::Duties, 315),
     (Area::Generic, 27),
 ];
 

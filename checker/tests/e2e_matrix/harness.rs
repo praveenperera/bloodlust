@@ -1027,6 +1027,65 @@ fn workspace_requires_a_judgment_even_for_the_runtime_and_its_macro() {
 }
 
 #[test]
+fn workspace_counts_crates_that_must_finish_their_values() {
+    let project = Consumer::new("duties");
+    let root = project.root.path("consumer/duties");
+    for name in ["kept", "lost", "plain"] {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2024'\n[dependencies]\nbloodlust={{path='../..'}}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['kept','lost','plain']\n",
+    )
+    .unwrap();
+    let write = |name: &str, text: &str| {
+        fs::write(root.join(name).join("src/lib.rs"), text).unwrap();
+    };
+    let finishes = "pub fn end(duty: bloodlust::linear::Duty) { duty.fulfil() }";
+    write("kept", finishes);
+    write("lost", "pub fn end(_: bloodlust::linear::Duty) {}");
+    write("plain", "pub fn nothing() {}");
+    reuse::cargo(&root, &["generate-lockfile"]);
+
+    // no function has a contract, and the crates with a duty are judged anyway
+    let workspace = ["--workspace"];
+    let (inventory, _) = batch_command(&root, "inventory", &workspace, 0);
+    for entry in inventory["targets"].as_array().unwrap() {
+        assert_eq!(entry["roots"], serde_json::json!([]));
+        let requested = match entry["package"].as_str().unwrap() {
+            "plain" => Value::Null,
+            _ => serde_json::json!(["bloodlust::linear::Duty"]),
+        };
+        assert_eq!(entry["must_finish"], requested);
+    }
+    let (_, text) = batch_command(&root, "check", &workspace, 1);
+    assert_eq!(
+        text.lines().last(),
+        Some(
+            "total: targets judged 2, without contracts 1, with errors 0, no contracts were judged, crate-wide checks passed 1, failed 1"
+        )
+    );
+    write("lost", finishes);
+    batch_command(&root, "check", &workspace, 0);
+
+    // the last duty of a crate cannot disappear unnoticed, and neither can a first one appear
+    for (changed, text, restored) in [
+        ("kept", "pub fn end() {}", finishes),
+        ("plain", finishes, "pub fn nothing() {}"),
+    ] {
+        write(changed, text);
+        let (_, text) = batch_command(&root, "check", &workspace, 2);
+        assert!(text.contains("BL304"), "{changed}: {text}");
+        write(changed, restored);
+    }
+}
+
+#[test]
 fn workspace_empty_targets_are_neutral_only_when_reviewed_and_contract_free() {
     let project = Consumer::new("mixed");
     let root = project.root.path("consumer/mixed");

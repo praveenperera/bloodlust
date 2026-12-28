@@ -15,6 +15,7 @@ use crate::{
         Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED, VARIATION,
         WAITING,
     },
+    duties::every_way,
     harness::{
         Consumer, Profile, Selection, Target, TempDir, check_fixture, fixtures,
         plain_library_build, refuse_fixture, stable_cargo,
@@ -25,7 +26,7 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 11] = [
+pub const JOBS: [(&str, Sequence); 12] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited engine", edited_engine),
@@ -37,6 +38,7 @@ pub const JOBS: [(&str, Sequence); 11] = [
     ("generated source", generated_source),
     ("calls to change", calls_to_change),
     ("call identity", call_identity),
+    ("values that must be finished", every_way),
 ];
 
 const PALETTE: &str = "palette/src/lib.rs";

@@ -1,0 +1,227 @@
+//! Values that must be finished, in every way that a program can lose or keep one
+//!
+//! The fixture says itself what has to happen. Each function in `dropped`, `escaped` and `unsure`
+//! needs a finding of that kind, and nothing in `kept` and `everyday` may have any. `refused` holds the
+//! correct programs that the guide calls out of reach, and `open` generic code without a use. A new
+//! function there is a new control, so none can be forgotten
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
+
+use serde_json::Value;
+
+use crate::{
+    Control,
+    controls::Area,
+    harness::{Checked, Profile, Selection, Target, check_fixture, fixtures},
+};
+
+const DUTIES: Selection = Selection {
+    package: "matrix-duties",
+    target: Target::Lib,
+    features: "",
+    expect: "static-matrix/duties/expect.json",
+};
+const HANDLES: Selection = Selection {
+    package: "matrix-handles",
+    target: Target::Lib,
+    features: "",
+    expect: "static-matrix/handles/expect.json",
+};
+
+/// What the name of a module in the fixtures promises about each of its functions
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Dropped,
+    Escaped,
+    Unsure,
+    Kept,
+    Everyday,
+    Refused,
+    Open,
+}
+
+impl Fate {
+    /// Everything that both fixtures have
+    const COMMON: [Self; 4] = [Self::Dropped, Self::Escaped, Self::Unsure, Self::Kept];
+    const ALL: [Self; 7] = [
+        Self::Dropped,
+        Self::Escaped,
+        Self::Unsure,
+        Self::Kept,
+        Self::Everyday,
+        Self::Refused,
+        Self::Open,
+    ];
+
+    const fn module(self) -> &'static str {
+        match self {
+            Self::Dropped => "dropped",
+            Self::Escaped => "escaped",
+            Self::Unsure => "unsure",
+            Self::Kept => "kept",
+            Self::Everyday => "everyday",
+            Self::Refused => "refused",
+            Self::Open => "open",
+        }
+    }
+
+    /// Whether the findings of one function are what the module promises
+    fn holds(self, found: &[Self]) -> bool {
+        match self {
+            // a loss can come with a gap behind the same call
+            Self::Dropped | Self::Escaped => found.contains(&self),
+            Self::Unsure => !found.is_empty() && found.iter().all(|fate| *fate == self),
+            Self::Refused => !found.is_empty(),
+            Self::Kept | Self::Everyday | Self::Open => found.is_empty(),
+        }
+    }
+}
+
+/// Reads what happened to the value, and requires the code that belongs to it
+fn fate(finding: &Value) -> Fate {
+    let reason = &finding["reason"];
+    let fate = if reason == "dropped" {
+        Fate::Dropped
+    } else if reason.get("escaped").is_some() {
+        Fate::Escaped
+    } else {
+        assert!(reason.get("unknown").is_some(), "{finding}");
+        Fate::Unsure
+    };
+    let code = finding["code"].as_str().unwrap();
+    match fate {
+        Fate::Unsure => assert!(matches!(code, "BL201" | "BL202"), "{finding}"),
+        _ => assert_eq!(code, "BL103", "{finding}"),
+    }
+
+    fate
+}
+
+/// Checks both fixtures, the second with the two types that only a manifest asks for
+pub fn every_way(profile: Profile) -> Vec<Control> {
+    [
+        (DUTIES, "duties", "bloodlust::linear::Duty", &Fate::ALL[..]),
+        (
+            HANDLES,
+            "handles",
+            "std::thread::JoinHandle, std::io::BufWriter",
+            &Fate::COMMON[..],
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(selection, directory, followed, fates)| {
+        controls(
+            profile,
+            directory,
+            followed,
+            fates,
+            &check_fixture(selection, profile),
+        )
+    })
+    .collect()
+}
+
+fn controls(
+    profile: Profile,
+    directory: &str,
+    followed: &str,
+    expected: &[Fate],
+    checked: &Checked,
+) -> Vec<Control> {
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    assert!(
+        checked
+            .stderr
+            .contains(&format!("FAIL whole crate, must finish: {followed}\n")),
+        "{}",
+        checked.stderr
+    );
+    let obligations = &checked.result["report"]["obligations"];
+    assert_eq!(obligations["outcome"], "fail");
+
+    let mut found = BTreeMap::<String, Vec<Fate>>::new();
+    for finding in obligations["findings"].as_array().unwrap() {
+        found
+            .entry(control_name(finding))
+            .or_default()
+            .push(fate(finding));
+    }
+
+    let open = obligations["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(control_name)
+        .collect::<BTreeSet<_>>();
+
+    let mut controls = Vec::new();
+    let mut wrong = Vec::new();
+    for &expected in expected {
+        for name in functions(directory, expected) {
+            let fates = found.remove(&name).unwrap_or_default();
+            let is_open = open.contains(&name);
+            let is_open_right = match expected {
+                Fate::Open => is_open,
+                Fate::Kept | Fate::Everyday => !is_open,
+                Fate::Dropped | Fate::Escaped | Fate::Unsure | Fate::Refused => true,
+            };
+            if !expected.holds(&fates) || !is_open_right {
+                wrong.push(format!("{name}: {fates:?}, open: {is_open}"));
+            }
+            controls.push(Control {
+                profile,
+                area: Area::Duties,
+                name: format!("{directory}::{name}"),
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{}", checked.stderr);
+    assert!(found.is_empty(), "findings outside of a control: {found:?}");
+
+    controls
+}
+
+/// Returns the control that a finding belongs to, as in `dropped::replaced`
+///
+/// Closures and items inside of a control count for it, so the path can go on behind the name or
+/// stand inside of a longer label
+fn control_name(finding: &Value) -> String {
+    let label = finding["function"].as_str().unwrap();
+    let start = Fate::ALL
+        .iter()
+        .find_map(|fate| label.find(&format!("::{}::", fate.module())))
+        .unwrap_or_else(|| panic!("not in a control: {finding}"));
+
+    label[start + 2..]
+        .split("::")
+        .take(2)
+        .map(|part| {
+            let end = part.find(|c: char| !c.is_alphanumeric() && c != '_');
+            &part[..end.unwrap_or(part.len())]
+        })
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Lists the functions at the top of one module of a fixture
+fn functions(directory: &str, fate: Fate) -> Vec<String> {
+    let module = fate.module();
+    let path = fixtures().join(format!("static-matrix/{directory}/src/{module}.rs"));
+    let text = fs::read_to_string(path).unwrap();
+    let names = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("pub ")?;
+            let line = line.strip_prefix("async ").unwrap_or(line);
+            let name = line.strip_prefix("fn ")?;
+            let end = name.find(|c: char| !c.is_alphanumeric() && c != '_')?;
+            Some(format!("{module}::{}", &name[..end]))
+        })
+        .collect::<Vec<_>>();
+    assert!(!names.is_empty(), "no control in {module}");
+
+    names
+}
