@@ -1,9 +1,9 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "conditional-growth",
   "target": {"kind": "bin", "name": "conditional-growth"},
   "features": [],
   "roots": [
-    {"path": "crate::append", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::append", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }

@@ -1,16 +1,16 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "feature-selection",
   "target": {"kind": "lib", "name": "feature_selection"},
   "features": ["budget"],
   "roots": [
-    {"path": "crate::doubled", "effects": [], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::fill_static", "effects": [], "allocation": {"kind": "none-static-only"}},
-    {"path": "crate::copy_static", "effects": [], "allocation": {"kind": "none-static-only"}},
-    {"path": "crate::indirect", "effects": [], "allocation": {"kind": "none-static-only"}},
-    {"path": "crate::stamped", "effects": [], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::filled", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::outer", "effects": [], "allocation": {"kind": "none-static-only"}},
-    {"path": "crate::copied", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::doubled", "effects": [], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::fill_static", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []},
+    {"path": "crate::copy_static", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []},
+    {"path": "crate::indirect", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []},
+    {"path": "crate::stamped", "effects": [], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::filled", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::outer", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []},
+    {"path": "crate::copied", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }

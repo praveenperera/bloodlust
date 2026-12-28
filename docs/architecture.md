@@ -138,7 +138,7 @@ What a budget covers is listed in [Rules and limits](rules-and-limits.md#what-a-
 
 The module contains no unsafe code and no panicking destructor. [`tests/linear_ui.rs`](../tests/linear_ui.rs) compiles every way out of a scope without a receipt, such as a discard, `forget`, a bare `?`, a second finish or the receipt of another scope. It requires the exact error for each one. Every rejected program has a sibling with the same setup that must compile. [`tests/linear.rs`](../tests/linear.rs) covers what valid scopes do at run time, including unwinding.
 
-## Marker attribute, schema 1
+## Marker attribute, schema 2
 
 The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. The driver adds the request path to rustc’s tracked environment inputs of the selected unit. Each invocation has a different request, so Cargo checks that unit again. An ordinary build never contains a marker.
 
@@ -149,28 +149,32 @@ The examples below use `bloodlust_check` for the tool name. This is also the nam
 One marker is added to the function. The instrumented body stays the same in both builds.
 
 ```text
-marker  = "#[bloodlust_check::v1(schema = 1, " effects ", " alloc [ ", copies = " u64 ] [ ", steps" ] ")]"
+marker  = "#[bloodlust_check::v2(schema = 2, " effects ", " alloc ", " clauses ")]"
 effects = "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
         | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
+clauses = "clauses(" [ clause { ", " clause } ] ")"
+clause  = "copies = " u64 | "steps"
 u64     = unsuffixed decimal integer literal
 ```
 
 ```rust,ignore
-#[bloodlust_check::v1(schema = 1, effects(clock), alloc = "unlimited")]
-#[bloodlust_check::v1(schema = 1, effects(), alloc = "none")]
-#[bloodlust_check::v1(schema = 1, effects(), alloc = "none-static-only")]
-#[bloodlust_check::v1(schema = 1, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096)]
+#[bloodlust_check::v2(schema = 2, effects(clock), alloc = "unlimited", clauses())]
+#[bloodlust_check::v2(schema = 2, effects(), alloc = "none", clauses())]
+#[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses())]
+#[bloodlust_check::v2(schema = 2, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096, clauses(copies = 1, steps))]
 ```
 
-The macro writes fields in this order and services in the order of the `service` rule. The driver accepts any order and rejects everything else that differs.
+`clauses` holds every clause besides services and allocation, so a new clause needs no new marker schema. An older driver rejects it as unknown. The macro rejects the syntax of a clause until a checker for it exists.
+
+The macro writes fields in this order, services in the order of the `service` rule and clauses in the order of the `clause` rule. The driver accepts any order and rejects everything else that differs.
 
 | Rejected | By |
 |---|---|
-| A second marker on one item, a repeated, missing or unknown field, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
+| A second marker on one item, a repeated, missing or unknown field or clause, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
 | Any kind except `limited` with a heap limit, `limited` without one | `Contract::try_from(MarkerRecord)` |
 
@@ -321,7 +325,7 @@ A copy review is independent of the service rule. Missing reviews yield unknown 
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 
-The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. The optional `bound_findings` field lists failures of the new clauses. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
+The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. A broken limit appears in `findings` and in `checks`. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
 
 ### Diagnostics
 
@@ -345,10 +349,10 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 
 An unknown has a dimension of `effects`, `allocation` or `both`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit. Either way it is listed in `inferred.unknowns`.
 
-### Expectation file, schema 1
+### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
-The optional `copies` field is an unsigned 64-bit count. `no_copy` and `budget(copies = 0)` both emit zero. The optional boolean `steps` requires each cycle to spend from the caller’s budget when true. It defaults to false. Older readers reject the extra fields.
+The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -368,7 +372,7 @@ The command runs `cargo check` from the verified toolchain. Rustc writes depende
 | `RUSTC_WORKSPACE_WRAPPER` | Empty |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
 | `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile |
-| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-1) sets it only for the selected unit |
+| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-2) sets it only for the selected unit |
 | `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
 
 The analysis driver sets its own incremental directory for the selected unit.
@@ -395,7 +399,7 @@ The request file contains a `DriverRequest` or an array of requests with a commo
 
 ```json
 {
-  "schema": 3,
+  "schema": 4,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -421,21 +425,21 @@ For automatic checks the wrapper compares the ordered arguments in the driver’
 
 Cargo gives each build script a private output directory. For a differing `-L native=` argument, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in `cargo::rustc-link-search=native=` and `cargo:rustc-link-search=native=` lines. Other output must match byte for byte.
 
-### Driver report, schema 3
+### Driver report, schema 4
 
-[`checker/tests/golden/driver-report-v3.json`](../checker/tests/golden/driver-report-v3.json) is the reference.
+[`checker/tests/golden/driver-report-v4.json`](../checker/tests/golden/driver-report-v4.json) is the reference.
 
 | Field | Content |
 |---|---|
 | `schema`, `rules_version` | Versions that must equal those of the command |
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
-| `roots[]` | `path`, `declared`, `check_mode`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, optional `bound_findings`, `verdict` |
+| `roots[]` | `path`, `declared`, `checks`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
 | `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
-| `roots[].findings[]` | `code`, `violation`, `sources`, `omitted` and `witnesses` |
+| `roots[].checks[]` | `clause`, `evidence` and `outcome` for each request of the contract. See [Result file](cli.md#result-file) |
+| `roots[].findings[]` | `code`, `violation`, `sources`, `omitted`, and `witnesses` for services and allocation or `paths` for copies and steps |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
-| `roots[].bound_findings` | Failures of checker-only limits as `copies`, `steps` and `creation`, each a code or `null`. Absent when none apply. See [Result file](cli.md#result-file) |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
@@ -446,7 +450,9 @@ Each witness has a sequence of `steps` with the callee, its `owner`, kind, contr
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 
-A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, check modes, verdicts and root counts are derived, then compared with the stored values.
+A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
+
+`evidence` has two values because two kinds of evidence exist today. A result for one entry of a finished executable and a result of a prover get their own values together with the tool that produces them. They never reuse `source`. A run-time check is `not-run` in every report of the command, since it runs no program.
 
 A report without roots parses and has the verdict `pass`. The command returns an inventory mismatch for missing roots or a separate `no-contracts` outcome for an explicitly empty target in a group. Never use a driver report as the result of a check.
 

@@ -517,7 +517,8 @@ impl<'a> Reached<'a> {
 }
 
 /// Marks a function the way the macro does, with an empty contract
-const MARK: &str = r#"#[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")]"#;
+const MARK: &str =
+    r#"#[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = "none", clauses())]"#;
 
 fn marked(text: &str) -> String {
     text.replace("#[root]", MARK)
@@ -541,13 +542,13 @@ fn every_rule_names_a_definition_of_the_pinned_library() {
 fn markers_become_roots_even_when_unused() {
     let checked = analyze(
         r#"
-        #[bloodlust_check_run_1::v1(schema = 1, effects(clock, fs), alloc = "unlimited")]
+        #[bloodlust_check_run_1::v2(schema = 2, effects(clock, fs), alloc = "unlimited", clauses())]
         fn unused_private() {}
 
         pub mod scene {
-            #[bloodlust_check_run_1::v1(bytes = 4096, alloc = "limited", effects(), allocations = 4, schema = 1)]
+            #[bloodlust_check_run_1::v2(bytes = 4096, alloc = "limited", effects(), allocations = 4, schema = 2, clauses())]
             pub fn draw() {
-                #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")]
+                #[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = "none", clauses())]
                 fn nested() {}
             }
         }
@@ -593,60 +594,93 @@ fn markers_become_roots_even_when_unused() {
 fn malformed_markers_are_protocol_failures() {
     let cases = [
         (
-            r#"schema = 2, effects(), alloc = "none""#,
-            "marker schema 2 is not supported",
+            r#"schema = 3, effects(), alloc = "none", clauses()"#,
+            "marker schema 3 is not supported",
         ),
-        (r#"effects(), alloc = "none""#, "field `schema` is missing"),
         (
-            r#"schema = 1, alloc = "none""#,
+            r#"effects(), alloc = "none", clauses()"#,
+            "field `schema` is missing",
+        ),
+        (
+            r#"schema = 2, alloc = "none", clauses()"#,
             "field `effects` is missing",
         ),
-        ("schema = 1, effects()", "field `alloc` is missing"),
         (
-            r#"schema = 1, schema = 1, effects(), alloc = "none""#,
+            "schema = 2, effects(), clauses()",
+            "field `alloc` is missing",
+        ),
+        (
+            r#"schema = 2, schema = 2, effects(), alloc = "none", clauses()"#,
             "field `schema` is repeated",
         ),
         (
-            r#"schema = 1, effects(), alloc = "none", extra = 1"#,
+            r#"schema = 2, effects(), alloc = "none", extra = 1, clauses()"#,
             "unknown field `extra`",
         ),
         (
-            r#"schema = 1, effects(gpu), alloc = "none""#,
+            r#"schema = 2, effects(gpu), alloc = "none", clauses()"#,
             "`gpu` is not a valid service",
         ),
         (
-            r#"schema = 1, effects(fs, fs), alloc = "none""#,
+            r#"schema = 2, effects(fs, fs), alloc = "none", clauses()"#,
             "service `fs` is listed more than once",
         ),
         (
-            r#"schema = 1, effects(), alloc = "some""#,
+            r#"schema = 2, effects(), alloc = "some", clauses()"#,
             "allocation kind `some` is not supported",
         ),
         (
-            r#"schema = 1, effects(), alloc = "none", bytes = 1"#,
+            r#"schema = 2, effects(), alloc = "none", bytes = 1, clauses()"#,
             "cannot have numeric limits",
         ),
         (
-            r#"schema = 1, effects(), alloc = "limited""#,
+            r#"schema = 2, effects(), alloc = "limited", clauses()"#,
             "needs `allocations`, `bytes` or both",
         ),
         (
-            r#"schema = 1, effects(), alloc = "limited", bytes = 1u64"#,
+            r#"schema = 2, effects(), alloc = "limited", bytes = 1u64, clauses()"#,
             "unsuffixed decimal",
         ),
         (
-            r#"schema = 1, effects(), alloc = "limited", bytes = 0x10"#,
+            r#"schema = 2, effects(), alloc = "limited", bytes = 0x10, clauses()"#,
             "unsuffixed decimal",
         ),
         (
-            r#"schema = 1, effects(), alloc = "limited", bytes = 18446744073709551616"#,
+            r#"schema = 2, effects(), alloc = "limited", bytes = 18446744073709551616, clauses()"#,
             "unsuffixed decimal",
         ),
-        (r#"schema = 1 effects(), alloc = "none""#, "expected `,`"),
+        (
+            r#"schema = 2 effects(), alloc = "none", clauses()"#,
+            "expected `,`",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none""#,
+            "field `clauses` is missing",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", steps, clauses()"#,
+            "unknown field `steps`",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(steps, steps)"#,
+            "field `steps` is repeated",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(copies)"#,
+            "expected `=`",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(no_panic)"#,
+            "unknown clause `no_panic`",
+        ),
+        (
+            r#"schema = 1, effects(), alloc = "none", clauses()"#,
+            "marker schema 1 is not supported, expected 2",
+        ),
     ];
     for (fields, expected) in cases {
         let error = try_analyze(&format!(
-            "#[bloodlust_check_run_1::v1({fields})] fn draw() {{}}"
+            "#[bloodlust_check_run_1::v2({fields})] fn draw() {{}}"
         ));
         let error = error
             .err()
@@ -664,11 +698,11 @@ fn malformed_markers_are_protocol_failures() {
             "only an item can carry a marker",
         ),
         (
-            "#[bloodlust_check_run_1::v2()] fn draw() {}".to_owned(),
-            "unknown attribute `v2`",
+            "#[bloodlust_check_run_1::v1()] fn draw() {}".to_owned(),
+            "unknown attribute `v1`",
         ),
         (
-            "#[bloodlust_check_run_1::v1] fn draw() {}".to_owned(),
+            "#[bloodlust_check_run_1::v2] fn draw() {}".to_owned(),
             "arguments in parentheses",
         ),
     ];
@@ -689,7 +723,7 @@ fn unsupported_items_stay_visible_as_failed_roots() {
         #[root] unsafe fn unchecked() {}
         #[root] extern "C" fn foreign() {}
         #[root] const fn evaluated() {}
-        #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none-static-only")]
+        #[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = "none-static-only", clauses())]
         const fn identity<T>(value: T) -> T { value }
         #[root] struct Data;
         #[root] fn lifetimes<'a>(a: &'a str, _: &str) -> &'a str { a }
@@ -1035,7 +1069,7 @@ fn dependency_bodies_are_walked_without_inline_hints() {
         #[inline(never)] pub fn shade(night: bool) -> u32 { if night { settings() } else { 1 } }
         fn settings() -> u32 { std::fs::read("settings").map_or(0, |bytes| bytes.len() as u32) }
         pub fn clean() -> u32 { 1 }
-        #[bloodlust_check_run_1::v1(schema = 1, effects(), alloc = "none")] pub fn own_contract() {}
+        #[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = "none", clauses())] pub fn own_contract() {}
         "#,
     );
     let checked = analyze_with(

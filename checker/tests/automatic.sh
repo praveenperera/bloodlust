@@ -24,7 +24,7 @@ cp "$repo/Cargo.lock" .
 printf '[workspace]\n[package]\nname="probe"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nbloodlust={path="%s"}\nhelper={path="dep"}\n' "$repo" >Cargo.toml
 printf '[package]\nname="helper"\nversion="0.1.0"\nedition="2024"\n' >dep/Cargo.toml
 printf '#[bloodlust::contract(effects())]\npub fn run() { helper::work(); }\n' >src/lib.rs
-echo '{"schema":1,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"}}]}' >expect.json
+echo '{"schema":2,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"},"clauses":[]}]}' >expect.json
 printf '# keep me\n[build]\njobs = 2\n' >original
 cp original .cargo/config.toml
 chmod 600 .cargo/config.toml
@@ -93,7 +93,7 @@ cargo check
 cargo bloodlust enable
 finding BL101
 cp expect.json original-expect
-jq '.roots[0] += {"copies":0,"steps":true}' original-expect >expect.json
+jq '.roots[0].clauses = [{"kind":"copies","limit":0},{"kind":"steps"}]' original-expect >expect.json
 printf '#[bloodlust::contract(effects(), no_copy, steps)]\npub fn run(b: &[u8]) { drop(b.to_vec()); drop(bloodlust::Steps::new(1)); loop {} }\n' >src/lib.rs
 finding BL104
 finding BL105

@@ -22,13 +22,17 @@ use crate::{
 use crate::{
     graph::{EdgeKind, EdgePath, Owner, SourceLocation, Unknown, UnknownDimension},
     policy::{
-        AllocationCheckMode, CompilerCommit, Contract, FeatureSet, HostTriple, PackageName,
-        Profile, RootPath, RuleId, RunId, Service, ServiceSet, Target,
+        CompilerCommit, Contract, FeatureSet, HostTriple, PackageName, Profile, RootPath, RuleId,
+        RunId, Service, ServiceSet, Target,
     },
 };
 
+mod checks;
 #[cfg(verus_only)]
 pub mod proof;
+mod stored;
+
+pub use checks::{Basis, Check, Clause, Outcome};
 
 #[cfg(verus_only)]
 verus! {
@@ -40,7 +44,7 @@ verus! {
 
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
 #[cfg_attr(verus_only, verus_verify)]
-pub const REPORT_SCHEMA: u32 = 3;
+pub const REPORT_SCHEMA: u32 = 4;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
@@ -379,14 +383,8 @@ impl TryFrom<EvidenceWire> for Evidence {
 }
 
 /// Violation with its evidence
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "FindingWire", into = "FindingWire")]
-#[cfg_attr(
-    verus_only,
-    verus_verify,
-    verifier::external_derive(Serialize),
-    verifier::external_derive(Deserialize)
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Finding {
     violation: Violation,
     evidence: Evidence,
@@ -421,48 +419,6 @@ impl Finding {
     /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
     pub fn witnesses(&self) -> &[Witness] {
         self.evidence.witnesses()
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FindingWire {
-    omitted: u64,
-    code: DiagnosticCode,
-    violation: Violation,
-    sources: NonZeroU64,
-    witnesses: Vec<Witness>,
-}
-
-impl From<Finding> for FindingWire {
-    fn from(finding: Finding) -> Self {
-        Self {
-            code: finding.violation.code(),
-            violation: finding.violation,
-            omitted: finding.evidence.sources.get() - finding.evidence.witnesses.len() as u64,
-            sources: finding.evidence.sources,
-            witnesses: finding.evidence.witnesses,
-        }
-    }
-}
-
-impl TryFrom<FindingWire> for Finding {
-    type Error = ReportError;
-
-    fn try_from(wire: FindingWire) -> Result<Self, Self::Error> {
-        if wire.code != wire.violation.code() {
-            return Err(ReportError::WrongCode(wire.code.as_str()));
-        }
-
-        Ok(Self::new(
-            wire.violation,
-            EvidenceWire {
-                sources: wire.sources,
-                omitted: wire.omitted,
-                witnesses: wire.witnesses,
-            }
-            .try_into()?,
-        ))
     }
 }
 
@@ -520,7 +476,7 @@ pub enum CheckScope {
 
 /// Judged root
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RootReportWire", into = "RootReportWire")]
+#[serde(try_from = "stored::Root", into = "stored::Root")]
 #[cfg_attr(
     verus_only,
     verus_verify,
@@ -697,50 +653,19 @@ impl RootReport {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(
-    verus_only,
-    verus_verify,
-    verifier::external_derive(Serialize),
-    verifier::external_derive(Deserialize)
-)]
+/// Claims of a stored report that have to follow from its facts before anyone can use them
+#[cfg_attr(verus_only, verus_verify)]
 struct RootReportWire {
-    #[serde(
-        default,
-        skip_serializing_if = "crate::quantities::BoundFindings::is_empty"
-    )]
     bound_findings: crate::quantities::BoundFindings,
     bounds: crate::quantities::Quantities,
     path: RootPath,
     scope: CheckScope,
     declared: Contract,
-    check_mode: AllocationCheckMode,
     inferred: Inferred,
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
     findings: Vec<Finding>,
-    // without this attribute a missing field would read as a promise
-    #[serde(deserialize_with = "Option::deserialize")]
     exhaustion: Option<Evidence>,
     verdict: Verdict,
-}
-
-impl From<RootReport> for RootReportWire {
-    fn from(report: RootReport) -> Self {
-        Self {
-            check_mode: report.declared.allocation.check_mode(),
-            verdict: report.verdict(),
-            bound_findings: report.bounds.findings(report.declared),
-            bounds: report.bounds,
-            path: report.path,
-            scope: report.scope,
-            declared: report.declared,
-            inferred: report.inferred,
-            rule_hits: report.rule_hits,
-            findings: report.findings,
-            exhaustion: report.exhaustion,
-        }
-    }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -755,7 +680,6 @@ impl TryFrom<RootReportWire> for RootReport {
             &&& wire.claims_pass() <==> report.passes()
         }))]
     fn try_from(wire: RootReportWire) -> Result<Self, Self::Error> {
-        let mode = wire.check_mode;
         let verdict = wire.verdict;
         #[cfg(verus_only)]
         proof! { stored_sets_are_sound(wire.inferred); }
@@ -769,7 +693,6 @@ impl TryFrom<RootReportWire> for RootReport {
         )?
         .with_bounds(wire.bounds);
         if wire.bound_findings != report.bounds.findings(report.declared)
-            || mode != report.declared.allocation.check_mode()
             || verdict != report.verdict()
         {
             return Err(ReportError::DerivedFieldMismatch);
@@ -1079,7 +1002,10 @@ pub enum ReportError {
     /// A diagnostic code belongs to another violation
     #[error("diagnostic code {0} does not match its violation")]
     WrongCode(&'static str),
-    /// A stored verdict, mode or count disagrees with the data it summarizes
+    /// A finding lacks the kind of evidence that its violation needs
+    #[error("a finding about a call needs `witnesses` and no `paths`")]
+    WrongEvidence,
+    /// A stored verdict, check or count disagrees with the data it summarizes
     #[error("a derived field does not match the data it summarizes")]
     DerivedFieldMismatch,
 }
@@ -1324,7 +1250,10 @@ mod tests {
 
     use super::{CheckReport, DiagnosticCode, DriverReport, DriverRequest, Verdict};
 
-    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v3.json");
+    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v4.json");
+
+    /// Change to a report and the expected reason
+    type Edit = (fn(&mut Value), &'static str);
 
     fn rejected(edit: fn(&mut Value), message: &str) {
         let mut value: Value = from_str(GOLDEN).unwrap();
@@ -1372,18 +1301,18 @@ mod tests {
             "unknown field `through_caller`",
         );
         rejected(|v| v["schema"] = json!(1), "schema 1");
-        rejected(|v| v["schema"] = json!(2), "schema 2");
+        rejected(|v| v["schema"] = json!(3), "schema 3");
         rejected(
-            |v| v["roots"][1]["declared"]["copies"] = json!(0),
+            |v| v["roots"][1]["declared"]["clauses"] = json!([{"kind": "copies", "limit": 0}]),
             "derived field",
         );
         rejected(
-            |v| v["roots"][1]["declared"]["steps"] = json!(true),
+            |v| v["roots"][1]["declared"]["clauses"] = json!([{"kind": "steps"}]),
             "derived field",
         );
         // a failing graph cannot hide a missing copy finding on the same root
         rejected(
-            |v| v["roots"][0]["declared"]["copies"] = json!(0),
+            |v| v["roots"][0]["declared"]["clauses"] = json!([{"kind": "copies", "limit": 0}]),
             "derived field",
         );
         rejected(|v| v["rules_version"] = json!(2), "rules version 2");
@@ -1439,12 +1368,110 @@ mod tests {
         rejected(|v| v["compiler_commit"] = json!("ac83"), "commit hash");
     }
 
+    /// Golden report whose second root breaks both limits of its clauses
+    fn beyond_limits() -> Value {
+        let at = |line: u64| json!({"function": "crate::copy_frame", "site": {"file": "src/main.rs", "line": line, "column": 5}});
+        let copies = json!({"kind": "finite", "maximum": 2});
+        let none = json!({"kind": "finite", "maximum": 0});
+        let counts = json!({"allocations": copies, "copies": copies, "relocations": none});
+        let copy = |line| json!({"movement": {"kind": "copy", "buffer": "u8"}, "name": "alloc::slice::[]::to_vec", "path": [at(line)]});
+        let mut value: Value = from_str(GOLDEN).unwrap();
+        let root = &mut value["roots"][1];
+        root["declared"]["clauses"] = json!([{"kind": "copies", "limit": 1}, {"kind": "steps"}]);
+        root["bounds"] = json!({
+            "kind": "checked",
+            "prefixes": counts,
+            "returns": counts,
+            "operations": [copy(8), copy(9)],
+            "steps": {
+                "coverage": {"kind": "unknown", "reason": "inline-assembly", "at": at(10), "cycles": []},
+                "created": [[at(11)]],
+                "library": [],
+            },
+        });
+        let checks = root["checks"].as_array_mut().unwrap();
+        checks.push(json!({"clause": "copies", "evidence": "source", "outcome": "finding"}));
+        checks.push(json!({"clause": "steps", "evidence": "source", "outcome": "finding"}));
+        root["findings"] = json!([
+            {
+                "code": "BL104", "violation": {"kind": "copy-limit"},
+                "sources": 2, "omitted": 0, "paths": [[at(8)], [at(9)]],
+            },
+            {
+                "code": "BL202",
+                "violation": {"kind": "unknown-steps", "reason": "inline-assembly"},
+                "sources": 1, "omitted": 0, "paths": [[at(10)]],
+            },
+            {
+                "code": "BL106", "violation": {"kind": "fresh-budget"},
+                "sources": 1, "omitted": 0, "paths": [[at(11)]],
+            },
+        ]);
+        root["verdict"] = json!("fail");
+        value["stats"]["failed_roots"] = json!(2);
+        value
+    }
+
+    #[test]
+    fn broken_limits_are_stored_as_findings() {
+        let original = beyond_limits();
+        let report: DriverReport = from_value(original.clone()).unwrap();
+        assert_eq!(report.roots()[1].verdict(), Verdict::Fail);
+        assert_eq!(to_value(&report).unwrap(), original);
+
+        let edits: [Edit; 9] = [
+            (|root| root["findings"] = json!([]), "derived field"),
+            (
+                |root| {
+                    root["findings"].as_array_mut().unwrap().remove(1);
+                },
+                "derived field",
+            ),
+            (
+                |root| root["checks"][2]["outcome"] = json!("pass"),
+                "derived field",
+            ),
+            (
+                |root| {
+                    root["checks"].as_array_mut().unwrap().pop();
+                },
+                "derived field",
+            ),
+            (|root| root["verdict"] = json!("pass"), "derived field"),
+            (
+                |root| root["findings"][0]["paths"] = json!([]),
+                "derived field",
+            ),
+            (
+                |root| root["findings"][0]["code"] = json!("BL105"),
+                "BL105 does not match",
+            ),
+            (
+                |root| {
+                    let again = root["findings"][0].clone();
+                    root["findings"].as_array_mut().unwrap().push(again);
+                },
+                "derived field",
+            ),
+            (
+                |root| root["findings"][0]["violation"] = json!({"kind": "copy-limit", "note": 1}),
+                "did not match any variant",
+            ),
+        ];
+        for (edit, message) in edits {
+            let mut value = beyond_limits();
+            edit(&mut value["roots"][1]);
+            let error = from_value::<DriverReport>(value).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
     #[test]
     fn check_reports_need_a_version_and_a_difference() {
         let report: Value = from_str(GOLDEN).unwrap();
         let mismatch = json!({
             "result": "inventory-mismatch",
-            "schema": 3,
+            "schema": 4,
             "mismatches": [{"code": "BL301", "path": "crate::draw"}],
             "report": report,
         });
@@ -1465,7 +1492,7 @@ mod tests {
     #[test]
     fn requests_need_an_absolute_report_path() {
         let request = json!({
-            "schema": 3,
+            "schema": 4,
             "run_id": "0193-a",
             "report_path": "/tmp/run/report.json",
             "package": "frame-demo",

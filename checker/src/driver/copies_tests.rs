@@ -45,11 +45,11 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
     "#
     .replace(
         "#[root]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
     )
     .replace(
         "#[allowed]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1))]"#,
     );
     let roots = reports(analyze(&text));
     for root in &roots {
@@ -120,9 +120,9 @@ fn buffer_operations_are_logical_and_keep_their_call_sites() {
 #[test]
 fn missing_copy_review_is_local_to_the_new_clause() {
     let text = r#"
-        #[bloodlust_check_run_1::v1(schema=1,effects(env),alloc="unlimited")]
+        #[bloodlust_check_run_1::v2(schema=2,effects(env),alloc="unlimited",clauses())]
         fn plain() { drop(std::env::var_os("HOME")); }
-        #[bloodlust_check_run_1::v1(schema=1,effects(env),alloc="unlimited",copies=2)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(env),alloc="unlimited",clauses(copies=2))]
         fn limited() { drop(std::env::var_os("HOME")); }
     "#;
     let roots = reports(analyze(text));
@@ -201,7 +201,7 @@ fn more_slice_and_pointer_forms_and_their_negative_controls() {
 fn an_unreviewed_library_transfer_is_not_free() {
     let roots = reports(analyze(
         r#"
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]
         fn repeat(bytes:&[u8], n:usize) -> Vec<u8> { bytes.repeat(n) }
     "#,
     ));
@@ -348,7 +348,7 @@ use std::sync::Arc;
     use crate::driver::tests::{ExpansionLimits, Source, Workspace, try_analyze_in};
     let text = source.replace(
         "#[root]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
     );
     for is_inlined in [false, true] {
         let source = Source {
@@ -723,11 +723,11 @@ fn collection_destinations_and_direct_transfers() {
     let text = text
         .replace(
             "#[zero]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
         )
         .replace(
             "#[one]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1))]"#,
         );
     let mut failures = vec![];
     for is_inlined in [false, true] {
@@ -879,7 +879,7 @@ fn pointer_wrappers_charge_the_underlying_transfer_once() {
         .map(|(i, call)| {
             format!(
                 r#"
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]
         fn transfer_{i}(p:*mut u8,q:*mut u8,n:usize){{unsafe{{{call}}}}}
     "#
             )
@@ -975,11 +975,11 @@ fn collectors_charge_only_the_buffers_they_fill() {
     let text = text
         .replace(
             "#[zero]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
         )
         .replace(
             "#[one]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1))]"#,
         );
     for is_inlined in [false, true] {
         let source = Source {
@@ -1075,7 +1075,7 @@ fn filling_with_one_value_copies_no_buffer() {
     let count = text.matches("#[root]").count();
     let text = text.replace(
         "#[root]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
     );
     let mut failures = vec![];
     for is_inlined in [false, true] {

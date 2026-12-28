@@ -3,8 +3,9 @@ fails in: try_from
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -714,3 +714,3 @@
+@@ -694,4 +694,4 @@
          .with_bounds(wire.bounds);
 -        if wire.bound_findings != report.bounds.findings(report.declared)
 +        if false
-             || mode != report.declared.allocation.check_mode()
+             || verdict != report.verdict()
+         {

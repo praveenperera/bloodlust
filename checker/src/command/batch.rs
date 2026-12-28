@@ -10,9 +10,7 @@ use super::{
     summary, write_result,
 };
 use crate::{
-    policy::{
-        EXPECTATION_SCHEMA, ExpectationError, ExpectationFile, FeatureSet, PackageName, Target,
-    },
+    policy::{ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target},
     report::{CheckReport, DriverReport, ReportSchema, Verdict},
 };
 
@@ -21,21 +19,32 @@ struct Inventory {
     targets: Vec<Entry>,
 }
 
+/// Reads every entry of the `targets` array with `parse`
+pub(super) fn parse_entries<T>(
+    file: &[u8],
+    parse: fn(&[u8]) -> serde_json::Result<T>,
+) -> serde_json::Result<Vec<T>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire<'a> {
+        #[serde(borrow)]
+        targets: Vec<&'a RawValue>,
+    }
+
+    let wire: Wire<'_> = serde_json::from_slice(file)?;
+    wire.targets
+        .into_iter()
+        .map(|raw| {
+            let entry = raw.get().as_bytes();
+            parse(entry).map_err(|error| entry_error(file, entry, parse, error))
+        })
+        .collect()
+}
+
 impl Inventory {
     fn parse(file: &[u8]) -> serde_json::Result<Self> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire<'a> {
-            #[serde(borrow)]
-            targets: Vec<&'a RawValue>,
-        }
+        let targets = parse_entries(file, Entry::parse)?;
 
-        let wire: Wire<'_> = serde_json::from_slice(file)?;
-        let mut targets = Vec::with_capacity(wire.targets.len());
-        for raw in wire.targets {
-            let entry = raw.get().as_bytes();
-            targets.push(Entry::parse(entry).map_err(|error| entry_error(file, entry, error))?);
-        }
         Ok(Self { targets })
     }
 
@@ -51,29 +60,34 @@ impl Inventory {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Entry {
+pub(super) enum Entry {
     Reviewed(ExpectationFile),
     Unjudged(UnjudgedTarget),
 }
 
 #[derive(Serialize)]
-struct UnjudgedTarget {
-    package: PackageName,
-    target: Target,
-    features: FeatureSet,
-    roots: UnjudgedRoots,
+pub(super) struct UnjudgedTarget {
+    pub(super) package: PackageName,
+    pub(super) target: Target,
+    pub(super) features: FeatureSet,
+    pub(super) roots: UnjudgedRoots,
 }
 
 /// An empty list records an observed absence. Null says the checker could not look
 #[derive(Serialize)]
 #[serde(untagged)]
-enum UnjudgedRoots {
+pub(super) enum UnjudgedRoots {
     Empty([(); 0]),
     Unknown(()),
 }
 
 /// Reparse only the failed entry with its original line and column in the file
-fn entry_error(file: &[u8], entry: &[u8], error: serde_json::Error) -> serde_json::Error {
+fn entry_error<T>(
+    file: &[u8],
+    entry: &[u8],
+    parse: fn(&[u8]) -> serde_json::Result<T>,
+    error: serde_json::Error,
+) -> serde_json::Error {
     #[derive(Deserialize)]
     struct Identity {
         package: PackageName,
@@ -89,7 +103,7 @@ fn entry_error(file: &[u8], entry: &[u8], error: serde_json::Error) -> serde_jso
         }
     }
     padded.extend_from_slice(entry);
-    let error = Entry::parse(&padded).err().unwrap_or(error);
+    let error = parse(&padded).err().unwrap_or(error);
     match serde_json::from_slice::<Identity>(entry) {
         Ok(id) => serde_json::Error::custom(format!("{}: {error}", label(&id.package, &id.target))),
         Err(_) => error,
@@ -97,20 +111,16 @@ fn entry_error(file: &[u8], entry: &[u8], error: serde_json::Error) -> serde_jso
 }
 
 impl Entry {
-    fn parse(raw: &[u8]) -> serde_json::Result<Self> {
+    pub(super) fn parse(raw: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Shape {
             package: PackageName,
             target: Target,
             features: FeatureSet,
-            #[serde(default = "current_schema")]
-            schema: u32,
+            #[serde(default, rename = "schema")]
+            _schema: ExpectationSchema,
             roots: Value,
-        }
-
-        const fn current_schema() -> u32 {
-            EXPECTATION_SCHEMA
         }
 
         // keep the original object so the single-target parser still sees duplicate fields
@@ -118,12 +128,9 @@ impl Entry {
             package,
             target,
             features,
-            schema,
             roots,
+            ..
         } = serde_json::from_slice(raw)?;
-        if schema != EXPECTATION_SCHEMA {
-            return Err(serde_json::Error::custom(ExpectationError::Schema(schema)));
-        }
         let roots = match roots {
             Value::Null => UnjudgedRoots::Unknown(()),
             Value::Array(roots) if roots.is_empty() => UnjudgedRoots::Empty([]),
@@ -142,18 +149,33 @@ impl Entry {
         }))
     }
 
-    fn identity(&self) -> (&PackageName, &Target) {
+    pub(super) fn identity(&self) -> (&PackageName, &Target) {
         match self {
             Self::Reviewed(file) => (file.package(), file.target()),
             Self::Unjudged(entry) => (&entry.package, &entry.target),
         }
     }
 
-    fn judge(&self, report: DriverReport) -> Outcome {
-        let features = match self {
+    pub(super) fn features(&self) -> &FeatureSet {
+        match self {
             Self::Reviewed(file) => file.features(),
             Self::Unjudged(entry) => &entry.features,
-        };
+        }
+    }
+
+    /// Returns the contracts, or nothing when the checker could not look for them
+    pub(super) fn roots(&self) -> Option<&[ExpectedRoot]> {
+        match self {
+            Self::Reviewed(file) => Some(file.roots()),
+            Self::Unjudged(entry) => match entry.roots {
+                UnjudgedRoots::Empty([]) => Some(&[]),
+                UnjudgedRoots::Unknown(()) => None,
+            },
+        }
+    }
+
+    fn judge(&self, report: DriverReport) -> Outcome {
+        let features = self.features();
         if features != &report.build().features {
             return Outcome::failure(CommandError::ForeignExpectation {
                 field: "features",
@@ -194,13 +216,13 @@ impl Entry {
     fn changed(&self) -> Outcome {
         let (package, target) = self.identity();
         Outcome::failure(CommandError::Coverage(format!(
-            "{} changed, run `inventory` and review it again",
+            "{} changed, run `review`",
             label(package, target)
         )))
     }
 }
 
-fn label(package: &PackageName, target: &Target) -> String {
+pub(super) fn label(package: &PackageName, target: &Target) -> String {
     format!("package `{package}`, {}", describe_target(target))
 }
 

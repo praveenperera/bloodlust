@@ -1,21 +1,21 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "matrix-clean",
   "target": {"kind": "lib", "name": "matrix_clean"},
   "features": [],
   "roots": [
-    {"path": "crate::rotate_sum", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::no_storage", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::caught_sum", "effects": [], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::first_use", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::overridden_method", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::invoked_closure", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::operator_and_conversion", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::recursion_without_sink", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::permitted_clock", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::closed_file", "effects": ["fs"], "allocation": {"kind": "none"}},
-    {"path": "crate::harmless_names", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::borrowed_parameter", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::shared_dependency", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::rotate_sum", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::no_storage", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::caught_sum", "effects": [], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::first_use", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::overridden_method", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::invoked_closure", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::operator_and_conversion", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::recursion_without_sink", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::permitted_clock", "effects": ["clock"], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::closed_file", "effects": ["fs"], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::harmless_names", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::borrowed_parameter", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::shared_dependency", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }

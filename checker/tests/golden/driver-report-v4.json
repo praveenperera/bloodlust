@@ -1,5 +1,5 @@
 {
-  "schema": 3,
+  "schema": 4,
   "run_id": "golden-1",
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
@@ -12,8 +12,12 @@
     {
       "path": "crate::draw",
       "scope": {"kind": "concrete"},
-      "declared": {"effects": [], "allocation": {"kind": "none"}},
-      "check_mode": "static-zero-and-runtime",
+      "declared": {"effects": [], "allocation": {"kind": "none"}, "clauses": []},
+      "checks": [
+        {"clause": "services", "evidence": "source", "outcome": "finding"},
+        {"clause": "allocation", "evidence": "source", "outcome": "unknown"},
+        {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"}
+      ],
       "inferred": {
         "effects": ["clock"],
         "may_allocate": false,
@@ -67,8 +71,11 @@
     {
       "path": "crate::copy_frame",
       "scope": {"kind": "concrete"},
-      "declared": {"effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}},
-      "check_mode": "runtime-only",
+      "declared": {"effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}, "clauses": []},
+      "checks": [
+        {"clause": "services", "evidence": "source", "outcome": "pass"},
+        {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"}
+      ],
       "inferred": {"effects": [], "may_allocate": true, "unknowns": []},
       "rule_hits": {"alloc::slice-to-vec": 1, "support::storage-exhaustion": 1},
       "findings": [],

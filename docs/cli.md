@@ -144,7 +144,7 @@ For a default selection, the checker asks Cargo which binaries it built. This in
 
 A workspace selection, several distinct packages or several distinct target options use one expectation file with a `targets` array. Each selected target must occur exactly once. The order does not matter. A missing, extra or duplicate target stops the check.
 
-For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If you remove the last contract, you may keep `"schema": 1` with the empty list. If someone later adds a contract, the check reports an inventory mismatch.
+For a target with contracts, review its [single expectation](#expectation-file). A target without contracts has `package`, `target`, `features` and an empty `roots` array. Keep that entry. If you remove the last contract, you may keep `"schema": 2` with the empty list. If someone later adds a contract, the check reports an inventory mismatch.
 
 If `bloodlust` itself is a workspace member, the checker also verifies its allocation guards for the other members. A local change to the library can prevent that verification.
 
@@ -165,17 +165,43 @@ cargo bloodlust inventory --manifest-path fixtures/Cargo.toml -p frame-demo \
 
 It takes the same selection options and `--timeout`. `--out <path>` creates a file and fails when the file already exists. Without it, the text goes to standard output.
 
-The list shows what the source declares, not what was approved, and a contract that fails `check` is still listed. Review the list before you commit it.
+The list shows what the source declares, not what was approved, and a contract that fails `check` is still listed. Review the list before you commit it. To update an existing file, use [`review`](#review).
 
 Generic definitions appear once, with their parameters. A method path includes its implementation number and target, so identically named methods have separate entries. Reordering implementations can change those numbers. See the [clock inventory](../fixtures/clock-control/expect.json).
+
+## `review`
+
+Shows how the contracts in the source differ from the reviewed file, and rewrites the file when you accept the difference.
+
+```sh
+cargo bloodlust review --manifest-path Cargo.toml -p demo --bin demo \
+  --expect expect.json
+```
+
+```text
+package `demo`, bin `demo`
+  ~ crate::fade
+      reviewed: effects(), no_alloc
+      found:    effects(clock), no_alloc
+  + crate::load: effects(fs)
+  2 contracts unchanged
+```
+
+`+` marks a new contract, `-` one that is gone and `~` one that changed. A different feature set is a difference too. The command takes the same selection options as `check`, and works with files for one target or for several.
+
+Without `--accept` the file stays as it is, and the command exits with 2 when there is a difference. With `--accept` it prints the difference and writes the current contracts in one step. It judges nothing, so run `check` afterwards. The file must exist, be readable and belong to the selected target. Use `inventory` to create the first one.
+
+Accepting approves whatever the source declares now, including a weaker contract. Read the difference first, and never pass `--accept` in CI.
+
+An expectation file of version 0.3 has schema 1, which `check` rejects. `review --accept` brings it up to date and shows any change of a contract next to it.
 
 ## Exit status
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. Also a successful `inventory`, `--help` or `--version` |
+| 0 | At least one contract was judged and all expected contracts passed. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | A tool failed, the inventory differs or no contract was judged |
+| 2 | A tool failed, the inventory differs or no contract was judged. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -183,14 +209,14 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "package": "frame-demo",
   "target": {"kind": "bin", "name": "frame-demo"},
   "features": [],
   "roots": [
-    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::host_time", "effects": ["clock"], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}}
+    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::host_time", "effects": ["clock"], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}, "clauses": []}
   ]
 }
 ```
@@ -199,10 +225,11 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `features` lists exactly the features that are enabled in the package, including `default`
 - `roots` lists every function with a contract, at least one
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
+- `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}` and `steps` is `{"kind": "steps"}`
 
-`no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it. The result shows `"check_mode": "static-zero-only"` and the summary says there is no run-time guard. Plain `no_alloc` has kind `none` and mode `static-zero-and-runtime`. Switching between them gives `BL303` until you review the change and update the expectation file.
+`no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
 
-Unknown fields, repeated roots, repeated features and repeated services are errors.
+Unknown fields, unknown or repeated clauses, repeated roots, repeated features and repeated services are errors. `clauses` is required, even when it is empty, so a file from an older version cannot read as a contract without clauses.
 
 ## Result file
 
@@ -217,40 +244,68 @@ Unknown fields, repeated roots, repeated features and repeated services are erro
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 3,
+  "schema": 4,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-3). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-4). `BL303` also has `expected` and `found`, the two policies.
 
 For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
 
 The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 
-A contract can fail in two fields. `findings` lists broken service and zero-allocation rules with a path for each. `bound_findings` lists the limits that only the checker enforces, with one code for each kind:
+Each contract has a `verdict` and one entry in `checks` for every request it makes, so nothing it asks for goes unmentioned:
 
 ```json
 {
   "path": "crate::decode",
-  "findings": [],
-  "bound_findings": {"copies": "BL104", "steps": "BL105", "creation": null},
+  "checks": [
+    {"clause": "services", "evidence": "source", "outcome": "pass"},
+    {"clause": "allocation", "evidence": "run-time", "outcome": "not-run"},
+    {"clause": "copies", "evidence": "source", "outcome": "finding"},
+    {"clause": "steps", "evidence": "source", "outcome": "unknown"}
+  ],
   "verdict": "fail"
 }
 ```
 
-| Field | Clause | Codes | Where to look |
-|---|---|---|---|
-| `copies` | `budget(copies = n)`, `no_copy` | `BL104`, `BL201`, `BL202` | `bounds.operations` lists the copy sites, `bounds.prefixes.copies` the count |
-| `steps` | `steps` | `BL105`, `BL201`, `BL202` | `bounds.steps.coverage` |
-| `creation` | `steps` | `BL106` | `bounds.steps.created` |
+| Clause | Requested by |
+|---|---|
+| `services` | `effects(...)`, so every contract |
+| `allocation` | `no_alloc`, `no_alloc(static)`, `budget(allocations = n)`, `budget(bytes = n)` |
+| `copies` | `no_copy`, `budget(copies = n)` |
+| `steps` | `steps` |
 
-The field is absent when all of these clauses hold. A script that reads only `findings` misses these failures, so use `verdict` to decide whether a contract passed. This prints the failed contracts of a single target with the codes from both fields:
+`evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`.
+
+| Outcome | Meaning |
+|---|---|
+| `pass` | The request holds |
+| `conditional` | It holds if the operations in `scope.through_caller` keep it as well |
+| `finding` | Something breaks the request |
+| `unknown` | The checker could not follow something the request depends on |
+| `unsupported` | The code uses a form the checker does not support |
+| `not-run` | Nothing in this run could judge it |
+
+The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
+
+`findings` has all reasons for a failure. Service and allocation findings have `witnesses`, a call path for each place. The other findings come from the control flow and have `paths`, which repeat positions from `bounds`:
+
+| `violation.kind` | Code | `paths` |
+|---|---|---|
+| `copy-limit` | `BL104` | Each counted copy, or the loop that repeats one |
+| `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
+| `unmetered-cycle` | `BL105` | Each loop or recursion that can skip the charge |
+| `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
+| `fresh-budget` | `BL106` | Each call that creates a budget |
+
+This prints the failed contracts of a single target with their codes:
 
 ```sh
 jq -r '.report.roots[] | select(.verdict == "fail")
-  | .path + " " + ([.findings[].code, (.bound_findings // {} | .[] | values)] | unique | join(" "))' result.json
+  | .path + " " + ([.findings[].code] | unique | join(" "))' result.json
 ```
 
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
@@ -316,7 +371,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-3) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 

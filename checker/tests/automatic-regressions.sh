@@ -36,7 +36,7 @@ printf '[dependencies]\nhelper={path="../helper",features=["clock"]}\n' >>other/
 echo 'pub fn other() { helper::work(); }' >other/src/lib.rs
 printf '[dependencies]\nhelper={path="../helper"}\n' >>middle/Cargo.toml
 echo 'pub fn work() { helper::work(); }' >middle/src/lib.rs
-echo '{"schema":1,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"}}]}' >expect.json
+echo '{"schema":2,"package":"probe","target":{"kind":"lib","name":"probe"},"features":[],"roots":[{"path":"crate::run","effects":[],"allocation":{"kind":"unlimited"},"clauses":[]}]}' >expect.json
 source_file() {
     printf '#[bloodlust::contract(effects())]\npub fn run() { %s }\n' "$1" >src/lib.rs
 }

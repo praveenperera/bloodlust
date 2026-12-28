@@ -65,7 +65,7 @@ refuse "Rust $release"
 ln -s "$sysroot/lib" incomplete/lib
 echo 'pub fn identity(x: u8) -> u8 { x }' >lib.rs
 jq -n --arg host "$host" --arg path "$root/report.json" \
-    '{schema:3,run_id:"sysroot-test",report_path:$path,package:"probe",target:{kind:"lib",name:"probe"},host:$host,profile:"dev"}' > request.json
+    '{schema:4,run_id:"sysroot-test",report_path:$path,package:"probe",target:{kind:"lib",name:"probe"},host:$host,profile:"dev"}' > request.json
 if LD_LIBRARY_PATH="$sysroot/lib" CARGO_PRIMARY_PACKAGE=1 CARGO_PKG_NAME=probe \
     BLOODLUST_DRIVER_REQUEST="$root/request.json" "$driver" "$rustc" --crate-name probe \
     --crate-type lib --target "$host" --sysroot "$root/incomplete" --emit metadata lib.rs >log 2>&1; then

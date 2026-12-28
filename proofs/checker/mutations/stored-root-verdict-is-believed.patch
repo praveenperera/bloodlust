@@ -3,7 +3,9 @@ fails in: try_from
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -716,3 +716,2 @@
-             || mode != report.declared.allocation.check_mode()
+@@ -694,5 +694,4 @@
+         .with_bounds(wire.bounds);
+         if wire.bound_findings != report.bounds.findings(report.declared)
 -            || verdict != report.verdict()
          {
+             return Err(ReportError::DerivedFieldMismatch);

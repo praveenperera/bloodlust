@@ -492,7 +492,7 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             fs::write(
                 &request,
                 json!({
-                    "schema": 3, "run_id": "driver-test", "report_path": report,
+                    "schema": 4, "run_id": "driver-test", "report_path": report,
                     "package": name, "target": {"kind": "lib", "name": name},
                     "host": host, "profile": "dev"
                 })
@@ -957,6 +957,48 @@ fn batch_command(root: &Path, action: &str, selection: &[&str], expected: i32) -
     (json, stderr)
 }
 
+/// A target that left the workspace and a new one are both differences
+fn review_updates_a_shared_file(root: &Path, inventory: &Value) {
+    let gone = serde_json::json!({
+        "schema": 1, "package": "gone", "target": {"kind": "lib", "name": "gone"}, "features": [],
+        "roots": [{"path": "crate::read", "effects": [], "allocation": {"kind": "none"}, "copies": 0}],
+    });
+    let mut reviewed = inventory.clone();
+    let package = reviewed["targets"][0]["package"].clone();
+    reviewed["targets"][0] = gone;
+    let file = root.join("review.json");
+    fs::write(&file, reviewed.to_string()).unwrap();
+    let review = |accept: &[&str], expected: i32| {
+        let output = clean_command(&binary(COMMAND))
+            .current_dir(root)
+            .env("BLOODLUST_CACHE_DIR", root.parent().unwrap().join("cache"))
+            .args(["review", "--manifest-path", "Cargo.toml", "--workspace"])
+            .args(["--expect", "review.json"])
+            .args(accept)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{stderr}");
+        let written = serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+        (String::from_utf8(output.stdout).unwrap(), written)
+    };
+
+    let (shown, unchanged) = review(&[], 2);
+    assert_eq!(unchanged, reviewed);
+    assert!(
+        shown.contains(&format!("+ package `{}`, lib ", package.as_str().unwrap()))
+            && shown.ends_with(
+                "- package `gone`, lib `gone`\n  - crate::read: effects(), no_alloc, no_copy\n"
+            ),
+        "{shown}"
+    );
+    let (again, accepted) = review(&["--accept"], 0);
+    assert_eq!(again, shown);
+    assert_eq!(&accepted, inventory);
+    let (_, same) = review(&[], 0);
+    assert_eq!(&same, inventory);
+}
+
 #[test]
 fn workspace_requires_a_judgment_even_for_the_runtime_and_its_macro() {
     let project = Consumer::new("empty-workspace");
@@ -973,6 +1015,7 @@ fn workspace_requires_a_judgment_even_for_the_runtime_and_its_macro() {
     let (result, text) = batch_command(&root, "check", &["--workspace"], 2);
     let targets = result["targets"].as_array().unwrap();
     assert_eq!(targets.len(), 2);
+    review_updates_a_shared_file(&root, &inventory);
     assert!(
         targets
             .iter()
@@ -1180,23 +1223,23 @@ fn batch_errors_name_the_entry_and_keep_the_policy_error() {
         fs::write(root.join("review.json"), text).unwrap();
         batch_command(&root, "check", &workspace, 2).0
     };
-    review["targets"][index]["schema"] = 1.into();
+    review["targets"][index]["schema"] = 2.into();
     let empty = check(&review);
     assert_eq!(
         empty["targets"][index]["outcome"]["result"], "no-contracts",
         "{empty}"
     );
 
-    review["targets"][index]["schema"] = 2.into();
+    review["targets"][index]["schema"] = 1.into();
     let wrong = check(&review);
     assert!(
-        wrong["message"].as_str().unwrap().contains("schema 2"),
+        wrong["message"].as_str().unwrap().contains("schema 1"),
         "{wrong}"
     );
 
-    review["targets"][index]["schema"] = 1.into();
+    review["targets"][index]["schema"] = 2.into();
     review["targets"][index]["roots"] = serde_json::json!([{
-        "path":"crate::read", "effects":["clok"], "allocation":{"kind":"unlimited"}
+        "path":"crate::read", "effects":["clok"], "allocation":{"kind":"unlimited"}, "clauses":[]
     }]);
     let assert_error = |review: &Value, mistake: &str| {
         let typo = check(review);

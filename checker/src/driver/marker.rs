@@ -68,6 +68,8 @@ enum MarkerProblem {
     Expected(&'static str),
     #[error("unknown field `{0}`")]
     UnknownField(String),
+    #[error("unknown clause `{0}`")]
+    UnknownClause(String),
     #[error("field `{0}` is repeated")]
     RepeatedField(String),
     #[error("field `{0}` is missing")]
@@ -142,7 +144,7 @@ fn read_attributes(
             .collect::<Vec<_>>()
             .join("::");
         match name.as_str() {
-            "v1" => {}
+            "v2" => {}
             _ => return Err(fail(MarkerProblem::UnknownAttribute(name))),
         }
         if found.is_some() {
@@ -183,17 +185,15 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
     let mut alloc = None;
     let mut allocations = None;
     let mut bytes = None;
-    let mut copies = None;
-    let mut steps = None;
+    let mut clauses = None;
     while let Some(field) = tokens.next_field()? {
         let is_new = match field.as_str() {
             "schema" => set(&mut schema, tokens.assigned(Tokens::integer)?),
             "effects" => set(&mut effects, tokens.services()?),
             "alloc" => set(&mut alloc, tokens.assigned(Tokens::string)?),
             "allocations" => set(&mut allocations, tokens.assigned(Tokens::integer)?),
-            "steps" => set(&mut steps, ()),
-            "copies" => set(&mut copies, tokens.assigned(Tokens::integer)?),
             "bytes" => set(&mut bytes, tokens.assigned(Tokens::integer)?),
+            "clauses" => set(&mut clauses, tokens.clauses()?),
             _ => return Err(MarkerProblem::UnknownField(field)),
         };
         if !is_new {
@@ -202,17 +202,25 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         tokens.separator()?;
     }
 
+    let clauses = clauses.ok_or(MarkerProblem::MissingField("clauses"))?;
     let record = MarkerRecord {
         schema: schema.ok_or(MarkerProblem::MissingField("schema"))?,
         effects: effects.ok_or(MarkerProblem::MissingField("effects"))?,
         alloc: alloc.ok_or(MarkerProblem::MissingField("alloc"))?,
         allocations,
         bytes,
-        copies,
-        steps: steps.is_some(),
+        copies: clauses.copies,
+        steps: clauses.steps.is_some(),
     };
 
     Ok(Contract::try_from(record)?)
+}
+
+/// Claims beyond services and allocation, each absent unless the contract asks for it
+#[derive(Default)]
+struct Clauses {
+    copies: Option<u64>,
+    steps: Option<()>,
 }
 
 fn set<T>(slot: &mut Option<T>, value: T) -> bool {
@@ -261,12 +269,35 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    fn list(&mut self, expected: &'static str) -> Result<Self, MarkerProblem> {
+        match self.trees.next() {
+            Some(TokenTree::Delimited(_, _, Delimiter::Parenthesis, stream)) => {
+                Ok(Self::new(stream))
+            }
+            _ => Err(MarkerProblem::Expected(expected)),
+        }
+    }
+
+    fn clauses(&mut self) -> Result<Clauses, MarkerProblem> {
+        let mut list = self.list("a list of clauses in parentheses")?;
+        let mut clauses = Clauses::default();
+        while let Some(clause) = list.next_field()? {
+            let is_new = match clause.as_str() {
+                "copies" => set(&mut clauses.copies, list.assigned(Tokens::integer)?),
+                "steps" => set(&mut clauses.steps, ()),
+                _ => return Err(MarkerProblem::UnknownClause(clause)),
+            };
+            if !is_new {
+                return Err(MarkerProblem::RepeatedField(clause));
+            }
+            list.separator()?;
+        }
+
+        Ok(clauses)
+    }
+
     fn services(&mut self) -> Result<Vec<String>, MarkerProblem> {
-        let Some(TokenTree::Delimited(_, _, Delimiter::Parenthesis, stream)) = self.trees.next()
-        else {
-            return Err(MarkerProblem::Expected("a list of services in parentheses"));
-        };
-        let mut list = Tokens::new(stream);
+        let mut list = self.list("a list of services in parentheses")?;
         let mut services = Vec::new();
         while let Some(service) = list.next_field()? {
             services.push(service);

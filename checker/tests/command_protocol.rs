@@ -387,12 +387,17 @@ impl Outcome {
     }
 }
 
-fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Value {
+/// Result of one request, as `clause`, `evidence` and `outcome`
+fn check(clause: &str, evidence: &str, outcome: &str) -> Value {
+    json!({"clause": clause, "evidence": evidence, "outcome": outcome})
+}
+
+fn root(path: &str, effects: &Value, allocation: &Value, checks: &[Value]) -> Value {
     json!({
         "path": path,
         "scope": {"kind": "concrete"},
-        "declared": {"effects": effects, "allocation": allocation},
-        "check_mode": check_mode,
+        "declared": {"effects": effects, "allocation": allocation, "clauses": []},
+        "checks": checks,
         "inferred": {"effects": [], "may_allocate": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
@@ -405,9 +410,12 @@ fn root(path: &str, effects: &Value, allocation: &Value, check_mode: &str) -> Va
 /// Report that satisfies the expectation file of the `frame-demo` fixture
 fn passing_report() -> Value {
     let limited = json!({"kind": "limited", "allocations": 4, "bytes": 4096});
+    let services = check("services", "source", "pass");
+    let zero = check("allocation", "source", "pass");
+    let guard = check("allocation", "run-time", "not-run");
 
     json!({
-        "schema": 3,
+        "schema": 4,
         "run_id": "@RUN_ID@",
         "package": "frame-demo",
         "target": {"kind": "bin", "name": "frame-demo"},
@@ -417,9 +425,9 @@ fn passing_report() -> Value {
         "profile": "release",
         "rules_version": 9,
         "roots": [
-            root("crate::draw", &json!([]), &json!({"kind": "none"}), "static-zero-and-runtime"),
-            root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), "none"),
-            root("crate::copy_frame", &json!([]), &limited, "runtime-only"),
+            root("crate::draw", &json!([]), &json!({"kind": "none"}), &[services.clone(), zero, guard.clone()]),
+            root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), std::slice::from_ref(&services)),
+            root("crate::copy_frame", &json!([]), &limited, &[services.clone(), guard]),
         ],
         "assumptions": ["panic-machinery"],
         "stats": {"instances": 6, "edges": 5, "roots": 3, "failed_roots": 0},
@@ -430,6 +438,20 @@ fn passing_report() -> Value {
 /// Makes `crate::draw` fail for one reason
 fn fail_draw(report: &mut Value, code: &str, violation: Value, inferred: Value) {
     let draw = &mut report["roots"][0];
+    let outcome = match code {
+        "BL201" => "unknown",
+        "BL202" => "unsupported",
+        _ => "finding",
+    };
+    for (index, dimension) in ["effects", "allocation"].into_iter().enumerate() {
+        let subject = match violation["kind"].as_str().unwrap() {
+            "forbidden-service" => "effects",
+            "potential-allocation" => "allocation",
+            _ => violation["unknown"]["dimension"].as_str().unwrap(),
+        };
+        let is_concerned = [dimension, "both"].contains(&subject);
+        draw["checks"][index]["outcome"] = json!(if is_concerned { outcome } else { "pass" });
+    }
     draw["inferred"] = inferred;
     draw["verdict"] = json!("fail");
     draw["findings"] = json!([{
@@ -747,6 +769,7 @@ fn mixed_violations_count_once_and_only_unknowns_are_undecided() {
     let roots = &mut setup.report["roots"];
     roots[1]["inferred"] = roots[0]["inferred"].clone();
     roots[1]["findings"] = roots[0]["findings"].clone();
+    roots[1]["checks"][0]["outcome"] = json!("unknown");
     roots[1]["verdict"] = json!("fail");
     let mut allocation = roots[0]["findings"][0].clone();
     allocation["code"] = json!("BL102");
@@ -756,6 +779,7 @@ fn mixed_violations_count_once_and_only_unknowns_are_undecided() {
         .unwrap()
         .push(allocation);
     roots[0]["inferred"]["may_allocate"] = json!(true);
+    roots[0]["checks"][1]["outcome"] = json!("finding");
     setup.report["stats"]["failed_roots"] = json!(2);
 
     let outcome = setup.check();
@@ -972,7 +996,10 @@ fn dropping_the_guard_requires_review_and_changes_the_summary() {
     setup.report["roots"][0]["declared"]["allocation"] = allocation.clone();
     // a guard in the report would contradict the declaration
     setup.check().tool_failure("a derived field does not match");
-    setup.report["roots"][0]["check_mode"] = json!("static-zero-only");
+    setup.report["roots"][0]["checks"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
     let changed = setup.check();
     assert!(matches!(
         changed.mismatches().as_slice(),
@@ -999,8 +1026,11 @@ fn dropping_the_guard_requires_review_and_changes_the_summary() {
     assert!(checked.stderr.contains("There is no run-time guard."));
     let result: Value = from_str(&checked.result).unwrap();
     assert_eq!(
-        result["report"]["roots"][0]["check_mode"],
-        "static-zero-only"
+        result["report"]["roots"][0]["checks"],
+        json!([
+            check("services", "source", "pass"),
+            check("allocation", "source", "pass")
+        ])
     );
 }
 
@@ -1074,13 +1104,14 @@ fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
 
 #[test]
 fn invalid_expectation_files_stop_before_cargo_runs() {
-    let cases: [Edit<Value>; 6] = [
+    let cases: [Edit<Value>; 7] = [
         (
             "expect-empty",
             |v| v["roots"] = json!([]),
             "at least one root",
         ),
-        ("expect-schema", |v| v["schema"] = json!(2), "schema 2"),
+        ("expect-schema", |v| v["schema"] = json!(3), "schema 3"),
+        ("expect-old-schema", |v| v["schema"] = json!(1), "schema 1"),
         (
             "expect-duplicate",
             |v| v["roots"][1]["path"] = json!("crate::draw"),
@@ -1236,9 +1267,9 @@ fn reports_of_another_build_are_refused() {
         ("verdict", "/verdict", json!("fail"), "derived field"),
         ("count", "/stats/roots", json!(4), "derived field"),
         (
-            "mode",
-            "/roots/0/check_mode",
-            json!("none"),
+            "guard",
+            "/roots/0/checks/2/outcome",
+            json!("pass"),
             "derived field",
         ),
         (
@@ -2112,6 +2143,174 @@ fn inventory_fails_without_contracts_or_evidence() {
     let outcome = Setup::new("inventory-json").run(&args);
     outcome.unrecorded_failure("unknown option `--json` for `inventory`");
     assert_eq!(outcome.result, "result of an earlier run");
+}
+
+// the review subcommand
+
+const REVIEW: [&str; 11] = [
+    "bloodlust",
+    "review",
+    "--manifest-path",
+    "Cargo.toml",
+    "-p",
+    "frame-demo",
+    "--bin",
+    "frame-demo",
+    "--release",
+    "--expect",
+    "expect.json",
+];
+
+/// Runs `review` and returns its outcome with the expectation file it leaves behind
+fn review(setup: &Setup, accept: bool) -> (Outcome, String) {
+    let mut args = REVIEW.to_vec();
+    if accept {
+        args.push("--accept");
+    }
+    let outcome = setup.run(&args);
+    let file = fs::read_to_string(setup.path("expect.json")).unwrap();
+
+    (outcome, file)
+}
+
+#[test]
+fn review_shows_each_difference_and_writes_only_when_accepted() {
+    let mut setup = Setup::new("review");
+    let (same, file) = review(&setup, true);
+    assert_eq!(same.code, Some(0), "{}", same.stderr);
+    assert_eq!(
+        same.stdout,
+        "package `frame-demo`, bin `frame-demo`\n  3 contracts unchanged\n"
+    );
+    // nothing to accept leaves the layout of the file alone
+    assert_eq!(file, setup.expect.to_string());
+
+    let roots = &mut setup.expect["roots"];
+    roots[0]["allocation"] = json!({"kind": "unlimited"});
+    roots[1]["path"] = json!("crate::gone");
+    setup.expect["features"] = json!(["extra"]);
+    let (shown, file) = review(&setup, false);
+    assert_eq!(shown.code, Some(2), "{}", shown.stderr);
+    assert_eq!(file, setup.expect.to_string());
+    let difference = "\
+package `frame-demo`, bin `frame-demo`
+  features: [extra] becomes []
+  ~ crate::draw
+      reviewed: effects()
+      found:    effects(), no_alloc
+  - crate::gone: effects(clock)
+  + crate::host_time: effects(clock)
+  1 contract unchanged
+";
+    assert_eq!(shown.stdout, difference);
+    assert!(shown.stderr.contains("`expect.json` is unchanged"));
+    assert_eq!(shown.result, "result of an earlier run");
+
+    // a link keeps pointing at the reviewed file
+    let accepted = setup.path("accepted.json");
+    let (written, file) = {
+        let mut args = REVIEW.to_vec();
+        *args.last_mut().unwrap() = "link.json";
+        args.push("--accept");
+        fs::write(&accepted, setup.expect.to_string()).unwrap();
+        std::os::unix::fs::symlink(&accepted, setup.path("link.json")).unwrap();
+        let outcome = setup.run(&args);
+        (outcome, fs::read_to_string(&accepted).unwrap())
+    };
+    assert_eq!(written.code, Some(0), "{}", written.stderr);
+    assert_eq!(written.stdout, difference);
+    assert!(setup.path("link.json").is_symlink());
+    assert_eq!(
+        from_str::<Value>(&file).unwrap(),
+        from_str::<Value>(EXPECT).unwrap()
+    );
+    setup.expect = from_str(&file).unwrap();
+    setup.check().complete(0);
+}
+
+#[test]
+fn review_brings_a_file_of_the_first_schema_up_to_date() {
+    let mut setup = Setup::new("review-schema");
+    setup.expect["schema"] = json!(1);
+    for root in setup.expect["roots"].as_array_mut().unwrap() {
+        root.as_object_mut().unwrap().remove("clauses");
+    }
+    setup.check().tool_failure(
+        "expectation schema 1 is not supported, expected 2. `cargo bloodlust review`",
+    );
+
+    let (accepted, file) = review(&setup, true);
+    assert_eq!(accepted.code, Some(0), "{}", accepted.stderr);
+    assert_eq!(
+        accepted.stdout,
+        "package `frame-demo`, bin `frame-demo`\n  \
+         format: schema 1 becomes schema 2\n  3 contracts unchanged\n"
+    );
+    assert_eq!(
+        from_str::<Value>(&file).unwrap(),
+        from_str::<Value>(EXPECT).unwrap()
+    );
+
+    // the old fields still say what was reviewed
+    setup.expect["roots"][0]["copies"] = json!(0);
+    setup.expect["roots"][0]["steps"] = json!(true);
+    let (shown, _) = review(&setup, false);
+    assert_eq!(shown.code, Some(2));
+    assert!(
+        shown.stdout.contains(
+            "  ~ crate::draw\n      reviewed: effects(), no_alloc, no_copy, steps\n      \
+             found:    effects(), no_alloc\n"
+        ),
+        "{}",
+        shown.stdout
+    );
+}
+
+#[test]
+fn review_never_approves_without_a_readable_file_for_the_target() {
+    let cases: [Edit<Value>; 5] = [
+        (
+            "package",
+            |v| v["package"] = json!("other"),
+            "it has package other, but frame-demo is selected",
+        ),
+        (
+            "target",
+            |v| v["target"]["kind"] = json!("lib"),
+            "it has target lib `frame-demo`, but bin `frame-demo` is selected",
+        ),
+        ("schema", |v| v["schema"] = json!(3), "schema 3"),
+        (
+            "clause",
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-panic"}]),
+            "unknown variant `no-panic`",
+        ),
+        (
+            "field",
+            |v| {
+                v["schema"] = json!(1);
+                v["roots"][0]["limit"] = json!(1);
+            },
+            "unknown field",
+        ),
+    ];
+    for (name, edit, reason) in cases {
+        let mut setup = Setup::new(&format!("review-{name}"));
+        edit(&mut setup.expect);
+        let (outcome, file) = review(&setup, true);
+        outcome.unrecorded_failure(reason);
+        assert_eq!(file, setup.expect.to_string());
+    }
+
+    let mut args = REVIEW.to_vec();
+    *args.last_mut().unwrap() = "missing.json";
+    args.push("--accept");
+    let setup = Setup::new("review-missing");
+    setup
+        .run(&args)
+        .unrecorded_failure("cannot read the expectation file `missing.json`");
+    assert_eq!(setup.calls(), "");
+    assert!(!setup.path("missing.json").exists());
 }
 
 /// The driver stand-in leaves a dependency behind, then records whether it was reused

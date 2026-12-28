@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "counts",
   "target": {
     "kind": "bin",
@@ -13,8 +13,7 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 0,
-      "steps": true
+      "clauses": [{"kind": "copies", "limit": 0}, {"kind": "steps"}]
     },
     {
       "path": "crate::append",
@@ -22,14 +21,16 @@
       "allocation": {
         "kind": "limited",
         "allocations": 1
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::boxed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bulk",
@@ -37,14 +38,15 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 3
+      "clauses": [{"kind": "copies", "limit": 3}]
     },
     {
       "path": "crate::caller",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::capacity",
@@ -52,14 +54,15 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 0
+      "clauses": [{"kind": "copies", "limit": 0}]
     },
     {
       "path": "crate::collect",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::hidden",
@@ -67,7 +70,7 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 3
+      "clauses": [{"kind": "copies", "limit": 3}]
     },
     {
       "path": "crate::limited",
@@ -75,14 +78,16 @@
       "allocation": {
         "kind": "limited",
         "allocations": 2
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::recursion",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::shifts",
@@ -90,7 +95,7 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 0
+      "clauses": [{"kind": "copies", "limit": 0}]
     },
     {
       "path": "crate::slice",
@@ -98,7 +103,7 @@
       "allocation": {
         "kind": "unlimited"
       },
-      "copies": 1
+      "clauses": [{"kind": "copies", "limit": 1}]
     },
     {
       "path": "crate::text",
@@ -107,7 +112,7 @@
         "kind": "limited",
         "allocations": 4
       },
-      "copies": 2
+      "clauses": [{"kind": "copies", "limit": 2}]
     }
   ]
 }

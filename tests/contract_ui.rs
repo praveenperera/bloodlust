@@ -460,13 +460,13 @@ fn emitted_markers_match_the_golden_schema() {
 
 /// Returns pairs of contract arguments and marker arguments
 fn golden_markers() -> Vec<(String, String)> {
-    let cases: Vec<_> = source("marker-v1.golden")
+    let cases: Vec<_> = source("marker-v2.golden")
         .lines()
         .filter(|line| !line.starts_with("//"))
         .map(|line| {
             let (contract, marker) = line.split_once(" => ").unwrap();
             let marker = marker
-                .strip_prefix("#[bloodlust_check::v1(")
+                .strip_prefix("#[bloodlust_check::v2(")
                 .and_then(|marker| marker.strip_suffix(")]"))
                 .unwrap();
             (contract.to_owned(), marker.to_owned())

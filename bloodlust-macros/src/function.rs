@@ -262,7 +262,7 @@ fn has_note(tokens: TokenStream) -> bool {
 fn is_contract(path: &Path) -> bool {
     let is_marker = path.segments.len() == 2
         && path.segments[0].ident == "bloodlust_check"
-        && path.segments[1].ident == "v1";
+        && path.segments[1].ident == "v2";
 
     is_marker
         || path

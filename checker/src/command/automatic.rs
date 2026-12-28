@@ -141,9 +141,7 @@ fn check(
     {
         return Ok(None);
     }
-    let reviewed: ExpectationFile = read_expectation(&root.join(project.expect), |data| {
-        serde_json::from_slice(data)
-    })?;
+    let reviewed = read_expectation(&root.join(project.expect), ExpectationFile::parse)?;
     require_same(
         "package",
         reviewed.package().to_string(),

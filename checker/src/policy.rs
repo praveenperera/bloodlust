@@ -20,10 +20,10 @@ verus! {
 }
 
 /// Version of the marker attribute emitted by `#[contract]`
-pub const MARKER_SCHEMA: u64 = 1;
+pub const MARKER_SCHEMA: u64 = 2;
 
 /// Version of the expectation file
-pub const EXPECTATION_SCHEMA: u32 = 1;
+pub const EXPECTATION_SCHEMA: u32 = 2;
 
 /// Text that is not a valid value of a named type
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -611,8 +611,12 @@ impl AllocationCheckMode {
 }
 
 /// Declared upper bound of one root
+///
+/// Every contract states its services and its allocation policy. All other claims are clauses
+/// that a function asks for, so files list only the requested ones and a reader of another
+/// version stops at a clause that it does not know
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ContractWire", into = "ContractWire")]
 #[cfg_attr(
     verus_only,
     verus_verify,
@@ -625,19 +629,100 @@ pub struct Contract {
     /// Allocations the root may make
     pub allocation: AllocationPolicy,
     /// Maximum logical copies on any execution prefix
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "copy_limit"
-    )]
     pub copies: Option<u64>,
     /// Require a successful charge on each reachable cycle
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steps: bool,
 }
 
-fn copy_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    u64::deserialize(deserializer).map(Some)
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContractWire {
+    effects: ServiceSet,
+    allocation: AllocationPolicy,
+    clauses: Vec<ClauseWire>,
+}
+
+// the variants are braced because serde ignores unknown fields on tagged unit variants
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum ClauseWire {
+    Copies { limit: u64 },
+    Steps {},
+}
+
+/// Clause that a contract lists more than once
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("clause `{0}` is listed more than once")]
+pub struct DuplicateClause(&'static str);
+
+impl From<Contract> for ContractWire {
+    fn from(contract: Contract) -> Self {
+        let copies = contract.copies.map(|limit| ClauseWire::Copies { limit });
+        let steps = contract.steps.then_some(ClauseWire::Steps {});
+
+        Self {
+            effects: contract.effects,
+            allocation: contract.allocation,
+            clauses: copies.into_iter().chain(steps).collect(),
+        }
+    }
+}
+
+impl TryFrom<ContractWire> for Contract {
+    type Error = DuplicateClause;
+
+    fn try_from(wire: ContractWire) -> Result<Self, Self::Error> {
+        let mut contract = Self {
+            effects: wire.effects,
+            allocation: wire.allocation,
+            copies: None,
+            steps: false,
+        };
+        for clause in wire.clauses {
+            let (name, is_repeated) = match clause {
+                ClauseWire::Copies { limit } => {
+                    ("copies", contract.copies.replace(limit).is_some())
+                }
+                ClauseWire::Steps {} => ("steps", std::mem::replace(&mut contract.steps, true)),
+            };
+            if is_repeated {
+                return Err(DuplicateClause(name));
+            }
+        }
+
+        Ok(contract)
+    }
+}
+
+/// Writes the contract the way the attribute spells it
+impl Display for Contract {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut budget = Vec::new();
+        let services = self.effects.iter().map(Service::as_str).collect::<Vec<_>>();
+        write!(f, "effects({})", services.join(", "))?;
+        match self.allocation {
+            AllocationPolicy::Unlimited => {}
+            AllocationPolicy::None => f.write_str(", no_alloc")?,
+            AllocationPolicy::StaticOnly => f.write_str(", no_alloc(static)")?,
+            AllocationPolicy::Limited(limits) => {
+                budget.extend(limits.allocations().map(|n| format!("allocations = {n}")));
+                budget.extend(limits.bytes().map(|n| format!("bytes = {n}")));
+            }
+        }
+        match self.copies {
+            Some(0) => f.write_str(", no_copy")?,
+            Some(limit) => budget.push(format!("copies = {limit}")),
+            None => {}
+        }
+        if !budget.is_empty() {
+            write!(f, ", budget({})", budget.join(", "))?;
+        }
+        if self.steps {
+            f.write_str(", steps")?;
+        }
+
+        Ok(())
+    }
 }
 
 /// Fields of one marker attribute as written, before validation
@@ -837,7 +922,9 @@ pub struct ExpectationFile {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ExpectationError {
     /// The file has another version
-    #[error("expectation schema {0} is not supported, expected {EXPECTATION_SCHEMA}")]
+    #[error(
+        "expectation schema {0} is not supported, expected {EXPECTATION_SCHEMA}. `cargo bloodlust review` updates the file"
+    )]
     Schema(u32),
     /// The file names no root
     #[error("an expectation file needs at least one root")]
@@ -845,6 +932,9 @@ pub enum ExpectationError {
     /// A root is listed twice
     #[error("root `{0}` is listed more than once")]
     DuplicateRoot(RootPath),
+    /// A root repeats a clause
+    #[error("root `{0}`: {1}")]
+    DuplicateClause(RootPath, DuplicateClause),
 }
 
 impl ExpectationFile {
@@ -878,6 +968,24 @@ impl ExpectationFile {
         })
     }
 
+    /// Reads a file, and names another version before any other mistake in it
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file has another schema or does not describe a valid inventory
+    pub fn parse(file: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        struct Version {
+            #[serde(rename = "schema")]
+            _schema: ExpectationSchema,
+        }
+
+        // the version can stand behind the fields that it explains
+        serde_json::from_slice::<Version>(file)?;
+
+        serde_json::from_slice(file)
+    }
+
     /// Returns the selected package
     pub const fn package(&self) -> &PackageName {
         &self.package
@@ -899,10 +1007,33 @@ impl ExpectationFile {
     }
 }
 
+/// Version field that only accepts [`EXPECTATION_SCHEMA`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct ExpectationSchema;
+
+impl From<ExpectationSchema> for u32 {
+    fn from(_: ExpectationSchema) -> Self {
+        EXPECTATION_SCHEMA
+    }
+}
+
+impl TryFrom<u32> for ExpectationSchema {
+    type Error = ExpectationError;
+
+    fn try_from(schema: u32) -> Result<Self, Self::Error> {
+        if schema == EXPECTATION_SCHEMA {
+            Ok(Self)
+        } else {
+            Err(ExpectationError::Schema(schema))
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExpectationWire {
-    schema: u32,
+    schema: ExpectationSchema,
     package: PackageName,
     target: Target,
     features: FeatureSet,
@@ -915,14 +1046,7 @@ struct ExpectedRootWire {
     path: RootPath,
     effects: ServiceSet,
     allocation: AllocationPolicy,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "copy_limit"
-    )]
-    copies: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    steps: bool,
+    clauses: Vec<ClauseWire>,
 }
 
 impl From<ExpectationFile> for ExpectationWire {
@@ -930,17 +1054,23 @@ impl From<ExpectationFile> for ExpectationWire {
         let roots = file
             .roots
             .into_iter()
-            .map(|ExpectedRoot { path, contract }| ExpectedRootWire {
-                path,
-                effects: contract.effects,
-                allocation: contract.allocation,
-                copies: contract.copies,
-                steps: contract.steps,
+            .map(|ExpectedRoot { path, contract }| {
+                let ContractWire {
+                    effects,
+                    allocation,
+                    clauses,
+                } = contract.into();
+                ExpectedRootWire {
+                    path,
+                    effects,
+                    allocation,
+                    clauses,
+                }
             })
             .collect();
 
         Self {
-            schema: EXPECTATION_SCHEMA,
+            schema: ExpectationSchema,
             package: file.package,
             target: file.target,
             features: file.features,
@@ -953,23 +1083,24 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
     type Error = ExpectationError;
 
     fn try_from(wire: ExpectationWire) -> Result<Self, Self::Error> {
-        if wire.schema != EXPECTATION_SCHEMA {
-            return Err(ExpectationError::Schema(wire.schema));
-        }
-
         let roots = wire
             .roots
             .into_iter()
-            .map(|root| ExpectedRoot {
-                path: root.path,
-                contract: Contract {
+            .map(|root| {
+                let contract = Contract::try_from(ContractWire {
                     effects: root.effects,
                     allocation: root.allocation,
-                    copies: root.copies,
-                    steps: root.steps,
-                },
+                    clauses: root.clauses,
+                });
+                match contract {
+                    Ok(contract) => Ok(ExpectedRoot {
+                        path: root.path,
+                        contract,
+                    }),
+                    Err(clause) => Err(ExpectationError::DuplicateClause(root.path, clause)),
+                }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         Self::new(wire.package, wire.target, wire.features, roots)
     }
@@ -1010,8 +1141,34 @@ mod tests {
             assert!(error.contains(message), "{error}");
         };
 
-        rejected(|v| v["roots"][0]["copies"] = Value::Null, "invalid type");
-        rejected(|v| v["schema"] = json!(2), "schema 2");
+        rejected(
+            |v| v["roots"][0]["copies"] = json!(0),
+            "unknown field `copies`",
+        );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "copies", "limit": null}]),
+            "invalid type",
+        );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "copies"}]),
+            "missing field `limit`",
+        );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "steps"}, {"kind": "steps"}]),
+            "root `crate::draw`: clause `steps` is listed more than once",
+        );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind": "no-panic"}]),
+            "unknown variant `no-panic`",
+        );
+        rejected(
+            |v| {
+                v["roots"][0].as_object_mut().unwrap().remove("clauses");
+            },
+            "missing field `clauses`",
+        );
+        rejected(|v| v["schema"] = json!(1), "schema 1");
+        rejected(|v| v["schema"] = json!(3), "schema 3");
         rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
         rejected(|v| v["roots"] = json!([]), "at least one root");
         rejected(
@@ -1077,7 +1234,7 @@ mod tests {
     #[test]
     fn markers_become_contracts_or_specific_errors() {
         let record = |effects: &[&str], alloc: &str, allocations, bytes| MarkerRecord {
-            schema: 1,
+            schema: 2,
             effects: effects.iter().map(|name| (*name).to_owned()).collect(),
             alloc: alloc.to_owned(),
             allocations,
@@ -1111,10 +1268,39 @@ mod tests {
         );
         assert_eq!(
             Contract::try_from(MarkerRecord {
-                schema: 2,
+                schema: 1,
                 ..record(&[], "none", None, None)
             }),
-            Err(MarkerError::Schema(2))
+            Err(MarkerError::Schema(1))
         );
+    }
+
+    #[test]
+    fn contracts_list_only_requested_clauses() {
+        let contract = Contract {
+            effects: ServiceSet::from_iter([Service::Clock]),
+            allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(2), None).unwrap()),
+            copies: Some(1),
+            steps: true,
+        };
+        let stored = json!({
+            "effects": ["clock"],
+            "allocation": {"kind": "limited", "allocations": 2},
+            "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}],
+        });
+
+        assert_eq!(to_value(contract).unwrap(), stored);
+        assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
+        assert_eq!(
+            contract.to_string(),
+            "effects(clock), budget(allocations = 2, copies = 1), steps"
+        );
+        let plain = Contract {
+            effects: ServiceSet::EMPTY,
+            allocation: AllocationPolicy::StaticOnly,
+            copies: Some(0),
+            steps: false,
+        };
+        assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }
 }

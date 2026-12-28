@@ -31,6 +31,9 @@ Usage:
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
+  cargo bloodlust review --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
+      [--release] [--features <list>] [--no-default-features] [--all-features]
+      --expect <path> [--accept] [--timeout <seconds>]
   cargo bloodlust --version
 
 Commands:
@@ -38,6 +41,7 @@ Commands:
   disable    Remove the automatic check from this project
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
+  review     Show how the contracts differ from the expectation file, and update it with --accept
 
 Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
@@ -62,6 +66,7 @@ pub(super) enum Invocation {
     Version,
     Check(CheckArguments),
     Inventory(InventoryArguments),
+    Review(ReviewArguments),
 }
 
 /// Arguments of `check`
@@ -77,6 +82,14 @@ pub(super) struct CheckArguments {
 pub(super) struct InventoryArguments {
     pub(super) selection: Selection,
     pub(super) out: Option<PathBuf>,
+}
+
+/// Arguments of `review`
+#[derive(Debug)]
+pub(super) struct ReviewArguments {
+    pub(super) selection: Selection,
+    pub(super) expect: PathBuf,
+    pub(super) accept: bool,
 }
 
 /// The one build that a run analyzes
@@ -122,10 +135,14 @@ pub(super) enum FeatureSelection {
 #[non_exhaustive]
 pub enum UsageError {
     /// No subcommand was given
-    #[error("a subcommand is missing, expected `check`, `inventory`, `enable` or `disable`")]
+    #[error(
+        "a subcommand is missing, expected `check`, `inventory`, `review`, `enable` or `disable`"
+    )]
     MissingCommand,
     /// The subcommand does not exist
-    #[error("unknown subcommand `{0}`, expected `check`, `inventory`, `enable` or `disable`")]
+    #[error(
+        "unknown subcommand `{0}`, expected `check`, `inventory`, `review`, `enable` or `disable`"
+    )]
     UnknownCommand(String),
     /// The subcommand does not have this option
     #[error("unknown option `{option}` for `{command}`")]
@@ -198,6 +215,7 @@ impl From<UsageError> for Rejected {
 enum Subcommand {
     Check,
     Inventory,
+    Review,
 }
 
 impl Subcommand {
@@ -205,6 +223,7 @@ impl Subcommand {
         match self {
             Self::Check => "check",
             Self::Inventory => "inventory",
+            Self::Review => "review",
         }
     }
 }
@@ -224,6 +243,7 @@ enum Flag {
     Expect,
     Json,
     Out,
+    Accept,
 }
 
 impl Flag {
@@ -239,9 +259,10 @@ impl Flag {
             "--no-default-features" => Self::NoDefaultFeatures,
             "--all-features" => Self::AllFeatures,
             "--timeout" => Self::Timeout,
-            "--expect" if command == Subcommand::Check => Self::Expect,
+            "--expect" if command != Subcommand::Inventory => Self::Expect,
             "--json" if command == Subcommand::Check => Self::Json,
             "--out" if command == Subcommand::Inventory => Self::Out,
+            "--accept" if command == Subcommand::Review => Self::Accept,
             _ => return None,
         };
 
@@ -263,6 +284,7 @@ impl Flag {
             Self::Expect => "--expect",
             Self::Json => "--json",
             Self::Out => "--out",
+            Self::Accept => "--accept",
         }
     }
 
@@ -274,6 +296,7 @@ impl Flag {
                 | Self::Release
                 | Self::NoDefaultFeatures
                 | Self::AllFeatures
+                | Self::Accept
         )
     }
 }
@@ -302,6 +325,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     let command = match command.to_str() {
         Some("check") => Subcommand::Check,
         Some("inventory") => Subcommand::Inventory,
+        Some("review") => Subcommand::Review,
         Some("help" | "--help" | "-h") => return Ok(Invocation::Help),
         Some("--version" | "-V") => return Ok(Invocation::Version),
         _ => return Err(UsageError::UnknownCommand(lossy(&command)).into()),
@@ -324,6 +348,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     let parsed = match command {
         Subcommand::Check => options.check().map(Invocation::Check),
         Subcommand::Inventory => options.inventory().map(Invocation::Inventory),
+        Subcommand::Review => options.review().map(Invocation::Review),
     };
 
     parsed.map_err(|error| options.protect_inputs(json, error))
@@ -443,6 +468,14 @@ impl Options {
         Ok(InventoryArguments {
             selection: self.selection()?,
             out: self.values.get(&Flag::Out).map(PathBuf::from),
+        })
+    }
+
+    fn review(&self) -> Result<ReviewArguments, UsageError> {
+        Ok(ReviewArguments {
+            selection: self.selection()?,
+            expect: self.required(Flag::Expect)?.into(),
+            accept: self.has(Flag::Accept),
         })
     }
 

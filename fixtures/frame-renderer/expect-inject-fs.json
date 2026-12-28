@@ -1,11 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "frame-renderer",
   "target": {"kind": "bin", "name": "frame-renderer"},
   "features": ["inject-fs"],
   "roots": [
-    {"path": "crate::load_texture", "effects": ["fs"], "allocation": {"kind": "unlimited"}},
-    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}},
-    {"path": "crate::draw_at", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::load_texture", "effects": ["fs"], "allocation": {"kind": "unlimited"}, "clauses": []},
+    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::draw_at", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }

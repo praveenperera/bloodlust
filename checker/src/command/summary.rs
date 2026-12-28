@@ -12,7 +12,7 @@ use crate::{
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
-        InventoryMismatch, RootReport, Verdict, Violation, Witness, WitnessStep,
+        InventoryMismatch, Outcome, RootReport, Verdict, Violation, Witness, WitnessStep,
     },
     work::Coverage,
 };
@@ -38,18 +38,13 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     let mut violated = 0;
     let mut undecided = 0;
     for root in report.roots() {
-        let clauses = root.bounds().findings(root.declared());
+        let is_violated = root
+            .checks()
+            .iter()
+            .any(|check| check.outcome() == Outcome::Finding);
         let label = match root.verdict() {
             Verdict::Pass => "pass",
-            Verdict::Fail
-                if clauses.creation.is_some()
-                    || clauses.copies == Some(crate::report::DiagnosticCode::CopyLimit)
-                    || clauses.steps == Some(crate::report::DiagnosticCode::UnmeteredCycle)
-                    || root
-                        .findings()
-                        .iter()
-                        .any(|f| !matches!(f.violation(), Violation::Unknown { .. })) =>
-            {
+            Verdict::Fail if is_violated => {
                 violated += 1;
                 "FAIL"
             }
@@ -529,8 +524,8 @@ fn write_mismatches(
             } => writeln!(
                 out,
                 "{code}: {path} has another contract than the reviewed one\n  reviewed: {}\n  found:    {}",
-                describe_contract(*expected),
-                describe_contract(*found),
+                describe_contract(expected),
+                describe_contract(found),
             )?,
         }
     }
@@ -538,7 +533,7 @@ fn write_mismatches(
     writeln!(
         out,
         "help: restore the contracts, or review the change and update the expectation file. \
-         `cargo bloodlust inventory` prints the current contracts"
+         `cargo bloodlust review` shows the difference and updates the file"
     )?;
     writeln!(
         out,
@@ -546,42 +541,13 @@ fn write_mismatches(
     )
 }
 
-fn describe_contract(contract: Contract) -> String {
-    let services = contract
-        .effects
-        .iter()
-        .map(|service| service.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut clauses = vec![format!("effects({services})")];
-    let mut budget = vec![];
-    match contract.allocation {
-        AllocationPolicy::Unlimited => {}
-        AllocationPolicy::None => clauses.push("no_alloc".to_owned()),
-        AllocationPolicy::StaticOnly => {
-            clauses.push("no_alloc(static) (checker only, no run-time guard)".to_owned())
-        }
-        AllocationPolicy::Limited(limits) => {
-            if let Some(n) = limits.allocations() {
-                budget.push(format!("allocations = {n}"));
-            }
-            if let Some(n) = limits.bytes() {
-                budget.push(format!("bytes = {n}"));
-            }
-        }
-    }
-    match contract.copies {
-        Some(0) => clauses.push("no_copy".to_owned()),
-        Some(n) => budget.push(format!("copies = {n}")),
-        None => {}
-    }
-    if !budget.is_empty() {
-        clauses.push(format!("budget({})", budget.join(", ")));
-    }
-    if contract.steps {
-        clauses.push("steps".to_owned());
-    }
-    clauses.join(", ")
+/// A dropped guard is easy to miss in a review, so it gets a remark
+pub(super) fn describe_contract(contract: &Contract) -> String {
+    let remark = match contract.allocation {
+        AllocationPolicy::StaticOnly => " (checker only, no run-time guard)",
+        _ => "",
+    };
+    format!("{contract}{remark}")
 }
 
 /// Returns the name that a plain enum has in the JSON report

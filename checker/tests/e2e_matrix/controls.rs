@@ -1774,7 +1774,7 @@ impl Case {
                     "{stderr}"
                 );
             }
-            if root.caller.is_some() && report["check_mode"] == "static-zero-and-runtime" {
+            if root.caller.is_some() && declares_zero_with_guard(report) {
                 assert!(
                     stderr.contains("The run-time budget counts all work"),
                     "{stderr}"
@@ -1805,9 +1805,13 @@ impl Root {
             None => json!({"kind": "concrete"}),
         };
         assert_eq!(report["scope"], scope, "{path}");
-        let found = report["findings"].as_array().unwrap();
+        let (found, limits): (Vec<_>, Vec<_>) = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .partition(|finding| finding.get("witnesses").is_some());
         let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
-        let actual = found.iter().map(describe).collect::<BTreeSet<_>>();
+        let actual = found.iter().copied().map(describe).collect::<BTreeSet<_>>();
         let expected = self
             .findings
             .iter()
@@ -1816,9 +1820,16 @@ impl Root {
         assert_eq!(actual, expected, "{path}\n{report:#}");
         assert_eq!(found.len(), self.findings.len(), "{path}");
 
-        if let Some(runs) = self.runs {
-            runs.assert(report, fixtures);
+        match self.runs {
+            Some(runs) => runs.assert(report, &limits, fixtures),
+            None => assert!(limits.is_empty(), "{path}: {limits:#?}"),
         }
+        // a script can rely on the checks alone, so they never look better than the verdict
+        let is_open = report["checks"].as_array().unwrap().iter().any(|check| {
+            check["evidence"] == "source"
+                && !["pass", "conditional"].contains(&check["outcome"].as_str().unwrap())
+        });
+        assert_eq!(is_open, self.fails(), "{path}\n{:#}", report["checks"]);
         if !self.fails() {
             assert_eq!(report["verdict"], "pass", "{path}");
             let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
@@ -1846,14 +1857,26 @@ impl Root {
 }
 
 impl Runs {
-    fn assert(self, report: &Value, fixtures: &path::Path) {
+    fn assert(self, report: &Value, limits: &[&Value], fixtures: &path::Path) {
         let bounds = &report["bounds"];
         let coverage = &bounds["steps"]["coverage"];
-        let findings = &report["bound_findings"];
+        let limits = limits
+            .iter()
+            .map(|finding| {
+                let violation = &finding["violation"];
+                (text(&finding["code"]), text(&violation["kind"]))
+            })
+            .collect::<Vec<_>>();
+        let limit = |code: &str, kind: &str| (code.to_owned(), kind.to_owned());
         let maximum = match self {
             Self::Caller => {
-                assert_eq!(findings["copies"], "BL201");
-                assert_eq!(findings["steps"], "BL201");
+                assert_eq!(
+                    limits,
+                    [
+                        limit("BL201", "unknown-copies"),
+                        limit("BL201", "unknown-steps")
+                    ]
+                );
                 assert_eq!(coverage["kind"], "unknown");
                 let file = "clock-control/src/limits.rs";
                 let source = fs::read_to_string(fixtures.join(file)).unwrap();
@@ -1885,11 +1908,11 @@ impl Runs {
         };
         assert_eq!(coverage["kind"], "acyclic");
         assert_eq!(
-            findings["copies"],
+            limits,
             if maximum == 2 {
-                json!("BL104")
+                vec![limit("BL104", "copy-limit")]
             } else {
-                Value::Null
+                vec![]
             }
         );
         for path in ["returns", "prefixes"] {
@@ -1944,6 +1967,19 @@ impl Path {
             _ => false,
         }
     }
+}
+
+/// Tells whether both the checker and the program hold the root to zero requests
+fn declares_zero_with_guard(report: &Value) -> bool {
+    let evidence = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| check["clause"] == "allocation")
+        .map(|check| text(&check["evidence"]))
+        .collect::<Vec<_>>();
+
+    evidence == ["source", "run-time"]
 }
 
 /// Names what a finding is about

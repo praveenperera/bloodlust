@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "matrix-maps",
   "target": {
     "kind": "lib",
@@ -12,21 +12,24 @@
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_insert::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_insert::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_insert::declared",
@@ -35,28 +38,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_insert::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_insert::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_insert::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_insert::declared",
@@ -65,28 +72,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_entry::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_entry::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_entry::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_entry::declared",
@@ -95,28 +106,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_reserve::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_reserve::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_reserve::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_reserve::declared",
@@ -125,28 +140,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_reserve::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_reserve::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_reserve::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_reserve::declared",
@@ -155,28 +174,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_extend::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_extend::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_extend::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_extend::declared",
@@ -185,28 +208,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_extend::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_extend::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_extend::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_extend::declared",
@@ -215,28 +242,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_collect::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_collect::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_collect::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_collect::declared",
@@ -245,28 +276,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_collect::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_collect::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_collect::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_collect::declared",
@@ -275,28 +310,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_capacity::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_capacity::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_capacity::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::map_capacity::declared",
@@ -305,28 +344,32 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_capacity::fixed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_capacity::heap",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_capacity::seed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::set_capacity::declared",
@@ -335,140 +378,160 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::new_map",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::try_map",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::try_set",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::plain",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::timed",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::both",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::replace",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::hash",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::lookalike",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::with_builder<K, V, S>",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::insert<K, V>",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::reserve<K, V>",
       "effects": [],
       "allocation": {
         "kind": "none-static-only"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::try_grow<V>",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::plain",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::hash",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::equality",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::builder",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::cleanup",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::generic::replaced",
       "effects": [],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     }
   ]
 }

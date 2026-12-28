@@ -118,15 +118,8 @@ pub struct Operation {
 }
 
 /// Findings derived from the contract and the all-prefix counts
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(
-    verus_only,
-    verus_verify,
-    verifier::external_derive(Serialize),
-    verifier::external_derive(Deserialize)
-)]
-#[cfg_attr(verus_only, derive(StructuralEq))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify, derive(StructuralEq))]
 pub struct BoundFindings {
     /// The copy clause failed or could not be established
     pub copies: Option<DiagnosticCode>,

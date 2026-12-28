@@ -131,7 +131,7 @@ fn project(name: &str) -> Consumer {
         "src/lib.rs",
         "#[bloodlust::contract(effects())] pub fn read() -> u8 { middle::value() }",
     );
-    project.write("review.json", r#"{"schema":1,"package":"app","target":{"kind":"lib","name":"app"},"features":[],"roots":[{"path":"crate::read","effects":[],"allocation":{"kind":"unlimited"}}]}"#);
+    project.write("review.json", r#"{"schema":2,"package":"app","target":{"kind":"lib","name":"app"},"features":[],"roots":[{"path":"crate::read","effects":[],"allocation":{"kind":"unlimited"},"clauses":[]}]}"#);
     project
 }
 
@@ -300,8 +300,8 @@ fn selected_queries_do_not_hide_a_changed_step_charge() {
     let root = project.fixtures();
     project.edit(
         "review.json",
-        r#""effects":[]"#,
-        r#""effects":[],"steps":true"#,
+        r#""clauses":[]"#,
+        r#""clauses":[{"kind":"steps"}]"#,
     );
     project.write(
         "src/lib.rs",

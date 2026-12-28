@@ -7,6 +7,9 @@
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
+//! cargo bloodlust review --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
+//!     [--release] [--features <list>] [--no-default-features] [--all-features]
+//!     --expect <path> [--accept] [--timeout <seconds>]
 //! cargo bloodlust --version
 //! ```
 
@@ -25,6 +28,7 @@ mod environment;
 mod messages;
 mod output;
 mod process;
+mod review;
 mod run_directory;
 mod selection;
 mod sources;
@@ -220,6 +224,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, Comm
         }
         Ok(Invocation::Check(arguments)) => run_check(&arguments),
         Ok(Invocation::Inventory(arguments)) => run_inventory(&arguments),
+        Ok(Invocation::Review(arguments)) => review::run(&arguments),
         Err(Rejected { error, json }) => match json {
             Some(json) => Err(record_failure(&json, error.into())),
             None => Err(error.into()),
@@ -243,8 +248,7 @@ fn run_check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
 }
 
 fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
-    let reviewed: ExpectationFile =
-        read_expectation(&arguments.expect, |data| serde_json::from_slice(data))?;
+    let reviewed = read_expectation(&arguments.expect, ExpectationFile::parse)?;
     let session = Session::open(&arguments.selection)?;
 
     judge(&session, &reviewed, None)
@@ -293,13 +297,7 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
         return Err(CommandError::InventoryExists(out.clone()));
     }
 
-    let session = Session::open(&arguments.selection)?;
-    let reports = session.analyze()?.reports;
-    let content = if arguments.selection.is_batch() {
-        batch::list(&reports, session.plan.unsupported)?
-    } else {
-        encode(&inventory(&reports[0])?)?
-    };
+    let (content, count) = list_contracts(&arguments.selection)?;
     match &arguments.out {
         Some(out) => output::create(out, &content).map_err(|source| {
             if source.kind() == io::ErrorKind::AlreadyExists {
@@ -310,12 +308,25 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
         })?,
         None => print_output(&content)?,
     }
-    let count: usize = reports.iter().map(|report| report.roots().len()).sum();
     print_error(&format!(
         "bloodlust: listed {count} contracts without judging them. Review the list before `check` relies on it\n"
     ));
 
     Ok(CheckStatus::Pass)
+}
+
+/// Builds the selection, and returns its expectation file and the number of contracts in it
+fn list_contracts(selection: &Selection) -> Result<(Vec<u8>, usize), CommandError> {
+    let session = Session::open(selection)?;
+    let reports = session.analyze()?.reports;
+    let count = reports.iter().map(|report| report.roots().len()).sum();
+    let content = if selection.is_batch() {
+        batch::list(&reports, session.plan.unsupported)?
+    } else {
+        encode(&inventory(&reports[0])?)?
+    };
+
+    Ok((content, count))
 }
 
 /// Everything that is verified before the selected target is built

@@ -10,7 +10,7 @@ pub fn pass(_: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Keeps the item and adds a constant named after the function with the marker arguments
 #[proc_macro_attribute]
-pub fn v1(args: TokenStream, item: TokenStream) -> TokenStream {
+pub fn v2(args: TokenStream, item: TokenStream) -> TokenStream {
     let mut tokens = item.clone().into_iter();
     tokens
         .find(|token| matches!(token, TokenTree::Ident(ident) if ident.to_string() == "fn"))

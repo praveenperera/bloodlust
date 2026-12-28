@@ -68,7 +68,7 @@ fn cycles_need_fresh_successes_from_the_current_argument() {
     "#
     .replace(
         "#[root]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(steps))]"#,
     );
     let roots = reports(analyze_with(&workspace, &text, &["bloodlust"]));
     let mut failures = vec![];

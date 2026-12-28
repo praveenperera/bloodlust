@@ -15,7 +15,7 @@ use crate::{
         config::{config, document, paths},
         output, read_expectation,
     },
-    policy::{PackageName, Target},
+    policy::{ExpectationFile, PackageName, Target},
 };
 
 const STATE: &str = "bloodlust.json";
@@ -105,7 +105,7 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
         ));
     }
     conflicts(&root).map_err(settings)?;
-    let reviewed = read_expectation(&expect, |data| serde_json::from_slice(data))?;
+    let reviewed = read_expectation(&expect, ExpectationFile::parse)?;
     let selection = Selection::automatic(&root, &reviewed);
     let session = Session::open_for(&selection, None)?;
     super::require_same(

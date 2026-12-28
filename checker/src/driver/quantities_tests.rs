@@ -221,7 +221,7 @@ fn pure_assembly_hides_steps_but_no_buffer_work() {
     "#
         .replace(
             "#[root]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(steps))]"#,
         ),
     ));
     let counts = |name| {
@@ -328,9 +328,9 @@ fn cpu_detection_is_specific_to_the_reviewed_library() {
         mod std_detect { pub mod detect {pub mod cache {
             pub fn detect_and_initialize(a:&[u8])->Vec<u8> {a.to_vec()}
         }}}
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="none-static-only",clauses(copies=0,steps))]
         fn native() -> bool {std::arch::is_x86_feature_detected!("avx2")}
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="none-static-only",copies=0,steps)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="none-static-only",clauses(copies=0,steps))]
         fn local(a:&[u8])->Vec<u8> {std_detect::detect::cache::detect_and_initialize(a)}
     "#,
     ));
@@ -360,19 +360,19 @@ fn growing_tables_keep_transfers_loops_and_cleanup_drops() {
     let text = r#"
         use std::collections::HashMap;
         type Map = HashMap<u32,u32>;
-        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",copies=0)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(fs),alloc="unlimited",clauses(copies=0))]
         fn empty() -> Map { Map::new() }
-        #[bloodlust_check_run_1::v1(schema=1,effects(fs),alloc="unlimited",steps)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(fs),alloc="unlimited",clauses(steps))]
         fn seed() -> Map { Map::new() }
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]
         fn grow(m:&mut Map) { m.insert(1, 2); }
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1))]
         fn fallible(m:&mut Map, n:usize) -> bool { m.try_reserve(n).is_ok() }
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(steps))]
         fn scan(m:&mut Map) { m.insert(1, 2); }
         struct T(Vec<u8>);
         impl Drop for T {fn drop(&mut self) {drop(self.0.clone())}}
-        #[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=2)]
+        #[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=2))]
         fn cleanup(m:&mut HashMap<u32,T>, n:usize) {m.reserve(n)}
     "#;
     for is_inlined in [false, true] {
@@ -473,7 +473,7 @@ fn caller_operations_have_no_fixed_execution_count() {
     "#
     .replace(
         "#[root]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1,steps)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1,steps))]"#,
     );
     let roots = reports(analyze(&text));
     assert_eq!(roots.len(), 8);
@@ -571,7 +571,7 @@ fn work_inside_the_global_allocator_is_an_assumption_of_the_result() {
     ] {
         let checked = analyze(&text.replace("ROOT", root).replace(
             "#[root]",
-            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0,steps)]"#,
+            r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0,steps))]"#,
         ));
         assert_eq!(
             checked
@@ -618,11 +618,11 @@ fn a_copy_type_can_run_user_code_in_clone() {
     "#
     .replace(
         "#[one]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=1)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=1))]"#,
     )
     .replace(
         "#[zero]",
-        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+        r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses(copies=0))]"#,
     );
     let checked = analyze(&text);
     checked

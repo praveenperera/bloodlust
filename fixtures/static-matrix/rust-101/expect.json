@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "matrix-rust-101",
   "target": {
     "kind": "lib",
@@ -12,21 +12,24 @@
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_generic",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_iterator",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_declared",
@@ -35,77 +38,88 @@
       ],
       "allocation": {
         "kind": "unlimited"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_direct",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_generic",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_once",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_iterator",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_option",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::unknown_pointer",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::unknown_dyn",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::unknown_foreign",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_below",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_above",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_budget",
@@ -114,133 +128,152 @@
         "kind": "limited",
         "allocations": 1,
         "bytes": 4
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_speed",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_none",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_into_chars",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_try_remove",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_split",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_split",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_funnel",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_pointers",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_nonzero",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_sync_view",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_boxed_exact",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_boxed",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_into_iter",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_lookup",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_lookup",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::pass_dyn",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::bad_dyn",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     },
     {
       "path": "crate::either_dyn",
       "effects": [],
       "allocation": {
         "kind": "none"
-      }
+      },
+      "clauses": []
     }
   ]
 }

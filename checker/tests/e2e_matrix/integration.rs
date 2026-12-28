@@ -648,12 +648,13 @@ fn main() {}
         json!({
             "path": format!("crate::{name}"),
             "effects": [],
-            "allocation": {"kind": if name == "standard" { "none" } else { "unlimited" }}
+            "allocation": {"kind": if name == "standard" { "none" } else { "unlimited" }},
+            "clauses": []
         })
     });
     consumer.write(
         "frame-renderer/expect.json",
-        &json!({"schema": 1, "package": "frame-renderer", "features": [],
+        &json!({"schema": 2, "package": "frame-renderer", "features": [],
             "target": {"kind": "bin", "name": "frame-renderer"}, "roots": roots})
         .to_string(),
     );

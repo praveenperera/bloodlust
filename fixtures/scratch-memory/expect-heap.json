@@ -1,9 +1,9 @@
 {
-  "schema": 1,
+  "schema": 2,
   "package": "scratch-memory",
   "target": {"kind": "bin", "name": "scratch-memory"},
   "features": [],
   "roots": [
-    {"path": "crate::count_with_heap", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::count_with_heap", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }

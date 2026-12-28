@@ -6,8 +6,10 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 - An `asm!` block that promises `pure` with `nomem` or `readonly` no longer makes the counts of requests, copies and relocations unknown. It still gives no answer for `steps`. See [assembly](docs/counts.md#assembly)
 - `Vec::resize` and `vec![x; n]` with plain values such as numbers have a known copy count: [a fill makes no buffer copy](docs/counts.md#copies-and-relocations). With elements that own a buffer, each clone still counts
-- The [result file reference](docs/cli.md#result-file) explains `bound_findings`, where `BL104`, `BL105` and `BL106` appear
-- Reports use rules version 9
+- The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
+- [`cargo bloodlust review`](docs/cli.md#review) shows how the contracts differ from the expectation file and updates it with `--accept`
+- Expectation files use schema 2, where `clauses` lists `copies` and `steps`. `review --accept` updates a file of schema 1
+- Reports use schema 4 with rules version 9. Install the matching checker
 
 ## 0.3.2
 

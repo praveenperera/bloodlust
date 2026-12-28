@@ -64,19 +64,19 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "package": "demo",
   "target": {"kind": "bin", "name": "demo"},
   "features": [],
   "roots": [
-    {"path": "crate::fade", "effects": [], "allocation": {"kind": "none"}}
+    {"path": "crate::fade", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
   ]
 }
 ```
 
 The path of a contract includes its modules, as in `crate::video::fade`.
 
-The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. From then on, edit it by hand together with the contract. `--out` never replaces a file. Don't delete and regenerate it to make a check pass, because that approves whatever the code says now. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
+The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. After a change to a contract, run `cargo bloodlust review` with the selection options and `--expect expect.json`. It shows each difference and leaves the file alone. Add `--accept` only after someone has read that difference, because it approves whatever the code says now. Never use it to make a check pass. `inventory --out` never replaces a file. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
 The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
 
@@ -149,7 +149,7 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
-In the JSON result these three codes are in `bound_findings`, and `findings` can be empty. Read `verdict` to decide whether a contract passed.
+In the JSON result `findings` has every reason for a failure. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 
 ## Unknown and unsupported
 
@@ -211,7 +211,7 @@ bloodlust: package `demo`, bin `demo`, release profile, features []
 BL303: crate::fade has another contract than the reviewed one
   reviewed: effects(), no_alloc
   found:    effects(clock), no_alloc
-help: restore the contracts, or review the change and update the expectation file. `cargo bloodlust inventory` prints the current contracts
+help: restore the contracts, or review the change and update the expectation file. `cargo bloodlust review` shows the difference and updates the file
 result: not judged, the contracts differ from the expectation file
 ```
 
@@ -252,7 +252,7 @@ With all dependencies vendored, a build script can cause a full rebuild.
 
 ## CI
 
-Install the checker as above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts, next to your normal `cargo build` and tests. Fail the job on every status except 0. Never run `inventory` in CI to create the file that `check` reads.
+Install the checker as above on an `x86_64` Linux runner, and run one `check` for each target and feature set with contracts, next to your normal `cargo build` and tests. Fail the job on every status except 0. Never run `inventory` or `review --accept` in CI to create the file that `check` reads.
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 

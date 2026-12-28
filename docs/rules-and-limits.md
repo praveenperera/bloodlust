@@ -458,7 +458,7 @@ A test runner starts every test on a thread of its own. Call `prepare_thread()` 
 | The check reports code that you already changed | Look at the paths in the output. `--manifest-path` can point to another copy. A check always analyzes the selected target again. Check that build scripts declare their inputs and write only under `OUT_DIR` |
 | A contract passes on your machine and fails in CI | Compare the profile, the features and `Cargo.lock`, which are part of the result |
 | `BL301` after a change of features | The contract is not compiled in this build. Use one expectation file for each feature set |
-| `BL303` | The contract was changed. Review the change, then edit the expectation file |
+| `BL303` | The contract was changed. Look at the change with `cargo bloodlust review`, then update the expectation file with `--accept` |
 | `rules version ... does not match` | The command and the driver come from different revisions. Install both again |
 | A checker built earlier fails after a pin upgrade | The driver only runs with the exact compiler it was built with. Build it again |
 

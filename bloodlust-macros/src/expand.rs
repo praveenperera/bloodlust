@@ -168,7 +168,7 @@ fn instrument(
     Ok(function.with_statements(&guarded))
 }
 
-/// Describes the contract to the checker in marker schema 1
+/// Describes the contract to the checker in marker schema 2
 fn marker(policy: &Policy) -> TokenStream {
     let span = Span::mixed_site();
     let mut tool = match env::var("BLOODLUST_MARKER_TOOL") {
@@ -196,21 +196,23 @@ fn marker(policy: &Policy) -> TokenStream {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , allocations = #limit)
     });
-    let steps = policy.steps.then(|| quote_spanned!(span=> , steps));
     let copies = policy.copies.map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
-        quote_spanned!(span=> , copies = #limit)
+        quote_spanned!(span=> copies = #limit)
     });
+    let steps = policy.steps.then(|| quote_spanned!(span=> steps));
+    let clauses = copies.into_iter().chain(steps);
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
     });
 
     quote_spanned! {span=>
-        #[#tool::v1(
-            schema = 1,
+        #[#tool::v2(
+            schema = 2,
             effects(#(#services),*),
-            alloc = #kind #allocations #bytes #copies #steps
+            alloc = #kind #allocations #bytes,
+            clauses(#(#clauses),*)
         )]
     }
 }
@@ -225,7 +227,7 @@ mod tests {
     use super::{Markers, contract};
 
     /// Contract arguments and the exact marker for each, shared with the end-to-end tests
-    const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v1.golden");
+    const GOLDEN: &str = include_str!("../../tests/ui/contract/marker-v2.golden");
 
     /// What every accepted contract leaves at the start of the body
     const NOTE: &str = "#[cfg(any())] const _: &str = \"bloodlust contract\";";
@@ -420,7 +422,7 @@ mod tests {
             ("extern \"C\" { fn f(); }", "needs a function"),
             ("mod m { fn f() {} }", "needs a function"),
             (
-                "#[bloodlust_check::v1(schema = 1)] fn f() {}",
+                "#[bloodlust_check::v2(schema = 2)] fn f() {}",
                 "multiple contracts",
             ),
         ];
