@@ -332,6 +332,8 @@ A rule that replaces a body hides everything in it, so each fact has its own rev
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 
+For a call to a closure with no arguments, a captured budget can also come from the caller. The driver matches the compiler’s call trait and the construction of the closure immediately before the call. It maps each field separately to its input through direct moves and reborrows. No call, write or escape can intervene. The closure used by `ensures` follows the same rule as user code.
+
 The driver also adds each recorded copy and each new budget to the graph as a fact of the body that contains the call. The search for places then works as for any other fact. These facts never decide a verdict, which follows from the counts and the step coverage alone. Relocations have no clause, so nothing looks for their places.
 
 The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. A broken limit appears in `findings` and in `checks`. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.

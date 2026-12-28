@@ -32,7 +32,7 @@ Prefer zero when it's possible, because it's the only heap limit that the checke
 
 ## Conditions
 
-After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use named integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
+After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use distinct parameter names, including in macros. Use integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
 
 ## Copy and step limits
 
@@ -40,7 +40,7 @@ Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all
 
 Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 
-Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
+Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. With `ensures`, give the function a direct budget parameter, because a field of `self` does not qualify. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
 The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
 

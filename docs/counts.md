@@ -111,6 +111,8 @@ One unit means what the author chooses. It does not measure time or instructions
 
 The budget must come from a parameter or a loan through `Steps::lend`. The checker follows moves and reborrows for each call. A tick on an unrelated value cannot establish the claim. Swapping budgets, taking a raw pointer to a budget or giving a library function unreviewed write access can prevent a proof. Creating a new budget is a separate finding even in straight-line code. The checker can reject a valid loop if it loses track of a reference, an amount or the result of the charge. Use a direct reborrow and test the result immediately.
 
+You can combine `steps` with `ensures`. The checker can follow a captured budget into a closure called immediately with no arguments. The budget still has to come from a parameter or a loan. A budget stored in a field of `self` does not qualify. A closure that escapes or takes arguments can lose this information.
+
 The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
 
 The report lists exceptions for reviewed library code. The byte and UTF-8 scans advance over a finite slice. Substring search advances a position in the needle or the search window. Integer conversion and arithmetic helpers have a fixed word width. Bulk memory operations have an explicit length. These operations can run between charges, so one step can do more work on longer inputs. A callback or an iterator written by the caller has no such exception.

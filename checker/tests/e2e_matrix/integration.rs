@@ -968,3 +968,165 @@ fn conditions(profile: Profile) {
         }
     }
 }
+
+#[test]
+fn conditions_keep_the_callers_charges_and_counts() {
+    let consumer = Consumer::new("condition-charges");
+    let source = r#"
+        use bl::{Steps, StepsExhausted};
+        type Done = Result<(), StepsExhausted>;
+        #[guard]
+        fn charged(n: u8, s: &mut Steps<'_>) -> Done {
+            for _ in 0..n { s.tick()?; }
+            Ok(())
+        }
+        #[guard]
+        fn fill(xs: &[u8], out: &mut [u8], s: &mut Steps<'_>) -> usize {
+            let mut k = 0;
+            for x in xs {
+                if s.tick().is_err() { return k; }
+                if let Some(o) = out.get_mut(k) { *o = *x; k += 1; }
+            }
+            k
+        }
+        #[guard]
+        fn named<'a, T>(xs: &'a [T], s: &mut Steps<'_>) -> Result<Option<&'a T>, StepsExhausted> {
+            for _ in 0..xs.len() { s.tick()?; }
+            Ok(xs.first())
+        }
+        #[guard]
+        fn skipped(s: &mut Steps<'_>, skip: bool) -> Done {
+            loop { if !skip { s.tick()?; } }
+        }
+        #[guard]
+        fn fresh(s: &mut Steps<'_>) -> Done {
+            s.tick()?;
+            loop { Steps::new(1).tick()?; }
+        }
+        #[guard]
+        fn swapped(s: &mut Steps<'static>, other: &mut Option<Steps<'static>>) -> Done {
+            loop { std::mem::swap(s, other.as_mut().unwrap()); s.tick()?; }
+        }
+        #[guard]
+        fn replaced(s: &mut Steps<'static>, other: &mut Option<Steps<'static>>) -> Done {
+            loop { *s = other.take().unwrap(); s.tick()?; }
+        }
+        #[guard]
+        fn nested(s: &mut Steps<'_>, repeat: bool) -> Done {
+            s.tick()?;
+            (|| { while repeat {} })();
+            Ok(())
+        }
+        #[guard]
+        fn foreign(s: &mut Steps<'_>, other: &mut Option<Steps<'static>>) -> Done {
+            s.tick()?;
+            loop { other.as_mut().unwrap().tick()?; }
+        }
+        struct Inside(Steps<'static>);
+        impl Inside {
+            #[guard]
+            fn inside(&mut self) -> Done { loop { self.0.tick()?; } }
+            #[guard]
+            fn method(&mut self, s: &mut Steps<'_>) -> Done { loop { s.tick()?; } }
+        }
+        #[guard]
+        fn copied(xs: &[u8]) -> usize { xs.to_vec().len() }
+        #[guard]
+        fn grown(xs: &mut Vec<u8>) { xs.push(1); }
+        fn main() {}
+    "#;
+    let cases = [
+        ("charged", "metered", "", [0, 0, 0]),
+        ("fill", "metered", "", [0, 0, 0]),
+        ("named<T>", "metered", "", [0, 0, 0]),
+        ("skipped", "unticked", "BL105", [0, 0, 0]),
+        ("fresh", "unticked", "BL105 BL106", [0, 0, 0]),
+        ("swapped", "unknown", "BL202", [0, 0, 0]),
+        ("replaced", "unknown", "BL202", [0, 0, 0]),
+        ("nested", "unticked", "BL105", [0, 0, 0]),
+        ("foreign", "unticked", "BL105", [0, 0, 0]),
+        ("{impl#0 Inside}::inside", "unticked", "BL105", [0, 0, 0]),
+        ("{impl#0 Inside}::method", "metered", "", [0, 0, 0]),
+        ("copied", "acyclic", "BL102 BL104", [1, 1, 0]),
+        ("grown", "acyclic", "BL102", [1, 0, 1]),
+    ];
+    for (extra, condition) in [
+        ("", None),
+        (
+            ", requires(true)",
+            Some(json!({"kind":"requires","text":"true"})),
+        ),
+        (
+            ", ensures(|_| true)",
+            Some(json!({"kind":"ensures","text":"| _ | true"})),
+        ),
+    ] {
+        let attr = format!(
+            "#[bl::contract(effects(), no_alloc, no_copy, steps, no_block, deterministic{extra})]"
+        );
+        consumer.write(
+            "frame-renderer/src/main.rs",
+            &source.replace("#[guard]", &attr),
+        );
+        let mut clauses = vec![
+            json!({"kind":"copies","limit":0}),
+            json!({"kind":"steps"}),
+            json!({"kind":"no-block"}),
+            json!({"kind":"deterministic"}),
+        ];
+        clauses.extend(condition);
+        let expected = cases.iter().map(|(name,..)| json!({
+            "path":format!("crate::{name}"),"effects":[],"allocation":{"kind":"none"},"clauses":clauses
+        })).collect::<Vec<_>>();
+        consumer.write(
+            RENDERER.selection.expect,
+            &json!({
+                "schema":2,"package":"frame-renderer","features":[],
+                "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+            })
+            .to_string(),
+        );
+        for profile in [Profile::Dev, Profile::Release] {
+            let checked = consumer.check(RENDERER.selection, profile);
+            assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+            let roots = checked.result["report"]["roots"].as_array().unwrap();
+            assert_eq!(roots.len(), cases.len());
+            for (name, coverage, codes, counts) in cases {
+                let root = roots
+                    .iter()
+                    .find(|r| r["path"] == format!("crate::{name}"))
+                    .unwrap();
+                let bounds = &root["bounds"];
+                assert_eq!(
+                    bounds["steps"]["coverage"]["kind"], coverage,
+                    "{name}{extra}"
+                );
+                assert_eq!(
+                    root["verdict"],
+                    if codes.is_empty() { "pass" } else { "fail" },
+                    "{name}{extra}"
+                );
+                let mut found = root["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["code"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                found.sort_unstable();
+                assert_eq!(found.join(" "), codes, "{name}{extra}");
+                for path in ["returns", "prefixes"] {
+                    for (metric, count) in ["allocations", "copies", "relocations"]
+                        .into_iter()
+                        .zip(counts)
+                    {
+                        assert_eq!(
+                            bounds[path][metric],
+                            json!({"kind":"finite","maximum":count}),
+                            "{name}{extra} {path} {metric}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
