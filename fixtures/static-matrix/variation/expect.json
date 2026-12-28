@@ -3572,6 +3572,90 @@
           "kind": "deterministic"
         }
       ]
+    },
+    {
+      "path": "crate::hex_number",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::pointer_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::wide_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::list_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::uppercase",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::shared_text",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::text_buffer",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
     }
   ]
 }

@@ -17,6 +17,70 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::text_buffer", Area::Variation),
+    holds("crate::hex_number", Area::Variation),
+    breaks(
+        "crate::pointer_text",
+        Area::Variation,
+        &[varies(
+            &["::new_pointer"],
+            "core::fmt::rt::Argument::<'_>::new_pointer",
+            (VARIATION, "format!(\"{value:p}\")"),
+        )],
+    ),
+    breaks(
+        "crate::wide_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::to_string", "::_fmt"],
+            "core::fmt::num::<impl u128>::_fmt",
+            (VARIATION, "value.to_string()"),
+        )],
+    ),
+    breaks(
+        "crate::list_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::new_debug", "::debug_list"],
+            "core::fmt::Formatter::<'_>::debug_list",
+            (VARIATION, "format!(\"{values:?}\")"),
+        )],
+    ),
+    breaks(
+        "crate::uppercase",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::to_uppercase"],
+            "alloc::str::<impl str>::to_uppercase",
+            (VARIATION, "value.to_uppercase()"),
+        )],
+    ),
+    breaks(
+        "crate::shared_text",
+        Area::Variation,
+        &[
+            finding(
+                "BL201",
+                "opaque-dependency",
+                &["::from", "::allocate_for_slice"],
+                "alloc::rcs::rc::rc_inner_layout_for_value_layout",
+                (VARIATION, "value.into()"),
+            ),
+            finding(
+                "BL202",
+                "unsupported-operation (variation)",
+                &["::into"],
+                "raw pointer to a field of `alloc::rcs::rc::RcInner",
+                (VARIATION, "value.into()"),
+            ),
+        ],
+    ),
     generic(
         holds("crate::inspect<T>", Area::Variation),
         &[Operation::Call("copy of T")],

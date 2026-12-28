@@ -151,11 +151,11 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
     }
     FAILURE => {
         // refusal goes to handle_error or handle_alloc_error, never to the caller
-        "alloc::raw_vec::RawVecInner": with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
+        "alloc::raw_vec::RawVecInner": with_capacity, with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
         "alloc::raw_vec::RawVecInner::reserve": do_reserve_and_handle;
         "alloc::boxed::Box": new_uninit_in, clone_from_ref_in;
         "alloc::vec::in_place_collect": from_iter_in_place;
-        "alloc::rcs::rc::Rc": allocate_for_layout;
+        "alloc::rcs::rc::Rc": allocate_for_layout, allocate_for_slice;
         // the closure maps AllocError to TryReserveError, which the caller still sees
         "alloc::raw_vec::RawVecInner": finish_grow;
         // only updates the cursor and peak, whose queries have their own findings

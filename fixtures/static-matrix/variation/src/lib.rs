@@ -522,3 +522,45 @@ pub fn inspect_pair<T>(value: &(u32, T)) {
 pub fn inspect_unknown<T>(value: &T, read: fn(&T)) {
     read(value);
 }
+
+/// Formats a number with a reviewed formatter
+#[contract(effects(), deterministic)]
+pub fn hex_number(value: u64) -> String {
+    format!("{value:#018x}")
+}
+
+/// Prints a pointer instead of its value
+#[contract(effects(), deterministic)]
+pub fn pointer_text(value: &u64) -> String {
+    format!("{value:p}")
+}
+
+/// Uses the formatter for wide integers
+#[contract(effects(), deterministic)]
+pub fn wide_text(value: i128) -> String {
+    value.to_string()
+}
+
+/// Uses the debug list formatter
+#[contract(effects(), deterministic)]
+pub fn list_text(values: &[Option<u32>]) -> String {
+    format!("{values:?}")
+}
+
+/// Converts text with Unicode case rules
+#[contract(effects(), deterministic)]
+pub fn uppercase(value: &str) -> String {
+    value.to_uppercase()
+}
+
+/// Copies text into a reference counted allocation
+#[contract(effects(), deterministic)]
+pub fn shared_text(value: &str) -> std::rc::Rc<str> {
+    value.into()
+}
+
+/// Allocates a buffer without returning a storage error
+#[contract(effects(), deterministic)]
+pub fn text_buffer(len: usize) -> Box<[MaybeUninit<u8>]> {
+    Box::new_uninit_slice(len)
+}

@@ -345,11 +345,11 @@ fn total_by_name(entries: &[Entry]) -> BTreeMap<&str, u64> {
 }
 ```
 
-A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The list is this table.
+A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The table assumes the checker can follow each call. Some library functions ship without a body the checker can read. For example, converting Unicode text to uppercase, printing an `i128`, formatting a slice with `Debug` or building an `Rc<str>` from text can give `BL201` (`opaque-dependency`).
 
 | Operation | Result with `deterministic` |
 |---|---|
-| Integers, slices, sorting, searching, parsing and printing integers, text | Pass |
+| Integer arithmetic, slices, sorting, searching, parsing numbers, printing a `u64`, splitting text | Pass |
 | `Vec`, `String`, `Box`, `VecDeque`, `BTreeMap`, `BTreeSet`, `BinaryHeap`, `Rc`, `Cell`, `RefCell` | Pass, also with their capacity and the counts of an `Rc` |
 | Steps, and a vector on [`Scratch`](scratch-memory.md) that ends the program when the buffer is full | Pass |
 | Comparing floats, their sign and bits, and casts between floats and integers | Pass |
