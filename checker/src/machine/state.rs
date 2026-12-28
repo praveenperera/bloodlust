@@ -258,7 +258,10 @@ impl State {
                     .find(|&(_, high)| high <= widest)
                     .unwrap_or((0, widest))
             }
-            Value::Stack(_) | Value::Saved(_) | Value::Opaque | Value::Local => (0, u64::MAX),
+            // the loader decides the number behind an address in the file
+            Value::Image(_) | Value::Stack(_) | Value::Saved(_) | Value::Opaque | Value::Local => {
+                (0, u64::MAX)
+            }
         }
     }
 
@@ -397,6 +400,14 @@ impl State {
                 Relation::BelowOrEqual => left.offset <= right.offset,
                 Relation::Above => left.offset > right.offset,
                 Relation::AboveOrEqual => left.offset >= right.offset,
+            };
+            return holds.then_some(self);
+        }
+        if let (Value::Image(left), Value::Image(right)) = (&left, &right) {
+            let holds = match relation {
+                Relation::Equal => left.iter().any(|address| right.contains(address)),
+                Relation::NotEqual => left.len() > 1 || left != right,
+                _ => true,
             };
             return holds.then_some(self);
         }
@@ -557,16 +568,17 @@ impl Join<'_> {
             return left.clone();
         }
         let is_local = left.is_local() || right.is_local();
-        if let (Value::Known(left), Value::Known(right)) = (left, right)
-            && !self.give_up
+        if !self.give_up
+            && let Some(both) = left.union(right)
         {
-            let both = Value::known(left.iter().chain(right).copied());
-            if both != Value::Opaque {
-                return both;
-            }
+            return both;
         }
-        let has_name =
-            |value: &Value| matches!(value, Value::Known(_) | Value::Symbol(_) | Value::Stack(_));
+        let has_name = |value: &Value| {
+            matches!(
+                value,
+                Value::Known(_) | Value::Image(_) | Value::Symbol(_) | Value::Stack(_)
+            )
+        };
         if !has_name(left) || !has_name(right) {
             return Value::unknown(is_local);
         }

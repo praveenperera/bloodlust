@@ -123,8 +123,13 @@ pub struct Symbol {
 /// Two equal values can still be two different numbers, see [`Value::is_one_number`]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
-    /// One of these numbers in ascending order, at least one
+    /// One of these numbers in ascending order, at least one, and the same ones in every run
     Known(Vec<u64>),
+    /// One of these addresses in the file in ascending order, at least one, as the linker laid it out
+    ///
+    /// The loader can move the whole file. The program then sees other numbers, and only the
+    /// distance between two of them is known
+    Image(Vec<u64>),
     /// Exact address of local storage
     Stack(StackAddress),
     /// What this register held on entry
@@ -144,14 +149,23 @@ impl Value {
 
     /// Collects a set, or gives up on it
     pub fn known(values: impl IntoIterator<Item = u64>) -> Self {
-        let mut values = values.into_iter().collect::<Vec<_>>();
-        values.sort_unstable();
-        values.dedup();
-        if values.is_empty() || values.len() > MAX_KNOWN {
-            Self::Opaque
-        } else {
-            Self::Known(values)
-        }
+        set(values).map_or(Self::Opaque, Self::Known)
+    }
+
+    /// Collects a set of addresses in the file, or gives up on it
+    pub fn image(addresses: impl IntoIterator<Item = u64>) -> Self {
+        set(addresses).map_or(Self::Opaque, Self::Image)
+    }
+
+    /// Combines two sets of the same kind, unless the result is too large
+    pub fn union(&self, other: &Self) -> Option<Self> {
+        let (left, right, kind): (_, _, fn(_) -> _) = match (self, other) {
+            (Self::Known(left), Self::Known(right)) => (left, right, Self::Known),
+            (Self::Image(left), Self::Image(right)) => (left, right, Self::Image),
+            _ => return None,
+        };
+
+        set(left.iter().chain(right).copied()).map(kind)
     }
 
     pub fn single(&self) -> Option<u64> {
@@ -166,7 +180,7 @@ impl Value {
     /// Two places with one set can hold different members of it
     pub fn is_one_number(&self) -> bool {
         match self {
-            Self::Known(values) => values.len() == 1,
+            Self::Known(values) | Self::Image(values) => values.len() == 1,
             Self::Stack(_) | Self::Saved(_) | Self::Symbol(_) => true,
             Self::Opaque | Self::Local => false,
         }
@@ -177,7 +191,7 @@ impl Value {
         match self {
             Self::Stack(_) | Self::Local => true,
             Self::Symbol(symbol) => symbol.is_local,
-            Self::Known(_) | Self::Saved(_) | Self::Opaque => false,
+            Self::Known(_) | Self::Image(_) | Self::Saved(_) | Self::Opaque => false,
         }
     }
 
@@ -198,20 +212,19 @@ impl Value {
                 ..symbol
             }),
             Self::Stack(_) | Self::Local => Self::Local,
-            Self::Saved(_) | Self::Opaque => Self::Opaque,
+            Self::Image(_) | Self::Saved(_) | Self::Opaque => Self::Opaque,
         }
     }
 
     /// Adds two values and wraps around like the processor
     pub fn add(&self, other: &Self) -> Self {
         match (self, other) {
-            (Self::Known(left), Self::Known(right))
-                if left.len().saturating_mul(right.len()) <= MAX_KNOWN =>
-            {
-                Self::known(
-                    left.iter()
-                        .flat_map(|left| right.iter().map(|right| left.wrapping_add(*right))),
-                )
+            (Self::Known(left), Self::Known(right)) => {
+                Self::known(pairs(left, right, u64::wrapping_add))
+            }
+            (Self::Image(addresses), Self::Known(bytes))
+            | (Self::Known(bytes), Self::Image(addresses)) => {
+                Self::image(pairs(addresses, bytes, u64::wrapping_add))
             }
             (Self::Stack(address), other) | (other, Self::Stack(address)) => other
                 .single()
@@ -227,12 +240,36 @@ impl Value {
             (Self::Stack(left), Self::Stack(right)) if left.base == right.base => {
                 Self::number(left.offset.wrapping_sub(right.offset) as u64)
             }
+            // the loader moves both by the same distance
+            (Self::Image(left), Self::Image(right)) => {
+                Self::known(pairs(left, right, u64::wrapping_sub))
+            }
             (_, Self::Known(values)) => self.add(&Self::known(
                 values.iter().map(|value| value.wrapping_neg()),
             )),
             _ => Self::unknown(self.is_local() || other.is_local()),
         }
     }
+}
+
+/// Sorts a set of allowed size
+fn set(values: impl IntoIterator<Item = u64>) -> Option<Vec<u64>> {
+    let mut values = values.into_iter().collect::<Vec<_>>();
+    values.sort_unstable();
+    values.dedup();
+
+    (1..=MAX_KNOWN).contains(&values.len()).then_some(values)
+}
+
+/// Calculates every combination, or nothing when these are too many
+fn pairs(left: &[u64], right: &[u64], calculate: fn(u64, u64) -> u64) -> Vec<u64> {
+    if left.len().saturating_mul(right.len()) > MAX_KNOWN {
+        return Vec::new();
+    }
+
+    left.iter()
+        .flat_map(|&left| right.iter().map(move |&right| calculate(left, right)))
+        .collect()
 }
 
 /// Largest number with this many bits

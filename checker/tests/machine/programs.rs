@@ -234,7 +234,7 @@ fn statement(text: &mut String, random: &mut Random, number: usize, part: u64) {
             callee(random.below(number as u64) as usize)
         }
     };
-    let kinds = if is_open(number) { 18 } else { 16 };
+    let kinds = if is_open(number) { 19 } else { 17 };
     let line = match random.below(kinds) {
         // storage in the frame, read at a known and at a calculated position
         0 => format!(
@@ -263,7 +263,7 @@ fn statement(text: &mut String, random: &mut Random, number: usize, part: u64) {
                 "static T{part}: [fn(u64) -> u64; 4] = [{targets}]; x ^= T{part}[(x & 3) as usize](n);"
             )
         }
-        16 => format!(
+        17 => format!(
             "let t: [fn(u64) -> u64; 2] = [{}, {}]; x ^= t[(x & 1) as usize](n);",
             name(random),
             name(random)
@@ -286,9 +286,20 @@ fn statement(text: &mut String, random: &mut Random, number: usize, part: u64) {
         14 => format!(
             "let a = [x, 2, 3]; let b = [n; 5]; let r: [&[u64]; 3] = [&a, &b, &a[1..]]; let r = black_box(r); for s in r {{ x ^= s.iter().copied().max().unwrap_or(0); }} x ^= {one};"
         ),
-        17 => format!(
+        18 => format!(
             "struct A{part}(u64); impl Act for A{part} {{ #[inline(never)] fn act(&self, i: u64) -> u64 {{ self.0 ^ {three} }} }} let a = A{part}(x); let d: &dyn Act = &a; x ^= d.act(n);"
         ),
+        // the loader decides this address, and the file only has the distance to others
+        16 => {
+            let limit = 1u64
+                << random
+                    .pick(&["12", "20", "32", "44"])
+                    .parse::<u32>()
+                    .unwrap();
+            format!(
+                "static M{part}: u8 = 1; if (&raw const M{part}) as u64 > {limit} {{ x ^= {one}; }} else {{ x = {two}; }}"
+            )
+        }
         8 => format!(
             "let wide = u128::from(x).wrapping_mul(u128::from(n | 1)); x = (wide >> 64) as u64 ^ (wide as u64 % {size}); x ^= {one};"
         ),

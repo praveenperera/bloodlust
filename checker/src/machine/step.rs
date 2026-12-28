@@ -162,8 +162,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             Loaded::Value(state.register(instruction.op0_register()))
         };
         match loaded {
-            Loaded::Value(Value::Known(targets)) => Ok(targets),
-            Loaded::Value(_) => Err(unknown),
+            Loaded::Value(value) => self.image.places(&value).map(<[_]>::to_vec).ok_or(unknown),
             Loaded::Import(name) => Err(GapReason::Import(name)),
         }
     }
@@ -188,9 +187,18 @@ impl<'image, 'data> Machine<'image, 'data> {
 
     /// Calculates the address of any memory that an instruction uses
     fn used(&self, instruction: &Instruction, memory: &UsedMemory, state: &State) -> Target {
+        // the list leaves out the instruction pointer, which makes its operand look like a number
+        let is_relative = instruction.is_ip_rel_memory_operand()
+            && memory.base() == Register::None
+            && memory.index() == Register::None;
+        let base = if is_relative {
+            instruction.memory_base()
+        } else {
+            memory.base()
+        };
         let parts = Parts {
             segment: memory.segment(),
-            base: memory.base(),
+            base,
             index: memory.index(),
             scale: memory.scale(),
             displacement: memory.displacement(),
@@ -250,12 +258,16 @@ impl<'image, 'data> Machine<'image, 'data> {
             return Value::Opaque;
         }
         // iced already added the instruction pointer to the displacement
-        let mut address = Value::number(parts.displacement);
+        let mut address = match parts.base {
+            Register::RIP | Register::EIP => self.image.addresses([parts.displacement]),
+            _ => Value::number(parts.displacement),
+        };
         if parts.base.is_gpr() {
             address = address.add(&state.register(parts.base));
         }
         // the result wraps around at the width of the registers
-        let bits = if parts.base.is_gpr32() || parts.index.is_gpr32() {
+        let is_half = |register: Register| register.is_gpr32() || register == Register::EIP;
+        let bits = if is_half(parts.base) || is_half(parts.index) {
             32
         } else {
             64
@@ -268,23 +280,24 @@ impl<'image, 'data> Machine<'image, 'data> {
             return Value::unknown(address.is_local() || state.leaked());
         }
         let index = state.register(parts.index);
-        let address = match address.single() {
-            Some(start) => self.element(start, &index, parts.scale, state),
-            None => address.add(&scaled(&index, parts.scale)),
+        let address = match address {
+            Value::Known(_) | Value::Image(_) if address.is_one_number() => {
+                self.element(&address, &index, parts.scale, state)
+            }
+            _ => address.add(&scaled(&index, parts.scale)),
         };
 
         address.narrow(bits)
     }
 
     /// Lists the addresses in a constant table that an index can select
-    fn element(&self, start: u64, index: &Value, scale: u32, state: &State) -> Value {
-        let scale = u64::from(scale);
-        if let Value::Known(values) = index {
-            let address = |value: &u64| start.wrapping_add(value.wrapping_mul(scale));
-            return Value::known(values.iter().map(address));
+    fn element(&self, start: &Value, index: &Value, scale: u32, state: &State) -> Value {
+        if matches!(index, Value::Known(_) | Value::Image(_)) {
+            return start.add(&scaled(index, scale));
         }
         let (low, mut high) = state.limits(index);
-        if let Some(count) = self.image.jump_table(start) {
+        let table = self.image.places(start).and_then(<[_]>::first);
+        if let Some(count) = table.and_then(|&table| self.image.jump_table(table)) {
             // a larger index means that the program already has undefined behavior
             high = high.min(count.saturating_sub(1));
         }
@@ -292,7 +305,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             return Value::unknown(index.is_local());
         }
 
-        Value::known((low..=high).map(|value| start.wrapping_add(value.wrapping_mul(scale))))
+        start.add(&scaled(&Value::known(low..=high), scale))
     }
 
     /// Reads up to eight bytes, zero-extended
@@ -300,21 +313,30 @@ impl<'image, 'data> Machine<'image, 'data> {
         let Some(size) = target.size.filter(|&size| size <= 8) else {
             return Loaded::Value(state.hidden(&target.address));
         };
-        let addresses = match &target.address {
-            Value::Stack(address) => return Loaded::Value(state.load(*address, size)),
-            Value::Known(addresses) => addresses,
-            address => return Loaded::Value(state.hidden(address)),
+        if let Value::Stack(address) = target.address {
+            return Loaded::Value(state.load(address, size));
+        }
+        let Some(places) = self.image.places(&target.address) else {
+            return Loaded::Value(state.hidden(&target.address));
         };
-        let mut numbers = Vec::with_capacity(addresses.len());
-        for &address in addresses {
-            match self.image.constant(address, size as usize) {
-                Some(Word::Value(number)) => numbers.push(number),
+        let mut numbers = Vec::new();
+        let mut addresses = Vec::new();
+        for &place in places {
+            match self.image.constant(place, size as usize) {
+                Some(Word::Number(number)) => numbers.push(number),
+                Some(Word::Address(address)) => addresses.push(address),
                 Some(Word::Import(name)) => return Loaded::Import(name),
                 Some(Word::Unknown) | None => return Loaded::Value(state.hidden(&target.address)),
             }
         }
+        let value = match (numbers.is_empty(), addresses.is_empty()) {
+            (false, true) => Value::known(numbers),
+            (true, false) => self.image.addresses(addresses),
+            // no value covers a table with both kinds
+            _ => Value::Opaque,
+        };
 
-        Loaded::Value(Value::known(numbers))
+        Loaded::Value(value)
     }
 
     /// Reads a register, number or memory operand, zero-extended
@@ -476,10 +498,9 @@ impl<'image, 'data> Machine<'image, 'data> {
                 let limits = (low.min(right_low), high.max(right_high));
                 let value = match (&left, &right) {
                     _ if left == right => left,
-                    (Value::Known(left), Value::Known(right)) => {
-                        Value::known(left.iter().chain(right).copied())
-                    }
-                    _ => Value::unknown(left.is_local() || right.is_local()),
+                    _ => left
+                        .union(&right)
+                        .unwrap_or_else(|| Value::unknown(left.is_local() || right.is_local())),
                 };
                 Some((value, Some(limits)))
             }

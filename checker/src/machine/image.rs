@@ -12,7 +12,7 @@ use object::{
 use rustc_demangle::demangle;
 use thiserror::Error;
 
-use super::build::ENTRY_SECTION;
+use super::{build::ENTRY_SECTION, value::Value};
 
 const LE: LittleEndian = LittleEndian;
 
@@ -50,8 +50,10 @@ impl From<object::read::Error> for ImageError {
 /// Eight bytes of memory after the loader is done
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Word {
-    /// Number or address inside of this file
-    Value(u64),
+    /// Number that is the same in every run
+    Number(u64),
+    /// Address inside of this file, as the linker laid it out
+    Address(u64),
     /// Address that the loader finds in another file
     Import(String),
     /// Result of anything else that the loader does
@@ -69,6 +71,8 @@ struct Segment<'data> {
 /// Parsed executable, addressed the way the linker laid it out
 #[derive(Debug)]
 pub struct Image<'data> {
+    /// Whether the loader uses these addresses, so that they are also numbers of the program
+    is_fixed: bool,
     segments: Vec<Segment<'data>>,
     /// Memory that the loader protects before the program starts
     protected: Range<u64>,
@@ -126,6 +130,7 @@ impl<'data> Image<'data> {
 
         let sections = header.sections(LE, data)?;
         let mut image = Self {
+            is_fixed: header.e_type(LE) == elf::ET_EXEC,
             segments,
             protected,
             relocations: relocations(&sections, data)?,
@@ -178,6 +183,24 @@ impl<'data> Image<'data> {
         self.segment(address)?.1.get(..size)
     }
 
+    /// Value that the program sees for one of these addresses in this file
+    pub fn addresses(&self, addresses: impl IntoIterator<Item = u64>) -> Value {
+        if self.is_fixed {
+            Value::known(addresses)
+        } else {
+            Value::image(addresses)
+        }
+    }
+
+    /// Finds the places in this file that a value points to, or nothing for any other number
+    pub fn places<'value>(&self, value: &'value Value) -> Option<&'value [u64]> {
+        match value {
+            Value::Image(addresses) => Some(addresses),
+            Value::Known(numbers) if self.is_fixed => Some(numbers),
+            _ => None,
+        }
+    }
+
     /// Reads one word before the program runs, which includes the work of the loader
     pub fn initial_word(&self, address: u64) -> Option<Word> {
         if let Some(word) = self.relocations.get(&address) {
@@ -188,7 +211,7 @@ impl<'data> Image<'data> {
         }
         let bytes = self.initial(address, 8)?;
 
-        Some(Word::Value(u64::from_le_bytes(bytes.try_into().ok()?)))
+        Some(Word::Number(u64::from_le_bytes(bytes.try_into().ok()?)))
     }
 
     /// Reads up to eight bytes that have the same value in every run and at any time
@@ -208,7 +231,7 @@ impl<'data> Image<'data> {
         let mut word = [0; 8];
         word[..size].copy_from_slice(bytes.get(..size)?);
 
-        Some(Word::Value(u64::from_le_bytes(word)))
+        Some(Word::Number(u64::from_le_bytes(word)))
     }
 
     /// Whether a relocation covers any of these bytes
@@ -259,7 +282,7 @@ fn relocations<'data>(
                 let symbols = sections.symbols(LE, data, elf::SHT_DYNSYM)?;
                 for relocation in relocations {
                     let word = match relocation.r_type(LE, false) {
-                        elf::R_X86_64_RELATIVE => Word::Value(relocation.r_addend(LE) as u64),
+                        elf::R_X86_64_RELATIVE => Word::Address(relocation.r_addend(LE) as u64),
                         _ => {
                             // the definition can come from another file even when this one has one
                             let name = relocation

@@ -207,6 +207,33 @@ functions! {
     /// Stops at an instruction that the processor refuses, on a path that no input takes
     stops = call_stops: ["test rsp, rsp", "jne 2f", "ud2", "2:", "mov eax, 1", "ret"];
 
+    /// Compares an address with a number between its place in the file and in memory
+    address_and_number = call_address_and_number: [
+        "lea rax, [rip + {table}]", "cmp rax, 0x40000000", "jb 2f",
+        "sub rsp, 8", "call {callee}", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE, callee = sym uses_1024);
+    /// Compares an address that the loader wrote
+    loaded_address = call_loaded_address: [
+        "mov rax, [rip + {table}]", "cmp rax, 0x40000000", "jb 2f",
+        "sub rsp, 8", "call {callee}", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE, callee = sym uses_1024);
+    /// Compares two addresses, whose distance is the same in every run
+    two_addresses = call_two_addresses: [
+        "lea rax, [rip + {table}]", "lea rcx, [rip + {table} + 8]", "add rax, 8", "cmp rax, rcx",
+        "je 2f", "sub rsp, 8", "call {callee}", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE, callee = sym uses_1024);
+    /// Reserves the distance between two addresses
+    distance = call_distance: [
+        "mov rdx, rsp", "lea rax, [rip + {table}]", "lea rcx, [rip + {table} + 256]",
+        "sub rcx, rax", "sub rsp, rcx", "mov byte ptr [rsp], 1", "mov rsp, rdx", "mov eax, 1",
+        "ret",
+    ] (table = sym TABLE);
+    /// Reserves some bits of an address
+    address_bits = call_address_bits: [
+        "mov rdx, rsp", "lea rax, [rip + {table}]", "shr rax, 8", "and eax, 0xff0",
+        "sub rsp, rax", "mov byte ptr [rsp], 1", "mov rsp, rdx", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+
     /// Calculates an address in the stack with a segment prefix, which has no effect here
     ignores_segment = call_ignores_segment: [
         ".byte 0x64", "lea rcx, [rsp - 100]", "mov byte ptr [rcx], 1", "mov eax, 1", "ret",
@@ -223,7 +250,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 37] = [
+    let entries: [(&str, measure::Entry); 42] = [
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
@@ -260,6 +287,11 @@ fn main() {
         ("call_jumps_half", |n| n),
         ("call_traps", call_traps),
         ("call_stops", call_stops),
+        ("call_address_and_number", call_address_and_number),
+        ("call_loaded_address", call_loaded_address),
+        ("call_two_addresses", call_two_addresses),
+        ("call_distance", call_distance),
+        ("call_address_bits", call_address_bits),
         ("call_ignores_segment", call_ignores_segment),
         ("call_selects_bit", call_selects_bit),
         ("call_wraps_around", call_wraps_around),

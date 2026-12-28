@@ -484,7 +484,7 @@ The driver refuses generic functions, coverage and profiling builds, `-C linker-
 
 ### Follow the code
 
-The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame and small sets of numbers. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
+The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame, addresses in the file and small sets of numbers. The loader decides where the file is in memory, so an address in it counts as a number only when the file has a fixed place. Otherwise the distance between two addresses is known, but no comparison of an address with a number. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
 
 The bound is the largest distance from the stack pointer on entry down to any byte that is used or reserved. It includes return addresses, alignment, and the 128 bytes that a function can use below its stack pointer. The function's own return address does not count.
 

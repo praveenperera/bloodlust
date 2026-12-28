@@ -8,6 +8,7 @@ use super::{
     build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitRecord},
     image::{Image, ImageError, Word},
     stack::{StackBound, bound},
+    value::Value,
 };
 use crate::policy::{PackageName, RootPath, Target};
 
@@ -187,9 +188,16 @@ fn tables(image: &Image<'_>) -> Result<Vec<Table>, EvidenceError> {
         }
         let addresses = (pointers..end)
             .step_by(8)
-            .map(|slot| match image.initial_word(slot) {
-                Some(Word::Value(address)) => Ok(address),
-                Some(Word::Import(_) | Word::Unknown) | None => Err(EvidenceError::Table(slot)),
+            .map(|slot| {
+                let value = match image.initial_word(slot) {
+                    Some(Word::Address(address)) => image.addresses([address]),
+                    Some(Word::Number(number)) => Value::number(number),
+                    Some(Word::Import(_) | Word::Unknown) | None => Value::Opaque,
+                };
+                match image.places(&value) {
+                    Some(&[address]) => Ok(address),
+                    _ => Err(EvidenceError::Table(slot)),
+                }
             })
             .collect::<Result<_, _>>()?;
         tables.push(Table {

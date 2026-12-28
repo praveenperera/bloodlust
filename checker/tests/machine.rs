@@ -173,11 +173,17 @@ fn unusual_machine_code() {
             ("call_jumps_half", instruction("jmp")),
             ("call_traps", instruction("int3")),
             ("call_stops", Exact(0)),
+            ("call_address_and_number", Exact(16 + 1024)),
+            ("call_loaded_address", Exact(16 + 1024)),
+            ("call_two_addresses", Exact(0)),
+            ("call_distance", Exact(256)),
+            ("call_address_bits", Unknown(GapReason::StackPointer)),
             ("call_ignores_segment", Exact(100)),
             ("call_selects_bit", Above(128, 88)),
             ("call_wraps_around", Exact(16 + 64)),
         ],
-        &[&["-Copt-level=0"]],
+        // the second file is loaded where the linker laid it out
+        &[&["-Copt-level=0"], &["-Crelocation-model=static"]],
     );
 }
 
