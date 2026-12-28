@@ -4,6 +4,10 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
+- `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
+- [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`
+- An expectation file can list the followed types in `must_finish`. The new code `BL304` means that a build follows others. Such a file needs no contract
 - Stack limits include the function pointer adapter for `ensures` and `#[track_caller]`, also used by an untracked trait method with a tracked implementation
 - `deterministic` follows the same caller tracking rules for function pointers and trait objects in generic and concrete functions, including blanket implementations
 - `#[requires_fn]` works when a `#![no_std]` crate imports `std` under another name, even with a local type named `bool`
@@ -25,8 +29,9 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`, or `variation` for one without `deterministic`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
 - Reports use schema 4 with rules version 10. Install the matching checker
 - `budget(stack = n)` [limits the bytes of stack](docs/rules-and-limits.md#stack-limits) that a call uses with everything that it calls. The new command [`cargo bloodlust build`](docs/cli.md#build) builds one x86-64 Linux executable, [follows its machine code](docs/architecture.md#stack-bounds-of-an-executable) and judges every limit in exactly the file that it then writes to `target/bloodlust/`. A bound above the limit has the new code `BL109`. Code that cannot be followed completely, such as a path that can panic, is unknown and never a pass
-- `no_panic` says that a call [cannot start or resume a panic](docs/rules-and-limits.md#no-panic), not even one that it would catch. `cargo bloodlust build` judges it in the machine code of the finished executable. A path to a panic has the new code `BL110` and names the source line. Code that cannot be followed is unknown and never a pass. A pass does not exclude an abort, an endless loop or a failed allocation
+- `no_panic` says that a call [cannot start or resume a panic](docs/rules-and-limits.md#no-panic), not even one that it would catch. `cargo bloodlust build` judges it in the machine code of the finished executable. A path to a panic has the new code `BL110` and lists the known source lines. Code that cannot be followed is unknown and never a pass. A pass does not exclude an abort, an endless loop or a failed allocation
 - `cargo bloodlust check` lists a stack limit and `no_panic` as `not-run` with the evidence `executable`, and says `pass (source only)` for such a contract. The stack bound includes condition checks and the body of `ensures`. A condition that can fail counts against `no_panic`
+- `cargo bloodlust build` also reports values that are not finished, for the program and the workspace libraries in it
 - [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
 - Two checks of the same target at the same moment no longer end with `cargo reused an earlier build of the selected target`. A rare case, and never a wrong pass
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first

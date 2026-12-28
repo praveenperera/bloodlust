@@ -5,7 +5,10 @@ mod handed;
 #[path = "specialize.rs"]
 mod specialize;
 
-use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry},
+};
 
 use bloodlust_checker::{
     graph::{
@@ -13,7 +16,7 @@ use bloodlust_checker::{
         NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation,
         UNREVIEWED_VARIATION, UNREVIEWED_WAIT, Unknown, UnknownReason, Variation, Waiting,
     },
-    policy::RuleId,
+    policy::{RootPath, RuleId},
     report::{Assumption, CallerOperation},
 };
 use rustc_attr_ir::lang_items::LangItem;
@@ -459,18 +462,7 @@ impl<'tcx> Walker<'tcx> {
 
         // a partial rule was already recorded at the call, but an opaque body must not lose it
         let known = || rule.map_or_else(Vec::new, |rule| facts(rule, None));
-        let generated;
-        let body = match instance.def {
-            // the standard shim query uses the environment of drop_glue, not the root's bounds
-            InstanceKind::Shim(ShimKind::DropGlue(id, Some(ty)))
-                if ty.has_non_region_param() && !ty.is_coroutine() =>
-            {
-                generated = build_drop_shim(self.tcx, id, Some(ty), self.env(context));
-                Ok(&generated)
-            }
-            _ => self.body_of(instance, context),
-        };
-        let body = match body {
+        let body = match self.code(context, instance) {
             Ok(body) => body,
             Err(BodyGap::Inert) => {
                 return NodeBody::Analyzed {
@@ -510,7 +502,7 @@ impl<'tcx> Walker<'tcx> {
         if is_argument {
             visit.expect_callback();
         }
-        match visit.run(body) {
+        match visit.run(&body) {
             Ok(()) => visit.finish(),
             Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
         }
@@ -582,6 +574,36 @@ impl<'tcx> Walker<'tcx> {
             }
         }
         visit.finish()
+    }
+
+    /// Registers a generic definition whose parameters the caller supplies
+    pub(super) fn open_root(&mut self, root: DefId, path: RootPath) -> Context {
+        self.callers
+            .entry(root)
+            .or_insert_with(|| Caller::new(self.tcx, root, path));
+        Context::Generic(root, None)
+    }
+
+    /// Returns the code of an instance, with the drop glue of an open type built for its root
+    pub(super) fn code(
+        &self,
+        context: Context,
+        instance: Instance<'tcx>,
+    ) -> Result<Cow<'tcx, Body<'tcx>>, BodyGap<'tcx>> {
+        match instance.def {
+            // the standard shim query uses the environment of drop_glue, not the root's bounds
+            InstanceKind::Shim(ShimKind::DropGlue(id, Some(ty)))
+                if ty.has_non_region_param() && !ty.is_coroutine() =>
+            {
+                Ok(Cow::Owned(build_drop_shim(
+                    self.tcx,
+                    id,
+                    Some(ty),
+                    self.env(context),
+                )))
+            }
+            _ => self.body_of(instance, context).map(Cow::Borrowed),
+        }
     }
 
     /// Returns the MIR of an instance, or why there is none to visit
@@ -857,7 +879,7 @@ impl<'tcx> Walker<'tcx> {
 }
 
 /// Why an instance has no body to visit
-enum BodyGap<'tcx> {
+pub(super) enum BodyGap<'tcx> {
     /// It does nothing
     Inert,
     /// It only calls something else

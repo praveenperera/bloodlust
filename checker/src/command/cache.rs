@@ -413,7 +413,7 @@ impl Build {
             toolchain.driver.clone(),
             toolchain.rustc.clone(),
             toolchain.cargo.clone(),
-            run.path("metadata.json"),
+            run.metadata(),
         ] {
             let mut file = Hasher::new();
             file.update_reader(File::open(path)?)?;

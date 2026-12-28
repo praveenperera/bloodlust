@@ -3,9 +3,9 @@ fails in: try_from
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -889,5 +889,5 @@
+@@ -1101,5 +1101,5 @@
          };
-         let report = Self::new(build, wire.roots, wire.assumptions, size)?;
+         let report = Self::new(build, wire.roots, wire.assumptions, size, wire.obligations)?;
 -        if wire.stats != report.stats() || wire.verdict != report.verdict() {
 +        if wire.stats != report.stats() {
              return Err(ReportError::DerivedFieldMismatch);

@@ -1,0 +1,12 @@
+property: combined verdict
+fails in: is_kept
+
+--- a/checker/src/report/duties.rs
++++ b/checker/src/report/duties.rs
+@@ -221,5 +221,5 @@
+     #[cfg_attr(verus_only, verus_spec(kept => ensures kept == self.keeps_all()))]
+     pub const fn is_kept(&self) -> bool {
+-        self.findings.is_empty()
++        self.findings.is_empty() || self.owners == 0
+     }
+ 

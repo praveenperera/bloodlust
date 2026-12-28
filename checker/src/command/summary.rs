@@ -8,7 +8,10 @@ use std::{
 use serde::Serialize;
 use serde_json::Value;
 
-use super::analysis::{describe_features, describe_target, profile_name};
+use super::{
+    analysis::{describe_features, describe_target, profile_name},
+    obligations::{self, describe_watch},
+};
 use crate::{
     graph::{
         EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT,
@@ -23,7 +26,8 @@ use crate::{
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DiagnosticCode, DriverReport, Evidence, Finding,
-        InventoryMismatch, Outcome, RootReport, Verdict, Violation, Witness, WitnessStep,
+        InventoryMismatch, ObligationOutcome, Obligations, Outcome, RootReport, Verdict, Violation,
+        Witness, WitnessStep,
     },
     work::Coverage,
 };
@@ -74,6 +78,9 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         writeln!(out, "{label} {}", root.path())?;
         write_root(out, root)?;
     }
+    if let Some(result) = report.obligations() {
+        obligations::write(out, result)?;
+    }
 
     let assumptions = report
         .assumptions()
@@ -111,17 +118,26 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         out,
         "scope: contracts only. Run `cargo build` to check code generation and linking."
     )?;
-    let noun = if roots == 1 { "contract" } else { "contracts" };
     let mut unjudged = Unjudged::default();
     unjudged.add(report);
+    let has_conditions = report
+        .roots()
+        .iter()
+        .any(|root| !matches!(root.declared().conditions, Conditions::None));
+    if let Some(result) = report.obligations() {
+        let mut pending = Vec::new();
+        if has_conditions {
+            pending.push("run-time checks not run".to_owned());
+        }
+        if !unjudged.is_empty() {
+            pending.push(format!("{unjudged} not judged"));
+        }
+        return write_result(out, report, result, [violated, undecided, roots], &pending);
+    }
+    let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
         Verdict::RunTimeOnly => writeln!(out, "result: no source checks requested"),
-        Verdict::Pass
-            if report
-                .roots()
-                .iter()
-                .any(|r| !matches!(r.declared().conditions, Conditions::None)) =>
-        {
+        Verdict::Pass if has_conditions => {
             let pending = if unjudged.is_empty() {
                 String::new()
             } else {
@@ -146,6 +162,51 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
     }
+}
+
+fn describe_places(outcome: ObligationOutcome, places: usize) -> String {
+    match outcome {
+        ObligationOutcome::Pass => "every value is finished".to_owned(),
+        ObligationOutcome::NoOwner => "no value to finish".to_owned(),
+        ObligationOutcome::Fail if places == 1 => "1 place can lose a value".to_owned(),
+        ObligationOutcome::Fail => format!("{places} places can lose a value"),
+    }
+}
+
+/// Judges the contracts and the whole crate in one line, with what this run could not judge
+fn write_result(
+    out: &mut String,
+    report: &DriverReport,
+    result: &Obligations,
+    [violated, undecided, roots]: [usize; 3],
+    pending: &[String],
+) -> fmt::Result {
+    let is_empty = report.roots().is_empty();
+    let verdict = match report.verdict() {
+        Verdict::Pass if is_empty && !result.is_judged() => "nothing was judged",
+        Verdict::RunTimeOnly => "nothing was judged",
+        Verdict::Pass if pending.is_empty() => "pass",
+        Verdict::Pass => "pass in the source",
+        Verdict::Fail => "fail",
+    };
+    let contracts = match (roots, violated + undecided) {
+        (0, _) if is_empty => "no contracts".to_owned(),
+        (0, _) => "no source checks requested".to_owned(),
+        (1, 0) => "1 contract holds".to_owned(),
+        (_, 0) => format!("all {roots} contracts hold"),
+        _ => format!(
+            "{violated} of {roots} {} violated, {undecided} could not be decided",
+            if roots == 1 { "contract" } else { "contracts" }
+        ),
+    };
+    let places = result.findings().len();
+    let crate_wide = describe_places(result.outcome(), places);
+    let parts = std::iter::once(&contracts)
+        .chain(pending)
+        .chain([&crate_wide]);
+    let parts = parts.map(String::as_str).collect::<Vec<_>>();
+
+    writeln!(out, "result: {verdict}, {}", parts.join(", "))
 }
 
 /// Explains the answers about one executable
@@ -195,9 +256,14 @@ fn write_executable(
             describe_target(target)
         )?;
     }
+    let duties = if report.obligations().next().is_some() {
+        ", and values that must be finished in its sources"
+    } else {
+        " only"
+    };
     writeln!(
         out,
-        "scope: stack limits and `no_panic` in this file only. Run `cargo bloodlust check` for all other clauses."
+        "scope: stack limits and `no_panic` in this file{duties}. Run `cargo bloodlust check` for all other clauses."
     )?;
     write_file_result(out, report, &report.path)
 }
@@ -206,11 +272,12 @@ fn write_answers(out: &mut String, report: &ExecutableReport) -> fmt::Result {
     for target in report.targets() {
         let TargetAnswers {
             build,
+            in_executable,
             stacks,
             panics,
-            ..
         } = target;
-        if stacks.is_empty() && panics.is_empty() {
+        let obligations = build.obligations.as_ref().filter(|_| *in_executable);
+        if stacks.is_empty() && panics.is_empty() && obligations.is_none() {
             continue;
         }
         writeln!(
@@ -226,6 +293,9 @@ fn write_answers(out: &mut String, report: &ExecutableReport) -> fmt::Result {
         }
         for root in panics {
             write_panics(out, root, build)?;
+        }
+        if let Some(result) = obligations {
+            obligations::write(out, result)?;
         }
     }
     // a reader who needs a program that keeps running must not take a pass for one
@@ -429,44 +499,60 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
     } else {
         "stack limits"
     };
-    match report.verdict() {
-        ExecutableVerdict::Pass => {
-            let subject = match (limits, panics) {
-                (1, 0) => "1 stack limit holds".to_owned(),
-                (_, 0) => format!("all {limits} stack limits hold"),
-                (0, 1) => "1 `no_panic` holds".to_owned(),
-                (0, _) => format!("all {panics} `no_panic` hold"),
-                _ => format!("{limits} {stack_noun} and {panics} `no_panic` hold"),
+    let is_kept = report.stacks().all(|root| root.outcome() == Judgment::Pass)
+        && report
+            .panics()
+            .all(|root| root.outcome() == PanicJudgment::Pass);
+    let answers = if is_kept {
+        let subject = match (limits, panics) {
+            (1, 0) => "1 stack limit holds".to_owned(),
+            (_, 0) => format!("all {limits} stack limits hold"),
+            (0, 1) => "1 `no_panic` holds".to_owned(),
+            (0, _) => format!("all {panics} `no_panic` hold"),
+            _ => format!("{limits} {stack_noun} and {panics} `no_panic` hold"),
+        };
+        format!("{subject} in this file")
+    } else {
+        let mut parts = Vec::new();
+        if limits > 0 {
+            let count = |judgment| {
+                let outcomes = report.stacks().map(RootStack::outcome);
+                outcomes.filter(|outcome| *outcome == judgment).count()
             };
-            writeln!(out, "result: pass, {subject} in this file")?;
+            parts.push(format!(
+                "{} of {limits} {stack_noun} exceeded, {} without a bound",
+                count(Judgment::Exceeded),
+                count(Judgment::Unknown)
+            ));
         }
-        ExecutableVerdict::Fail => {
-            let mut parts = Vec::new();
-            if limits > 0 {
-                let count = |judgment| {
-                    let outcomes = report.stacks().map(RootStack::outcome);
-                    outcomes.filter(|outcome| *outcome == judgment).count()
-                };
-                parts.push(format!(
-                    "{} of {limits} {stack_noun} exceeded, {} without a bound",
-                    count(Judgment::Exceeded),
-                    count(Judgment::Unknown)
-                ));
-            }
-            if panics > 0 {
-                let count = |judgment| {
-                    let outcomes = report.panics().map(RootPanic::outcome);
-                    outcomes.filter(|outcome| *outcome == judgment).count()
-                };
-                parts.push(format!(
-                    "{} of {panics} `no_panic` with a path to a panic, {} could not be decided",
-                    count(PanicJudgment::Finding),
-                    count(PanicJudgment::Unknown)
-                ));
-            }
-            writeln!(out, "result: fail, {}", parts.join(", "))?;
+        if panics > 0 {
+            let count = |judgment| {
+                let outcomes = report.panics().map(RootPanic::outcome);
+                outcomes.filter(|outcome| *outcome == judgment).count()
+            };
+            parts.push(format!(
+                "{} of {panics} `no_panic` with a path to a panic, {} could not be decided",
+                count(PanicJudgment::Finding),
+                count(PanicJudgment::Unknown)
+            ));
         }
-    }
+        parts.join(", ")
+    };
+    let verdict = match report.verdict() {
+        ExecutableVerdict::Pass => "pass",
+        ExecutableVerdict::Fail => "fail",
+    };
+    let outcomes = report.obligations().map(Obligations::outcome);
+    let duties = outcomes.reduce(|one, other| match (one, other) {
+        (ObligationOutcome::Fail, _) | (_, ObligationOutcome::Fail) => ObligationOutcome::Fail,
+        (ObligationOutcome::Pass, _) | (_, ObligationOutcome::Pass) => ObligationOutcome::Pass,
+        (ObligationOutcome::NoOwner, ObligationOutcome::NoOwner) => ObligationOutcome::NoOwner,
+    });
+    let places = report.obligations().map(|result| result.findings().len());
+    let duties = duties
+        .map(|outcome| format!(", {}", describe_places(outcome, places.sum())))
+        .unwrap_or_default();
+    writeln!(out, "result: {verdict}, {answers}{duties}")?;
     writeln!(out, "file: {}", path.display())?;
     writeln!(out, "sha256: {}", report.executable())
 }
@@ -1010,11 +1096,11 @@ fn short_name(name: &str) -> String {
     name.to_owned()
 }
 
-fn describe_site(site: Option<&SourceLocation>) -> String {
+pub(super) fn describe_site(site: Option<&SourceLocation>) -> String {
     site.map_or_else(|| " in generated code".to_owned(), position)
 }
 
-fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
+pub(super) fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
     format!(" at {file}:{line}:{column}")
 }
 
@@ -1050,6 +1136,12 @@ pub(super) fn write_differences(out: &mut String, mismatches: &[InventoryMismatc
                 describe_contract(expected),
                 describe_contract(found),
             )?,
+            InventoryMismatch::Watch { expected, found } => writeln!(
+                out,
+                "{code}: the crate-wide check follows other values than the reviewed ones\n  reviewed: {}\n  found:    {}",
+                describe_watch(expected.as_ref()),
+                describe_watch(found.as_ref()),
+            )?,
         }
     }
 
@@ -1078,7 +1170,7 @@ pub(super) fn describe_contract(contract: &Contract) -> String {
 }
 
 /// Returns the name that a plain enum has in the JSON report
-fn wire_name(value: &impl Serialize) -> String {
+pub(super) fn wire_name(value: &impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(Value::String(name)) => name,
         _ => "unnamed".to_owned(),

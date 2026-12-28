@@ -3,13 +3,18 @@
 // names items of every feature
 #![cfg(feature = "default")]
 
-use std::{array::IntoIter, mem::MaybeUninit};
+use std::{
+    array::IntoIter,
+    fs::File,
+    io::{self, BufWriter},
+    mem::MaybeUninit,
+};
 
 use bloodlust::{
     __private::{BudgetGuard, enter_budget},
     CollectResult, Counting, Excess, Limits, Rejected, Run, Scratch, ScratchFull, ScratchVecExt,
     SetupError, Steps, StepsExhausted, check,
-    linear::{self, Abort, Closed, Open, Outcome, Resource},
+    linear::{self, Abort, Closed, Disconnected, Duty, Open, Outcome, Queue, Resource, Unfinished},
     prepare_thread,
 };
 use mimalloc::MiMalloc;
@@ -72,6 +77,23 @@ fn scopes_keep_both_abort_errors() {
             cleanup: Err("cleanup failed"),
         }
     );
+}
+
+#[test]
+fn obligation_signatures_are_stable() {
+    type Refused = Unfinished<Duty, Disconnected>;
+    type End = fn(Duty) -> Result<(), u8>;
+    type Stopped = Unfinished<Vec<Duty>, u8>;
+
+    let _: fn(Vec<Duty>, fn(Duty)) = linear::drain;
+    let _: fn(Vec<Duty>, End) -> Result<(), Stopped> = linear::try_drain;
+    let _: fn(BufWriter<File>) -> io::Result<File> = linear::finish_writer;
+    let _: fn(&linear::Sender<'static, Duty>, Duty) -> Result<(), Refused> = linear::Sender::send;
+    let _: fn(&linear::Receiver<'static, Duty>) -> Option<Duty> = linear::Receiver::receive;
+    let _: fn(Queue<Duty>) -> Vec<Duty> = Queue::into_rest;
+
+    // a constant context has to accept the whole life of a duty
+    const { Duty::new().fulfil() }
 }
 
 #[test]

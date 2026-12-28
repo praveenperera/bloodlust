@@ -1,6 +1,12 @@
 //! Cargo's `RUSTC_WRAPPER` convention, parsed once into what to do with a unit
 
-use std::{env, ffi::OsString, fs, io, path::Path, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(super) use bloodlust_checker::command::unit::UnitOptions;
 use bloodlust_checker::{
@@ -63,6 +69,8 @@ pub struct CargoUnit {
     pub package: Option<String>,
     /// Value of `CARGO_PKG_VERSION`
     pub version: Option<String>,
+    /// Value of `CARGO_MANIFEST_DIR`
+    pub directory: Option<PathBuf>,
     /// Whether `CARGO_PRIMARY_PACKAGE` is set
     pub is_primary: bool,
     /// Exact Cargo binary name before rustc replaces hyphens with underscores
@@ -78,6 +86,7 @@ impl Invocation {
         let cargo = CargoUnit {
             package: utf8_env("CARGO_PKG_NAME")?,
             version: utf8_env("CARGO_PKG_VERSION")?,
+            directory: env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from),
             is_primary: env::var_os("CARGO_PRIMARY_PACKAGE").is_some(),
             bin_name: utf8_env("CARGO_BIN_NAME")?,
         };
@@ -145,7 +154,12 @@ impl Unit {
 
         let request = requests
             .find(|request| {
-                cargo.is_primary
+                // Cargo marks only the package of the program, not the libraries that it needs
+                let is_requested = match &request.program_part {
+                    Some(part) => cargo.directory.as_ref() == Some(&part.directory),
+                    None => cargo.is_primary,
+                };
+                is_requested
                     && cargo
                         .bin_name
                         .as_deref()

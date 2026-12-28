@@ -31,6 +31,7 @@ mod diagnostics;
 mod environment;
 mod executable;
 mod messages;
+mod obligations;
 mod output;
 mod process;
 mod review;
@@ -61,10 +62,12 @@ use self::{
 };
 use crate::{
     machine::{EvidenceError, VerifyError},
-    policy::{Contract, ExpectationError, ExpectationFile, ExpectedRoot, FeatureSet, RootPath},
+    policy::{
+        Contract, ExpectationError, ExpectationFile, ExpectedRoot, FeatureSet, RootPath, Watch,
+    },
     report::{
-        CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, ReportSchema, Verdict,
-        Witness,
+        CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, ObligationOutcome,
+        Obligations, ReportSchema, Verdict, Witness,
     },
 };
 
@@ -79,6 +82,7 @@ pub use self::{
     analysis::AnalysisError,
     arguments::UsageError,
     environment::EnvironmentError,
+    obligations::{Loss, describe_loss},
     process::ProcessError,
     run_directory::RunDirectoryError,
     selection::{FeatureListError, SelectionError},
@@ -88,11 +92,11 @@ pub use self::{
 /// Exit status of the command, separate from the status of any compiler it runs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
-    /// Every expected root was judged and passed, or a request other than `check` succeeded
+    /// Everything expected was judged and passed, or a request other than `check` succeeded
     Pass,
-    /// Every expected root was judged and at least one failed
+    /// Everything expected was judged, and a contract or the crate-wide check failed
     Findings,
-    /// The run had an error, differed from review or judged no contracts
+    /// The run had an error, differed from review or judged nothing
     ToolFailure,
 }
 
@@ -110,6 +114,15 @@ impl CheckStatus {
 impl From<&CheckReport> for CheckStatus {
     fn from(report: &CheckReport) -> Self {
         match report {
+            // a crate that only asks for the crate-wide check and has nothing to check judged nothing
+            CheckReport::Complete { report, .. }
+                if report.roots().is_empty()
+                    && report
+                        .obligations()
+                        .is_none_or(|result| result.outcome() == ObligationOutcome::NoOwner) =>
+            {
+                Self::ToolFailure
+            }
             CheckReport::Complete { report, .. } => match report.verdict() {
                 Verdict::RunTimeOnly => Self::ToolFailure,
                 Verdict::Pass => Self::Pass,
@@ -336,7 +349,7 @@ fn judge(
         ));
     }
 
-    Ok(reconcile(reviewed.roots(), report))
+    Ok(reconcile(reviewed.roots(), reviewed.must_finish(), report))
 }
 
 fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandError> {
@@ -366,6 +379,8 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
 }
 
 /// Builds the selection, and returns its expectation file and the number of contracts in it
+///
+/// A target that is only listed for its crate-wide check adds no contract
 fn list_contracts(selection: &Selection) -> Result<(Vec<u8>, usize), CommandError> {
     let session = Session::open(selection)?;
     let reports = session.analyze()?.reports;
@@ -472,14 +487,20 @@ fn foreign_features(reviewed: &FeatureSet, selected: String) -> CommandError {
     }
 }
 
-/// Judges only when the reviewed roots are the discovered ones
-fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
+/// Judges only when the reviewed inventory is the discovered one
+fn reconcile(
+    reviewed: &[ExpectedRoot],
+    must_finish: Option<&Watch>,
+    report: DriverReport,
+) -> CheckReport {
     let discovered = report
         .roots()
         .iter()
         .map(|root| (root.path(), root.declared()));
 
-    match compare(reviewed, discovered) {
+    let found = report.obligations().map(Obligations::watch);
+
+    match compare(reviewed, discovered, must_finish, found) {
         Some(mismatches) => CheckReport::InventoryMismatch {
             schema: ReportSchema,
             mismatches,
@@ -492,10 +513,12 @@ fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
     }
 }
 
-/// Lists every difference between the reviewed roots and the discovered ones
+/// Lists every difference between the reviewed inventory and the discovered one
 fn compare<'a>(
     reviewed: &[ExpectedRoot],
     discovered: impl Iterator<Item = (&'a RootPath, &'a Contract)>,
+    must_finish: Option<&Watch>,
+    found: Option<&Watch>,
 ) -> Option<InventoryMismatches> {
     let mut discovered = discovered.collect::<BTreeMap<_, _>>();
     let mut mismatches = Vec::new();
@@ -515,6 +538,12 @@ fn compare<'a>(
             .into_keys()
             .map(|path| InventoryMismatch::Unexpected { path: path.clone() }),
     );
+    if must_finish != found {
+        mismatches.push(InventoryMismatch::Watch {
+            expected: must_finish.cloned(),
+            found: found.cloned(),
+        });
+    }
 
     InventoryMismatches::try_from(mismatches).ok()
 }
@@ -600,6 +629,7 @@ fn inventory(report: &DriverReport) -> Result<ExpectationFile, CommandError> {
         build.target.clone(),
         build.features.clone(),
         roots,
+        report.obligations().map(|result| result.watch().clone()),
     )
     .map_err(|error| {
         CommandError::NothingToList(

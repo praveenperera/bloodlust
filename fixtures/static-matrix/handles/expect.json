@@ -1,0 +1,14 @@
+{
+  "schema": 2,
+  "package": "matrix-handles",
+  "target": {
+    "kind": "lib",
+    "name": "matrix_handles"
+  },
+  "features": [],
+  "roots": [],
+  "must_finish": [
+    "std::io::BufWriter",
+    "std::thread::JoinHandle"
+  ]
+}

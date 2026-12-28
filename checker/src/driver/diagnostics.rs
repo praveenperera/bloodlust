@@ -3,7 +3,7 @@
 use std::{env, fs, io, process::ExitCode};
 
 use bloodlust_checker::{
-    command::{DISPLAY_PLACES, hash_seed_help},
+    command::{DISPLAY_PLACES, describe_loss, hash_seed_help},
     graph::{SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT, UnknownDimension},
     quantities::{Count, Quantities},
     report::{DiagnosticCode, DriverReport, Evidence, RootReport, Violation},
@@ -164,6 +164,22 @@ impl Callbacks for Diagnostics {
                 };
                 let code = finding.violation().code();
                 emit_places(tcx, root, code, &problem, finding.evidence());
+            }
+        }
+        if let Some(result) = self.report.obligations() {
+            for lost in result.findings() {
+                let loss = describe_loss(lost);
+                let message = format!(
+                    "Bloodlust {}: {} {}. {}",
+                    lost.reason.code().as_str(),
+                    lost.function,
+                    loss.problem,
+                    loss.advice
+                );
+                match lost.site.as_ref().and_then(|site| position(tcx, site)) {
+                    Some(span) => tcx.dcx().span_err(span, message),
+                    None => tcx.dcx().err(message),
+                };
             }
         }
         Compilation::Continue

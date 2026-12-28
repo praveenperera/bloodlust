@@ -1,0 +1,12 @@
+property: lost values
+fails in: certainty
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -118,5 +118,5 @@
+         match self {
+             Self::Dropped | Self::Escaped(_) => Certainty::Known,
+-            Self::Unknown(_) => Certainty::Unknown,
++            Self::Unknown(_) => Certainty::Known,
+         }
+     }

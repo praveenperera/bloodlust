@@ -12,6 +12,7 @@ use cargo_metadata::{
     CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
     semver::Version,
 };
+use serde::Deserialize;
 use thiserror::Error;
 
 use super::{
@@ -22,8 +23,8 @@ use super::{
     toolchain::Toolchain,
 };
 use crate::policy::{
-    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Target, TargetKind,
-    TargetName,
+    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, MustFinish, PackageName, Target,
+    TargetKind, TargetName, parse_must_finish,
 };
 
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -95,6 +96,19 @@ pub enum SelectionError {
     /// Cargo returned an invalid feature list
     #[error(transparent)]
     Features(#[from] FeatureListError),
+    /// The manifest of a selected package asks for something else than this release can check
+    #[error("`[package.metadata.bloodlust]` of `{package}` is invalid")]
+    Manifest {
+        /// Selected package
+        package: PackageName,
+        /// Cause
+        source: serde_json::Error,
+    },
+    /// A table that nothing reads would look like a request that holds
+    #[error(
+        "`[workspace.metadata.bloodlust]` is not supported. Use `[package.metadata.bloodlust]` in each package"
+    )]
+    WorkspaceManifest,
 }
 
 /// Feature list of Cargo that is malformed
@@ -122,6 +136,46 @@ pub(super) struct SelectedUnit {
     /// Workspace features for early rejection of impossible single-target expectations only
     pub(super) resolved_features: FeatureSet,
     pub(super) requirement: Requirement,
+    pub(super) must_finish: BTreeSet<MustFinish>,
+    pub(super) can_receive_duty: bool,
+}
+
+/// Table `[package.metadata.bloodlust]` of a manifest
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Settings {
+    #[serde(deserialize_with = "must_finish")]
+    must_finish: BTreeSet<MustFinish>,
+}
+
+fn must_finish<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<MustFinish>, D::Error> {
+    use serde::de::Error as _;
+
+    let names = Vec::<MustFinish>::deserialize(deserializer)?;
+    if names.is_empty() {
+        return Err(D::Error::custom("`must-finish` needs at least one type"));
+    }
+
+    parse_must_finish(names).map_err(D::Error::custom)
+}
+
+/// Reads what the manifest of a package asks for
+fn requested(
+    package: &cargo_metadata::Package,
+    name: &PackageName,
+) -> Result<BTreeSet<MustFinish>, SelectionError> {
+    let Some(table) = package.metadata.get("bloodlust") else {
+        return Ok(BTreeSet::new());
+    };
+
+    Settings::deserialize(table)
+        .map(|settings| settings.must_finish)
+        .map_err(|source| SelectionError::Manifest {
+            package: name.clone(),
+            source,
+        })
 }
 
 /// Target that Cargo can leave out of the build, with the reason why it cannot be judged
@@ -146,7 +200,8 @@ pub(super) struct UnsupportedLibrary {
     pub(super) contracts: ContractAccess,
 }
 
-/// Whether a library that the driver cannot inspect can declare a contract
+/// Whether a library that the driver cannot inspect can declare a contract or ask for the crate-wide
+/// check
 pub(super) enum ContractAccess {
     Absent,
     Possible,
@@ -243,11 +298,16 @@ fn locked_metadata(
         .env("RUSTC_WORKSPACE_WRAPPER", "");
     features.apply(&mut command);
 
-    let output = run.path("metadata.json");
+    let output = run.metadata();
     process::run("cargo metadata", &mut command, &output, deadline)
         .map_err(SelectionError::Metadata)?;
 
-    Ok(MetadataCommand::parse(fs::read_to_string(output)?)?)
+    let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
+    if metadata.workspace_metadata.get("bloodlust").is_some() {
+        return Err(SelectionError::WorkspaceManifest);
+    }
+
+    Ok(metadata)
 }
 
 /// One executable, with the libraries of the workspace that Cargo can build for it
@@ -304,7 +364,16 @@ impl ExecutablePlan {
                 let unit = PackageName::try_from(member.name.to_string())
                     .map_err(SelectionError::from)
                     .and_then(|name| {
-                        SelectedUnit::new(&metadata, member, &name, target, kind, requirement)
+                        let must_finish = requested(member, &name)?;
+                        SelectedUnit::new(
+                            &metadata,
+                            member,
+                            &name,
+                            target,
+                            kind,
+                            requirement,
+                            must_finish,
+                        )
                     });
                 match unit {
                     Ok(unit) => units.push(unit),
@@ -375,6 +444,7 @@ impl BuildPlan {
                 return Err(SelectionError::AmbiguousPackage(name.clone()));
             }
             packages.push(package.id.clone());
+            let must_finish = requested(package, name)?;
             let mut seen = BTreeSet::new();
             for target in &package.targets {
                 let selector = if TargetSelector::Lib.selects(target) {
@@ -412,15 +482,20 @@ impl BuildPlan {
                     target,
                     selector.kind(),
                     requirement,
+                    must_finish.clone(),
                 ) {
                     Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
                         other_libraries.push((package.id.clone(), target.clone()));
-                        unsupported.push(UnsupportedLibrary::resolve(
+                        let mut library = UnsupportedLibrary::resolve(
                             &metadata,
                             &package.id,
                             name,
                             TargetName::try_from(target.name.clone())?,
-                        )?);
+                        )?;
+                        if !must_finish.is_empty() {
+                            library.contracts = ContractAccess::Possible;
+                        }
+                        unsupported.push(library);
                         continue;
                     }
                     // without its features the binary is no part of the build
@@ -491,6 +566,7 @@ impl SelectedUnit {
         cargo_target: &cargo_metadata::Target,
         kind: TargetKind,
         requirement: Requirement,
+        must_finish: BTreeSet<MustFinish>,
     ) -> Result<Self, SelectionError> {
         let is_rust_library = cargo_target
             .crate_types
@@ -528,9 +604,14 @@ impl SelectedUnit {
             }
         }
 
+        let can_receive_duty = has_user_of_runtime(metadata, node)
+            .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
+
         Ok(Self {
             package_id: package.id.clone(),
             requirement,
+            must_finish,
+            can_receive_duty,
             directory: package
                 .manifest_path
                 .parent()
@@ -545,6 +626,30 @@ impl SelectedUnit {
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
         })
     }
+}
+
+/// Returns whether a dependency uses the runtime itself, so that it can create a `Duty`
+fn has_user_of_runtime(metadata: &Metadata, node: &cargo_metadata::Node) -> Option<bool> {
+    let graph = metadata.resolve.as_ref()?;
+    let mut has_user = false;
+    for dep in &node.deps {
+        let package = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
+        let is_linked = dep
+            .dep_kinds
+            .iter()
+            .any(|kind| kind.kind == DependencyKind::Normal);
+        // the runtime creates none on its own
+        if !is_linked || matches!(package.name.as_str(), "bloodlust" | "bloodlust-macros") {
+            continue;
+        }
+        let dependency = graph.nodes.iter().find(|n| n.id == dep.pkg)?;
+        has_user |= matches!(
+            ContractAccess::resolve(metadata, graph, dependency)?,
+            ContractAccess::Possible
+        );
+    }
+
+    Some(has_user)
 }
 
 /// Reads a feature list written by Cargo

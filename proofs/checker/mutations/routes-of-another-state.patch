@@ -1,0 +1,12 @@
+property: lost values
+fails in: index
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -650,5 +650,5 @@
+         proof_decl! { let ghost found = routes; }
+         self.routes.push(routes);
+-        self.indices.set(start, Some(index));
++        self.indices.set(start, Some(0));
+         #[cfg(verus_only)]
+         proof! { proof::lemma_route_noted(*old(self), *self, bodies@, start, found); }

@@ -1,0 +1,12 @@
+property: combined verdict
+fails in: verdict
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -965,5 +965,5 @@
+             Some(obligations) => obligations.is_kept(),
+         };
+-        if is_kept && self.failed_roots() == 0 {
++        if self.failed_roots() == 0 {
+             Verdict::Pass
+         } else {

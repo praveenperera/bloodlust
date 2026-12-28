@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "package": "matrix-received",
+  "target": {
+    "kind": "lib",
+    "name": "matrix_received"
+  },
+  "features": [],
+  "roots": [],
+  "must_finish": [
+    "bloodlust::linear::Duty"
+  ]
+}

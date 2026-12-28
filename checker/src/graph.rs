@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+pub mod duty;
 #[cfg(verus_only)]
 pub mod proof;
 
@@ -1699,6 +1700,8 @@ impl<'a> Reach<'a> {
             by_id: BTreeMap::new(),
             choices: Vec::new(),
         };
+        #[cfg(verus_only)]
+        proof! { proof::lemma_nothing_scanned(*self, *routes, places.choices@); }
         #[cfg_attr(verus_only, verus_spec(outer => invariant
             proof::is_done(*self),
             routes.hops@.len() == self.nodes@.len(),
@@ -1787,7 +1790,7 @@ impl<'a> Reach<'a> {
                 }
             }
             #[cfg(verus_only)]
-            proof! { proof::lemma_next_visit(*self, *routes, places.choices@, position as int); }
+            proof! { proof::lemma_visit_scanned(*self, *routes, places.choices@, position as int); }
         }
         #[cfg(verus_only)]
         proof! { proof::lemma_no_places(*self, *routes, places.choices@); }

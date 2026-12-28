@@ -36,6 +36,9 @@ const POINTER_CALL: Unknown = Unknown {
     dimension: UnknownDimension::All,
 };
 
+#[path = "graph_analysis/duties.rs"]
+mod duties;
+
 /// Slow but obvious second implementation of the analysis
 mod oracle {
     use super::*;
@@ -597,6 +600,7 @@ fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
         roots,
         golden.assumptions().clone(),
         size,
+        None,
     )
     .unwrap()
 }

@@ -90,6 +90,7 @@ stable: _stable-dev _stable-release _stable-consumers _stable-graph _licenses-ch
 _stable-dev: _stable-check && _docs-check
     cargo +{{ stable }} test --workspace --locked
     cargo +{{ stable }} run --locked --example scoped_encoder
+    cargo +{{ stable }} run --locked --example obligations
     cargo +{{ stable }} run --locked --example frame_budget
     cargo +{{ stable }} run --locked --example system_allocator
     cargo +{{ stable }} run --locked --example scratch_intersection
@@ -155,6 +156,7 @@ _features-docs: _pin-check
     budget struct.Counting.html
     budget fn.check.html
     linear linear/index.html
+    linear linear/struct.Duty.html
     scratch struct.Scratch.html
     steps struct.Steps.html
     steps struct.StepsExhausted.html
@@ -261,7 +263,7 @@ _docs-check:
         | xargs -d '\n' dirname | sort -u | sed 's/^/-Ldependency=/')
     runtime=$(library bloodlust)
     mimalloc=$(library mimalloc)
-    for page in README.md docs/scratch-memory.md docs/steps.md; do
+    for page in README.md docs/scratch-memory.md docs/steps.md docs/obligations.md; do
         output=$(CARGO_MANIFEST_DIR="$PWD" rustdoc +{{ stable }} --edition 2024 --test "$page" "${search[@]}" \
             --extern "bloodlust=$runtime" --extern "mimalloc=$mimalloc" 2>&1) || { echo "$output" >&2; exit 1; }
         echo "$output"
@@ -443,9 +445,9 @@ _downstream profile: _stable-check
     expect "exported 2 records" -p exporter -- "$output/records" one two
     [[ "$(ls "$output")" == records ]]
 
-# check the meter, scratch, steps and a consumer of scratch with Miri, including its default leak checks
+# check the meter, scratch, steps, obligations and a consumer of scratch with Miri, including its default leak checks
 miri: _miri-check
-    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test scratch --test steps --test steps_scratch --locked
+    MIRIFLAGS="" cargo +{{ miri_channel }} miri test --test meter_miri --test linear_duty --test scratch --test steps --test steps_scratch --locked
     MIRIFLAGS="" cargo +{{ miri_channel }} miri test --manifest-path fixtures/Cargo.toml -p cache-key --test memory --locked
 
 [script]

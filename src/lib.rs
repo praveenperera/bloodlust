@@ -2,7 +2,8 @@
 //!
 //! - [`contract`] declares which host services a function may use and what it may allocate
 //! - [`check`] measures the global allocation requests of one call on the current thread
-//! - [`linear`] requires a scoped resource to be finished or aborted before a normal return
+//! - [`linear`] requires a scoped resource to be finished or aborted before a normal return, and
+//!   notices when a stored one is dropped instead
 //! - [`Scratch`] lends fixed storage to standard vectors and boxes
 //! - [`Steps`] limits work in units chosen by the caller
 //!

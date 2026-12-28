@@ -1,0 +1,12 @@
+property: lost values
+fails in: places
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -724,5 +724,5 @@
+             #[cfg(verus_only)]
+             proof! { proof::lemma_chain(bodies@, roots@, starts@, chain@, state); }
+-            if state.moment == Moment::Normal {
++            if true {
+                 add_losses(bodies, roots, state, &chain, &mut places);
+             }

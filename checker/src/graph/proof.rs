@@ -1426,6 +1426,7 @@ pub(super) proof fn no_missing_call(reach: Reach<'_>, routes: Routes, choices: S
         exists|i: int| 0 <= i < reach.visits@.len() && (#[trigger] reach.visits@[i]).node == caller
             && keys(choices).contains(call_key(i, edge, edges(reach.nodes@[caller])[edge])),
 {
+    reveal(accounts_for);
     lemma_external_path(reach.nodes@, routes, suffix, 0);
     lemma_search_finds_all(reach.nodes@, reach.visits@, reach.visits@[0].node as int, caller);
     let i = choose|i: int| 0 <= i < reach.visits@.len() && (#[trigger] reach.visits@[i]).node == caller;
@@ -1541,6 +1542,7 @@ pub(super) proof fn lemma_preserves(reach: Reach<'_>, routes: Routes, before: Se
         keys(before).subset_of(keys(after)),
         keys(after).contains(key(choice)),
 {
+    reveal(accounts_for);
     assert forall|i: int| 0 <= i < after.len() implies real_choice(reach, routes, #[trigger] after[i]) by {
         if after[i] != choice {
             let j = before.index_of(after[i]);
@@ -1611,6 +1613,8 @@ pub(super) open spec fn calls_covered(node: Node, position: int, routes: Routes,
         ==> found.contains(call_key(position, i, edges(node)[i]))
 }
 
+// the solver would unfold it at every step of the scan, so the lemmas below say what a step needs
+#[verifier::opaque]
 pub(super) open spec fn accounts_for(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, done: int) -> bool {
     forall|i: int| 0 <= i < done ==> {
         let node = reach.nodes@[(#[trigger] reach.visits@[i]).node as int];
@@ -1621,10 +1625,16 @@ pub(super) open spec fn accounts_for(reach: Reach<'_>, routes: Routes, choices: 
     }
 }
 
-// split the new visit from the quantified prefix before unfolding the two coverage predicates
-pub(super) proof fn lemma_next_visit(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, pos: int)
+pub(super) proof fn lemma_nothing_scanned(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>)
+    ensures accounts_for(reach, routes, choices, 0),
+{
+    reveal(accounts_for);
+}
+
+/// One more visit is accounted for, unless it is outside the crate and needs nothing
+pub(super) proof fn lemma_visit_scanned(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, pos: int)
     requires
-        0 <= pos < reach.visits@.len(),
+        0 <= pos,
         accounts_for(reach, routes, choices, pos),
         ({
             let node = reach.nodes@[reach.visits@[pos].node as int];
@@ -1635,15 +1645,7 @@ pub(super) proof fn lemma_next_visit(reach: Reach<'_>, routes: Routes, choices: 
         }),
     ensures accounts_for(reach, routes, choices, pos + 1),
 {
-    assert forall|i: int| 0 <= i < pos + 1 implies ({
-        let node = reach.nodes@[(#[trigger] reach.visits@[i]).node as int];
-        node.owner == Owner::Local ==> {
-            &&& operations_covered(node, i, routes.fact, keys(choices))
-            &&& calls_covered(node, i, routes, keys(choices), edges(node).len() as int)
-        }
-    }) by {
-        if i != pos { assert(i < pos); }
-    }
+    reveal(accounts_for);
 }
 
 pub(super) proof fn lemma_sources_covered(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, pos: int, sources: Seq<Source<'_>>)
@@ -1693,6 +1695,7 @@ pub(super) proof fn lemma_absent_path(reach: Reach<'_>, routes: Routes, path: Se
     ensures routes.hops@[path[i]] is Some,
     decreases path.len() - i,
 {
+    reveal(accounts_for);
     let nodes = reach.nodes@;
     let n = path[i];
     lemma_path_stays_inside(nodes, path, i);

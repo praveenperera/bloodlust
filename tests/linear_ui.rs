@@ -1,4 +1,5 @@
-//! Checks that the compiler rejects every way to leave a scope without its receipt
+//! Checks that the compiler rejects every way to leave a scope without its receipt, and misuse of an
+//! obligation that it can see
 //!
 //! Each file in `tests/ui/linear/` is one program with two versions. The plain version must
 //! compile. The `broken` feature switches on its counterexamples, and then the compiler must
@@ -34,6 +35,7 @@ const CONTROLS: &[(&str, &[&str])] = &[
     ("discard_manually_drop", &["E0382", "E0308"]),
     ("discard_wildcard", &["E0308", "E0382"]),
     ("diverging_scope", &["E0308"]),
+    ("duty_misuse", &["E0382", "E0599", "E0616"]),
     ("early_err", &["E0308"]),
     ("early_ok", &["E0308"]),
     ("escaped_open", &["E0521"]),
@@ -50,6 +52,7 @@ const CONTROLS: &[(&str, &[&str])] = &[
     ("private_access", &["E0616", "E0616", "E0599"]),
     ("private_brand", &["E0603"]),
     ("question_mark", &["E0277"]),
+    ("queue_ends", &["E0505", "E0499", "E0597"]),
     ("raw_owner", &["E0451"]),
     ("return_unit", &["E0308"]),
     ("second_terminal", &["E0382", "E0382", "E0382", "E0382"]),
@@ -61,6 +64,8 @@ const CONTROLS: &[(&str, &[&str])] = &[
         "thread_transfer",
         &["E0277", "E0277", "E0277", "E0277", "E0277"],
     ),
+    ("unfinished_question_mark", &["E0277", "E0277"]),
+    ("unused_duty", &["unused_must_use", "unused_must_use"]),
     ("unused_outcome", &["unused_must_use", "unused_must_use"]),
 ];
 

@@ -23,6 +23,8 @@ use crate::{
 
 #[path = "e2e_matrix/controls.rs"]
 mod controls;
+#[path = "e2e_matrix/duties.rs"]
+mod duties;
 #[path = "e2e_matrix/executable.rs"]
 mod executable;
 #[path = "e2e_matrix/harness.rs"]
@@ -31,7 +33,7 @@ mod harness;
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 19] = [
+const EXPECTED: [(Area, usize); 20] = [
     (Area::Downstream, 28),
     (Area::Positive, 13),
     (Area::ServiceFamily, 8),
@@ -49,8 +51,9 @@ const EXPECTED: [(Area, usize); 19] = [
     (Area::Maps, 63),
     (Area::Variation, 334),
     (Area::Waiting, 93),
+    (Area::Duties, 393),
     (Area::Generic, 27),
-    (Area::Stack, 46),
+    (Area::Stack, 52),
 ];
 
 /// Cargo builds that run at the same time

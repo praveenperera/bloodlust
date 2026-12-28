@@ -436,7 +436,7 @@ impl<'a> Tokens<'a> {
 /// Builds the path of an item from its definition, so re-exports and aliases have no influence
 ///
 /// The compiler number distinguishes even impls whose printed types coincide
-fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
+pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
     let mut segments = Vec::new();
     let mut current = def_id.to_def_id();
     while let Some(parent) = tcx.opt_parent(current) {

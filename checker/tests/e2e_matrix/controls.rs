@@ -55,6 +55,8 @@ pub enum Area {
     Rust101,
     /// Construction, allocation failure and user callbacks in hash tables
     Maps,
+    /// Values that must be finished, lost and kept in every way
+    Duties,
     /// Operations with a listed source of variation, their neighbors without, and those that nobody
     /// reviewed
     Variation,

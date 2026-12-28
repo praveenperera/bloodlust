@@ -152,7 +152,7 @@ For libraries the checker cannot inspect, such as procedural macros and librarie
 
 The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The last line counts judged targets, targets without contracts, targets with errors, and contracts that passed or failed.
 
-A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If no contract was judged, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
+A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If nothing was judged in any target, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
 
 ## `inventory`
 
@@ -232,9 +232,11 @@ The command takes the options of `check` with these differences.
 
 **What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`.
 
-**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
+**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts or values that must be finished, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
 
 The file can list targets of other executables too. If one with a stack limit or `no_panic` is not a part of this program, the output names it as not judged.
+
+**Values that must be finished.** The [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) runs for the same crates, and a lost value is a `BL103` here too. It judges the sources before the program is built, with the settings of `check`, so each `build` also needs one `cargo check`. Both steps have to read the same source files, or the command ends with status 2. The hash of the build in the program covers this result, so `verify` refuses a report that somebody edited.
 
 **What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
 
@@ -242,7 +244,7 @@ The file can list targets of other executables too. If one with a stack limit or
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
 
-A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the source line and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
+A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the known source lines and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
 
 ## `verify`
 
@@ -258,9 +260,9 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits and all `no_panic` hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
-| 1 | Every expected contract was judged and at least one failed |
-| 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
+| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits and all `no_panic` hold, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 1 | Everything was judged, and at least one contract failed or a value can be lost |
+| 2 | A tool failed, the inventory differs or nothing was judged. That is a crate that holds no value to finish and has no contract, or only conditions that the running program checks. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -282,7 +284,8 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 
 - `target.kind` is `lib` or `bin`, and `target.name` is the Cargo target name
 - `features` lists exactly the features that are enabled in the package, including `default`
-- `roots` lists every function with a contract, at least one
+- `roots` lists every function with a contract. It can be empty only with `must_finish`
+- `must_finish` lists the types that the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) follows, such as `["bloodlust::linear::Duty"]`. A crate without such a check leaves the field out, and an empty list is an error
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`. Use `null` for conditions alone and `[]` to exclude services
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}`, `no_block` is `{"kind": "no-block"}` and `budget(stack = 256)` is `{"kind": "stack", "limit": 256}`
 - A condition has a kind and its normalized expression, for example `{"kind":"requires","text":"n > 0"}` or `{"kind":"ensures","text":"| r | r == n"}`. An edit or removal gives `BL303`. Review the text that `inventory` writes
@@ -356,7 +359,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`. A check with no judged contracts exits 2.
+For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
 `findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
 
@@ -399,6 +402,7 @@ A result from an earlier run is removed before a new check starts, so an interru
   "limit": 256,
   "outcome": "pass",
   "code": null,
+  "via": "direct",
   "bound": {
     "kind": "within",
     "bytes": 80,
@@ -434,7 +438,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 }
 ```
 
-`total` counts all places, also those that `sites` leaves out. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
+`total` counts all places, also those that `sites` leaves out. Each instruction and its target count once. The list gives a shortest path to each place and the known source lines. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
 
 `not_built` lists reviewed targets with a stack limit or `no_panic` that Cargo did not build for this program.
 
@@ -444,6 +448,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 |---|---|---|
 | `BL101` | The function can use a service that it does not declare | 1 |
 | `BL102` | The function declares a limit of zero and can allocate | 1 |
+| `BL103` | A value that [must be finished](obligations.md#find-lost-values-before-the-program-runs) can be dropped or given away on a normal path. This belongs to the whole crate and not to a contract | 1 |
 | `BL104` | The function can make more logical copies than its limit, or repeat a copy without a bound | 1 |
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
@@ -456,6 +461,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 | `BL301` | An expected contract was not found | 2 |
 | `BL302` | A contract is not in the expectation file | 2 |
 | `BL303` | A contract differs from the reviewed one | 2 |
+| `BL304` | The crate-wide check follows other types than the reviewed ones, or none | 2 |
 
 `BL201` and `BL202` mean unknown, not proven wrong.
 

@@ -9,8 +9,8 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 | Answer | What it covers | What it does not cover |
 |---|---|---|
 | **Type guarantee** | Safe code that enters `linear::run` can only return normally with the receipt of a finish or an abort of that scope | Panics, process exit, endless loops, unsafe code, raw owners outside a scope and what the adapter itself does |
-| **Static finding** | A function can reach an operation that its contract excludes, in the build that was checked | A pass is conditional on that compiler, target, profile and feature set, on the rules below and on the [trust assumptions](#trust-assumptions). It is no formal proof and no security boundary |
-| **Runtime result** | What one call requested on one thread | Other inputs and other calls. A budget notices excess after it happened. It prevents nothing and rolls nothing back |
+| **Static finding** | A function can reach an operation that its contract excludes, or a crate can lose a value that [must be finished](#values-that-must-be-finished), in the build that was checked | A pass is conditional on that compiler, target, profile and feature set, on the rules below and on the [trust assumptions](#trust-assumptions). It is no formal proof and no security boundary |
+| **Runtime result** | What one call requested on one thread, or that a [`linear::Duty`](obligations.md) was dropped before it was fulfilled | Other inputs and other calls. A budget notices excess after it happened. It prevents nothing and rolls nothing back. A duty is silent in [these cases](obligations.md#what-is-not-noticed) |
 | **Unknown** (`BL201`) | A call or fact could not be resolved | It is neither a pass nor evidence of a violation |
 | **Unsupported** (`BL202`) | The code uses a form outside the implemented contract | It is neither a pass nor evidence of a violation |
 
@@ -34,6 +34,8 @@ A contract does not say that a function always returns the same result, or that 
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 | `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 | `no_panic` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
+
+No clause asks for the check of [values that must be finished](#values-that-must-be-finished). It covers the whole crate.
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -76,7 +78,8 @@ fn decode(packet: &[u8; 32], mask: u8) -> Option<u32> {
 The compiler decides how much stack a function needs, so only the machine code of one file can answer. A pass holds for calls of this function in that file. It says nothing about another build, even of the same source.
 
 - The count starts at the first instruction of the function. The return address, and arguments that the caller puts on its stack, belong to the caller
-- With `#[track_caller]` or `ensures`, the compiler can add an adapter for calls through a function pointer or a trait object. The checker counts the larger of the direct and adapter bounds. If either is unknown, the limit has no bound
+- With `#[track_caller]` or `ensures`, the compiler can add an adapter for calls through a function pointer, or for a method of a trait object. The checker counts the larger of the direct and adapter bounds. If either is unknown, the limit has no bound
+- **A call through `dyn Fn`, `dyn FnMut` or `dyn FnOnce` uses another adapter, which belongs to the caller.** Every function has one, and it can copy large arguments: for a `[u64; 64]` it used 512 bytes in one release build. The limit does not count it. Pass a function pointer or a reference to the data, or put the limit on a function that makes such a call where the compiler can see the target
 - **Code that was inlined into a caller belongs to the limit of that caller.** The compiler can also make further copies of a small function, for example in another crate. The limit is about the copy that `build` keeps in the file for it. Put the limit on the outermost function that has to fit, such as the entry of a thread or a callback
 - To choose the size of a thread, add what the standard library and the kernel use before and next to your function. Signal handlers can run on the same stack
 - A path that can panic has no bound today, because the panic hook can run any code. An index, a division or `unwrap` that the compiler cannot rule out gives an unknown. Use `get`, checked arithmetic or a fixed size
@@ -102,7 +105,7 @@ The source rarely shows whether a check can fail. `packet[index & 31]` has a che
 | Result | Meaning |
 |---|---|
 | `pass` | Every instruction that a call can reach was followed, and none starts a panic |
-| `FAIL` with `BL110` | Some path leads to the start of a panic. The output names the source line where the file has it |
+| `FAIL` with `BL110` | Some path leads to the start of a panic. The output lists the source lines that the checker can trace |
 | `UNKNOWN` with `BL201` | Some code could not be followed. This never becomes a pass |
 
 **A pass is not a promise that the program keeps running.** It does not exclude an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
@@ -112,8 +115,9 @@ What to expect in practice:
 - An index, a division, `unwrap`, `RefCell::borrow_mut` or `copy_from_slice` is a finding unless the compiler can show that it never fails. Use `get`, `checked_div`, `try_borrow_mut`, or a condition that the compiler understands
 - Allocation is judged by the code that is there. `Vec::push` can panic when the capacity overflows, and a failed allocation calls a hook that the program can replace. `try_reserve` and `pop` pass with the system allocator
 - `sort` and `sort_unstable` are findings, because they panic when an order contradicts itself. The machine code does not show that the order of integers never does
-- Formatting is unknown, because `write!` calls through function pointers. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
-- The C library is known for copying, comparing and filling memory, for `malloc` and its relatives, and for numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call a function of the program when they report an error
+- `format!` is a finding because it can panic when a formatter returns an error. `write!` through an unresolved trait object or function pointer is unknown. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
+- The C library is known for copying, comparing and filling memory. Calls to `malloc` and related functions are unknown if the executable imports or defines an allocator hook. Before glibc 2.34 these hooks could run program code. The version recorded for `malloc` does not tell the checker which glibc will run
+- The checker recognizes specific versions of numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call `matherr` in the program. Numeric imports are also unknown when the executable supplies `__errno_location`, `memset` or `memmove`, which older math libraries can call
 - Recursion and long loops are fine, when all of their code is known
 - The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
 - A build without optimization has checks for arguments that never fail. Use `--release`
@@ -485,6 +489,27 @@ These differences are outside the clause.
 The checker has no exemption for a crate by its name. Most operations of `arrayvec` 0.7.6 and all tested ones of `either` pass because their code has none of these sources. `ArrayVec::clone` and `extend` fail, because they compare two raw pointers.
 
 A result with such a contract lists the assumption `unlisted-variation`, and the text output repeats what a pass means.
+
+### Values that must be finished
+
+The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how to use the check for `linear::Duty`. A finding is `BL103`. These are its rules.
+
+| Code | Answer |
+|---|---|
+| A normal path drops a value whose type can hold a duty, also inside `Option`, a collection, a closure or a type of another crate | `BL103` |
+| The value goes into `mem::forget`, `ManuallyDrop`, `Rc`, `Arc`, a raw pointer, a trait object, a `static` or a thread-local value | `BL103` |
+| The same drop while the thread unwinds from a panic | Accepted, because a duty is silent there. After `catch_unwind` and on a new thread, normal paths count again |
+| Moving, returning, storing and lending the value, `mem::replace`, `mem::swap`, `Vec::push`, `Vec::pop`, `VecDeque`, collecting into a `Vec` | Accepted. Whatever `replace` or `pop` returns is judged where it goes |
+| A generic function | Judged for each type and constant that the crate uses it with, also when no type at the call mentions a duty. If the crate never uses it, the result lists it as open |
+| A value that a dependency creates and hands to a type or closure of the crate | Judged like a value of the crate, also when the crate never names a duty |
+| A trait object that a dependency calls with a duty of its own | `BL201`. The dependency could call other objects there |
+| A closure or function that takes the value | Judged where the crate creates it, also when it becomes a `fn` pointer or `dyn Fn` |
+| Library code that moves the value through raw memory and has no review | `BL201`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
+| Foreign functions, inline assembly, a future that holds the value | `BL201` or `BL202` |
+
+The check looks at types and paths, not at values. A drop of an empty `Option<Upload>` or an empty `Vec<Upload>` is a finding too, because only the program knows that it is empty. [Keep several of them](obligations.md#keep-several-of-them) shows the forms without such a drop.
+
+A pass does not cover a process exit, an endless loop, a duty that never leaves the dependency that created it, or a function that fulfils its duty without doing the work.
 
 ### Bare descriptors
 

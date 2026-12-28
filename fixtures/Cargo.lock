@@ -385,6 +385,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "matrix-duties"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+ "matrix-helper",
+]
+
+[[package]]
 name = "matrix-effects"
 version = "0.0.0"
 dependencies = [
@@ -396,6 +404,20 @@ dependencies = [
 [[package]]
 name = "matrix-engine"
 version = "0.0.0"
+
+[[package]]
+name = "matrix-handles"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+]
+
+[[package]]
+name = "matrix-helper"
+version = "0.0.0"
+dependencies = [
+ "bloodlust",
+]
 
 [[package]]
 name = "matrix-incomplete"
@@ -410,6 +432,13 @@ version = "0.0.0"
 dependencies = [
  "bloodlust",
  "hashbrown 0.0.0",
+]
+
+[[package]]
+name = "matrix-received"
+version = "0.0.0"
+dependencies = [
+ "matrix-helper",
 ]
 
 [[package]]

@@ -1,0 +1,12 @@
+[package]
+name = "matrix-duties"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bl = { package = "bloodlust", path = "../../.." }
+matrix-helper = { path = "../helper" }
+
+[lints]
+workspace = true
