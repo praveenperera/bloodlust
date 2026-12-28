@@ -324,10 +324,16 @@ impl<'data> Image<'data> {
         (address - start < function.size).then_some(&function.name)
     }
 
-    /// Code covered by the unwind entry of this instruction
-    pub fn frame(&self, address: u64) -> Option<(u64, u64)> {
-        let (&start, &end) = self.frames.range(..=address).next_back()?;
-        (address < end).then_some((start, end))
+    /// End of the unwind range, or of the function symbol when unwind tables are off
+    pub fn code_end(&self, address: u64) -> Option<u64> {
+        if let Some((_, &end)) = self.frames.range(..=address).next_back()
+            && address < end
+        {
+            return Some(end);
+        }
+        let (start, function) = self.functions.range(..=address).next_back()?;
+        let end = start.checked_add(function.size)?;
+        (address < end).then_some(end)
     }
 
     /// Frame size that LLVM recorded for a function

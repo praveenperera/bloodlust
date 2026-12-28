@@ -298,10 +298,14 @@ impl Function {
         }
     }
 
-    fn note(&mut self, address: u64, reason: GapReason, after_gap: bool) {
-        // unfinished paths can return without giving back any known register values
+    /// An unfinished path can return without giving back any known register values
+    fn unfinished(&mut self) {
         self.returns = self.returns.join(Returns::Assumed);
         self.preserved.clear();
+    }
+
+    fn note(&mut self, address: u64, reason: GapReason, after_gap: bool) {
+        self.unfinished();
         self.gap_at(address, reason, after_gap);
     }
 
@@ -427,6 +431,14 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             exit,
         } = end;
         let after_gap = walk.path() != Path::Direct;
+        let assume_return = |walk: &mut Walk<'_, '_>, found: &mut Function, state| {
+            if let Some(end) = self.image.code_end(address) {
+                walk.assume_return(next, end, state);
+            } else {
+                // no range does not mean that the call is the last instruction
+                found.unfinished();
+            }
+        };
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
@@ -470,7 +482,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                         after.call_registers_only(address, preserved);
                     }
                     if returns == Returns::Assumed {
-                        walk.assume_return(address, next, after);
+                        assume_return(walk, found, after);
                     } else {
                         if returns == Returns::Both {
                             walk.mark_gap();
@@ -516,7 +528,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 if known {
                     walk.resume(next, state);
                 } else {
-                    walk.assume_return(address, next, state);
+                    assume_return(walk, found, state);
                 }
             }
             Exit::Return(state) => found.give_back(&state, Returns::on(walk.path())),

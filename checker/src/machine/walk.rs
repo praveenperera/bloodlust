@@ -112,10 +112,8 @@ impl<'image, 'data> Walk<'image, 'data> {
     }
 
     /// Follows a possible return only where the file still shows code of the caller
-    pub fn assume_return(&mut self, call: u64, next: u64, state: State) {
-        if let Some((_, end)) = self.image.frame(call)
-            && next < end
-        {
+    pub fn assume_return(&mut self, next: u64, end: u64, state: State) {
+        if next < end {
             self.path = Path::Assumed { end: Some(end) };
             self.resume(next, state);
         }
@@ -218,7 +216,7 @@ impl<'image, 'data> Walk<'image, 'data> {
         // a tail jump changes the range but cannot turn an assumed return into an observed one
         let path = match self.path {
             Path::Assumed { .. } => Path::Assumed {
-                end: self.image.frame(address).map(|(_, end)| end),
+                end: self.image.code_end(address),
             },
             path => path,
         };

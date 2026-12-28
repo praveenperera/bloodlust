@@ -949,3 +949,47 @@ fn main() { black_box((call_after_syscall(1), tail_after_syscall(1), tail_after_
         }
     }
 }
+
+#[test]
+fn places_without_unwind_tables() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[entry] #[unsafe(no_mangle)] #[inline(never)] fn two(n: u64) -> u64 {
+    if n == 7 { panic!("one") }
+    let d = 100 / black_box(n);
+    raw(n) ^ d
+}
+#[entry] #[inline(never)] fn outer(n: u64) -> u64 {
+    let a = two(n);
+    if a == 9 { panic!("three") }
+    a ^ 2
+}
+fn main() { black_box(outer(1)); }
+"#;
+    let workspace = Workspace::new("no-tables");
+    let flags = ["-Copt-level=2", "-Cpanic=abort", "-Cforce-unwind-tables=no"];
+    let built = program(&workspace, "no-tables", TEXT, &flags);
+    // even if only outer has a known size, the call of two is not itself a panic
+    let file = object::File::parse(&*built.bytes).unwrap();
+    let two = file.symbol_by_name("two").unwrap();
+    let size = section(&built.bytes, ".symtab").start + 24 * two.index().0 + 16;
+    let unsized_two = forge(&built, |bytes| bytes[size..size + 8].fill(0));
+    for program in [&built, &unsized_two] {
+        let answers = program.panics();
+        for (name, expected) in [("outer", 3), ("two", 2)] {
+            let answer = &answers[name].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Possible { sites, total, gap: Some(gap) }
+                if *total == expected && sites.len() == expected && gap.reason == GapReason::Instruction("syscall".into())),
+                "{name}: {answer:?}"
+            );
+            for line in ["one", "100 /", "three"].into_iter().take(expected) {
+                require_line(answer, TEXT, line);
+            }
+        }
+    }
+}
