@@ -45,7 +45,7 @@ mod wrapper;
 mod tests;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
     fs::OpenOptions,
     io::{self, Write},
@@ -56,7 +56,7 @@ use std::{
 
 use bloodlust_checker::{
     command::CheckStatus,
-    graph::{self, Graph, GraphError, NodeBody},
+    graph::{self, Graph, GraphError, NodeBody, NodeId},
     policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue, RootPath},
     report::{
         Assumption, BuildIdentity, CallerOperation, DriverReport, DriverRequest, EMIT_MARKERS_ENV,
@@ -331,8 +331,8 @@ struct Analysis {
 type Callers = BTreeMap<RootPath, BTreeSet<CallerOperation>>;
 
 impl Analysis {
-    fn graph_reports(graph: &Graph, callers: &Callers) -> Vec<RootReport> {
-        graph::analyze(graph)
+    fn graph_reports(graph: &Graph, callers: &Callers, cold: &HashSet<NodeId>) -> Vec<RootReport> {
+        graph::explain(graph, cold)
             .into_iter()
             .map(|report| match callers.get(report.path()) {
                 Some(operations) => report.with_caller(operations.clone()),

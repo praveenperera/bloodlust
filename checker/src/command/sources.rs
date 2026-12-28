@@ -29,11 +29,19 @@ pub(super) enum Reuse {
 
 #[derive(Debug)]
 pub(super) struct Sources {
+    packages: HashMap<PathBuf, bool>,
     origins: HashMap<PackageId, Origin>,
     expanders: HashSet<PackageId>,
     runtime_inputs: HashSet<PackageId>,
     names: HashMap<PackageId, String>,
     pub(super) key: blake3::Hash,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Proximity {
+    Checked,
+    Workspace,
+    External,
 }
 
 impl Sources {
@@ -152,12 +160,37 @@ impl Sources {
             .map(|package| (package.id.clone(), package.name.to_string()))
             .collect();
         Self {
+            packages: metadata
+                .packages
+                .iter()
+                .filter_map(|package| {
+                    let directory = package.manifest_path.parent()?.as_std_path().to_owned();
+                    Some((directory, metadata.workspace_members.contains(&package.id)))
+                })
+                .collect(),
             origins,
             expanders,
             runtime_inputs,
             names,
             key: key.finalize(),
         }
+    }
+
+    /// Uses the innermost package so a member inside the root package keeps its identity
+    pub(super) fn proximity(&self, workspace: &Path, checked: &Path, file: &str) -> Proximity {
+        for directory in workspace.join(file).ancestors() {
+            if directory == checked {
+                return Proximity::Checked;
+            }
+            if let Some(&member) = self.packages.get(directory) {
+                return if member {
+                    Proximity::Workspace
+                } else {
+                    Proximity::External
+                };
+            }
+        }
+        Proximity::External
     }
 
     pub(super) fn supplies_runtime(&self, id: &PackageId) -> bool {

@@ -3,7 +3,7 @@
 //! ```text
 //! cargo bloodlust check --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     --expect <path> --json <path> [--timeout <seconds>]
+//!     --expect <path> [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
@@ -297,18 +297,32 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, Comm
 }
 
 fn run_check(arguments: &CheckArguments) -> Result<CheckStatus, CommandError> {
-    let json = &arguments.json;
     // if this process is killed, an older result must not look like the result of this run
-    output::discard(json).map_err(write_error(json))?;
+    if let Some(json) = &arguments.json {
+        output::discard(json).map_err(write_error(json))?;
+    }
+    let failure = |error| match &arguments.json {
+        Some(json) => record_failure(json, error),
+        None => error,
+    };
     if arguments.selection.is_batch() {
-        return batch::check(arguments).map_err(|error| record_failure(json, error));
+        return batch::check(arguments).map_err(failure);
     }
 
-    let report = check(arguments).map_err(|error| record_failure(json, error))?;
-    write_result(json, &report)?;
+    let report = check(arguments).map_err(failure)?;
+    arguments.save(&report)?;
     print_error(&summary::describe(&report));
 
     Ok(CheckStatus::from(&report))
+}
+
+impl CheckArguments {
+    fn save(&self, report: &impl serde::Serialize) -> Result<(), CommandError> {
+        if let Some(json) = &self.json {
+            write_result(json, report)?;
+        }
+        Ok(())
+    }
 }
 
 fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {

@@ -40,6 +40,7 @@ enum Set {
 }
 
 pub(super) struct Index {
+    pub calls: Vec<Vec<(BlockId, NodeId)>>,
     entries: Vec<Option<Set>>,
     regions: Vec<Region>,
     unions: Vec<Vec<Set>>,
@@ -150,7 +151,32 @@ impl Index {
                 reachable[i] = set;
             }
         }
+        // keep the actual call sites for reports, including calls after a charge
+        let mut calls = vec![vec![]; flow.program.entries.len()];
+        let mut visited = vec![false; edges.len()];
+        for &entry in flow.program.entries.iter().flatten() {
+            if reachable[entry].is_none() {
+                continue;
+            }
+            let mut pending = vec![entry];
+            while let Some(i) = pending.pop() {
+                if std::mem::replace(&mut visited[i], true) {
+                    continue;
+                }
+                for link in &edges[i] {
+                    if reachable[link.to].is_none() {
+                        continue;
+                    }
+                    if link.descend {
+                        calls[site(i).function.index()].push((site(i), site(link.to).function));
+                    } else {
+                        pending.push(link.to);
+                    }
+                }
+            }
+        }
         Self {
+            calls,
             entries: flow
                 .program
                 .entries

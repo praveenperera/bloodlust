@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Check, CheckScope, DiagnosticCode, Evidence, EvidenceWire, Finding, Inferred, LimitPlaces,
-    MAX_WITNESSES, ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
+    ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
 };
 use crate::{
     graph::UnknownReason,
@@ -16,6 +16,54 @@ use crate::{
     quantities::{BoundFindings, Count, Position, Quantities},
     work::Coverage,
 };
+
+#[cfg(not(verus_only))]
+impl super::DriverReport {
+    /// Orders the complete evidence before the command selects places for the terminal
+    pub(crate) fn order_places<P: Ord>(&mut self, proximity: impl Fn(&str) -> P) {
+        fn key<'a, P: Ord + 'a>(
+            site: Option<&'a super::SourceLocation>,
+            proximity: &impl Fn(&str) -> P,
+        ) -> impl Ord + 'a {
+            (
+                site.is_none(),
+                site.map(|s| (proximity(&s.file), &s.file, s.line, s.column)),
+            )
+        }
+        for root in &mut self.roots {
+            let findings = root.findings.iter_mut().map(|f| &mut f.evidence);
+            let cycles = match &mut root.bounds {
+                Quantities::Checked { steps, .. } => {
+                    steps.as_mut().and_then(|work| match &mut work.coverage {
+                        Coverage::Unticked { places, .. } => Some(places),
+                        _ => None,
+                    })
+                }
+                Quantities::Unchecked {} => None,
+            };
+            for evidence in findings
+                .chain(cycles)
+                .chain(&mut root.exhaustion)
+                .chain(&mut root.limits.copies)
+                .chain(&mut root.limits.budgets)
+            {
+                evidence.witnesses.sort_by(|a, b| {
+                    // keep distinct calls at the same span in compiler order
+                    key(a.at_place().1, &proximity).cmp(&key(b.at_place().1, &proximity))
+                });
+            }
+            if let Quantities::Checked { operations, .. } = &mut root.bounds {
+                operations.sort_by(|a, b| {
+                    let left = a.path.last().and_then(|p| p.site.as_ref());
+                    let right = b.path.last().and_then(|p| p.site.as_ref());
+                    key(left, &proximity)
+                        .cmp(&key(right, &proximity))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,10 +102,7 @@ struct PlacedFinding<V> {
     witnesses: Vec<Witness>,
 }
 
-/// Limit that the control flow does not settle, with examples
-///
-/// The counts keep one path to a gap and one per loop, not one per call that leads there, so a
-/// number of places next to `paths` would be wrong
+/// A gap in the analysis, with examples rather than a count of places
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LimitFinding {
@@ -72,6 +117,8 @@ struct LimitFinding {
 enum PlacedLimit {
     /// More copies are possible than the limit allows
     CopyLimit {},
+    /// A cycle can skip every charge
+    UnmeteredCycle {},
     /// The contract creates a budget of its own
     FreshBudget {},
 }
@@ -80,6 +127,7 @@ impl PlacedLimit {
     const fn code(self) -> DiagnosticCode {
         match self {
             Self::CopyLimit {} => DiagnosticCode::CopyLimit,
+            Self::UnmeteredCycle {} => DiagnosticCode::UnmeteredCycle,
             Self::FreshBudget {} => DiagnosticCode::FreshBudget,
         }
     }
@@ -91,8 +139,6 @@ impl PlacedLimit {
 enum LimitViolation {
     /// A gap hides copies
     UnknownCopies { reason: UnknownReason },
-    /// A cycle can skip every charge
-    UnmeteredCycle {},
     /// A gap hides cycles
     UnknownSteps { reason: UnknownReason },
 }
@@ -100,7 +146,6 @@ enum LimitViolation {
 impl LimitViolation {
     const fn code(self) -> DiagnosticCode {
         match self {
-            Self::UnmeteredCycle {} => DiagnosticCode::UnmeteredCycle,
             Self::UnknownCopies { reason } | Self::UnknownSteps { reason } => reason.code(),
         }
     }
@@ -153,7 +198,6 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
         if paths.is_empty() {
             paths = whole();
         }
-        paths.truncate(MAX_WITNESSES);
 
         LimitFinding {
             code: violation.code(),
@@ -190,10 +234,7 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
                 LimitViolation::UnknownSteps { reason: *reason },
                 vec![vec![at.clone()]],
             ),
-            Some(coverage) => finding(
-                LimitViolation::UnmeteredCycle {},
-                coverage.cycles().to_vec(),
-            ),
+            Some(_) => return findings,
             None => finding(
                 LimitViolation::UnknownSteps {
                     reason: UnknownReason::OpaqueDependency,
@@ -206,10 +247,25 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
     findings
 }
 
-/// Lists the broken limits whose places are in the graph, given only the places they need
-fn placed_limits(places: LimitPlaces) -> impl Iterator<Item = PlacedFinding<PlacedLimit>> {
+/// The step analysis owns the places because budget arguments can change cycle coverage
+fn cycle_places(bounds: &Quantities) -> Option<&Evidence> {
+    if let Quantities::Checked {
+        steps: Some(work), ..
+    } = bounds
+        && let Coverage::Unticked { places, .. } = &work.coverage
+    {
+        return Some(places);
+    }
+    None
+}
+
+fn placed_limits(
+    places: LimitPlaces,
+    cycles: Option<Evidence>,
+) -> impl Iterator<Item = PlacedFinding<PlacedLimit>> {
     [
         (PlacedLimit::CopyLimit {}, places.copies),
+        (PlacedLimit::UnmeteredCycle {}, cycles),
         (PlacedLimit::FreshBudget {}, places.budgets),
     ]
     .into_iter()
@@ -220,10 +276,15 @@ impl From<RootReport> for Root {
     fn from(report: RootReport) -> Self {
         let limits = limit_findings(&report.path, &report.declared, &report.bounds);
         // without counts the places are only candidates, and no finding may claim them
+        let required = report.bounds.findings(&report.declared);
+        let cycles = required
+            .steps
+            .and_then(|_| cycle_places(&report.bounds))
+            .cloned();
         let places = report
             .limits
             .clone()
-            .keep(report.bounds.findings(&report.declared))
+            .keep(required)
             .expect("attached counts have the places they need");
 
         Self {
@@ -249,7 +310,7 @@ impl From<RootReport> for Root {
                         ))
                     },
                 )
-                .chain(placed_limits(places).map(StoredFinding::Placed))
+                .chain(placed_limits(places, cycles).map(StoredFinding::Placed))
                 .chain(limits.into_iter().map(StoredFinding::Limit))
                 .collect(),
             bounds: report.bounds,
@@ -290,6 +351,12 @@ impl TryFrom<Root> for RootReport {
                             claim(|claimed| &mut claimed.creation, code)?;
                             places.budgets = Some(finding.read(code)?);
                         }
+                        PlacedLimit::UnmeteredCycle {} => {
+                            claim(|claimed| &mut claimed.steps, code)?;
+                            if Some(&finding.read(code)?) != cycle_places(&root.bounds) {
+                                return Err(ReportError::DerivedFieldMismatch);
+                            }
+                        }
                     }
                 }
                 StoredFinding::Limit(finding) => {
@@ -301,7 +368,7 @@ impl TryFrom<Root> for RootReport {
                         LimitViolation::UnknownCopies { .. } => {
                             claim(|claimed| &mut claimed.copies, code)?;
                         }
-                        LimitViolation::UnmeteredCycle {} | LimitViolation::UnknownSteps { .. } => {
+                        LimitViolation::UnknownSteps { .. } => {
                             claim(|claimed| &mut claimed.steps, code)?;
                         }
                     }
@@ -330,5 +397,35 @@ impl TryFrom<Root> for RootReport {
         }
 
         Ok(report)
+    }
+}
+
+#[cfg(not(verus_only))]
+impl RootReport {
+    /// Allows display to choose another path for a fact without changing the list of places
+    pub(crate) fn revise_paths(
+        &mut self,
+        mut revise: impl FnMut(crate::graph::Fact, &mut [Witness]),
+    ) {
+        use crate::graph::Fact;
+        for finding in &mut self.findings {
+            let fact = match finding.violation {
+                Violation::ForbiddenService { service } => Fact::Service(service),
+                Violation::PotentialAllocation {} => Fact::MayAllocate,
+                Violation::PotentialWait {} => Fact::MayWait,
+                Violation::PotentialVariation {} => Fact::MayVary,
+                Violation::Unknown { unknown } => Fact::Unknown(unknown),
+            };
+            revise(fact, &mut finding.evidence.witnesses);
+        }
+        for (fact, places) in [
+            (Fact::MayExhaust, &mut self.exhaustion),
+            (Fact::MayCopy, &mut self.limits.copies),
+            (Fact::NewBudget, &mut self.limits.budgets),
+        ] {
+            if let Some(places) = places {
+                revise(fact, &mut places.witnesses);
+            }
+        }
     }
 }

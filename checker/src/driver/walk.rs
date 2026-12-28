@@ -20,7 +20,9 @@ use bloodlust_checker::{
     report::{Assumption, CallerOperation},
 };
 use rustc_attr_ir::lang_items::LangItem;
+use rustc_hir::def::DefKind;
 use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir::{
         Body, Local,
         interpret::{AllocId, ErrorHandled},
@@ -161,6 +163,8 @@ pub enum Operation<'tcx> {
     Assembly,
     /// Copy that the compiler turned into a statement
     RawCopy,
+    /// A loop head without a call at its terminator
+    Cycle,
 }
 
 /// Calls and destructors that a recipient can run at one site
@@ -352,6 +356,16 @@ impl<'tcx> Walker<'tcx> {
                     _ => Owner::Dependency,
                 };
                 let node = self.builder.intern(label(instance), owner);
+                if let InstanceKind::Item(id) = instance.def
+                    && matches!(self.tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+                    && self
+                        .tcx
+                        .codegen_fn_attrs(id)
+                        .flags
+                        .contains(CodegenFnAttrFlags::COLD)
+                {
+                    self.input.cold.insert(node);
+                }
                 if let Some(key) = self.rules.trusted_key(instance.def_id()) {
                     let decision = super::copies::collections::classify(
                         self.tcx,

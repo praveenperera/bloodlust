@@ -3,7 +3,7 @@
 use bloodlust_checker::{
     graph::SourceLocation,
     quantities::{Count, Quantities},
-    report::{Evidence, MAX_WITNESSES, RootReport, Verdict},
+    report::{Evidence, RootReport, Verdict},
 };
 
 use super::{Workspace, analyze_with, reports};
@@ -157,7 +157,7 @@ fn copies_name_every_local_call_that_leads_there() {
             "many" => {
                 let evidence = evidence.unwrap();
                 assert_eq!(evidence.sources().get(), 20);
-                assert_eq!(evidence.witnesses().len(), MAX_WITNESSES);
+                assert_eq!(evidence.witnesses().len(), 20);
                 assert_eq!(copies(root), &Count::Finite { maximum: 20 });
             }
             _ => {
@@ -215,4 +215,160 @@ fn marker(clauses: &str) -> String {
     format!(
         r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses({clauses}))]"#
     )
+}
+
+#[test]
+fn a_longer_normal_path_wins_only_at_the_same_place() {
+    let workspace = Workspace::new();
+    workspace.dependency(
+        "library",
+        "library",
+        r#"
+        #[cold] pub fn first(a: &[u8]) { drop(a.to_vec()); }
+        fn second(a: &[u8]) { drop(a.to_vec()); }
+        fn longer(a: &[u8]) { second(a) }
+        pub fn both(a: &[u8], b: bool) {
+            if b { first(a); } else { longer(a); }
+        }
+    "#,
+    );
+    let text = format!(
+        r#"
+        {} fn calls(a: &[u8], b: bool) {{
+            library::both(a, b);
+            library::first(a);
+        }}
+    "#,
+        marker("copies=0")
+    );
+    let roots = reports(analyze_with(&workspace, &text, &["library"]));
+    let root = &roots[0];
+    assert_eq!(root.verdict(), Verdict::Fail);
+    let places = root.limit_places().copies.as_ref().unwrap();
+    let mut paths = places
+        .witnesses()
+        .iter()
+        .map(|w| {
+            (
+                w.at_place().1.unwrap().line.get(),
+                w.steps
+                    .iter()
+                    .map(|s| s.callee.as_str())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            (
+                3,
+                vec!["library::both", "library::longer", "library::second"]
+            ),
+            (4, vec!["library::first"]),
+        ]
+    );
+}
+
+#[test]
+fn unmetered_cycles_name_the_local_loops_and_calls() {
+    let workspace = Workspace::new();
+    workspace.dependency(
+        "library",
+        "library",
+        r#"
+        pub fn spin(mut n: usize) { while n > 0 { n -= 1; } }
+        pub fn indirect(n: usize) { spin(n) }
+    "#,
+    );
+    let text = r#"
+fn shared(mut n: usize) { while n > 0 { n -= 1; } }
+#[steps] fn mixed(n: usize) {
+    library::spin(n);
+    library::indirect(n);
+    library::spin(n);
+    shared(n);
+    shared(n);
+}
+#[steps] fn recurse(n: usize) {
+    if n == 1 { recurse(0); }
+    if n == 2 { recurse(1); }
+}
+#[steps] fn nested(mut n: usize, mut m: usize) {
+    while n > 0 {
+        while m > 0 { m -= 1; }
+        n -= 1;
+    }
+}
+#[steps] fn unknown(n: usize, f: fn()) { library::spin(n); f() }
+#[steps] fn clean() {}
+macro_rules! twice { () => { library::spin(1); library::spin(2); } }
+#[steps] fn expanded() {
+    twice!();
+}
+"#
+    .replace("#[steps]", &marker("steps"));
+    let roots = reports(analyze_with(&workspace, &text, &["library"]));
+    assert_eq!(roots.len(), 6);
+    for root in &roots {
+        let json = serde_json::to_value(root).unwrap();
+        let stored: RootReport = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&stored, root);
+        let finding = &json["findings"][0];
+        if name(root) == "clean" {
+            assert_eq!(root.verdict(), Verdict::Pass);
+            continue;
+        }
+        assert_eq!(root.verdict(), Verdict::Fail);
+        if name(root) == "unknown" {
+            assert_eq!(json["bounds"]["steps"]["coverage"]["kind"], "unknown");
+            assert_eq!(
+                json["bounds"]["steps"]["coverage"]["cycles"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            continue;
+        }
+        assert_eq!(finding["code"], "BL105");
+        assert_eq!(
+            finding["violation"],
+            serde_json::json!({"kind":"unmetered-cycle"})
+        );
+        let mut actual = finding["witnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                let step = &w["steps"][w["place"].as_u64().unwrap() as usize];
+                let at = if step.is_null() { w } else { step };
+                (
+                    at["site"]["line"].as_u64().unwrap(),
+                    at["site"]["column"].as_u64().unwrap(),
+                    w["operation"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        actual.sort();
+        let expected = match name(root) {
+            "mixed" => vec![
+                (2, 33, "sample::shared"),
+                (4, 5, "library::spin"),
+                (5, 5, "library::spin"),
+                (6, 5, "library::spin"),
+            ],
+            "recurse" => vec![(11, 17, "sample::recurse"), (12, 17, "sample::recurse")],
+            "nested" => vec![(15, 11, "sample::nested"), (16, 15, "sample::nested")],
+            "expanded" => vec![(24, 5, "library::spin"); 2],
+            _ => unreachable!(),
+        };
+        assert_eq!(actual, expected, "{}", name(root));
+        assert_eq!(finding["sources"], expected.len());
+        assert_eq!(finding["omitted"], 0);
+        let mut broken = json.clone();
+        broken["findings"][0]["witnesses"][0]["operation"] = "other".into();
+        assert!(serde_json::from_value::<RootReport>(broken).is_err());
+    }
 }

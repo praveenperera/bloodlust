@@ -218,9 +218,12 @@ pub(super) fn analyze(
             Some(artifact) => {
                 let features = parse_features(artifact.features.clone())?;
                 let inputs = request.report_path.with_extension("inputs.json");
-                analysis
-                    .reports
-                    .push(read_report(request, features, toolchain)?);
+                let mut report = read_report(request, features, toolchain)?;
+                report.order_places(|file| {
+                    plan.sources
+                        .proximity(&plan.workspace, &unit.directory, file)
+                });
+                analysis.reports.push(report);
                 // the cache lock protects the dependency graph until comparison is complete
                 if let Some(options) = outer {
                     super::automatic::compare(options, artifact, &inputs, &compiled.changes)

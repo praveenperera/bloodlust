@@ -2,6 +2,8 @@
 
 The checker reports two upper bounds on heap requests in the checked build. A finite bound applies to every input under the [rules and trust assumptions](rules-and-limits.md#trust-assumptions). It can be higher than any measured count.
 
+A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
+
 - **On return** counts work up to a normal return. A caller can rely on a callee's runtime limit for the part of the call inside its guard. If the callee exceeds the limit, its guard panics. The callee's own report shows what its body could do before this check.
 - **All prefixes** includes work before a panic, during cleanup and in calls that never finish. A guard that checks only on return cannot reduce this number.
 
@@ -11,7 +13,7 @@ The [input and result checks](rules-and-limits.md#conditions) run inside a heap 
 
 The checker adds sequential requests and takes the largest alternative at a branch. Each possible growth counts even when the capacity is sufficient. For example, reserving 128 bytes for a string and appending two short strings normally costs one request. The upper bound is three. The checker makes no claim about the number of bytes.
 
-A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The report shows the cycle. Missing code and arithmetic overflow also give no number. A positive runtime limit still applies in each case. A bound above it is a note. The static zero-allocation rule still rejects any possible request.
+A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The text gives each loop or recursion a number, shows the counted place and points to the earliest source position on the loop in that file, when different. Counts with the same explanation share a number. Use `--json result.json` for the full cycle in each repeated count. Missing code and arithmetic overflow also give no number. A positive runtime limit still applies in each case. A bound above it is a note. The static zero-allocation rule still rejects any possible request.
 
 ## Generic calls
 

@@ -14,7 +14,7 @@ use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
-        UnknownReason, Variation, Waiting, analyze,
+        UnknownReason, Variation, Waiting, analyze, explain,
     },
     policy::{
         AllocationLimits, AllocationPolicy, Conditions, Contract, PanicMode, Predicates, RuleId,
@@ -22,8 +22,8 @@ use bloodlust_checker::{
     },
     quantities::{Count, Counts, Position, Quantities},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
-        RootReport, Verdict, Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, ReportError, RootReport,
+        Verdict, Violation, Witness,
     },
     work::{Coverage, Work},
 };
@@ -158,10 +158,7 @@ mod oracle {
                 });
             remaining.swap_remove(matched);
         }
-        assert_eq!(
-            remaining.len(),
-            (evidence.sources().get() as usize).saturating_sub(MAX_WITNESSES)
-        );
+        assert!(remaining.is_empty(), "{remaining:#?}");
     }
 
     pub fn judge(graph: &Graph, root: &Root) -> Expected {
@@ -235,10 +232,8 @@ mod oracle {
         {
             let places = places(graph, root.entry.index(), fact);
             entry.sources = places.len() as u64;
-            if places.len() <= MAX_WITNESSES {
-                entry.lengths = places.iter().map(|p| p.length).collect();
-                entry.lengths.sort_unstable();
-            }
+            entry.lengths = places.iter().map(|p| p.length).collect();
+            entry.lengths.sort_unstable();
         }
 
         Expected {
@@ -608,9 +603,7 @@ fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
 fn summary(evidence: &Evidence) -> oracle::Evidence {
     oracle::Evidence {
         sources: evidence.sources().get(),
-        lengths: if evidence.sources().get() > MAX_WITNESSES as u64 {
-            Vec::new()
-        } else {
+        lengths: {
             let mut lengths = lengths(evidence.witnesses());
             lengths.sort_unstable();
             lengths
@@ -1021,7 +1014,7 @@ fn a_normal_drop_wins_a_tie_in_either_order() {
 }
 
 #[test]
-fn distinct_calls_to_one_operation_survive_both_limits() {
+fn distinct_calls_to_one_operation_all_have_paths() {
     let mut sketch = Sketch::default();
     let root = sketch.node("root");
     let sink = sketch.0.intern("dependency", Owner::Dependency);
@@ -1049,8 +1042,9 @@ fn distinct_calls_to_one_operation_survive_both_limits() {
     ] {
         let wire = to_value(evidence).unwrap();
         assert_eq!(wire["sources"], 40);
-        assert_eq!(wire["omitted"], 24);
+        assert_eq!(wire["omitted"], 0);
         assert_eq!(wire["witnesses"][15]["steps"][0]["site"]["line"], 16);
+        assert_eq!(wire["witnesses"][39]["steps"][0]["site"]["line"], 40);
     }
 }
 
@@ -1746,5 +1740,56 @@ fn generated_graphs_agree_with_the_reference() {
             DiagnosticCode::UnresolvedCall,
             DiagnosticCode::UnsupportedForm
         ]
+    );
+}
+
+#[test]
+fn a_cleanup_shortcut_does_not_replace_the_direct_explanation() {
+    let mut sketch = Sketch::default();
+    let root = sketch.node("root");
+    let [outer, inner, sink] =
+        ["outer", "inner", "sink"].map(|name| sketch.0.intern(name, Owner::Dependency));
+    sketch.analyzed(
+        root,
+        vec![],
+        vec![Edge {
+            site: Some(site(9, 4)),
+            ..call(outer)
+        }],
+    );
+    sketch.analyzed(
+        outer,
+        vec![],
+        vec![
+            Edge {
+                path: EdgePath::Cleanup,
+                ..call(sink)
+            },
+            call(inner),
+        ],
+    );
+    sketch.calls(inner, &[sink]);
+    sketch.analyzed(sink, vec![clock("read")], vec![]);
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+    let graph = sketch.0.finish().unwrap();
+    let original = analyze(&graph);
+    let reports = explain(&graph, &Default::default());
+    assert_eq!(original[0].verdict(), reports[0].verdict());
+    assert_eq!(
+        callees(&original[0].findings()[0].witnesses()[0]),
+        ["outer", "sink"]
+    );
+    assert_eq!(
+        to_value(reports[0].findings()[0].evidence()).unwrap(),
+        serde_json::json!({
+            "sources":1, "omitted":0, "witnesses":[{
+                "place":0, "operation":"read", "site":null, "rule":"clock::instant-now",
+                "steps":[
+                    {"callee":"outer","owner":"dependency","kind":"call","path":"normal","site":{"file":"src/main.rs","line":9,"column":4}},
+                    {"callee":"inner","owner":"dependency","kind":"call","path":"normal","site":null},
+                    {"callee":"sink","owner":"dependency","kind":"call","path":"normal","site":null}
+                ]
+            }]
+        })
     );
 }

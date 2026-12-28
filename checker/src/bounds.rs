@@ -110,6 +110,14 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    /// Reachable calls in this frame that can enter a tick-free cycle in the callee
+    pub fn calls_to_cycles(&self, entry: NodeId) -> &[(BlockId, NodeId)] {
+        self.steps
+            .calls
+            .get(entry.index())
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Looks up an instance in constant time, including absent descriptions
     pub fn summary(&self, entry: NodeId) -> Summary {
         let missing = Unknown::Missing(entry);

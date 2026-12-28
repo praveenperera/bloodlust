@@ -1,5 +1,8 @@
 //! Project the walk onto control flow without resolving a second set of calls
 
+#[path = "extract/cycles.rs"]
+mod cycles;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -442,6 +445,22 @@ impl Recording {
     ) {
         let env = walker.env(context);
         if walker.input.needs_steps {
+            for (bb, data) in mir.basic_blocks.iter_enumerated() {
+                let id = self.calls.sites.get(&bb).map(|site| site.id).or_else(|| {
+                    walker
+                        .locate(data.terminator().source_info.span, Operation::Cycle)
+                        .map(|site| site.id)
+                });
+                if let Some(id) = id {
+                    walker.input.cycle_sites.insert(
+                        BlockId {
+                            function: self.function,
+                            index: bb.as_usize(),
+                        },
+                        id,
+                    );
+                }
+            }
             let plan =
                 charges::Plan::read(walker, self.function, mir, &mut self.body, instance, env);
             walker.input.plans.insert(self.function, plan);
@@ -486,7 +505,9 @@ impl Recording {
 #[derive(Debug, Default)]
 pub(super) struct Input {
     pub(super) needs_steps: bool,
+    pub(super) cold: HashSet<NodeId>,
     pub(super) plans: HashMap<NodeId, charges::Plan>,
+    cycle_sites: HashMap<BlockId, graph::PlaceId>,
     boundaries: HashMap<NodeId, Vec<work::Boundary>>,
     operations: HashMap<NodeId, Vec<copies::Operation>>,
     keys: HashMap<NodeId, (String, copies::collections::Decision)>,
@@ -665,13 +686,16 @@ impl Input {
         let index = namespace.builder.finish().expect("all ids described");
         let program = Program::new(&index, self.bodies)?;
         let analysis = bounds::analyze(&program);
-        super::Analysis::graph_reports(graph, scope)
+        super::Analysis::graph_reports(graph, scope, &self.cold)
             .into_iter()
             .zip(graph.roots())
             .map(|(report, root)| {
                 let entry = entries.get(&root.entry).copied().unwrap_or(root.entry);
                 let paths = Paths::new(graph, root.entry);
                 let source = Sources {
+                    cycle_sites: &self.cycle_sites,
+                    original: graph,
+                    origins: &namespace.origins,
                     graph: &index,
                     program: &program,
                     paths: &paths,
@@ -707,6 +731,7 @@ impl Input {
 pub(super) struct Namespace {
     builder: GraphBuilder,
     original: Vec<NodeId>,
+    origins: Vec<NodeId>,
     labels: Vec<String>,
 }
 
@@ -715,11 +740,13 @@ impl Namespace {
         let mut this = Self {
             builder: GraphBuilder::new(),
             original: vec![],
+            origins: vec![],
             labels: vec![],
         };
         for node in graph.nodes() {
             let id = this.add(node.label.clone());
             this.original.push(id);
+            this.origins.push(id);
         }
         this
     }
@@ -740,6 +767,7 @@ impl Namespace {
     }
 
     pub(super) fn extra(&mut self, id: NodeId) -> NodeId {
+        self.origins.push(self.origins[id.index()]);
         self.add(self.labels[id.index()].clone())
     }
 }
@@ -775,6 +803,9 @@ impl<'a> Paths<'a> {
 }
 
 struct Sources<'a> {
+    cycle_sites: &'a HashMap<BlockId, graph::PlaceId>,
+    original: &'a Graph,
+    origins: &'a [NodeId],
     graph: &'a Graph,
     program: &'a Program,
     paths: &'a Paths<'a>,
@@ -823,15 +854,18 @@ impl Sources<'_> {
         boundaries: &HashMap<NodeId, Vec<work::Boundary>>,
         analysis: &bounds::Analysis,
     ) -> Work {
-        let cycles = analysis
-            .unticked(entry)
+        let regions = analysis.unticked(entry);
+        let cycles = regions
             .iter()
             .map(|r| r.witness.path.iter().map(|&at| self.position(at)).collect())
             .collect();
         let coverage = match analysis.summary(entry).steps {
             bounds::Steps::Acyclic => Coverage::Acyclic {},
             bounds::Steps::Metered => Coverage::Metered {},
-            bounds::Steps::Unticked(_) => Coverage::Unticked { cycles },
+            bounds::Steps::Unticked(_) => Coverage::Unticked {
+                places: self.cycle_places(entry, analysis, &regions),
+                cycles,
+            },
             bounds::Steps::Unknown(reason) => {
                 let Count::Unknown { reason, at } = self.count(&Bound::Unknown(reason)) else {
                     unreachable!()

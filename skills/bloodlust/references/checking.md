@@ -82,7 +82,9 @@ The path of a contract includes its modules, as in `crate::video::fade`.
 
 The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. After a change to a contract, run `cargo bloodlust review` with the selection options and `--expect expect.json`. It shows each difference and leaves the file alone. Add `--accept` only after someone has read that difference, because it approves whatever the code says now. Never use it to make a check pass. `inventory --out` never replaces a file. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
-The result goes to standard error, after Cargo's progress, and to the JSON file. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
+The result goes to standard error, after Cargo's progress, and to the JSON file if you give `--json`. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
+
+The text shows up to eight places per finding and counts the rest. Use `--json result.json` to get every place, with your package and workspace first.
 
 ```sh
 cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --expect expect.json --json target/bloodlust.json
@@ -165,7 +167,9 @@ Use a move to transfer ownership. A raw read, `ptr::replace`, `transmute_copy` o
 
 The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid. Use `as_pthread_t` to borrow a thread ID and keep the handle for `join`. The check refuses `into_pthread_t`.
 
-Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
+Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104`, `BL105` and `BL106` list the places in your code, including calls into dependencies. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows loops and recursive calls that can skip a successful charge. Check every path back to the loop and handle exhaustion. Read `bounds.steps.coverage.cycles` for the paths. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
+
+A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 

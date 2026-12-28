@@ -431,7 +431,7 @@ fn growing_tables_keep_transfers_loops_and_cleanup_drops() {
                 }
                 "scan" => assert!(matches!(
                     &steps.as_ref().unwrap().coverage,
-                    Coverage::Unticked { cycles } if cycles.iter().flatten().any(|p| p.site.is_some())
+                    Coverage::Unticked { cycles, .. } if cycles.iter().flatten().any(|p| p.site.is_some())
                 )),
                 "cleanup" => {
                     assert!(matches!(prefixes.allocations, Count::Repeated { .. }));

@@ -234,6 +234,8 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
   --json target/frame-demo-report.json
 ```
 
+Omit `--json target/frame-demo-report.json` if you only need the text.
+
 After Cargo finishes checking, it prints this and exits 0.
 
 ```text

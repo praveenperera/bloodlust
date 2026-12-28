@@ -21,12 +21,16 @@ use crate::{
 use crate::{
     policy::{Contract, RootPath, RuleId, Service, ServiceSet},
     report::{
-        DiagnosticCode, Evidence, Finding, Inferred, LimitPlaces, MAX_WITNESSES, RootReport,
-        Violation, Witness, WitnessStep,
+        DiagnosticCode, Evidence, Finding, Inferred, LimitPlaces, RootReport, Violation, Witness,
+        WitnessStep,
     },
 };
 
+#[cfg(not(verus_only))]
+mod direct;
 pub mod duty;
+#[cfg(not(verus_only))]
+pub use direct::explain;
 #[cfg(verus_only)]
 pub mod proof;
 
@@ -1664,7 +1668,7 @@ impl<'a> Reach<'a> {
             proof::is_finished(*self),
             proof::routed(self.nodes@, *routes),
             proof::all_real(*self, *routes, choices@),
-            witnesses@.len() <= choices@.len(), witnesses@.len() <= MAX_WITNESSES,
+            witnesses@.len() <= choices@.len(),
             forall|i: int| 0 <= i < witnesses@.len() ==> {
                 let w = #[trigger] witnesses@[i];
                 &&& w.place <= w.steps@.len()
@@ -1673,11 +1677,10 @@ impl<'a> Reach<'a> {
             },
             decreases choices@.len() - witnesses@.len(),
         ))]
-        while witnesses.len() < choices.len() && witnesses.len() < MAX_WITNESSES {
+        while witnesses.len() < choices.len() {
             witnesses.push(self.witness(&choices[witnesses.len()], routes));
         }
-        let evidence =
-            Evidence::new(count, witnesses).expect("one path per place up to the report limit");
+        let evidence = Evidence::new(count, witnesses).expect("one path per place");
         #[cfg(verus_only)]
         proof! {
             let entry = self.visits@[0].node as int;

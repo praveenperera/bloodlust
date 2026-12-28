@@ -13,7 +13,6 @@ use super::{
     describe_target, encode, failure, inventory, print_error, read_expectation, reconcile,
     selection::{ContractAccess, UnsupportedLibrary},
     summary::{self, Unjudged},
-    write_result,
 };
 use crate::{
     policy::{
@@ -506,7 +505,7 @@ pub(super) fn check(arguments: &CheckArguments) -> Result<CheckStatus, CommandEr
         targets,
         skipped,
     };
-    write_result(&arguments.json, &results)?;
+    arguments.save(&results)?;
     let mut totals = Totals::default();
     for target in &results.targets {
         totals.record(target);

@@ -484,6 +484,31 @@ fn json_path(value: &mut Value, pointer: &str, new: Value) {
 // complete runs
 
 #[test]
+fn check_without_json_keeps_the_text_and_exit_status() {
+    for status in 0..=2 {
+        let mut setup = Setup::new(&format!("text-only-{status}"));
+        match status {
+            1 => fail_draw(
+                &mut setup.report,
+                "BL102",
+                json!({"kind":"potential-allocation"}),
+                json!({"effects":[], "may_allocate":true, "may_wait":false, "may_vary":false, "unknowns":[]}),
+            ),
+            2 => setup.expect = json!({}),
+            _ => {}
+        }
+        let text = setup.run(&CHECK[..11]);
+        assert_eq!(text.code, Some(status), "{}", text.stderr);
+        assert_eq!(text.result, "result of an earlier run");
+        let saved = setup.check();
+        assert_eq!(saved.code, text.code);
+        assert!(!text.stderr.is_empty());
+        assert_eq!(text.stderr, saved.stderr);
+        assert_eq!(text.stdout, saved.stdout);
+    }
+}
+
+#[test]
 fn passing_run_is_complete() {
     let setup = Setup::new("pass");
     let outcome = setup.check();
@@ -939,8 +964,10 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
 }
 
 #[test]
-fn both_limits_state_the_number_omitted() {
+fn text_lists_eight_places_and_json_lists_all_in_source_order() {
     let mut setup = Setup::new("many");
+    let member = setup.dependency(PACKAGE_ID, "helper", "1.0.0", "helper", None);
+    setup.metadata["workspace_members"] = json!([PACKAGE_ID, member]);
     fail_draw(
         &mut setup.report,
         "BL102",
@@ -948,19 +975,27 @@ fn both_limits_state_the_number_omitted() {
         json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
-    let paths = (1..=16)
+    let paths = (1..=40)
         .map(|line| {
             let mut witness = finding["witnesses"][0].clone();
+            witness["steps"][0]["site"]["file"] = json!(match line {
+                1..=5 => "frame-demo/src/main.rs",
+                6..=10 => "/work/helper-1.0.0/src/lib.rs",
+                _ => "/other/src/lib.rs",
+            });
             witness["steps"][0]["site"]["line"] = json!(line);
             witness
         })
         .collect::<Vec<_>>();
     finding["sources"] = json!(40);
-    finding["omitted"] = json!(24);
-    finding["witnesses"] = json!(paths);
+    finding["witnesses"] = json!(paths.iter().rev().collect::<Vec<_>>());
     let outcome = setup.check();
     let report = outcome.complete(1);
-    assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 16);
+    assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 40);
+    let result: Value = from_str(&outcome.result).unwrap();
+    let saved = &result["report"]["roots"][0]["findings"][0];
+    assert_eq!(saved["witnesses"], json!(paths));
+    assert_eq!(saved["omitted"], 0);
     assert_eq!(outcome.stderr.matches("calls scene::shade").count(), 8);
     assert_eq!(
         outcome
@@ -970,7 +1005,24 @@ fn both_limits_state_the_number_omitted() {
         8
     );
     assert!(outcome.stderr.contains("in 40 places"));
-    assert!(outcome.stderr.contains("32 more places omitted"));
+    assert!(
+        outcome
+            .stderr
+            .contains("    32 more places omitted. Use `--json <path>` for all places\n")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("    calls scene::shade at /work/helper-1.0.0/src/lib.rs:8:17\n")
+    );
+    assert!(!outcome.stderr.contains("/other/src/lib.rs"));
+    // the former partial report must not look complete
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    finding["witnesses"] = json!(paths[..16]);
+    finding["omitted"] = json!(24);
+    setup
+        .check()
+        .tool_failure("invalid witness count 16 for a place count of 40");
 }
 
 #[test]
@@ -2260,7 +2312,7 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
         (&[], "a subcommand is missing"),
         (&["bloodlust"], "a subcommand is missing"),
         (&["bloodlust", "judge"], "unknown subcommand `judge`"),
-        (&CHECK[..11], "`--json` is required"),
+        (&CHECK[..12], "`--json` needs a value"),
         (&twice, "`--json` is given more than once"),
     ];
     for (args, reason) in cases {
@@ -2271,7 +2323,16 @@ fn failures_without_a_usable_result_file_still_have_status_2() {
         assert!(!setup.path("other.json").exists());
     }
 
+    let mut build = CHECK[..11].to_vec();
+    build[1] = "build";
+    Setup::new("build-needs-json")
+        .run(&build)
+        .unrecorded_failure("`--json` is required");
     let help = Setup::new("help").run(&["bloodlust", "--help"]);
+    assert!(
+        help.stdout
+            .contains("--expect <path> [--json <path>] [--timeout <seconds>]")
+    );
     assert_eq!(help.code, Some(0));
     assert!(
         help.stdout
@@ -3079,3 +3140,116 @@ fn messages_follow_the_color_settings_of_cargo() {
 
 #[path = "command_protocol/obligations.rs"]
 mod obligations;
+
+#[test]
+fn a_repeated_copy_shows_the_loop_once_and_keeps_every_step_in_json() {
+    let mut setup = Setup::new("repeated-copy");
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
+    );
+    let point = |line| json!({"function":"crate::draw","site":{"file":"src/main.rs","line":line,"column":17}});
+    let cycle = json!([point(13), point(15), point(10), point(11), point(13)]);
+    let repeated = json!({"kind":"repeated", "recursive":false, "cycle":cycle});
+    let counts = json!({"allocations":repeated,"copies":repeated,"relocations":{"kind":"finite","maximum":0}});
+    let bounds =
+        json!({"kind":"checked","prefixes":counts,"returns":counts,"steps":null,"operations":[]});
+    setup.report["roots"][0]["bounds"] = bounds.clone();
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(saved["report"]["roots"][0]["bounds"], bounds);
+    let lines = outcome
+        .stderr
+        .split_once("  allocation requests on return:")
+        .unwrap()
+        .1;
+    let (counts, _) = lines.split_once("pass crate::").unwrap();
+    assert_eq!(
+        counts,
+        concat!(
+            " no bound, loop 1\n",
+            "    counted at src/main.rs:13:17, loop also at src/main.rs:10:17 (full path in `--json`)\n",
+            "  logical copies on return: no bound, loop 1\n",
+            "  relocations on return: at most 0\n",
+            "  allocation requests including unwind and unfinished calls: no bound, loop 1\n",
+            "  logical copies on all paths (independent of machine traffic): no bound, loop 1\n",
+            "  relocations on all paths: at most 0\n",
+        )
+    );
+}
+
+#[test]
+fn steps_list_local_calls_and_keep_the_closed_walk_even_under_a_gap() {
+    let mut setup = Setup::new("cycle-places");
+    let zero = json!({"kind":"finite","maximum":0});
+    let counts = json!({"allocations":zero, "copies":zero, "relocations":zero});
+    let site = |line| json!({"file":"src/main.rs","line":line,"column":5});
+    let point = |line| json!({"function":"scene::spin","site":site(line)});
+    let cycles = json!([[point(22), point(23), point(22)]]);
+    let place = |line| {
+        json!({
+            "place":0, "operation":"scene::spin", "rule":null, "site":site(22),
+            "steps":[{"callee":"scene::draw","owner":"dependency","kind":"call","path":"normal","site":site(line)}]
+        })
+    };
+    let places = json!({"sources":2,"omitted":0,"witnesses":[place(13),place(14)]});
+    let clauses = json!([{"kind":"steps"}]);
+    setup.expect["roots"][0]["clauses"] = clauses.clone();
+    let root = &mut setup.report["roots"][0];
+    root["declared"]["clauses"] = clauses;
+    root["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(check("steps", "source", "finding"));
+    root["bounds"] = json!({
+        "kind":"checked","prefixes":counts,"returns":counts,"operations":[],
+        "steps":{"coverage":{"kind":"unticked","cycles":cycles,"places":places},"created":[],"library":[]}
+    });
+    let mut finding = places;
+    finding["code"] = json!("BL105");
+    finding["violation"] = json!({"kind":"unmetered-cycle"});
+    root["findings"] = json!([finding]);
+    root["verdict"] = json!("fail");
+    setup.report["stats"]["failed_roots"] = json!(1);
+    setup.report["verdict"] = json!("fail");
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(saved["report"]["roots"][0]["findings"], json!([finding]));
+    assert!(
+        outcome.stderr.contains(concat!(
+            "  BL105 loop or recursion can skip every successful tick, in 2 places\n",
+            "    calls scene::draw at src/main.rs:13:5\n",
+            "      reaches scene::spin at src/main.rs:22:5\n",
+            "    calls scene::draw at src/main.rs:14:5\n",
+            "      reaches scene::spin at src/main.rs:22:5\n",
+        )),
+        "{}",
+        outcome.stderr
+    );
+
+    let root = &mut setup.report["roots"][0];
+    let at = json!({"function":"crate::draw","site":site(18)});
+    root["bounds"]["steps"]["coverage"] =
+        json!({"kind":"unknown","cycles":cycles,"reason":"inline-assembly","at":at});
+    root["checks"][3]["outcome"] = json!("unsupported");
+    root["findings"] = json!([{"code":"BL202","violation":{"kind":"unknown-steps","reason":"inline-assembly"},"paths":[[at]]}]);
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(
+        saved["report"]["roots"][0]["bounds"]["steps"]["coverage"]["cycles"],
+        cycles
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("  known cycles without a charge: 1. Use `--json <path>` for the paths\n"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("BL105"));
+}

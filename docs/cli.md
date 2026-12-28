@@ -132,7 +132,7 @@ cargo bloodlust check --manifest-path fixtures/Cargo.toml -p frame-demo \
 | `--no-default-features` | Leave out the default features |
 | `--all-features` | Enable every feature. Cannot be combined with the two options above |
 | `--expect <path>` | Reviewed expectation file. Required, never written |
-| `--json <path>` | Result file, replaced in one step. Missing directories are created. Required |
+| `--json <path>` | Optional. Save the result in one step, creating missing directories. Without it, the text and exit status stay the same |
 | `--timeout <seconds>` | Limit for the whole run, 1800 by default |
 
 `--option=value` is accepted for the long options. Repeated package and target names count once. Other repeated options, unknown options, empty values and conflicting arguments are errors.
@@ -379,16 +379,17 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
-`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`), an unmetered cycle (`BL105`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
 
 The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
 
-The other findings come from the control flow. They have up to 16 `paths` that repeat positions from `bounds`. These are examples without a count, so check again after a fix:
+For `unmetered-cycle`, `sources` counts local loop heads, recursive calls and calls into a dependency that can skip a charge. The finding repeats the `sources`, `omitted` and `witnesses` in `bounds.steps.coverage.places`. Each witness ends at the function and position of a loop head or recursive call. `bounds.steps.coverage.cycles` keeps one closed path per region. Nested loops can share a region. If coverage is unknown, `cycles` still lists the known paths. The finding then reports the gap.
+
+Findings about gaps in counts or step coverage have `paths` that repeat positions from `bounds`. These are examples without a count. Check again after a fix.
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
 | `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
-| `unmetered-cycle` | `BL105` | Loops or recursions that can skip the charge. Nested loops can share one path. For a loop in a dependency, the path is inside the dependency and does not name your call |
 | `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
 
 This prints the failed contracts of a single target with their codes:
@@ -519,7 +520,7 @@ result: fail, 1 of 3 contracts violated, 0 could not be decided
 
 Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
 
-Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. When the same drop occurs on both a normal path and an equally short cleanup path, the checker shows the normal one.
+Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. For the same finding at the same place, the checker prefers a path without cleanup or paths through functions marked `#[cold]`, even if the direct path is longer. A reviewed operation can itself be cold. If all paths use cleanup or cold calls, it shows a shortest one. An ordinary error branch without either marker can still appear.
 
 When a helper crate does the work, the next line names the operation. If the place or the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
 
@@ -539,7 +540,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit, except for findings about copies and steps, whose [`paths`](#result-file) are examples. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. When more remain, the text says how many. Use `--json result.json` for a [path through every place](architecture.md#driver-report-schema-4). Files in the checked package come first, then other workspace packages, then other files. Within each group the order is file, line and column. A place without a position comes last. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 
