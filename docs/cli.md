@@ -230,7 +230,9 @@ The command takes the options of `check` with these differences.
 | `-p <name>`, `--bin <name>` | Exactly one executable. `--lib` and `--workspace` do not exist here |
 | `--release`, `--profile <name>` | Profile of the build, which can be one of your own. The default is `dev` |
 
-**What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`. Put all covered targets into one file, for example with `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
+**What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`.
+
+**What the expectation file needs.** One file has to list the executable and every library of the workspace that Cargo builds for it and that has contracts, for example from `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. This includes a dependency that no source file of the program mentions. Cargo still builds it, but nothing of it ends up in the program, so its contracts are compared and named as not judged. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
 
 The file can list targets of other executables too. If one with a stack limit is not a part of this program, the output names it as not judged.
 

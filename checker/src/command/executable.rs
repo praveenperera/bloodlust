@@ -282,7 +282,7 @@ fn differences(
                 continue;
             }
             return Err(CommandError::Coverage(format!(
-                "missing {}. List all targets of the executable with contracts in one file",
+                "missing {}. The file has to list every library of this workspace with contracts that Cargo builds for the executable, also when the program does not use it",
                 label(&build.package, &build.target)
             )));
         };

@@ -585,9 +585,32 @@ fn libraries_with_one_name(profile: Profile) -> Vec<Control> {
     let note = "not judged: package `palette`, lib `palette` has stack limits";
     assert!(unused.stderr.contains(note), "{}", unused.stderr);
 
+    // Cargo built it, so its contracts still have to be in the reviewed file
+    let mut linked = reviewed.clone();
+    linked["targets"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|target| target["package"] != "palette");
+    consumer.write("linked.json", &linked.to_string());
+    let reason = Request {
+        expect: "linked.json",
+        ..Request::agent(profile, "linked-result.json")
+    }
+    .run(&consumer)
+    .refusal();
+    assert!(
+        reason.contains("missing package `palette`, lib `palette`"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("also when the program does not use it"),
+        "{reason}"
+    );
+
     vec![
         control(profile, "two libraries with one crate name"),
         control(profile, "library that the program does not use"),
+        control(profile, "unused library without a reviewed entry"),
     ]
 }
 
