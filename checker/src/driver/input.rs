@@ -294,22 +294,20 @@ fn closed<'tcx>(tcx: TyCtxt<'tcx>, root: Instance<'tcx>, failure: DefId) -> Resu
     Ok(())
 }
 
-/// A monomorphic diverging function in the reviewed `core` library only starts a panic
-/// (or is `unreachable_unchecked`), so code behind it cannot run before a panic starts
+/// Code behind a diverging function of the reviewed `core` runs only once a panic has started.
+/// The machine reader still reports each call that is left in the file. `alloc` and `std` stay
+/// out because they have hooks and `process::exit`. A type parameter could bring outside code
 pub(super) fn is_core_panic_helper(tcx: TyCtxt<'_>, id: DefId) -> bool {
-    if !standard::reviewed(tcx, id.krate) || tcx.crate_name(id.krate).as_str() != "core" {
-        return false;
-    }
-    if !matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) || tcx.is_foreign_item(id) {
-        return false;
-    }
-    if tcx.generics_of(id).requires_monomorphization(tcx) {
-        return false;
-    }
-    tcx.fn_sig(id)
-        .instantiate_identity()
-        .skip_norm_wip()
-        .skip_binder()
-        .output()
-        .is_never()
+    standard::reviewed(tcx, id.krate)
+        && tcx.crate_name(id.krate).as_str() == "core"
+        && matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+        && !tcx.is_foreign_item(id)
+        && !tcx.generics_of(id).requires_monomorphization(tcx)
+        && tcx
+            .fn_sig(id)
+            .instantiate_identity()
+            .skip_norm_wip()
+            .skip_binder()
+            .output()
+            .is_never()
 }

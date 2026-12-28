@@ -383,14 +383,14 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         }
     }
 
-    /// Consume the reader so a later entry cannot inherit the exclusion or its summaries
-    pub(super) fn if_valid(
+    /// Follows an entry without its own input check
+    ///
+    /// Consumes the reader so a later entry cannot inherit the exclusion or its summaries
+    fn excluding(
         mut self,
         range: Range<u64>,
         adapter: Option<u64>,
         failure: u64,
-        requires: Predicate,
-        witness: InputExample,
     ) -> (PanicAnswer, BTreeSet<u64>) {
         let entry = range.start;
         self.excluded = Some(Excluded {
@@ -398,7 +398,34 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             adapter,
             failure,
         });
-        let (answer, code) = self.answer(entry);
+        self.answer(entry)
+    }
+
+    /// Finds a panic besides the input check when nothing can show that the entry stays closed.
+    /// Any other answer says nothing here, so a clean one is lost instead of returned
+    pub(super) fn finding(
+        self,
+        range: Range<u64>,
+        adapter: Option<u64>,
+        failure: u64,
+    ) -> Option<(PanicAnswer, BTreeSet<u64>)> {
+        let (answer, code) = self.excluding(range, adapter, failure);
+        match answer {
+            PanicAnswer::Possible { .. } => Some((answer, code)),
+            PanicAnswer::Absent | PanicAnswer::Conditional { .. } | PanicAnswer::Unknown(_) => None,
+        }
+    }
+
+    /// Judges an entry whose input check has a valid input and cannot run again inside the call
+    pub(super) fn if_valid(
+        self,
+        range: Range<u64>,
+        adapter: Option<u64>,
+        failure: u64,
+        requires: Predicate,
+        witness: InputExample,
+    ) -> (PanicAnswer, BTreeSet<u64>) {
+        let (answer, code) = self.excluding(range, adapter, failure);
         let answer = match answer {
             PanicAnswer::Absent => PanicAnswer::Conditional {
                 requires,

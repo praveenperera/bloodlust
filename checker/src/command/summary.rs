@@ -502,6 +502,34 @@ fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static
     }
 }
 
+fn kept(limits: usize, panics: usize, conditional: usize) -> String {
+    let stack_noun = if limits == 1 {
+        "stack limit"
+    } else {
+        "stack limits"
+    };
+    let answers = if conditional > 0 {
+        let mut parts = vec![format!("{conditional} conditional `no_panic`")];
+        let unconditional = panics - conditional;
+        if unconditional > 0 {
+            parts.push(format!("{unconditional} unconditional"));
+        }
+        if limits > 0 {
+            parts.push(format!("{limits} {stack_noun} met"));
+        }
+        parts.join(", ")
+    } else {
+        match (limits, panics) {
+            (1, 0) => "1 stack limit holds".to_owned(),
+            (_, 0) => format!("all {limits} stack limits hold"),
+            (0, 1) => "1 `no_panic` holds".to_owned(),
+            (0, _) => format!("all {panics} `no_panic` hold"),
+            _ => format!("{limits} {stack_noun} and {panics} `no_panic` hold"),
+        }
+    };
+    format!("{answers} in this file")
+}
+
 fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -> fmt::Result {
     let limits = report.stacks().count();
     let panics = report.panics().count();
@@ -521,25 +549,8 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
                 PanicJudgment::Pass | PanicJudgment::Conditional
             )
         });
-    let answers = if is_kept && conditional > 0 {
-        let remaining = panics - conditional;
-        let mut parts = vec![format!("{conditional} conditional `no_panic`")];
-        if remaining > 0 {
-            parts.push(format!("{remaining} unconditional"));
-        }
-        if limits > 0 {
-            parts.push(format!("{limits} {stack_noun} met"));
-        }
-        format!("{} in this file", parts.join(", "))
-    } else if is_kept {
-        let subject = match (limits, panics) {
-            (1, 0) => "1 stack limit holds".to_owned(),
-            (_, 0) => format!("all {limits} stack limits hold"),
-            (0, 1) => "1 `no_panic` holds".to_owned(),
-            (0, _) => format!("all {panics} `no_panic` hold"),
-            _ => format!("{limits} {stack_noun} and {panics} `no_panic` hold"),
-        };
-        format!("{subject} in this file")
+    let answers = if is_kept {
+        kept(limits, panics, conditional)
     } else {
         let mut parts = Vec::new();
         if limits > 0 {
@@ -1218,7 +1229,29 @@ pub(super) fn wire_name(value: &impl Serialize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short_name;
+    use super::{kept, short_name};
+
+    #[test]
+    fn kept_answers_leave_out_zero() {
+        for (limits, panics, conditional, expected) in [
+            (0, 1, 1, "1 conditional `no_panic`"),
+            (0, 2, 2, "2 conditional `no_panic`"),
+            (0, 2, 1, "1 conditional `no_panic`, 1 unconditional"),
+            (1, 1, 1, "1 conditional `no_panic`, 1 stack limit met"),
+            (
+                2,
+                3,
+                1,
+                "1 conditional `no_panic`, 2 unconditional, 2 stack limits met",
+            ),
+            (1, 0, 0, "1 stack limit holds"),
+            (0, 1, 0, "1 `no_panic` holds"),
+            (2, 2, 0, "2 stack limits and 2 `no_panic` hold"),
+        ] {
+            let text = kept(limits, panics, conditional);
+            assert_eq!(text, format!("{expected} in this file"));
+        }
+    }
 
     #[test]
     fn shortened_names_keep_the_receiver_and_method() {

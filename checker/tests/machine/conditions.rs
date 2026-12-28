@@ -672,8 +672,10 @@ fn if_valid_remaining_clauses_and_duty() {
     );
     let built = Request::agent(Profile::Release, "clauses.json").run(&consumer);
     assert_eq!(built.status, Some(1), "{}", built.stderr);
+    // the guard of a run-time budget panics, which counts even though its drop stays open
     let (out, det) = built.panic("packet-agent", "crate::with_alloc_budget");
     assert_eq!(out, PanicJudgment::Finding, "{det}");
+    assert!(det.contains("BudgetGuard"), "{det}");
     let (out, det) = built.panic("packet-agent", "crate::with_copies");
     assert_eq!(out, PanicJudgment::Conditional, "{det}");
     let (out, det) = built.panic("packet-agent", "crate::with_stack");
@@ -826,8 +828,7 @@ fn if_valid_core_panic_helpers_are_conditional_when_elided_and_findings_when_kep
         assert_eq!(out, PanicJudgment::Unknown, "{det}");
         assert!(det.contains("Reentry"), "{det}");
         assert_eq!(
-            built.result["report"]["targets"][0]["build"]["input_guards"]["crate::local_diverge"]
-                ["kind"],
+            built.result["report"]["targets"][0]["build"]["input_guards"]["crate::local_diverge"]["kind"],
             "reentry"
         );
     }

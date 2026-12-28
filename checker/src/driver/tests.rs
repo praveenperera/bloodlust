@@ -3434,6 +3434,9 @@ fn borrowed_lazy_values_keep_their_own_initializers() {
 #[path = "tests/maps.rs"]
 mod maps;
 
+#[path = "tests/panic_helpers.rs"]
+mod panic_helpers;
+
 #[path = "tests/variation.rs"]
 mod variation;
 

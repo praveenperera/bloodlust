@@ -318,25 +318,18 @@ impl<'data> Artifact<'data> {
                     };
                     (PanicAnswer::Unknown(gap), BTreeSet::new())
                 };
-                let or_finding = |reason: GapReason, input: &super::evidence::InputCheck| {
-                    let Some(range) = self.image.entry_range(entry.address) else {
-                        return unknown(reason);
-                    };
-                    let (answer, code) = PanicReader::new(&self.image, &self.panic_starts)
-                        .if_valid(
-                            range,
-                            entry.adapter,
-                            input.failure,
-                            input.requires.clone(),
-                            "(n = 0)".parse().expect("placeholder witness"),
-                        );
-                    // never turn an unknown guard into a pass or conditional result
-                    match answer {
-                        PanicAnswer::Possible { .. } => (answer, code),
-                        PanicAnswer::Absent
-                        | PanicAnswer::Conditional { .. }
-                        | PanicAnswer::Unknown(_) => unknown(reason),
-                    }
+                // a definite panic is worth more than the reason why the rest is open
+                let or_finding = |reason, input: &InputCheck| {
+                    self.image
+                        .entry_range(entry.address)
+                        .and_then(|range| {
+                            PanicReader::new(&self.image, &self.panic_starts).finding(
+                                range,
+                                entry.adapter,
+                                input.failure,
+                            )
+                        })
+                        .unwrap_or_else(|| unknown(reason))
                 };
                 let (answer, code) = match &entry.input {
                     _ if has_own_handler => unknown(GapReason::PanicHandler),
