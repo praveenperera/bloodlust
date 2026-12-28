@@ -504,7 +504,7 @@ The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how t
 | A value that a dependency creates and hands to a type or closure of the crate | Judged like a value of the crate, also when the crate never names a duty |
 | A trait object that a dependency calls with a duty of its own | `BL201`. The dependency could call other objects there |
 | A closure or function that takes the value | Judged where the crate creates it, also when it becomes a `fn` pointer or `dyn Fn` |
-| Library code that moves the value through raw memory and has no review | `BL201`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
+| Library code that moves the value through raw memory and has no review | `BL201` or `BL202`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
 | Foreign functions, inline assembly, a future that holds the value | `BL201` or `BL202` |
 
 The check looks at types and paths, not at values. A drop of an empty `Option<Upload>` or an empty `Vec<Upload>` is a finding too, because only the program knows that it is empty. [Keep several of them](obligations.md#keep-several-of-them) shows the forms without such a drop.
