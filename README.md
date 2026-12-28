@@ -368,7 +368,9 @@ Every thread that enters a budget has to call `prepare_thread()` first, includin
 | **Unknown** | The checker couldn't follow a call. Not a pass |
 | **Unsupported** | The code uses a form the checker doesn't handle. Not a pass |
 
-Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or thread isolation. It isn't a security boundary, and it doesn't reproduce the Blood language in Rust.
+A pass covers only what a contract asks for. `no_block` excludes operations that are known to wait and sets no time limit. `no_panic` holds for one finished executable. `deterministic` excludes the listed sources of variation and doesn't prove equal results. Limits above zero on allocations and bytes are enforced only at run time, after the call has used them. The checker doesn't follow async code or work that a contract hands to another thread.
+
+Bloodlust isn't a security boundary, and it doesn't reproduce the Blood language in Rust.
 
 ## Skill for coding agents
 
