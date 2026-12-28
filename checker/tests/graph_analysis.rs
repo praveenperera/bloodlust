@@ -22,8 +22,8 @@ use bloodlust_checker::{
     },
     quantities::{Count, Counts, Position, Quantities},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
-        RootReport, Verdict, Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, ReportError, RootReport,
+        Verdict, Violation, Witness,
     },
     work::{Coverage, Work},
 };
@@ -158,10 +158,7 @@ mod oracle {
                 });
             remaining.swap_remove(matched);
         }
-        assert_eq!(
-            remaining.len(),
-            (evidence.sources().get() as usize).saturating_sub(MAX_WITNESSES)
-        );
+        assert!(remaining.is_empty(), "{remaining:#?}");
     }
 
     pub fn judge(graph: &Graph, root: &Root) -> Expected {
@@ -235,10 +232,8 @@ mod oracle {
         {
             let places = places(graph, root.entry.index(), fact);
             entry.sources = places.len() as u64;
-            if places.len() <= MAX_WITNESSES {
-                entry.lengths = places.iter().map(|p| p.length).collect();
-                entry.lengths.sort_unstable();
-            }
+            entry.lengths = places.iter().map(|p| p.length).collect();
+            entry.lengths.sort_unstable();
         }
 
         Expected {
@@ -608,9 +603,7 @@ fn driver_report(roots: Vec<RootReport>, size: GraphSize) -> DriverReport {
 fn summary(evidence: &Evidence) -> oracle::Evidence {
     oracle::Evidence {
         sources: evidence.sources().get(),
-        lengths: if evidence.sources().get() > MAX_WITNESSES as u64 {
-            Vec::new()
-        } else {
+        lengths: {
             let mut lengths = lengths(evidence.witnesses());
             lengths.sort_unstable();
             lengths
@@ -1021,7 +1014,7 @@ fn a_normal_drop_wins_a_tie_in_either_order() {
 }
 
 #[test]
-fn distinct_calls_to_one_operation_survive_both_limits() {
+fn distinct_calls_to_one_operation_all_have_paths() {
     let mut sketch = Sketch::default();
     let root = sketch.node("root");
     let sink = sketch.0.intern("dependency", Owner::Dependency);
@@ -1049,8 +1042,9 @@ fn distinct_calls_to_one_operation_survive_both_limits() {
     ] {
         let wire = to_value(evidence).unwrap();
         assert_eq!(wire["sources"], 40);
-        assert_eq!(wire["omitted"], 24);
+        assert_eq!(wire["omitted"], 0);
         assert_eq!(wire["witnesses"][15]["steps"][0]["site"]["line"], 16);
+        assert_eq!(wire["witnesses"][39]["steps"][0]["site"]["line"], 40);
     }
 }
 

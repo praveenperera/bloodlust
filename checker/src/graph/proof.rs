@@ -234,7 +234,7 @@ pub open spec fn is_real(nodes: Seq<Node>, entry: int, fact: Fact, witness: Witn
         }
 }
 
-/// The count and the printed prefix come from the same complete list
+/// The count and all paths come from the same complete list
 pub(super) open spec fn collected(
     nodes: Seq<Node>, entry: int, fact: Fact, evidence: Evidence,
     reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>,
@@ -269,8 +269,7 @@ pub(super) proof fn lemma_collected(
 pub open spec fn is_evidence(nodes: Seq<Node>, entry: int, fact: Fact, evidence: Evidence) -> bool {
     &&& has_places(nodes, entry, fact, evidence)
     &&& evidence.paths().len() > 0
-    &&& evidence.paths().len() <= evidence.total()
-    &&& (evidence.paths().len() == crate::report::MAX_WITNESSES || evidence.paths().len() == evidence.total())
+    &&& evidence.paths().len() == evidence.total()
     &&& forall|i: int|
         0 <= i < evidence.paths().len() ==> is_real(
             nodes,

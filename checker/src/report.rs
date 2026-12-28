@@ -58,10 +58,6 @@ pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
 /// Environment variable that makes `#[contract]` emit markers when its value is `1`
 pub const EMIT_MARKERS_ENV: &str = "BLOODLUST_EMIT_MARKERS";
 
-/// Largest number of paths through distinct places stored per finding
-#[cfg_attr(verus_only, verus_verify)]
-pub const MAX_WITNESSES: usize = 16;
-
 /// Stable identity of a diagnostic
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(
@@ -370,23 +366,18 @@ pub struct Evidence {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Evidence {
-    /// Combines the exact number of places with the first paths
+    /// Combines the exact number of places with a path through each one
     ///
     /// # Errors
     ///
     /// Fails when the count or a place index disagrees with the paths
     #[cfg_attr(verus_only, verus_spec(built => ensures
-        (0 < witnesses@.len() <= MAX_WITNESSES && witnesses@.len() <= sources@
-            && (witnesses@.len() == MAX_WITNESSES || witnesses@.len() == sources@)
+        (0 < witnesses@.len() && witnesses@.len() == sources@
             && (forall|i: int| 0 <= i < witnesses@.len() ==> (#[trigger] witnesses@[i]).place <= witnesses@[i].steps@.len())) ==> built is Ok,
         built is Ok ==> built->Ok_0.paths() == witnesses@ && witnesses@.len() > 0 && built->Ok_0.total() == sources@))]
     pub fn new(sources: NonZeroU64, witnesses: Vec<Witness>) -> Result<Self, ReportError> {
         let count = witnesses.len();
-        if count == 0
-            || count > MAX_WITNESSES
-            || count as u64 > sources.get()
-            || (count < MAX_WITNESSES && (count as u64) < sources.get())
-        {
+        if count as u64 != sources.get() {
             return Err(ReportError::WitnessCount { count, sources });
         }
 
@@ -403,7 +394,7 @@ impl Evidence {
         self.sources
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
+    /// Returns one path through each distinct place
     pub fn witnesses(&self) -> &[Witness] {
         &self.witnesses
     }
@@ -420,7 +411,7 @@ struct EvidenceWire {
 impl From<Evidence> for EvidenceWire {
     fn from(evidence: Evidence) -> Self {
         Self {
-            omitted: evidence.sources.get() - evidence.witnesses.len() as u64,
+            omitted: 0,
             sources: evidence.sources,
             witnesses: evidence.witnesses,
         }
@@ -432,7 +423,7 @@ impl TryFrom<EvidenceWire> for Evidence {
 
     fn try_from(wire: EvidenceWire) -> Result<Self, Self::Error> {
         let evidence = Self::new(wire.sources, wire.witnesses)?;
-        if evidence.sources.get() - evidence.witnesses.len() as u64 != wire.omitted {
+        if wire.omitted != 0 {
             return Err(ReportError::WrongOmissions);
         }
         Ok(evidence)
@@ -473,7 +464,7 @@ impl Finding {
         self.evidence.sources()
     }
 
-    /// Returns between one and [`MAX_WITNESSES`] paths through distinct places
+    /// Returns one path through each distinct place
     pub fn witnesses(&self) -> &[Witness] {
         self.evidence.witnesses()
     }

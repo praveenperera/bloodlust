@@ -84,6 +84,8 @@ The file says what the source declares, including contracts that fail. Read each
 
 The result goes to standard error, after Cargo's progress, and to the JSON file if you give `--json`. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
 
+The text shows up to eight places per finding and counts the rest. Use `--json result.json` to get every place, with your package and workspace first.
+
 ```sh
 cargo bloodlust check --manifest-path Cargo.toml -p demo --bin demo --release --expect expect.json --json target/bloodlust.json
 ```

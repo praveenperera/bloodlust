@@ -3,7 +3,7 @@
 use bloodlust_checker::{
     graph::SourceLocation,
     quantities::{Count, Quantities},
-    report::{Evidence, MAX_WITNESSES, RootReport, Verdict},
+    report::{Evidence, RootReport, Verdict},
 };
 
 use super::{Workspace, analyze_with, reports};
@@ -157,7 +157,7 @@ fn copies_name_every_local_call_that_leads_there() {
             "many" => {
                 let evidence = evidence.unwrap();
                 assert_eq!(evidence.sources().get(), 20);
-                assert_eq!(evidence.witnesses().len(), MAX_WITNESSES);
+                assert_eq!(evidence.witnesses().len(), 20);
                 assert_eq!(copies(root), &Count::Finite { maximum: 20 });
             }
             _ => {

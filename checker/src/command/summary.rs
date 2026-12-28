@@ -1148,7 +1148,10 @@ fn write_places(
     }
     if omitted != 0 {
         let noun = if omitted == 1 { "place" } else { "places" };
-        writeln!(out, "    {omitted} more {noun} omitted")?;
+        writeln!(
+            out,
+            "    {omitted} more {noun} omitted. Use `--json <path>` for all places"
+        )?;
     }
     Ok(())
 }

@@ -964,8 +964,10 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
 }
 
 #[test]
-fn both_limits_state_the_number_omitted() {
+fn text_lists_eight_places_and_json_lists_all_in_source_order() {
     let mut setup = Setup::new("many");
+    let member = setup.dependency(PACKAGE_ID, "helper", "1.0.0", "helper", None);
+    setup.metadata["workspace_members"] = json!([PACKAGE_ID, member]);
     fail_draw(
         &mut setup.report,
         "BL102",
@@ -973,19 +975,27 @@ fn both_limits_state_the_number_omitted() {
         json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
-    let paths = (1..=16)
+    let paths = (1..=40)
         .map(|line| {
             let mut witness = finding["witnesses"][0].clone();
+            witness["steps"][0]["site"]["file"] = json!(match line {
+                1..=5 => "frame-demo/src/main.rs",
+                6..=10 => "/work/helper-1.0.0/src/lib.rs",
+                _ => "/other/src/lib.rs",
+            });
             witness["steps"][0]["site"]["line"] = json!(line);
             witness
         })
         .collect::<Vec<_>>();
     finding["sources"] = json!(40);
-    finding["omitted"] = json!(24);
-    finding["witnesses"] = json!(paths);
+    finding["witnesses"] = json!(paths.iter().rev().collect::<Vec<_>>());
     let outcome = setup.check();
     let report = outcome.complete(1);
-    assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 16);
+    assert_eq!(report.roots()[0].findings()[0].witnesses().len(), 40);
+    let result: Value = from_str(&outcome.result).unwrap();
+    let saved = &result["report"]["roots"][0]["findings"][0];
+    assert_eq!(saved["witnesses"], json!(paths));
+    assert_eq!(saved["omitted"], 0);
     assert_eq!(outcome.stderr.matches("calls scene::shade").count(), 8);
     assert_eq!(
         outcome
@@ -995,7 +1005,24 @@ fn both_limits_state_the_number_omitted() {
         8
     );
     assert!(outcome.stderr.contains("in 40 places"));
-    assert!(outcome.stderr.contains("32 more places omitted"));
+    assert!(
+        outcome
+            .stderr
+            .contains("    32 more places omitted. Use `--json <path>` for all places\n")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("    calls scene::shade at /work/helper-1.0.0/src/lib.rs:8:17\n")
+    );
+    assert!(!outcome.stderr.contains("/other/src/lib.rs"));
+    // the former partial report must not look complete
+    let finding = &mut setup.report["roots"][0]["findings"][0];
+    finding["witnesses"] = json!(paths[..16]);
+    finding["omitted"] = json!(24);
+    setup
+        .check()
+        .tool_failure("invalid witness count 16 for a place count of 40");
 }
 
 #[test]

@@ -6,7 +6,7 @@ fails in: evidence
 @@ -1514,5 +1514,5 @@
              decreases choices@.len() - witnesses@.len(),
          ))]
--        while witnesses.len() < choices.len() && witnesses.len() < MAX_WITNESSES {
-+        while witnesses.len() < choices.len() && witnesses.len() < MAX_WITNESSES - 1 {
+-        while witnesses.len() < choices.len() {
++        while witnesses.len() < choices.len() && witnesses.len() + 1 < choices.len() {
              witnesses.push(self.witness(&choices[witnesses.len()], routes));
          }

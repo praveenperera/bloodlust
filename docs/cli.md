@@ -368,11 +368,11 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
-`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
 
 The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
 
-The other findings come from the control flow. They have up to 16 `paths` that repeat positions from `bounds`. These are examples without a count, so check again after a fix:
+The other findings come from the control flow. They have `paths` that repeat positions from `bounds`. These are examples without a count, so check again after a fix:
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
@@ -528,7 +528,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit, except for findings about copies and steps, whose [`paths`](#result-file) are examples. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. When more remain, the text says how many. Use `--json result.json` for a [path through every place](architecture.md#driver-report-schema-4). Files in the checked package come first, then other workspace packages, then other files. Within each group the order is file, line and column. A place without a position comes last. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 

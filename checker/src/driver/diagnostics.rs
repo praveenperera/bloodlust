@@ -211,7 +211,7 @@ fn emit_places(
             message.push_str(&format!(", place {} of {total}", index + 1));
         }
         if index == 0 && omitted > 0 {
-            message.push_str(&format!(" ({omitted} omitted)"));
+            message.push_str(&format!(" ({omitted} omitted, use `cargo bloodlust check` with `--json <path>` for all places)"));
         }
         if let Some(help) = hash_seed_help(witness) {
             message.push_str(&format!(". {help}"));

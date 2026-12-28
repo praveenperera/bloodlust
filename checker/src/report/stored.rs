@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Check, CheckScope, DiagnosticCode, Evidence, EvidenceWire, Finding, Inferred, LimitPlaces,
-    MAX_WITNESSES, ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
+    ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
 };
 use crate::{
     graph::UnknownReason,
@@ -16,6 +16,47 @@ use crate::{
     quantities::{BoundFindings, Count, Position, Quantities},
     work::Coverage,
 };
+
+#[cfg(not(verus_only))]
+impl super::DriverReport {
+    /// Orders the complete evidence before the command selects places for the terminal
+    pub(crate) fn order_places<P: Ord>(&mut self, proximity: impl Fn(&str) -> P) {
+        fn key<'a, P: Ord>(
+            site: Option<&'a super::SourceLocation>,
+            proximity: &impl Fn(&str) -> P,
+        ) -> impl Ord + 'a
+        where
+            P: 'a,
+        {
+            (
+                site.is_none(),
+                site.map(|s| (proximity(&s.file), &s.file, s.line, s.column)),
+            )
+        }
+        for root in &mut self.roots {
+            let findings = root.findings.iter_mut().map(|f| &mut f.evidence);
+            for evidence in findings
+                .chain(&mut root.exhaustion)
+                .chain(&mut root.limits.copies)
+                .chain(&mut root.limits.budgets)
+            {
+                evidence.witnesses.sort_by(|a, b| {
+                    // keep distinct calls at the same span in compiler order
+                    key(a.at_place().1, &proximity).cmp(&key(b.at_place().1, &proximity))
+                });
+            }
+            if let Quantities::Checked { operations, .. } = &mut root.bounds {
+                operations.sort_by(|a, b| {
+                    let left = a.path.last().and_then(|p| p.site.as_ref());
+                    let right = b.path.last().and_then(|p| p.site.as_ref());
+                    key(left, &proximity)
+                        .cmp(&key(right, &proximity))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,7 +194,6 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
         if paths.is_empty() {
             paths = whole();
         }
-        paths.truncate(MAX_WITNESSES);
 
         LimitFinding {
             code: violation.code(),

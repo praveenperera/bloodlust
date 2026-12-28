@@ -123,7 +123,7 @@ pass crate::parse
     calls alloc::vec::Vec::push at src/lib.rs:18:27
 ```
 
-The contract still passes, because an abort is not heap use. The note names the calls to replace. If `with_capacity_in`, `push`, `extend_from_slice` and `Box::new_in` can all reach the same handler, the note lists all four. It shows up to eight places and says how many more there are. The [report](cli.md#reading-a-call-path) gives up to 16 places with a path through each one. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
+The contract still passes, because an abort is not heap use. The note names the calls to replace. If `with_capacity_in`, `push`, `extend_from_slice` and `Box::new_in` can all reach the same handler, the note lists all four. It shows up to eight places and says how many more there are. The [report](cli.md#reading-a-call-path) gives a path through every place. Without the note and without unknown operations, no operation of a `Vec` or `Box` in that contract ends the program because its storage is full. `push` keeps the note even after a successful `try_reserve`, because the call to abort is still in its code.
 
 ### What still breaks the contract
 

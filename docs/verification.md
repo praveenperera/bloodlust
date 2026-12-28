@@ -117,7 +117,7 @@ The driver supplies the owner of each body and an identity for each positioned o
 
 For each fact a reverse search starts at the external bodies that have it. A mark means that a chain of real calls with strictly decreasing distances leads to the fact without entering local code. Every external caller of a marked node gets a mark. By induction over the length of a path, every external path to the fact starts at a marked node.
 
-A forward search visits all functions reachable from the contract. In each local body the checker takes every direct observation and each call to a marked node. The proof checks that adding a place keeps all earlier places, including when a shorter route replaces the previous one. It checks the path through each selected place and the limit on the number of paths. The limit applies after the search.
+A forward search visits all functions reachable from the contract. In each local body the checker takes every direct observation and each call to a marked node. The proof checks that adding a place keeps all earlier places, including when a shorter route replaces the previous one. It checks that the report has one path through each selected place. The command limits only the text, after the search.
 
 ### What is not proven about the checker
 

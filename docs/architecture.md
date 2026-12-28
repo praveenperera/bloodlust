@@ -534,11 +534,11 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `fail` if any source check fails or `obligations` has a finding, `run-time-only` if there are roots but no source checks and `obligations` is absent or `no-owner`, otherwise `pass` |
 
-For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
+For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place. The reader requires `omitted` to be zero and the length of `witnesses` to equal `sources`.
 
 Each witness has a sequence of `steps` with the callee, its `owner`, kind, control path and site, followed by the final `operation`, its `rule` and `site`. The owner is `local` for the checked crate, `standard-library` for the compiler's reviewed copies of `core`, `alloc`, `std`, `std_detect` and `hashbrown`, or `dependency` for other external code. The witness field `place` is the zero-based index into `steps` of the call to change. The length of `steps` selects the final operation. A site is `null` without a position. The reader rejects inconsistent counts and out-of-range indices.
 
-The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
+The command orders places by the directory of the source file. It uses Cargo manifest directories, starting with the checked package, then other workspace members, then other files. Within each group it sorts by file, line and column. A place without a location comes last. Text shows the first eight places, counts the rest and gives the option to save all of them.
 
 A report is rejected when it contradicts itself, or when a broken copy limit or a new budget names no place. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
 
