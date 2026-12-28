@@ -545,8 +545,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             }
             TerminatorKind::InlineAsm { options, .. } => {
                 let assembly = Assembly::read(*options);
-                if assembly == Assembly::Pure {
-                    self.walker.assumptions.insert(Assumption::PureAssembly);
+                match assembly {
+                    Assembly::Registers | Assembly::Pure => {
+                        self.walker.assumptions.insert(Assumption::PureAssembly);
+                    }
+                    Assembly::Opaque => {}
                 }
                 let site = self.walker.locate(span, Operation::Assembly);
                 self.observations.push(Observation {

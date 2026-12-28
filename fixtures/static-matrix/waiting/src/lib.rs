@@ -263,6 +263,21 @@ pub fn pure_assembly_without_promise(value: u32) -> u32 {
     double(value)
 }
 
+/// Runs pure instructions that also use the stack, which excludes no wait either
+#[contract(effects(), no_block)]
+pub fn pure_assembly_on_stack(value: u64) -> u64 {
+    through_stack(value)
+}
+
+#[inline(never)]
+fn through_stack(mut value: u64) -> u64 {
+    // SAFETY: the block restores the stack pointer and touches only its own slot
+    unsafe {
+        asm!("push {0}", "pop {0}", inout(reg) value, options(pure, nomem));
+    }
+    value
+}
+
 #[inline(never)]
 fn double(value: u32) -> u32 {
     let result;

@@ -388,7 +388,7 @@ A result lists the boundaries that it relied on.
 | `allocator-internals` | The checker does not look inside the global allocator or `System`. It assumes that they use no service, that every request ends, and that they copy nothing except the contents of a block they resize. If your program installs its own `GlobalAlloc`, review that code yourself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
 | `unseen-waits` | Listed when a contract has `no_block`. The operating system and the global allocator can stop a thread at any operation, for example for a page fault or a lock of the allocator. Panic hooks and what the process does after it ends are outside the check too. See [waiting](#waiting) |
-| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. See [what a pure block covers](counts.md#assembly) |
+| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. With `nostack`, it also assumes that the block copies no buffer inside memory of its own. See [what a pure block covers](counts.md#assembly) |
 
 These hold for every result.
 
@@ -469,7 +469,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
-| `inline-assembly` | `BL202` | Assembly without the pure and memory promises. For `steps` any assembly, because a block can contain its own loop | Call it outside of the contract |
+| `inline-assembly` | `BL202` | Assembly without the pure and memory promises. For a limit on copies, also a pure block without `nostack`. For `no_block` and `steps` any assembly, because no option excludes a wait or a loop | Call it outside of the contract |
 | `coroutine` | `BL202` | Polling or dropping a future | Await in the caller |
 | `task-spawn` | `BL202` | Starting a thread | Create workers before the contract |
 | `tls-init` | `BL202` | Raw thread-local storage or a key whose initializer is unknown | Pass the value in |

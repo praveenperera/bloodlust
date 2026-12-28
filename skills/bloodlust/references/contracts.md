@@ -40,7 +40,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 ## Code that must not wait
 
-`no_block` is newer than 0.3.2. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
+`no_block` is newer than 0.3.3. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
 
 - Replace `lock()` with `try_lock()` and handle the case that the lock is taken
 - `mpsc` channels fail even with `try_recv` and `send`, because they take a lock inside. Use a ring buffer with atomics

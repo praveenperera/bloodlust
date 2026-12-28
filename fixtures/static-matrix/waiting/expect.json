@@ -1015,6 +1015,18 @@
       "clauses": []
     },
     {
+      "path": "crate::pure_assembly_on_stack",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "no-block"
+        }
+      ]
+    },
+    {
       "path": "crate::dynamic",
       "effects": [],
       "allocation": {

@@ -440,10 +440,21 @@ pub const ROOTS: &[Root] = &[
             "inline-assembly (waiting)",
             &["matrix_waiting::double"],
             "inline assembly",
-            (WAITING, "asm!("),
+            (WAITING, "asm!(\"lea"),
         )],
     ),
     holds("crate::pure_assembly_without_promise", Area::Waiting),
+    breaks(
+        "crate::pure_assembly_on_stack",
+        Area::Waiting,
+        &[finding(
+            "BL202",
+            "inline-assembly (waiting)",
+            &["matrix_waiting::through_stack"],
+            "inline assembly",
+            (WAITING, "asm!(\"push"),
+        )],
+    ),
     breaks(
         "crate::dynamic",
         Area::Waiting,
