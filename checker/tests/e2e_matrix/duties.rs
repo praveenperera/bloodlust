@@ -1283,3 +1283,242 @@ fn assembly_symbols_select_concrete_functions() {
         &[("lost::<matrix_duties::Up>", "BL103")],
     );
 }
+
+#[test]
+fn concrete_contracts_check_calls_and_generic_contracts_also_check_returned_code() {
+    let project = Consumer::new("promoted-clock");
+    project.write(
+        "static-matrix/duties/src/lib.rs",
+        r#"
+        use bl::contract;
+        fn now() { let _ = std::time::Instant::now(); }
+        pub trait Act { fn act(&self); }
+        struct Host;
+        impl Act for Host { fn act(&self) { now() } }
+        #[contract(effects())]
+        pub fn table() -> &'static [fn(); 1] { &[now as fn()] }
+        #[contract(effects())]
+        pub fn table_of<T>(_: &T) -> &'static [fn(); 1] { &[now as fn()] }
+        #[contract(effects())]
+        pub fn object() -> &'static &'static dyn Act { &(&Host as &dyn Act) }
+        #[contract(effects())]
+        pub fn object_of<T>(_: &T) -> &'static &'static dyn Act { &(&Host as &dyn Act) }
+        #[contract(effects())]
+        pub fn call_table() { table()[0]() }
+        #[contract(effects())]
+        pub fn call_object() { object().act() }
+        #[contract(effects())]
+        pub fn local_table() { (&[now as fn()])[0]() }
+        #[contract(effects())]
+        pub fn local_object() { (&(&Host as &dyn Act)).act() }
+        pub fn end(duty: bl::linear::Duty) { duty.fulfil() }
+    "#,
+    );
+    let names = [
+        "table",
+        "table_of<T>",
+        "object",
+        "object_of<T>",
+        "call_table",
+        "call_object",
+        "local_table",
+        "local_object",
+    ];
+    let roots = names.map(|name| {
+        serde_json::json!({"path": format!("crate::{name}"), "effects": [], "allocation": {"kind": "unlimited"}, "clauses": []})
+    });
+    project.edit(
+        DUTIES.expect,
+        "\"roots\": []",
+        &format!("\"roots\": {}", serde_json::json!(roots)),
+    );
+    let checked = project.check(DUTIES, Profile::Dev);
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let results = checked.result["report"]["roots"].as_array().unwrap();
+    assert_eq!(results.len(), roots.len(), "{}", checked.stderr);
+    for result in results {
+        let findings = result["findings"].as_array().unwrap();
+        let uses_clock = findings.iter().any(|finding| {
+            finding["code"] == "BL101" && finding["violation"]["service"] == "clock"
+        });
+        match result["path"].as_str().unwrap() {
+            "crate::table" | "crate::object" => {
+                assert_eq!(result["verdict"], "pass", "{}", checked.stderr)
+            }
+            "crate::table_of<T>" | "crate::object_of<T>" => {
+                assert!(uses_clock, "{}", checked.stderr)
+            }
+            "crate::call_table"
+            | "crate::call_object"
+            | "crate::local_table"
+            | "crate::local_object" => {
+                assert!(
+                    uses_clock || findings.iter().any(|finding| finding["code"] == "BL201"),
+                    "{}",
+                    checked.stderr
+                );
+            }
+            path => panic!("unexpected contract {path}"),
+        }
+    }
+}
+
+#[test]
+fn promoted_callbacks_follow_the_selected_instance() {
+    const SOURCE: &str = r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        impl Make for u8 { const NEW: Self = 1; }
+        macro_rules! lose {
+            ($($name:ident)*) => { $(pub fn $name<T: Make>() { std::mem::forget(T::NEW) })* }
+        }
+        lose!(returned iterated stored one method open_fn used chosen skipped);
+        pub fn table() -> &'static [fn(); 1] { &[returned::<Up> as fn()] }
+        pub fn run() { for f in &[iterated::<Up> as fn()] { f() } }
+        pub static TABLE: &[fn()] = &[stored::<Up>];
+        pub fn pointer() -> &'static fn() { &(one::<Up> as fn()) }
+        pub trait Act { fn act(&self); }
+        pub struct Actor<T>(std::marker::PhantomData<T>);
+        impl<T: Make> Act for Actor<T> { fn act(&self) { method::<T>() } }
+        pub fn object() -> &'static &'static dyn Act {
+            &(&Actor::<Up>(std::marker::PhantomData) as &dyn Act)
+        }
+        pub fn open<T: Make>() -> &'static [fn(); 1] { &[open_fn::<T> as fn()] }
+        pub fn generic<T: Make>() -> &'static [fn(); 1] { &[used::<T> as fn()] }
+        pub fn concrete() -> &'static [fn(); 1] { generic::<Up>() }
+        const fn pick<T>(a: fn(), b: fn()) -> fn() {
+            if size_of::<T>() == size_of::<Up>() { a } else { b }
+        }
+        pub const SELECTED: &fn() = &pick::<Up>(chosen::<Up>, skipped::<Up>);
+    "#;
+    let project = Consumer::new("promoted-callbacks");
+    let checked = check_findings(
+        &project,
+        SOURCE,
+        &[
+            ("::returned::<", "BL103"),
+            ("::iterated::<", "BL103"),
+            ("::stored::<", "BL103"),
+            ("::one::<", "BL103"),
+            ("::method::<", "BL103"),
+            ("::used::<", "BL103"),
+            ("::chosen::<", "BL103"),
+        ],
+    );
+    let open = checked.result["report"]["obligations"]["open"]
+        .as_array()
+        .unwrap();
+    assert!(
+        open.iter()
+            .any(|entry| entry["function"] == "matrix_duties::open"
+                && entry["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op == "call of matrix_duties::open_fn::<T>")),
+        "{open:?}"
+    );
+    check_findings(&project, &SOURCE.replace("::<Up>", "::<u8>"), &[]);
+}
+
+#[test]
+fn promoted_table_names_its_function_once() {
+    let project = Consumer::new("promoted-drop");
+    let checked = check_findings(
+        &project,
+        r#"
+        trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn lost<T: Make>() { drop(T::NEW) }
+        fn table() -> &'static [fn(); 1] { &[lost::<Up> as fn()] }
+        pub fn run() { for f in table() { f() } }
+    "#,
+        &[("::lost::<matrix_duties::Up>", "BL103")],
+    );
+    let loss = &checked.result["report"]["obligations"]["findings"][0];
+    assert_eq!(fate(loss), Fate::Dropped);
+    assert_eq!(loss["callers"], serde_json::json!(["matrix_duties::table"]));
+    check_losses(
+        &project,
+        r#"
+        pub const EMPTY: &Option<Up> = &None;
+        pub fn empty() -> &'static Option<Up> { &None }
+        fn finish() { made().abort() }
+        pub fn table() -> &'static [fn(); 1] { &[finish as fn()] }
+    "#,
+        &[],
+    );
+}
+
+#[test]
+fn promoted_initializers_check_calls_even_when_the_result_is_a_number() {
+    let project = Consumer::new("promoted-calls");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub trait Make: Sized { const NEW: Self; }
+        pub const fn lost<T: Make>() -> usize { std::mem::forget(T::NEW); 1 }
+        impl Make for u8 { const NEW: Self = 1; }
+    "#,
+    );
+    const SOURCE: &str = r#"
+        use matrix_helper::Make;
+        impl Make for Up { const NEW: Self = made(); }
+        macro_rules! lose {
+            ($($name:ident)*) => { $(pub const fn $name<T: Make>() -> usize { std::mem::forget(T::NEW); 1 })* }
+        }
+        lose!(borrow let_ref keep_ref in_static assoc inline);
+        const fn id(x: &usize) -> usize { *x }
+        pub const REF: usize = id(&borrow::<Up>());
+        pub const LET: usize = { let r = &let_ref::<Up>(); *r };
+        pub const KEEP: &'static usize = &keep_ref::<Up>();
+        pub static STATIC: usize = id(&in_static::<Up>());
+        impl Up { pub const ASSOC: usize = id(&assoc::<Up>()); }
+        pub fn local() -> usize { const { id(&inline::<Up>()) } }
+        pub const DEP: usize = id(&matrix_helper::lost::<Up>());
+    "#;
+    check_losses(
+        &project,
+        SOURCE,
+        &[
+            ("::borrow::<", "BL103"),
+            ("::let_ref::<", "BL103"),
+            ("::keep_ref::<", "BL103"),
+            ("::in_static::<", "BL103"),
+            ("::assoc::<", "BL103"),
+            ("::inline::<", "BL103"),
+            ("::DEP", "BL201"),
+        ],
+    );
+    check_findings(&project, &SOURCE.replace("::<Up>", "::<u8>"), &[]);
+}
+
+#[test]
+fn compile_time_calls_count_in_types_and_nested_items() {
+    check_losses(
+        &Consumer::new("constant-positions"),
+        r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        macro_rules! lose {
+            ($($name:ident)*) => { $(pub const fn $name<T: Make>() -> usize { std::mem::forget(T::NEW); 1 })* }
+        }
+        lose!(length argument discriminant unnamed thread nested_static);
+        pub type Array = [u8; length::<Up>()];
+        pub struct N<const K: usize>;
+        pub type Size = N<{ argument::<Up>() }>;
+        #[repr(usize)] pub enum Tag { Value = discriminant::<Up>() }
+        const _: usize = unnamed::<Up>();
+        thread_local! { static DATA: usize = const { thread::<Up>() }; }
+        pub fn read() -> usize { static S: usize = nested_static::<Up>(); S }
+    "#,
+        &[
+            ("::length::<", "BL103"),
+            ("::argument::<", "BL103"),
+            ("::discriminant::<", "BL103"),
+            ("::unnamed::<", "BL103"),
+            ("::thread::<", "BL103"),
+            ("::nested_static::<", "BL103"),
+        ],
+    );
+}

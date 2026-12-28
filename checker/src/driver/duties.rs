@@ -32,9 +32,9 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_middle::{
     mir::{
         AggregateKind, Body, CastKind, Const, ConstOperand, ConstValue, Local, Location,
-        NonDivergingIntrinsic, Operand, Place, ProjectionElem, Rvalue, SourceScope, Statement,
-        StatementKind, Terminator, TerminatorKind, UnevaluatedConst, interpret::GlobalId,
-        visit::Visitor,
+        NonDivergingIntrinsic, Operand, Place, ProjectionElem, Promoted, Rvalue, SourceScope,
+        Statement, StatementKind, Terminator, TerminatorKind, UnevaluatedConst,
+        interpret::GlobalId, visit::Visitor,
     },
     ty::{
         self, GenericArgs, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TypeFoldable,
@@ -215,6 +215,13 @@ struct Visit<'tcx> {
     context: Context,
     instance: Instance<'tcx>,
     trust: Trust,
+}
+
+/// Each promoted initializer has its own locals, scopes and result
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Main,
+    Promoted(Promoted),
 }
 
 struct DutyWalk<'tcx> {
@@ -444,28 +451,10 @@ struct Point {
 
 impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     fn new(walk: &'a mut DutyWalk<'tcx>, visit: Visit<'tcx>) -> Self {
-        let tcx = walk.tcx;
-        let instance = visit.instance;
-        let evaluated = match instance.def {
-            InstanceKind::Item(id)
-                if matches!(
-                    tcx.def_kind(id),
-                    DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
-                ) =>
-            {
-                let env = walk.walker.env(visit.context);
-                let global = GlobalId {
-                    instance,
-                    promoted: None,
-                };
-                tcx.const_eval_global_id(env, global, tcx.def_span(id)).ok()
-            }
-            _ => None,
-        };
         Self {
             walk,
             visit,
-            evaluated,
+            evaluated: None,
             transfers: Vec::new(),
             losses: Vec::new(),
             scopes: HashMap::new(),
@@ -507,9 +496,46 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return;
         };
         self.hidden_owner(id, &body);
+        self.promotions(self.visit.instance, self.visit.trust, Passage::Same);
+        self.inspect(&body, Part::Main);
+    }
+
+    /// Each initializer contributes to the same path as the item that contains it
+    fn inspect(&mut self, body: &Body<'tcx>, part: Part) {
+        let tcx = self.walk.tcx;
+        let instance = self.visit.instance;
+        let initializer = match (part, instance.def) {
+            (Part::Promoted(index), _) => Some(GlobalId {
+                instance,
+                promoted: Some(index),
+            }),
+            (Part::Main, InstanceKind::Item(id))
+                if matches!(
+                    tcx.def_kind(id),
+                    DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+                ) =>
+            {
+                Some(GlobalId {
+                    instance,
+                    promoted: None,
+                })
+            }
+            _ => None,
+        };
+        self.evaluated = initializer.and_then(|global| {
+            let env = self.walk.walker.env(self.visit.context);
+            tcx.const_eval_global_id(env, global, tcx.def_span(instance.def_id()))
+                .ok()
+        });
         if let Some(result) = self.evaluated {
             let ty = body.return_ty();
-            let raw = Const::Unevaluated(UnevaluatedConst::new(id, self.visit.instance.args), ty);
+            let raw = Const::Unevaluated(
+                UnevaluatedConst {
+                    promoted: body.source.promoted,
+                    ..UnevaluatedConst::from_instance(self.visit.instance)
+                },
+                ty,
+            );
             self.follow_stored_code(
                 Some(Const::Val(result, ty)),
                 raw,
@@ -518,7 +544,38 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 body.span,
             );
         }
-        self.body(&body);
+        self.body(body);
+    }
+
+    /// Optimization can remove the last operand that mentioned a promotion
+    fn promotions(&mut self, instance: Instance<'tcx>, trust: Trust, passage: Passage) {
+        let InstanceKind::Item(id) = instance.def else {
+            return;
+        };
+        let tcx = self.walk.tcx;
+        if tcx.is_trivial_const(id) {
+            return;
+        }
+        let visit = Visit {
+            context: self.visit.context,
+            instance,
+            trust,
+        };
+        for (index, body) in tcx.promoted_mir(id).iter_enumerated() {
+            let mut part = BodyWalk::new(self.walk, visit);
+            part.inspect(body, Part::Promoted(index));
+            // a pointer can be called later even if it was produced during cleanup
+            if passage == Passage::Cleanup {
+                for transfer in &mut part.transfers {
+                    if transfer.passage == Passage::Same {
+                        transfer.passage = Passage::Cleanup;
+                    }
+                }
+            } else {
+                self.losses.extend(part.losses);
+            }
+            self.transfers.extend(part.transfers);
+        }
     }
 
     /// A constant or static can keep a value behind a type that does not mention it
@@ -729,6 +786,16 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         passage: Passage,
     ) -> Frame {
         let Some(callee) = self.instantiate(callee) else {
+            let site = self.walk.walker.locate(span, Operation::Inlined(callee));
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnresolvedGeneric),
+                label(callee),
+                Point {
+                    site,
+                    origin: None,
+                    passage,
+                },
+            );
             return Frame::Visited(Caller {
                 owner: callee.def_id(),
                 ..caller
@@ -741,10 +808,22 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         };
         let inputs = self.inputs(callee);
         match self.apply(callee, &inputs, caller, &point) {
-            Applied::Visit(trust) => Frame::Visited(Caller {
-                owner: callee.def_id(),
-                trust,
-            }),
+            Applied::Visit(trust) => {
+                if matches!(callee.def, InstanceKind::Item(id) if !self.walk.tcx.is_mir_available(id))
+                {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::OpaqueDependency),
+                        label(callee),
+                        point,
+                    );
+                } else {
+                    self.promotions(callee, trust, passage);
+                }
+                Frame::Visited(Caller {
+                    owner: callee.def_id(),
+                    trust,
+                })
+            }
             Applied::Done => Frame::Replaced,
         }
     }
@@ -1064,7 +1143,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     ty::AliasConstKind::InherentSelf { def_id } => (def_id, None),
                 }
             }
-            // a promotion belongs to its enclosing body, whose constants are already on the list
+            // the enclosing item schedules all its promotions, even without a surviving operand
             Const::Unevaluated(..) | Const::Val(..) => return,
         };
         let point = Point {
@@ -1108,6 +1187,9 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         span: Span,
     ) {
         let raw = constant.const_;
+        if matches!(raw, Const::Unevaluated(value, _) if value.promoted.is_some()) {
+            return;
+        }
         // a function item is judged where it is called or turned into a pointer
         if raw.ty().is_primitive() || matches!(raw.ty().kind(), ty::FnDef(..)) {
             return;

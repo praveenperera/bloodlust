@@ -139,7 +139,9 @@ For a generic function, `effects()` says the function uses no service of its own
 
 For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type.
 
-The function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
+A function without type parameters can return a function pointer or a trait object without running its code. The checker judges the call where it runs.
+
+A generic function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
 
 The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. The checker can follow several implementations when a library function [chooses its code by element type](#library-code-chosen-by-element-type).
 

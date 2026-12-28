@@ -3790,3 +3790,35 @@ fn an_open_specialization_can_change_an_associated_constant_or_type() {
             .assert(&[Service::Clock], false, &[]);
     }
 }
+
+#[test]
+fn duty_promoted_table_survives_inlining() {
+    use bloodlust_checker::{graph::duty::LossReason, policy::MustFinish};
+
+    let workspace = Workspace::new();
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: r#"
+            use std::thread::JoinHandle;
+            fn lose<T>() { drop(None::<T>); }
+            #[inline(always)]
+            fn callbacks<T>() -> &'static [fn(); 1] { &[lose::<T> as fn()] }
+            pub fn expose() -> &'static [fn(); 1] { callbacks::<JoinHandle<()>>() }
+        "#,
+        dependencies: &[],
+        is_inlined: true,
+    };
+    let result = workspace.compile(&source, |tcx| {
+        duties::check(tcx, &BTreeSet::from([MustFinish::JoinHandle]), false)
+            .unwrap()
+            .unwrap()
+    });
+    let losses = result.findings();
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.function.contains("::lose::<") && loss.reason == LossReason::Dropped),
+        "{losses:#?}"
+    );
+}
