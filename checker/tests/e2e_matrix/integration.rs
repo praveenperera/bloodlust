@@ -1215,6 +1215,26 @@ fn conditions_keep_the_callers_location_only_across_tracked_frames() {
         struct Holder<T>(T);
         impl<T> Plain for Holder<T> { #[track_caller] fn get(&self) -> u32 { read() } }
         trait Caller { fn invoke<F: Plain>(&self, f: F) -> u32; }
+        trait Clock {}
+        impl Clock for u8 {}
+        trait Blanket { fn get(&self) -> u32; }
+        impl<T: ?Sized + Clock> Blanket for T {
+            #[track_caller] fn get(&self) -> u32 { read() }
+        }
+        trait Tracked { #[track_caller] fn get(&self) -> u32; }
+        impl<T: ?Sized + Clock> Tracked for T { fn get(&self) -> u32 { read() } }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_obj<T: Clock>(t: &T) -> u32 { let x: &dyn Blanket = t; x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_ptr<T: Clock>(_: &T) -> fn(&T) -> u32 { <T as Blanket>::get }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn concrete_obj(t: &u8) -> u32 { let x: &dyn Blanket = t; x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn concrete_ptr(_: &u8) -> fn(&u8) -> u32 { <u8 as Blanket>::get }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_direct<T: Clock>(t: &T) -> u32 { Blanket::get(t) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_tracked<T: Clock>(t: &T) -> u32 { let x: &dyn Tracked = t; x.get() }
         #[track_caller] fn dispatch(x: &dyn Site) -> u32 { x.get() }
         #[bl::contract(effects(), deterministic)] #[track_caller]
         fn direct() -> u32 { Location::caller().line() }
@@ -1260,6 +1280,12 @@ fn conditions_keep_the_callers_location_only_across_tracked_frames() {
         ("generic_pointer<T>", ""),
         ("shim<T>", ""),
         ("generic_shim<T>", ""),
+        ("blanket_obj<T>", ""),
+        ("blanket_ptr<T>", ""),
+        ("concrete_obj", ""),
+        ("concrete_ptr", ""),
+        ("blanket_direct<T>", "BL108"),
+        ("blanket_tracked<T>", "BL108"),
         ("unresolved", "BL201"),
         ("direct", "BL108"),
         ("generic<T>", "BL108"),
