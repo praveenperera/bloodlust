@@ -2,7 +2,7 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     os::unix::{fs::symlink, process::CommandExt},
     path::{Path, PathBuf},
@@ -45,13 +45,15 @@ pub(super) fn install(
         .env("RUSTC_WORKSPACE_WRAPPER", "");
 
     // Cargo has already chosen the compiler, wrapper, output paths and compiler arguments
-    let settings = command
-        .get_envs()
-        .filter_map(|(name, value)| {
-            let name = name.to_str()?;
-            environment::RESERVED
-                .contains(&name)
-                .then(|| (name.to_owned(), value.map(OsString::from)))
+    // after env_clear(), a removed setting has no entry in get_envs()
+    let settings = environment::RESERVED
+        .into_iter()
+        .map(|name| {
+            let value = command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(OsString::from));
+            (name.to_owned(), value)
         })
         .collect();
     let launch = Launch {
@@ -74,7 +76,9 @@ pub(super) fn path() -> Option<PathBuf> {
 
 pub(super) fn exec(path: &Path, args: impl IntoIterator<Item = OsString>) -> io::Error {
     match Launch::read(path) {
-        Ok(launch) => driver(&launch.driver, &launch.sysroot).args(args).exec(),
+        Ok(launch) => unit_driver(&launch.driver, &launch.sysroot)
+            .args(args)
+            .exec(),
         Err(error) => error,
     }
 }
@@ -93,19 +97,26 @@ impl Launch {
     }
 }
 
+pub(super) fn unit_driver(path: &Path, sysroot: &Path) -> Command {
+    driver(
+        Command::new(path),
+        sysroot,
+        env::var_os("LD_LIBRARY_PATH").as_deref(),
+    )
+}
+
 /// Empty path entries would let the loader search the current directory
-pub(super) fn driver(path: &Path, sysroot: &Path) -> Command {
+pub(super) fn driver(mut command: Command, sysroot: &Path, inherited: Option<&OsStr>) -> Command {
     let mut libraries = sysroot.join("lib").into_os_string();
     let mut saved = OsString::new();
-    if let Some(inherited) = env::var_os("LD_LIBRARY_PATH") {
-        for entry in env::split_paths(&inherited).filter(|dir| !dir.as_os_str().is_empty()) {
+    if let Some(inherited) = inherited {
+        for entry in env::split_paths(inherited).filter(|dir| !dir.as_os_str().is_empty()) {
             libraries.push(":");
             libraries.push(entry);
         }
         saved.push("=");
         saved.push(inherited);
     }
-    let mut command = Command::new(path);
     command
         .env(DRIVER_LIB, saved)
         .env("LD_LIBRARY_PATH", libraries);

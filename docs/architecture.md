@@ -443,7 +443,12 @@ The command checks Cargo's build script records against the package IDs from Car
 | `CARGO_CRATE_NAME` | Passed through because Cargo already sets it on compiler units and the driver reads the name from `--crate-name` |
 | `OUT_DIR` | Rejected for the selected package in automatic mode because its directory identifies the outer build script's fingerprint |
 
-In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file. The wrapper also checks any `BLOODLUST_DRIVER` override against the one at enable time.
+In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file.
+
+Cargo 1.101 starts the workspace wrapper directly. It applies `[env]` and build script output to child commands. A script can replace any variable for its own crate, including `PATH` or `BLOODLUST_DRIVER`. The wrapper therefore keeps two environments separate.
+
+- The initial environment of the parent Cargo process supplies tool lookup, command settings, metadata, cache inputs and the nested Cargo build. On Linux the wrapper reads the original bytes from `/proc/<parent>/environ`. It checks the parent's executable name and matches the device and inode of `/proc/<parent>/exe` against Cargo in the verified sysroot. Missing access or a different parent stops the check. The nested Cargo applies project configuration and script output to its own units.
+- The environment of the selected unit supplies its identity, its build script directory and the values compared with recorded `env!` inputs. The ordinary compiler and diagnostic driver inherit that environment. A value supplied to this unit cannot become a default for its dependencies.
 
 The analysis driver sets its own incremental directory for the selected unit.
 It keeps rustc queries under that unit's output directory in the verified

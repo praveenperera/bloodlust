@@ -55,6 +55,79 @@ reject() {
 source_file 'let _ = std::time::Instant::now();'
 cargo check -q -p probe
 case ${3:-all} in
+all|environment)
+    (
+        unset MODE
+        export LD_LIBRARY_PATH=/caller/lib
+        cp helper/src/lib.rs original
+        cp src/lib.rs original-probe
+        source_file 'helper::work();'
+        clock_unless_script() {
+            cat >helper/src/lib.rs <<RS
+struct Pick<const SCRIPT: bool>;
+trait Run { fn run(); }
+impl Run for Pick<true> { fn run() {} }
+impl Run for Pick<false> { fn run() { let _ = std::time::Instant::now(); } }
+const SCRIPT: bool = match option_env!("$1") {
+    Some(value) => matches!(value.as_bytes(), b"/script"),
+    None => false,
+};
+pub fn work() { <Pick<SCRIPT> as Run>::run() }
+RS
+        }
+        clock_unless_script MODE
+        cargo bloodlust enable
+        reject no-script BL101 cargo check -p probe
+        # the same compiler arguments do not establish that Cargo started the wrapper
+        wrapper=$(jq -r .wrapper .cargo/bloodlust.json)
+        reject parent 'direct child of Cargo' env CARGO_PKG_NAME=probe CARGO_CRATE_NAME=probe \
+            "$wrapper" "$sysroot/bin/rustc" --crate-name probe --crate-type lib --emit metadata \
+            --edition 2024 --out-dir "$work/target/debug/deps" src/lib.rs
+        for input in LD_LIBRARY_PATH unset caller config; do
+            name=MODE
+            case $input in
+                LD_LIBRARY_PATH) name=LD_LIBRARY_PATH ;;
+                unset) unset MODE ;;
+                caller) export MODE=/caller ;;
+                config) unset MODE; printf '\n[env]\nMODE = "/config"\n' >>.cargo/config.toml ;;
+            esac
+            clock_unless_script "$name"
+            cat >build.rs <<RS
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-env=$name=/script");
+    println!("cargo::rustc-env=BLOODLUST_DRIVER=/no/such/driver");
+    println!("cargo::rustc-env=BLOODLUST_CACHE_DIR=/dev/null/cache");
+    println!("cargo::rustc-env=CARGO_HOME=/no/such/home");
+    println!("cargo::rustc-env=PATH=/no/such/path");
+}
+RS
+            source_file 'helper::work();'
+            echo "const _: () = assert!(matches!(env!(\"$name\").as_bytes(), b\"/script\"));" >>src/lib.rs
+            reject "$input-explicit" BL101 "${check[@]}"
+            reject "$input-automatic" BL101 cargo check -p probe
+        done
+        # Cargo must also apply [env] to a dependency's build script and track the same value
+        cat >helper/build.rs <<'RS'
+use std::{env, ffi::OsStr, os::unix::ffi::OsStrExt};
+fn main() {
+    println!("cargo::rerun-if-env-changed=MODE");
+    assert_eq!(env::var("MODE").unwrap(), "/config");
+    assert_eq!(env::var_os(OsStr::from_bytes(b"RAW_\xff")).unwrap().as_bytes(), b"\xfe=x");
+}
+RS
+        echo 'pub fn work() { const { assert!(matches!(env!("MODE").as_bytes(), b"/config")); } }' >helper/src/lib.rs
+        env $'RAW_\xff=\xfe=x' "${check[@]}"
+        jq -e '.report.verdict=="pass"' result.json
+        env $'RAW_\xff=\xfe=x' cargo check -p probe
+        cargo bloodlust disable
+        mv original helper/src/lib.rs
+        mv original-probe src/lib.rs
+        rm build.rs helper/build.rs .cargo/config.toml
+    )
+    ;;
+esac
+case ${3:-all} in
 all|types)
     cp Cargo.toml base
     for types in '"cdylib","rlib"' '"rlib","cdylib"' '"lib"' '"staticlib","rlib"'; do

@@ -7,17 +7,16 @@ mod native;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    ffi::OsStr,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use cargo_metadata::Artifact;
 use serde::{Deserialize, Deserializer};
 
-use crate::{
-    command::{cache::dep_info, unit::UnitOptions},
-    policy::Profile,
-};
+use super::{OuterUnit, UnitEnvironment};
+use crate::{command::cache::dep_info, policy::Profile};
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent()
@@ -332,7 +331,7 @@ fn unescape(value: &str) -> io::Result<String> {
     Ok(decoded)
 }
 
-fn compare_environment(artifact: &Path) -> io::Result<()> {
+fn compare_environment(artifact: &Path, environment: &UnitEnvironment) -> io::Result<()> {
     let path = dep_info(artifact).ok_or_else(|| io::Error::other("missing rustc dep-info"))?;
     let info = fs::read_to_string(path)?;
     for line in info
@@ -343,7 +342,7 @@ fn compare_environment(artifact: &Path) -> io::Result<()> {
             Some((key, value)) => (unescape(key)?, Some(unescape(value)?)),
             None => (unescape(line)?, None),
         };
-        if env::var_os(&key) != value.map(Into::into) {
+        if environment.get(&key) != value.as_deref().map(OsStr::new) {
             return Err(io::Error::other(format!(
                 "environment variable {key} differs"
             )));
@@ -353,10 +352,11 @@ fn compare_environment(artifact: &Path) -> io::Result<()> {
 }
 
 pub(in crate::command) fn compare(
-    options: &UnitOptions,
+    unit: &OuterUnit,
     artifact: &Artifact,
     arguments: &Path,
 ) -> io::Result<()> {
+    let options = &unit.options;
     let output = options
         .output
         .as_deref()
@@ -367,7 +367,7 @@ pub(in crate::command) fn compare(
         .ok_or_else(|| io::Error::other("missing analysis artifact"))?;
     let inner_output = parent(file.as_std_path())?;
     let mut scripts = compare_arguments(&options.arguments, arguments, output, inner_output)?;
-    compare_environment(file.as_std_path())?;
+    compare_environment(file.as_std_path(), &unit.environment)?;
     let inner = Graph::open(inner_output, options.target())?;
     let outer = Graph::open(output, options.target())?;
     let mut roots = BTreeMap::new();
@@ -383,8 +383,10 @@ pub(in crate::command) fn compare(
             return Err(io::Error::other(format!("duplicate --extern {name}")));
         }
     }
-    let mut script = env::var_os("OUT_DIR")
-        .map(|dir| fingerprint(&adjacent(Path::new(&dir))?))
+    let mut script = unit
+        .environment
+        .get("OUT_DIR")
+        .map(|dir| fingerprint(&adjacent(Path::new(dir))?))
         .transpose()?;
     let mut work = Vec::new();
     for (_, name, _, hash) in Node::read(&adjacent(inner_output)?)?.record.deps {

@@ -65,7 +65,7 @@ cargo check --release
 sed -i 's/{ env!/{ let _ = std::time::Instant::now(); env!/' src/main.rs
 if cargo check --release >log 2>&1; then cat log; exit 1; fi
 grep -F BL101 log
-for name in CARGO_PKG_NAME BLOODLUST_DRIVER OUT_DIR; do
+for name in CARGO_PKG_NAME OUT_DIR; do
     printf 'fn main() { println!("cargo:rustc-env=LD_LIBRARY_PATH=/script lib::/other"); println!("cargo:rustc-env=%s=changed"); }\n' "$name" >build.rs
     if cargo check --release >log 2>&1; then cat log; exit 1; fi
     grep -F "$name" log

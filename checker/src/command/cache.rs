@@ -298,13 +298,14 @@ enum Location {
 }
 
 impl Location {
-    fn find() -> Result<Self, Refused> {
-        if let Some(path) = environment::var(DIRECTORY) {
+    fn find(environment: &environment::CargoEnvironment) -> Result<Self, Refused> {
+        if let Some(path) = environment.var(DIRECTORY) {
             return Ok(Self::Chosen(path.into()));
         }
-        environment::var("XDG_CACHE_HOME")
+        environment
+            .var("XDG_CACHE_HOME")
             .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".cache")))
+            .or_else(|| Some(PathBuf::from(environment.var("HOME")?).join(".cache")))
             .map(|cache| Self::Usual(cache.join("bloodlust")))
             .ok_or_else(|| {
                 Refused::Unavailable(io::Error::other("set BLOODLUST_CACHE_DIR or HOME"))
@@ -366,7 +367,8 @@ impl Build {
         for arg in command.get_args() {
             field(&mut context, arg.as_bytes());
         }
-        let slot = Location::find()?.prepare(context.finalize().to_hex().as_str())?;
+        let slot = Location::find(&toolchain.environment)?
+            .prepare(context.finalize().to_hex().as_str())?;
         context.update(sources.as_bytes());
         if !slot.symlink_metadata()?.is_dir() {
             return Err(io::Error::other("the cache entry must be a directory").into());
@@ -390,10 +392,8 @@ impl Build {
         }
 
         // cargo tracks env!, option_env! and rerun-if-env-changed per unit
-        let mut environment = env::vars_os().collect::<Vec<_>>();
-        environment.sort_unstable();
-        for (key, value) in environment {
-            if !build_setting(&key) {
+        for (key, value) in toolchain.environment.entries() {
+            if !build_setting(key) {
                 continue;
             }
             field(&mut context, key.as_bytes());
@@ -402,7 +402,9 @@ impl Build {
         // the host linker and compiler can change a build script or procedural macro
         // reordering unrelated PATH entries must not discard the whole build
         for tool in ["cc", "c++", "ar", "ld", "clang", "gcc"] {
-            let path = super::toolchain::search_path(tool)
+            let path = toolchain
+                .environment
+                .search_path(tool)
                 .map(fs::canonicalize)
                 .transpose()?
                 .unwrap_or_default();

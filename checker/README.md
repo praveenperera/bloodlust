@@ -17,6 +17,8 @@ The command uses `cargo check`. A [private cache](https://github.com/praveenpere
 
 With a reviewed `expect.json`, run `cargo bloodlust enable` to show violations and unknowns as compiler errors during `cargo check`. Run `cargo bloodlust disable` to remove the project setting.
 
+Automatic checks use Linux `/proc` to read the initial environment of the parent Cargo process. If access is restricted, use `cargo bloodlust check`.
+
 Build scripts can set `LD_LIBRARY_PATH` for the crate. Bloodlust locates its compiler libraries separately. Leave [compiler settings and package identity](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#environment-and-cargo-configuration) to Cargo and Bloodlust.
 
 - [Introduction](https://github.com/praveenperera/bloodlust#readme)

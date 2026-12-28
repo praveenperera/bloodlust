@@ -9,7 +9,6 @@ use std::{
 use cargo_metadata::{Metadata, Package, PackageId, TargetKind};
 
 use super::{
-    environment,
     process::{self, Deadline},
     run_directory::RunDirectory,
     toolchain::Toolchain,
@@ -44,9 +43,11 @@ impl Sources {
         run: &RunDirectory,
         deadline: Deadline,
     ) -> Self {
-        let registry = environment::var("CARGO_HOME")
+        let registry = toolchain
+            .environment
+            .var("CARGO_HOME")
             .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".cargo")))
+            .or_else(|| Some(PathBuf::from(toolchain.environment.var("HOME")?).join(".cargo")))
             .and_then(|home| home.join("registry/src").canonicalize().ok());
         let origins = metadata
             .packages

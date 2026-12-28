@@ -171,7 +171,7 @@ pub(super) fn analyze(
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
-    outer: Option<&UnitOptions>,
+    outer: Option<&super::automatic::OuterUnit>,
 ) -> Result<Analysis, AnalysisError> {
     let requests = plan
         .units
@@ -202,12 +202,15 @@ pub(super) fn analyze(
         targets: &selection.targets,
         features: &selection.features,
         // always named, because `build.profile` can change the default
-        profile: match (outer.is_some_and(UnitOptions::harness), selection.profile) {
+        profile: match (
+            outer.is_some_and(|unit| unit.options.harness()),
+            selection.profile,
+        ) {
             (true, Profile::Dev) => "test",
             (true, Profile::Release) => "bench",
             (false, profile) => profile_name(profile),
         },
-        outer,
+        outer: outer.map(|unit| &unit.options),
     };
     let (compiled, requests) = check.run(requests, plan, toolchain, run, deadline)?;
     let mut analysis = Analysis::default();

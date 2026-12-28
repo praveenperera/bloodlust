@@ -1,7 +1,6 @@
 //! Private directory of one run
 
 use std::{
-    env,
     fs::{self, DirBuilder},
     hash::{BuildHasher, RandomState},
     io,
@@ -13,6 +12,7 @@ use std::{
 
 use thiserror::Error;
 
+use super::environment::CargoEnvironment;
 use crate::policy::{InvalidValue, RunId};
 
 /// Run directory that could not be created
@@ -40,7 +40,7 @@ pub(super) struct RunDirectory {
 }
 
 impl RunDirectory {
-    pub(super) fn create() -> Result<Self, RunDirectoryError> {
+    pub(super) fn create(environment: &CargoEnvironment) -> Result<Self, RunDirectoryError> {
         // the hasher is seeded by the operating system, and time and process ID help people
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -49,7 +49,10 @@ impl RunDirectory {
         let id = format!("{:x}-{:x}-{random:016x}", now.as_secs(), process::id());
         let id = RunId::try_from(id)?;
 
-        let root = env::temp_dir().join(format!("bloodlust-{id}"));
+        let temp = environment
+            .var("TMPDIR")
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let root = temp.join(format!("bloodlust-{id}"));
         let create = |source| RunDirectoryError::Create {
             path: root.clone(),
             source,

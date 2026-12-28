@@ -93,10 +93,11 @@ fn status(report: &ExecutableReport) -> CheckStatus {
 
 fn judge(arguments: &BuildArguments) -> Result<BuildReport, CommandError> {
     let reviewed = read_expectation(&arguments.expect, batch::parse_any)?;
-    environment::reject_wrappers()?;
+    let environment = environment::CargoEnvironment::current();
+    environment.reject_wrappers()?;
     let deadline = Deadline::after(arguments.timeout);
-    let run = RunDirectory::create()?;
-    let toolchain = Toolchain::discover(&run, deadline, None)?;
+    let run = RunDirectory::create(&environment)?;
+    let toolchain = Toolchain::discover(&run, deadline, None, environment)?;
     let plan = ExecutablePlan::resolve(arguments, &toolchain, &run, deadline)?;
     let path = destination(&plan.target_directory, arguments);
     if let Some(option) = arguments.replaced_by_program(&path) {
@@ -155,7 +156,7 @@ fn check_sources(
     deadline: Deadline,
 ) -> Result<Vec<Option<SourceCheck>>, CommandError> {
     // both steps write files with the same names
-    let run = RunDirectory::create()?;
+    let run = RunDirectory::create(&toolchain.environment)?;
     let metadata = run.metadata();
     fs::copy(resolved.metadata(), &metadata).map_err(at(&metadata))?;
     let plan = &executable.plan;

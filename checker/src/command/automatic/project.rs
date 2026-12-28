@@ -13,7 +13,6 @@ use crate::{
     command::{
         CheckStatus,
         config::{config, document, paths},
-        environment::{self, DRIVER},
         output, read_expectation,
     },
     policy::{ExpectationFile, PackageName, Target},
@@ -36,8 +35,6 @@ pub(super) struct Project {
     pub(super) target: Target,
     // older projects still need to be removable with disable
     pub(super) source: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    driver_override: Option<PathBuf>,
     pub(super) expect: PathBuf,
     wrapper: PathBuf,
     added: Added,
@@ -88,12 +85,6 @@ impl Project {
                 "the project wrapper changed. Run cargo bloodlust enable again",
             ));
         }
-        // the outer Cargo can pass rustc-env overrides before we even discover the toolchain
-        if environment::var(DRIVER).map(PathBuf::from) != project.driver_override {
-            return Err(io::Error::other(
-                "BLOODLUST_DRIVER changed since enable. Remove the override or disable and enable automatic checks again",
-            ));
-        }
         Ok((root.to_owned(), project))
     }
 }
@@ -127,7 +118,6 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
     // Cargo keys workspace artifacts on the wrapper path, including the first run after re-enabling
     let wrapper = dir.join(format!("bloodlust-{}", session.run.id()));
     let project = Project {
-        driver_override: environment::var(DRIVER).map(PathBuf::from),
         package: reviewed.package().clone(),
         target: reviewed.target().clone(),
         source: Some(

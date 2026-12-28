@@ -321,7 +321,7 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
 fn judge(
     session: &Session<'_>,
     reviewed: &ExpectationFile,
-    outer: Option<&unit::UnitOptions>,
+    outer: Option<&automatic::OuterUnit>,
 ) -> Result<CheckReport, CommandError> {
     let unit = &session.plan.units[0];
     require_same(
@@ -417,10 +417,18 @@ impl<'a> Session<'a> {
     }
 
     fn open_for(selection: &'a Selection, compiler: Option<&Path>) -> Result<Self, CommandError> {
-        environment::reject_wrappers()?;
+        let environment = match compiler {
+            Some(_) => environment::CargoEnvironment::parent().map_err(|error| {
+                CommandError::Automatic(format!(
+                    "cannot read the parent Cargo environment from /proc: {error}. Run cargo bloodlust check directly"
+                ))
+            })?,
+            None => environment::CargoEnvironment::current(),
+        };
+        environment.reject_wrappers()?;
         let deadline = Deadline::after(selection.timeout);
-        let run = RunDirectory::create()?;
-        let toolchain = Toolchain::discover(&run, deadline, compiler)?;
+        let run = RunDirectory::create(&environment)?;
+        let toolchain = Toolchain::discover(&run, deadline, compiler, environment)?;
         let plan = BuildPlan::resolve(selection, &toolchain, &run, deadline)?;
 
         Ok(Self {
@@ -439,7 +447,7 @@ impl<'a> Session<'a> {
 
     fn analyze_for(
         &self,
-        outer: Option<&unit::UnitOptions>,
+        outer: Option<&automatic::OuterUnit>,
     ) -> Result<analysis::Analysis, AnalysisError> {
         if self.plan.units.is_empty() {
             return Ok(analysis::Analysis::default());

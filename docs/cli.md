@@ -57,6 +57,8 @@ cargo bloodlust disable
 
 Cargo can enable extra dependency features when it builds several workspace members together. The automatic check compares the dependency features of both builds, including transitive dependencies. If they differ or Cargo does not provide the records, the check stops. Select the package alone or run `cargo bloodlust check` for the exact package and features you want to review.
 
+Automatic checks need direct access to the parent Cargo process through Linux `/proc`. This keeps a build script's settings local to its own crate. If the wrapper cannot read the parent environment or verify that Cargo started it directly, use `cargo bloodlust check`.
+
 Even in one package, `cargo check --all-targets` can add features through dev-dependencies. Try `cargo check` without that option. In rust-analyzer, set [`rust-analyzer.check.allTargets`](https://rust-analyzer.github.io/book/configuration.html#check.allTargets) to `false` for checks on save. Its default is `null`, which inherits `rust-analyzer.cargo.allTargets`. That setting defaults to `true`.
 
 The automatic check also compares compiler arguments, environment variables that rustc records for the selected crate, and Cargo's settings for dependencies, build scripts and procedural macros. Put shared settings in the workspace root configuration or environment. A member's own configuration or a command-line `--config` can affect only the outer build. If the inputs differ, the check stops and names the first difference. Build scripts can use any file name. Compiler probes in build scripts go to rustc unchanged. Use the explicit check for a crate that reads `env!("OUT_DIR")`. The two builds have different output directories.
@@ -575,7 +577,7 @@ A script that rewrites another crate can run after Cargo has read that crate. Ev
 
 Build scripts can set `LD_LIBRARY_PATH` with `cargo:rustc-env`. The crate sees the same value with `env!` and `option_env!` as in a normal Cargo build. Without that directive the caller's path applies. You do not need to add the compiler libraries to it. Packages other than `bloodlust` can also set `CARGO_PKG_VERSION`, for example to include a Git revision.
 
-Leave the [request, marker and package identity settings](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflict can come from a build script's `rustc-env` directive or from the `[env]` table in a Cargo configuration file. The error names the variable. If you change `BLOODLUST_DRIVER` after enabling automatic checks, run `cargo bloodlust disable` and then `cargo bloodlust enable` with the new setting.
+Leave the [request, marker and package identity settings](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflict can come from a build script's `rustc-env` directive or from the `[env]` table in a Cargo configuration file. The error names the variable.
 
 | Setting | Behavior |
 |---|---|
