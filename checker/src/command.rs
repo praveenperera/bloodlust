@@ -58,7 +58,7 @@ use self::{
     arguments::{CheckArguments, HELP, InventoryArguments, Invocation, Rejected, Selection},
     process::Deadline,
     run_directory::RunDirectory,
-    selection::BuildPlan,
+    selection::{BuildPlan, Linked},
     toolchain::Toolchain,
 };
 use crate::{
@@ -427,10 +427,14 @@ struct Session<'a> {
 impl<'a> Session<'a> {
     fn open(selection: &'a Selection) -> Result<Self, CommandError> {
         environment::reject_flags()?;
-        Self::open_for(selection, None)
+        Self::open_for(selection, None, Linked::Normal)
     }
 
-    fn open_for(selection: &'a Selection, compiler: Option<&Path>) -> Result<Self, CommandError> {
+    fn open_for(
+        selection: &'a Selection,
+        compiler: Option<&Path>,
+        linked: Linked,
+    ) -> Result<Self, CommandError> {
         let environment = match compiler {
             Some(_) => environment::CargoEnvironment::parent().map_err(|error| {
                 CommandError::Automatic(format!(
@@ -443,7 +447,7 @@ impl<'a> Session<'a> {
         let deadline = Deadline::after(selection.timeout);
         let run = RunDirectory::create(&environment)?;
         let toolchain = Toolchain::discover(&run, deadline, compiler, environment)?;
-        let plan = BuildPlan::resolve(selection, &toolchain, &run, deadline)?;
+        let plan = BuildPlan::resolve(selection, &toolchain, &run, deadline, linked)?;
 
         Ok(Self {
             selection,
