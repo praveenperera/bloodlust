@@ -5,6 +5,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 ## Unreleased
 
 - The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
+- `BL104` and `BL106` name every call in your code that leads to a copy or a new step budget, with their number, in the terminal, the compiler errors and the JSON result. Before, two calls of the same library function showed up as one
 - [`cargo bloodlust review`](docs/cli.md#review) shows how the contracts differ from the expectation file and updates it with `--accept`
 - [`no_block`](docs/rules-and-limits.md#waiting) asks the checker to reject every path to an operation that may wait for a lock, another thread, a timer or I/O, with the new code `BL107`. `try_lock`, atomics and waking a thread pass. Channel operations such as `try_recv` fail, because they take a lock inside. The clause is not a time limit
 - Dropping an `RwLock` guard, `Condvar::notify_one`, `Condvar::notify_all`, `Thread::unpark` and `spin_loop` no longer give an unknown

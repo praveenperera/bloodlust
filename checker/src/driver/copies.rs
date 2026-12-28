@@ -15,7 +15,7 @@ use collections::Decision;
 
 use bloodlust_checker::{
     bounds::{Block, Body, End, Event, Fact, Metric},
-    graph::{NodeId, SourceLocation, UnknownReason},
+    graph::{NodeId, Site, UnknownReason},
     quantities::Movement,
 };
 use rustc_hir::def::DefKind;
@@ -30,7 +30,7 @@ use super::{
         RuleBook, RuleMatch,
         facts::{Reviewed, Transfers},
     },
-    walk::Walker,
+    walk::{self, Walker},
 };
 
 /// Only complete rulings replace the allocator implementation. An observation at a call
@@ -58,11 +58,20 @@ pub(super) fn record_rule(rule: &RuleMatch, events: &mut Vec<Event>, at_leaf: bo
     }
 }
 
+/// What the visit learned about the calls of one body
+#[derive(Default)]
+pub(super) struct Calls {
+    /// Extra blocks for the bodies that one call selects from
+    pub(super) choices: HashMap<BasicBlock, Range<usize>>,
+    /// Identity of each call, so that a copy there is the same place as the call itself
+    pub(super) sites: HashMap<BasicBlock, Site>,
+}
+
 #[derive(Debug)]
 pub(super) struct Operation {
     pub(super) movement: Movement,
     pub(super) name: String,
-    pub(super) site: Option<SourceLocation>,
+    pub(super) site: Option<Site>,
 }
 
 const VEC_CLONE: &str = "<alloc::vec::Vec as core::clone::Clone>::clone";
@@ -265,7 +274,7 @@ fn charge(
     operations: &mut Vec<Operation>,
     transfer: Transfer,
     name: &str,
-    site: Option<SourceLocation>,
+    site: Option<Site>,
 ) {
     let movement = match transfer {
         Transfer::Charge(movement) => movement,
@@ -301,17 +310,17 @@ fn charge(
 }
 
 pub(super) fn record<'tcx>(
-    walker: &Walker<'tcx>,
+    walker: &mut Walker<'tcx>,
     function: NodeId,
     mir: &mir::Body<'tcx>,
     body: &mut Body,
     owner: Instance<'tcx>,
     env: rustc_middle::ty::TypingEnv<'tcx>,
-    choices: HashMap<BasicBlock, Range<usize>>,
+    calls: &Calls,
 ) -> Vec<Operation> {
     let mut operations = vec![];
     let (original, extra) = body.blocks.split_at_mut(mir.basic_blocks.len());
-    let caller = walker.input.key(function);
+    let caller = walker.input.key(function).map(str::to_owned);
     let mut observed = HashSet::new();
     // an inlined continuation can have a lower block number than its predecessor
     for (bb, data) in mir::traversal::reverse_postorder(mir) {
@@ -326,7 +335,7 @@ pub(super) fn record<'tcx>(
             add(
                 Transfer::Charge(Movement::Relocation),
                 "allocator resize",
-                walker.location(mir.span),
+                walker.locate(mir.span, walk::Operation::Inlined(owner)),
             );
         }
         // the sysroot already contains inlined calls. Count each scope on each path through it
@@ -352,13 +361,14 @@ pub(super) fn record<'tcx>(
                 }
                 scope = data.inlined_parent_scope.or(data.parent_scope);
             }
-            let mut outer = caller;
-            let mut transfer_site = info.span;
+            let mut outer = caller.as_deref();
+            // the call or statement itself, unless a wrapper around it is what the source shows
+            let mut wrapper = None;
             for (id, instance, span, key) in chain.iter().rev() {
                 // an inlined pointer wrapper can span several precondition checks. Only the
                 // intrinsic moves data, and its semantics come from the wrapper's caller
                 if key.as_deref().is_some_and(pointer_wrapper) {
-                    transfer_site = *span;
+                    wrapper = Some((*span, walk::Operation::Inlined(*instance)));
                     continue;
                 }
                 if observed.insert((bb, *id))
@@ -368,7 +378,7 @@ pub(super) fn record<'tcx>(
                         add(
                             Transfer::Charge(Movement::Relocation),
                             "allocator resize",
-                            walker.location(*span),
+                            walker.locate(*span, walk::Operation::Inlined(*instance)),
                         );
                     } else if let Some(key) = key {
                         add(
@@ -388,32 +398,33 @@ pub(super) fn record<'tcx>(
                                     }),
                             ),
                             key,
-                            walker.location(*span),
+                            walker.locate(*span, walk::Operation::Inlined(*instance)),
                         );
                     }
                 }
                 outer = key.as_deref();
             }
             if intrinsic {
+                let (span, operation) = wrapper.unwrap_or((info.span, walk::Operation::RawCopy));
                 add(
                     raw_transfer(outer),
                     "ptr::copy_nonoverlapping",
-                    walker.location(transfer_site),
+                    walker.locate(span, operation),
                 );
             }
             if terminator {
+                let site = match wrapper {
+                    Some((span, operation)) => walker.locate(span, operation),
+                    None => calls.sites.get(&bb).cloned(),
+                };
                 if let Some(callee) = callee
                     && let Some((key, decision)) = walker.input.operation(callee)
                 {
-                    add(
-                        movement(outer, key, decision),
-                        key,
-                        walker.location(transfer_site),
-                    );
+                    add(movement(outer, key, decision), key, site.clone());
                 }
                 // a branch can be inside an inlined wrapper. Use that same
                 // wrapper to interpret the transfer on each possible path
-                if let Some(branches) = choices.get(&bb) {
+                if let Some(branches) = calls.choices.get(&bb) {
                     for index in branches.clone() {
                         let branch = &mut extra[index - mir.basic_blocks.len()];
                         if let End::Call { callee, .. } = branch.end
@@ -424,7 +435,7 @@ pub(super) fn record<'tcx>(
                                 &mut alternatives,
                                 movement(outer, key, decision),
                                 key,
-                                walker.location(transfer_site),
+                                site.clone(),
                             );
                         }
                     }
