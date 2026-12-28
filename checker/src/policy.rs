@@ -874,6 +874,7 @@ impl Contract {
     }
 }
 
+/// Identifies clauses that need a finished executable
 impl Contract {
     /// Name of the first clause that only a finished executable can answer
     pub fn executable_clause(&self) -> Option<&'static str> {

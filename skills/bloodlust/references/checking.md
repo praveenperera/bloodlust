@@ -280,7 +280,7 @@ fn main() {
 }
 ```
 
-`BL110` lists each place that can panic with its source line and the calls to it. Change the code there, for example to `get`, a checked operation or a condition that the compiler understands. `BL201` means that some code could not be followed, such as a function pointer, a lock or `write!`. Don't call either result a false alarm without a reason from the source. Only a `--release` build is worth judging, because other builds keep checks that never fail. Next to plain `no_alloc`, the finding is the run-time guard, so write `no_alloc(static)`.
+`BL110` lists up to 16 places that can panic with the known source lines and the calls to them. Change the code there, for example to `get`, a checked operation or a condition that the compiler understands. `BL201` means that some code could not be followed, such as a lock or a call from `write!` through an unresolved trait object or function pointer. `format!` gives `BL110` because it can panic on a formatting error. Don't call either result a false alarm without a reason from the source. Only a `--release` build is worth judging, because other builds keep checks that never fail. Next to plain `no_alloc`, the finding is the run-time guard, so write `no_alloc(static)`.
 
 A pass covers only panics. It says nothing about aborts, endless loops, signals or the stack.
 

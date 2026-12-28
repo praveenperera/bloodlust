@@ -244,7 +244,7 @@ The file can list targets of other executables too. If one with a stack limit or
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
 
-A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the source line and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
+A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the known source lines and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
 
 ## `verify`
 
@@ -438,7 +438,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 }
 ```
 
-`total` counts all places, also those that `sites` leaves out. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
+`total` counts all places, also those that `sites` leaves out. Each instruction and its target count once. The list gives a shortest path to each place and the known source lines. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
 
 `not_built` lists reviewed targets with a stack limit or `no_panic` that Cargo did not build for this program.
 

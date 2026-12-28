@@ -560,7 +560,9 @@ For `no_panic`, the table of the executable also has the addresses of four funct
 
 **A pass does not rely on these addresses.** A panic ends in the unwinder, the panic hook, an abort or a trap. The reader knows none of them, so a panic that starts in another way, or a table with wrong addresses, leaves the answer unknown. The addresses only turn an unknown answer into a finding.
 
-The reader follows each function once and keeps a summary: whether it returns, and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. The code after a call that never returns is only reached when the program catches a panic, which already is a finding.
+The reader keeps a summary of each function. It records whether the function can return and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. When the reader loses track of a path that could return, it reports the gap and looks for panics both inside the function and after the call.
+
+Each entry starts with empty summaries and its own limit of 1,000,000 blocks. The reader charges a visit when it finishes. At the limit it starts no more visits. Up to 128 visits already in progress can finish, each with a limit of 20,000 blocks. A visit that cannot start leaves a gap.
 
 These things can end a path without a gap:
 
@@ -569,7 +571,7 @@ These things can end a path without a gap:
 
 Everything else that cannot be followed is unknown, as for a bound. That includes `ud2` and `int3`, because the file does not show whether they stand for an abort or for a panic.
 
-A function with `#[track_caller]` gets the source line of its caller as an argument. The reader follows this argument back to the constant in the file. Some lines get lost on the way, for example when the program calculates which one to use. The finding then has the calls and no line.
+A function with `#[track_caller]` gets the source line of its caller as an argument. The reader traces the location used by the panic back to the constant in the file. It follows the six argument registers and the first two words of arguments on the stack. A saved argument survives a call when every returning target uses only registers. It keeps both lines when one path uses the caller's line and another uses the function's own line. When it loses track of the location, the finding has the calls and no line.
 
 A program without the reviewed standard library has its own panic handler. The compiler can copy a short one, such as an endless loop, into any function, where nothing marks it as a handler. Every `no_panic` in such a program is therefore unknown.
 
@@ -582,7 +584,7 @@ The build runs in the [private cache](cli.md#dependency-cache) under its lock. T
 ### What a bound and `no_panic` assume
 
 - Unsafe code and assembly keep the rules of Rust and of the ABI. They do not write to registers that the compiler saved in the frame, and they use nothing more than 128 bytes below the stack pointer through a calculated address
-- At run time, the loader finds the libraries that the linker saw. Nothing such as `LD_PRELOAD` puts another function in place of a reviewed one
+- At run time, the loader finds the libraries that the linker saw. No shared or preloaded library replaces a reviewed function or installs a callback in it. The program does not use dynamic lookup to set hooks that leave no name in the executable
 - The recorded jump table sizes are right. An index beyond the table would already be undefined behavior
 - The loader applies the relocations and makes the protected data read-only before the program starts
 - Signal handlers and the kernel use other stack space, which is not counted
