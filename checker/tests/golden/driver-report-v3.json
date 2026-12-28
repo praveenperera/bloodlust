@@ -7,7 +7,7 @@
   "host": "x86_64-unknown-linux-gnu",
   "features": [],
   "profile": "release",
-  "rules_version": 8,
+  "rules_version": 9,
   "roots": [
     {
       "path": "crate::draw",

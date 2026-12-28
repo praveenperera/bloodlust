@@ -19,7 +19,6 @@ use bloodlust_checker::{
     report::{Assumption, CallerOperation},
 };
 use rustc_abi::FieldIdx;
-use rustc_ast::InlineAsmOptions;
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{
@@ -38,6 +37,7 @@ use rustc_span::{Span, Spanned};
 
 use self::constants::Constants;
 use super::{
+    assembly::Assembly,
     caller::Context,
     rules::{Coverage, RuleMatch, UNKNOWN_DIMENSION},
     walk::{
@@ -543,17 +543,17 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 );
                 Ok(())
             }
-            TerminatorKind::InlineAsm { options, .. }
-                if options.contains(InlineAsmOptions::PURE)
-                    && options.intersects(InlineAsmOptions::NOMEM | InlineAsmOptions::READONLY) =>
-            {
-                self.walker.assumptions.insert(Assumption::PureAssembly);
-                Ok(())
-            }
-            TerminatorKind::InlineAsm { .. } => {
-                let site = self.walker.locate(span, Operation::Assembly);
-                let operation = "inline assembly".to_owned();
-                self.unknown(UnknownReason::InlineAssembly, operation, site);
+            TerminatorKind::InlineAsm { options, .. } => {
+                match Assembly::read(*options) {
+                    Assembly::Pure => {
+                        self.walker.assumptions.insert(Assumption::PureAssembly);
+                    }
+                    Assembly::Opaque => {
+                        let site = self.walker.locate(span, Operation::Assembly);
+                        let operation = "inline assembly".to_owned();
+                        self.unknown(UnknownReason::InlineAssembly, operation, site);
+                    }
+                }
                 Ok(())
             }
             TerminatorKind::Assert { .. } | TerminatorKind::UnwindTerminate(_) => {

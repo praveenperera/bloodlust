@@ -13,7 +13,9 @@ use bloodlust_checker::{
 };
 use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
 
-use super::{charges, copies, guard::Guard, rules::RuleMatch, walk::Walker, work};
+use super::{
+    assembly::Assembly, charges, copies, guard::Guard, rules::RuleMatch, walk::Walker, work,
+};
 
 /// Independent facts that an opaque call can hide
 fn unknown(reason: UnknownReason) -> Vec<Event> {
@@ -274,13 +276,12 @@ impl Recording {
                 unwind: action,
             } => branch([Edge::Normal(at(*target)), Edge::Unwind(unwind(*action))]),
             TerminatorKind::InlineAsm {
+                options,
                 targets,
                 unwind: action,
                 ..
             } => {
-                current
-                    .events
-                    .extend(unknown(UnknownReason::InlineAssembly));
+                current.events.extend(Assembly::read(*options).events());
                 branch(
                     targets
                         .iter()

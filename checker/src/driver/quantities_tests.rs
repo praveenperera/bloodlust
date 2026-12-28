@@ -3,6 +3,7 @@
 use bloodlust_checker::{
     quantities::{Count, Quantities},
     report::{Assumption, RootReport, Verdict},
+    work::Coverage,
 };
 
 use super::{Checked, Workspace, analyze, analyze_with, marked};
@@ -180,6 +181,75 @@ fn transfers_survive_mir_optimization() {
         assert!(
             matches!(allocations(&roots,"assembly").0,Count::Unknown {at,..} if at.site.is_some())
         );
+    }
+}
+
+#[test]
+fn pure_assembly_hides_steps_but_no_buffer_work() {
+    let roots = reports(analyze(
+        &r#"
+        use std::arch::asm;
+        #[root] fn register(mut x: u64) -> u64 {
+            unsafe { asm!("inc {}", inout(reg) x, options(pure, nomem)) }; x
+        }
+        #[root] fn reads(x: &u64) -> u64 {
+            let y; unsafe { asm!("mov {}, [{}]", out(reg) y, in(reg) x, options(pure, readonly)) }; y
+        }
+        #[root] fn beside(x: &[u8], mut y: u64) -> (Vec<u8>, u64) {
+            unsafe { asm!("inc {}", inout(reg) y, options(pure, nomem)) }; (x.to_vec(), y)
+        }
+        #[root] fn nomem(mut x: u64) -> u64 {
+            unsafe { asm!("inc {}", inout(reg) x, options(nomem)) }; x
+        }
+        #[root] fn readonly(mut x: u64) -> u64 {
+            unsafe { asm!("inc {}", inout(reg) x, options(readonly)) }; x
+        }
+        #[root] fn plain(mut x: u64) -> u64 { unsafe { asm!("inc {}", inout(reg) x) }; x }
+        #[root] fn both(mut x: u64) -> u64 {
+            unsafe {
+                asm!("inc {}", inout(reg) x, options(pure, nomem));
+                asm!("inc {}", inout(reg) x);
+            }
+            x
+        }
+        #[root] fn target(x: u64) -> u64 {
+            fn copies(x: u64) -> u64 { drop([1u8].to_vec()); x }
+            let mut f: fn(u64) -> u64 = copies;
+            unsafe { asm!("/* {} */", inout(reg) f, options(pure, nomem)) };
+            f(x)
+        }
+    "#
+        .replace(
+            "#[root]",
+            r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",steps)]"#,
+        ),
+    ));
+    let counts = |name| {
+        let Quantities::Checked {
+            prefixes, steps, ..
+        } = result(&roots, name)
+        else {
+            panic!("{name}")
+        };
+        assert!(
+            matches!(steps.as_ref().unwrap().coverage, Coverage::Unknown { .. }),
+            "{name}: {steps:?}"
+        );
+        [
+            &prefixes.allocations,
+            &prefixes.copies,
+            &prefixes.relocations,
+        ]
+    };
+    let finite = |maximum| Count::Finite { maximum };
+    for name in ["register", "reads"] {
+        assert_eq!(counts(name), [&finite(0); 3], "{name}");
+    }
+    assert_eq!(counts("beside"), [&finite(1), &finite(1), &finite(0)]);
+    for name in ["nomem", "readonly", "plain", "both", "target"] {
+        for count in counts(name) {
+            assert!(matches!(count, Count::Unknown { .. }), "{name}: {count:?}");
+        }
     }
 }
 

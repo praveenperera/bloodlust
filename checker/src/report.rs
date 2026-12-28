@@ -44,7 +44,7 @@ pub const REPORT_SCHEMA: u32 = 3;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
-pub const RULES_VERSION: u32 = 8;
+pub const RULES_VERSION: u32 = 9;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -1390,7 +1390,8 @@ mod tests {
         rejected(|v| v["rules_version"] = json!(4), "rules version 4");
         rejected(|v| v["rules_version"] = json!(5), "rules version 5");
         rejected(|v| v["rules_version"] = json!(6), "rules version 6");
-        rejected(|v| v["rules_version"] = json!(9), "rules version 9");
+        rejected(|v| v["rules_version"] = json!(8), "rules version 8");
+        rejected(|v| v["rules_version"] = json!(10), "rules version 10");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");
         rejected(

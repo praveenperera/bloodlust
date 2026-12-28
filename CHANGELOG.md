@@ -2,6 +2,11 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## Unreleased
+
+- An `asm!` block that promises `pure` with `nomem` or `readonly` no longer makes the counts of requests, copies and relocations unknown. It still gives no answer for `steps`. See [assembly](docs/counts.md#assembly)
+- Reports use rules version 9
+
 ## 0.3.2
 
 Faster checks, faster `Scratch` lists and cheaper budgets, and more generic library code.
