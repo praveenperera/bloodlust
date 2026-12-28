@@ -9,14 +9,12 @@ use crate::{
     report::{EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 
-/// Start every build with these unset. Only the command can select a request
-pub(super) const RESERVED: [&str; 6] = [
+/// Only the command and driver can select a request or enable marker expansion
+pub(super) const RESERVED: [&str; 4] = [
     REQUEST_ENV,
     MACHINE_REQUEST_ENV,
     EMIT_MARKERS_ENV,
     "BLOODLUST_MARKER_TOOL",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
 ];
 
 /// Pinned compiler to use instead of searching for one

@@ -575,7 +575,7 @@ A script that rewrites another crate can run after Cargo has read that crate. Ev
 
 Build scripts can set `LD_LIBRARY_PATH` with `cargo:rustc-env`. The crate sees the same value with `env!` and `option_env!` as in a normal Cargo build. Without that directive the caller's path applies. You do not need to add the compiler libraries to it. Packages other than `bloodlust` can also set `CARGO_PKG_VERSION`, for example to include a Git revision.
 
-Leave the [compiler settings and Cargo unit identity](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflicting `rustc-env` directive stops the check. If you change `BLOODLUST_DRIVER` after enabling automatic checks, run `cargo bloodlust disable` and then `cargo bloodlust enable` with the new setting.
+Leave the [request, marker and package identity settings](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflict can come from a build script's `rustc-env` directive or from the `[env]` table in a Cargo configuration file. The error names the variable. If you change `BLOODLUST_DRIVER` after enabling automatic checks, run `cargo bloodlust disable` and then `cargo bloodlust enable` with the new setting.
 
 | Setting | Behavior |
 |---|---|

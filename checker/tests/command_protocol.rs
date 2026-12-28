@@ -570,16 +570,6 @@ fn a_compiler_environment_override_cannot_redirect_a_run() {
         "BLOODLUST_MACHINE_REQUEST",
         "BLOODLUST_EMIT_MARKERS",
         "BLOODLUST_MARKER_TOOL",
-        "RUSTC_BOOTSTRAP",
-        "SYSROOT",
-        "RUSTC",
-        "RUSTUP_AUTO_INSTALL",
-        "RUSTC_WRAPPER",
-        "CARGO_BUILD_RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_TARGET_DIR",
-        "CARGO_BUILD_BUILD_DIR",
     ] {
         let mut setup = Setup::new(&format!("override-{name}"));
         // Cargo chooses the executable and arguments before applying rustc-env

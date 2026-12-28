@@ -72,7 +72,7 @@ for name in CARGO_PKG_NAME BLOODLUST_DRIVER OUT_DIR; do
 done
 cargo bloodlust disable
 sed -i 's/let _ = std::time::Instant::now(); //;s|/script lib::/other|/caller/lib|' src/main.rs
-for name in BLOODLUST_DRIVER_REQUEST BLOODLUST_MACHINE_REQUEST SYSROOT BLOODLUST_EMIT_MARKERS CARGO_BIN_NAME; do
+for name in BLOODLUST_DRIVER_REQUEST BLOODLUST_MACHINE_REQUEST BLOODLUST_EMIT_MARKERS CARGO_BIN_NAME; do
     printf 'fn main() { println!("cargo::rustc-env=%s=changed"); }\n' "$name" >build.rs
     code=0
     "${check[@]}" >log 2>&1 || code=$?
@@ -108,6 +108,8 @@ compare_builds
 
 # both the selected crate and a dependency can attach a revision to their version
 mkdir -p tagged/src
+mkdir -p .cargo
+printf '[env]\nRUSTC_BOOTSTRAP = "1"\n' >.cargo/config.toml
 echo 'tagged = { path = "tagged" }' >>Cargo.toml
 printf '[package]\nname="tagged"\nedition="2024"\n' >tagged/Cargo.toml
 cat >tagged/build.rs <<'RS'
@@ -117,11 +119,31 @@ fn main() {
     println!("cargo::rustc-env=CARGO_BIN_NAME=helper");
     println!("cargo::rustc-env=CARGO_INCREMENTAL=1");
     println!("cargo::rustc-env=CARGO=/project/cargo");
+    for name in ["RUSTC", "SYSROOT", "RUSTUP_AUTO_INSTALL", "CARGO_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"] {
+        println!("cargo::rustc-env={name}=from-script");
+    }
 }
 RS
 cat >tagged/src/lib.rs <<'RS'
 pub const TAG: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("CARGO_CRATE_NAME"),
     " ", env!("CARGO_INCREMENTAL"), " ", env!("CARGO"), " ", env!("CARGO_BIN_NAME"));
+const _: () = {
+    assert!(matches!(env!("RUSTC_BOOTSTRAP").as_bytes(), b"1"));
+    macro_rules! supplied {
+        ($key:literal) => { assert!(matches!(env!($key).as_bytes(), b"from-script")) };
+    }
+    supplied!("RUSTC");
+    supplied!("SYSROOT");
+    supplied!("RUSTUP_AUTO_INSTALL");
+    supplied!("CARGO_TARGET_DIR");
+    supplied!("CARGO_BUILD_BUILD_DIR");
+    supplied!("RUSTC_WRAPPER");
+    supplied!("CARGO_BUILD_RUSTC_WRAPPER");
+    supplied!("RUSTC_WORKSPACE_WRAPPER");
+    supplied!("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER");
+};
 RS
 cat >build.rs <<'RS'
 fn main() {
@@ -140,6 +162,12 @@ compare_builds
 cargo bloodlust enable
 cargo check --release
 cargo bloodlust disable
+printf '[env]\nBLOODLUST_EMIT_MARKERS = "wrong"\n' >.cargo/config.toml
+code=0
+"${check[@]}" >log 2>&1 || code=$?
+[[ $code == 2 ]] && grep -F 'compiler setting `BLOODLUST_EMIT_MARKERS` changed' log || { cat log; exit 1; }
+jq -e '.result == "tool-failure"' check.json
+printf '[env]\nRUSTC_BOOTSTRAP = "1"\n' >.cargo/config.toml
 
 reject_setting() {
     local code=0

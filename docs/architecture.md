@@ -411,7 +411,9 @@ The command runs `cargo check` from the verified toolchain. Rustc writes depende
 
 Cargo can replace a compiler's environment with values from a build script. The command therefore puts a link to `cargo-bloodlust` in the private run directory and gives Cargo that path as its wrapper. The launcher finds the driver path, sysroot and expected settings beside the link, using its program name. A build script cannot redirect this lookup with `rustc-env`. The command checks the archive driver's SHA-256 before the first probe, as for a direct launch.
 
-The launcher checks the settings needed to start the driver and select its request. A conflict stops the build and names the variable. The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
+The launcher checks only `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST`, `BLOODLUST_EMIT_MARKERS` and `BLOODLUST_MARKER_TOOL`. A conflict stops the build and names the variable. By then Cargo has chosen the compiler, wrappers, arguments and output directories. The driver gets the compiler from its arguments and the sysroot from the verified toolchain. A script can set the crate's copies of those variables.
+
+The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
 
 | Variable | Value |
 |---|---|
@@ -425,7 +427,7 @@ The launcher checks the settings needed to start the driver and select its reque
 | `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` | Empty and unset, respectively |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
 | `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile. A script can set the crate's value after Cargo chooses the compiler arguments |
-| `RUSTC_BOOTSTRAP` | Unset |
+| `RUSTC_BOOTSTRAP` | Removed from the caller's environment. The compiler honors Cargo's project setting as in a plain build. It controls rustc feature gates and does not select driver behavior |
 | `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` | Unset. The [driver](#marker-attribute-schema-2) sets both only for a selected unit |
 | `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST` | Path of the request file for source analysis or for linking, respectively. The other is unset |
 

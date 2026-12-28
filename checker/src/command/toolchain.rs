@@ -306,7 +306,7 @@ impl Toolchain {
 
     pub(super) fn diagnostic_driver(&self, report: &Path) -> Command {
         let mut command = super::launcher::driver(&self.driver, &self.sysroot);
-        self.apply(&mut command);
+        // the diagnostic compilation belongs to the outer unit and must see its settings
         command
             .arg("--bloodlust-diagnostics")
             .arg(report)
@@ -319,6 +319,8 @@ impl Toolchain {
             command.env_remove(name);
         }
         command
+            .env_remove("RUSTC_BOOTSTRAP")
+            .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
             .env("RUSTC", &self.rustc)
             .env("CARGO", &self.cargo)
             .env("SYSROOT", &self.sysroot)
