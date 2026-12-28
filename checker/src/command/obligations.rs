@@ -77,7 +77,14 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
                 "hands an unfinished value to code that cannot be followed, because of `{}` ({operation})",
                 wire_name(&reason)
             ),
-            "finish the value first, or replace the operation with a direct call that can be followed",
+            match reason {
+                crate::graph::UnknownReason::Coroutine => {
+                    "create and finish the value in a function that is not async, even if you finish it before the first `await`"
+                }
+                _ => {
+                    "finish the value first, or replace the operation with a direct call that can be followed"
+                }
+            },
         ),
     };
 

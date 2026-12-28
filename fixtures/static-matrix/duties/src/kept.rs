@@ -567,3 +567,11 @@ pub fn mixed_constant() -> (&'static str, Option<Up>) {
     const START: (&str, Option<Up>) = ("example", Some(made()));
     START
 }
+
+pub async fn finished_in_helper() {
+    fn complete() {
+        Duty::new().fulfil()
+    }
+    complete();
+    std::future::pending::<()>().await;
+}

@@ -179,6 +179,15 @@ fn controls(
         checked.stderr
     );
     let obligations = &checked.result["report"]["obligations"];
+    if directory == "duties" {
+        assert!(
+            checked
+                .stderr
+                .contains("create and finish the value in a function that is not async"),
+            "{}",
+            checked.stderr
+        );
+    }
     assert_eq!(obligations["outcome"], "fail");
 
     let mut found = BTreeMap::<String, Vec<Fate>>::new();

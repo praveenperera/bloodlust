@@ -219,7 +219,7 @@ A pass means that no function of the crate has a normal path that drops an open 
 | `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
 | A constant that keeps a value behind a reference or pointer | Return an owned value from the constant. Another field that returns a value does not release the first one |
 | A `static` or thread-local value that can hold one | A value in the function that ends it |
-| A future that holds one | End the value before the `await`. A caller can drop a future at any time (`BL202`) |
+| A future that holds one | Create and finish the value in a function that is not async. An `async fn` or async block that holds it gets `BL202`, even if it ends the value before the first `await` |
 
 ### Generic functions
 

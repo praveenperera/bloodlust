@@ -125,3 +125,8 @@ pub fn read_duty(duty: &Duty) -> Duty {
     // SAFETY: the reference is valid and Duty contains only a shared reference
     unsafe { ptr::read(duty) }
 }
+
+pub async fn finished_before_await() {
+    Duty::new().fulfil();
+    std::future::pending::<()>().await;
+}
