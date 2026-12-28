@@ -451,3 +451,41 @@ pub fn write_tail(t: &mut Tail, i: usize) {
 pub fn tail_header(t: &Tail) -> *const u32 {
     &raw const t.head
 }
+
+/// A non-null pointer retains the type of its target
+#[contract(effects(), deterministic)]
+pub fn non_null_item() -> u32 {
+    const POINTER: NonNull<u32> = NonNull::from_ref(&ITEM);
+    // SAFETY: the pointer refers to an immutable static
+    unsafe { *POINTER.as_ptr() }
+}
+
+/// A non-null pointer can still hide a change of type
+#[contract(effects(), deterministic)]
+pub fn non_null_address() -> NonNull<usize> {
+    const HIDDEN: NonNull<usize> = NonNull::from_ref(&LINK).cast();
+    HIDDEN
+}
+
+/// The method table gives the concrete type of a reference
+#[contract(effects(), deterministic)]
+pub fn object_size() -> usize {
+    const OBJECT: &dyn Debug = &LINK;
+    size_of_val(OBJECT)
+}
+
+/// The two objects use different layouts and different method tables
+#[contract(effects(), deterministic)]
+pub fn object_table(i: usize) -> usize {
+    static TABLE: [&(dyn Debug + Sync); 2] = [&ITEM, &WORDS];
+    size_of_val(TABLE[i])
+}
+
+/// The second method table leads to a word that hides an address
+#[contract(effects(), deterministic)]
+pub fn object_address(i: usize) -> usize {
+    // SAFETY: the destination can hold any bit pattern
+    const WORD: MaybeUninit<usize> = unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) };
+    const OBJECTS: &[&dyn Debug] = &[&LINK, &WORD];
+    size_of_val(OBJECTS[i])
+}

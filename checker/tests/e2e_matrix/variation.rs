@@ -17,6 +17,31 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::non_null_item", Area::Variation),
+    breaks(
+        "crate::memory::non_null_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "HIDDEN"),
+        )],
+    ),
+    holds("crate::memory::object_size", Area::Variation),
+    holds("crate::memory::object_table", Area::Variation),
+    breaks(
+        "crate::memory::object_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "size_of_val(OBJECTS[i])"),
+        )],
+    ),
     holds("crate::memory::read_tail", Area::Variation),
     holds("crate::memory::write_tail", Area::Variation),
     breaks(

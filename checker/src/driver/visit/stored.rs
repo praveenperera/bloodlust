@@ -9,7 +9,7 @@ use rustc_abi::Size;
 use rustc_middle::{
     mir::{
         ConstValue,
-        interpret::{AllocId, GlobalAlloc, Scalar, alloc_range},
+        interpret::{AllocId, Allocation, GlobalAlloc, Scalar, alloc_range},
     },
     ty::{
         self, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypeVisitableExt, TypingEnv,
@@ -58,6 +58,13 @@ struct Pointers<'tcx> {
     pending: Vec<(AllocId, Ty<'tcx>, Size)>,
 }
 
+/// The two words of a trait object need different checks
+enum Slot<'tcx> {
+    Pointer(Ty<'tcx>),
+    ObjectData(Ty<'tcx>),
+    MethodTable,
+}
+
 /// A cast can give two different views of the same allocation, even within one constant
 pub(super) fn matches<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -89,6 +96,16 @@ pub(super) fn matches<'tcx>(
 }
 
 impl<'tcx> Pointers<'tcx> {
+    fn memory(&self, id: AllocId) -> Option<&'tcx Allocation> {
+        match self.tcx.global_alloc(id) {
+            GlobalAlloc::Memory(memory) => Some(memory.inner()),
+            GlobalAlloc::Static(def) if !self.tcx.is_foreign_item(def) => {
+                Some(self.tcx.eval_static_initializer(def).ok()?.inner())
+            }
+            _ => None,
+        }
+    }
+
     fn check(&mut self) -> bool {
         let tcx = self.tcx;
         let mut seen = HashSet::new();
@@ -96,17 +113,9 @@ impl<'tcx> Pointers<'tcx> {
             if !seen.insert((id, ty, base)) {
                 continue;
             }
-            let memory = match tcx.global_alloc(id) {
-                GlobalAlloc::Memory(memory) => memory,
-                GlobalAlloc::Static(def) if !tcx.is_foreign_item(def) => {
-                    let Ok(memory) = tcx.eval_static_initializer(def) else {
-                        return false;
-                    };
-                    memory
-                }
-                _ => return false,
+            let Some(memory) = self.memory(id) else {
+                return false;
             };
-            let memory = memory.inner();
             if memory.provenance().ptrs().is_empty() {
                 continue;
             }
@@ -154,27 +163,79 @@ impl<'tcx> Pointers<'tcx> {
         id: AllocId,
         offset: Size,
     ) -> bool {
-        let Some(slot) = self.slot(ty, address, position) else {
-            return false;
+        let pointee = match self.slot(ty, address, position) {
+            None => return false,
+            Some(Slot::MethodTable) => return true,
+            Some(Slot::ObjectData(concrete)) => concrete,
+            Some(Slot::Pointer(slot)) if slot.is_fn_ptr() => {
+                return matches!(self.tcx.global_alloc(id), GlobalAlloc::Function { instance }
+                    if offset == Size::ZERO && compatible(self.tcx, self.env, instance, slot));
+            }
+            Some(Slot::Pointer(slot)) => {
+                let Some(pointee) = slot.builtin_deref(true) else {
+                    return false;
+                };
+                // the compiler uses pointer provenance to identify a type, a hash at run time
+                if matches!(self.tcx.global_alloc(id), GlobalAlloc::TypeId { .. }) {
+                    return slot.is_raw_ptr() && pointee.is_unit();
+                }
+                pointee
+            }
         };
-        if slot.is_fn_ptr() {
-            return matches!(self.tcx.global_alloc(id), GlobalAlloc::Function { instance }
-                if offset == Size::ZERO && compatible(self.tcx, self.env, instance, slot));
-        }
-        let Some(pointee) = slot.builtin_deref(true) else {
-            return false;
-        };
-        // the compiler uses pointer provenance to identify a type, a hash at run time
-        if matches!(self.tcx.global_alloc(id), GlobalAlloc::TypeId { .. }) {
-            return slot.is_raw_ptr() && pointee.is_unit();
-        }
         self.pending.push((id, pointee, offset));
         true
     }
 
+    /// Reads the table paired with this data pointer, even inside a heterogeneous array
+    fn object_slot(
+        &self,
+        address: ConstValue,
+        position: Size,
+        expected: &ty::List<ty::PolyExistentialPredicate<'tcx>>,
+    ) -> Option<Slot<'tcx>> {
+        let ConstValue::Indirect { alloc_id, offset } = address else {
+            return None;
+        };
+        let word = self.tcx.data_layout.pointer_size();
+        let table = offset - position + word;
+        let memory = self.memory(alloc_id)?;
+        if (table + word).bytes_usize() > memory.len() {
+            return None;
+        }
+        let Scalar::Ptr(pointer, _) = memory
+            .read_scalar(&self.tcx, alloc_range(table, word), true)
+            .ok()?
+        else {
+            return None;
+        };
+        let (provenance, start) = pointer.into_raw_parts();
+        let GlobalAlloc::VTable(concrete, actual) = self.tcx.global_alloc(provenance.alloc_id())
+        else {
+            return None;
+        };
+        // like rustc, ignore auto traits, which do not change the method table
+        if start != Size::ZERO
+            || !actual
+                .without_auto_traits()
+                .eq(expected.without_auto_traits())
+        {
+            return None;
+        }
+        if position == Size::ZERO {
+            Some(Slot::ObjectData(concrete))
+        } else {
+            (position == word).then_some(Slot::MethodTable)
+        }
+    }
+
     /// Finds the type of a pointer that starts here. A union or an unknown variant has no
     /// single field that accounts for the address
-    fn slot(&self, mut ty: Ty<'tcx>, address: ConstValue, mut position: Size) -> Option<Ty<'tcx>> {
+    fn slot(
+        &self,
+        mut ty: Ty<'tcx>,
+        address: ConstValue,
+        mut position: Size,
+    ) -> Option<Slot<'tcx>> {
         let tcx = self.tcx;
         let cx = LayoutCx::new(tcx, self.env);
         let layout = |ty| tcx.layout_of(self.env.as_query_input(ty)).ok();
@@ -184,8 +245,18 @@ impl<'tcx> Pointers<'tcx> {
                 return None;
             }
             match *ty.kind() {
-                ty::FnPtr(..) | ty::RawPtr(..) | ty::Ref(..) => {
-                    return (position == Size::ZERO).then_some(ty);
+                ty::RawPtr(target, _) | ty::Ref(_, target, _) => {
+                    if let ty::Dynamic(expected, _) = *target.kind() {
+                        return self.object_slot(address, position, expected);
+                    }
+                    return (position == Size::ZERO).then_some(Slot::Pointer(ty));
+                }
+                ty::FnPtr(..) => {
+                    return (position == Size::ZERO).then_some(Slot::Pointer(ty));
+                }
+                ty::Pat(inner, _) => {
+                    ty = inner;
+                    continue;
                 }
                 ty::Array(element, _) | ty::Slice(element) => {
                     position = Size::from_bytes(
