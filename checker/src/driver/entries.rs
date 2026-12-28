@@ -1,10 +1,13 @@
-//! Keeps functions with a stack limit in an ordinary executable and records how it was built
+//! Keeps functions with a contract about the executable in that file and records how it was built
 //!
 //! The driver adds one static to the crate that owns the functions. Its value leads to a table of
 //! function pointers that only the compiler can write, because the paths of private functions are
 //! not visible from the crate root. The linker has to keep the table, so it also has to keep a body
 //! of every function in it, even when each call was inlined. Names, linkage and inlining of the
 //! functions stay as they are
+//!
+//! In an executable, the table also has the compiler items that start a panic. The reader knows them
+//! by these addresses and not by a name in the file, which a program can choose or remove
 
 use std::{
     env, fs, io,
@@ -24,6 +27,7 @@ use bloodlust_checker::{
 };
 use rustc_abi::{Align, Size};
 use rustc_ast::ast::{self, Mutability};
+use rustc_attr_ir::lang_items::LangItem;
 use rustc_codegen_ssa::back::link::linker_and_flavor;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def_id::{CrateNum, DefId, LOCAL_CRATE};
@@ -32,12 +36,12 @@ use rustc_interface::{
     interface::{Compiler, Config},
 };
 use rustc_middle::{
-    middle::codegen_fn_attrs::CodegenFnAttrFlags,
+    middle::{codegen_fn_attrs::CodegenFnAttrFlags, exported_symbols::ExportedSymbol},
     mir::interpret::{
         AllocId, Allocation, CTFE_ALLOC_SALT, CtfeProvenance, EvalStaticInitializerRawResult,
         Pointer, Scalar, alloc_range,
     },
-    ty::{Instance, TyCtxt},
+    ty::{Instance, TyCtxt, print::with_no_visible_paths},
 };
 use rustc_parse::{
     lexer::StripTokens,
@@ -61,6 +65,13 @@ use super::{
 
 /// Name of the added static, which a crate with the same name at its root cannot also declare
 const TABLE: &str = "__BLOODLUST_ENTRIES";
+
+/// Functions of the standard library that start a panic with a payload of any type, and that hand
+/// every panic to the unwinder, also a resumed one
+const RAISE: [&str; 2] = [
+    "std::panicking::panic_with_hook",
+    "std::panicking::rust_panic",
+];
 
 /// The only target whose machine code the reader knows
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
@@ -87,14 +98,16 @@ pub enum EntryError {
     Request(#[source] io::Error),
     #[error("the machine request is invalid")]
     Parse(#[source] serde_json::Error),
-    #[error("a stack limit needs the target {TRIPLE}, this build is for {0}")]
+    #[error("the standard library does not start a panic in the reviewed functions")]
+    PanicStart,
+    #[error("a contract about the executable needs the target {TRIPLE}, this build is for {0}")]
     Target(String),
     #[error(
-        "cannot judge a stack limit with `{0}`, which adds code that the shipped program does not have"
+        "cannot judge a contract about the executable with `{0}`, which adds code that the shipped program does not have"
     )]
     Instrumented(&'static str),
     #[error(
-        "cannot judge a stack limit with `-C linker-plugin-lto`, which leaves code generation to the linker. `lto` in the profile works"
+        "cannot judge a contract about the executable with `-C linker-plugin-lto`, which leaves code generation to the linker. `lto` in the profile works"
     )]
     LinkerPlugin,
     #[error("the crate is no library or executable with a file on disk")]
@@ -348,36 +361,72 @@ fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
     // stops before any code is generated
     let contracts = marker::discover(tcx).unwrap_or_default();
     let digest = unit_build(tcx, selected, &contracts).map(|unit| unit.digest());
-    let limited = contracts
+    let entries = contracts
         .iter()
-        .filter(|item| item.contract.stack.is_some())
-        .map(|item| {
-            let instance = Instance::mono(tcx, item.def_id.to_def_id());
-            tcx.reserve_and_set_fn_alloc(instance, CTFE_ALLOC_SALT)
-        })
+        .filter(|item| item.contract.executable_clause().is_some())
+        .map(|item| item.def_id.to_def_id());
+    let functions = entries
+        .chain(panic_starts(tcx, &selected.unit).unwrap_or_default())
+        .map(|id| tcx.reserve_and_set_fn_alloc(Instance::mono(tcx, id), CTFE_ALLOC_SALT))
         .collect::<Vec<_>>();
 
     let mut bytes = ENTRY_TABLE_MAGIC.to_vec();
     if let Ok(digest) = digest {
         bytes.extend(digest.bytes());
     }
-    bytes.extend((limited.len() as u64).to_le_bytes());
+    bytes.extend((functions.len() as u64).to_le_bytes());
     let pointer = bytes.len();
     bytes.resize(8 * WORDS, 0);
     let mut header = Allocation::from_bytes(bytes, Align::EIGHT, Mutability::Mut, ());
-    if !limited.is_empty() {
-        let zeros = vec![0; 8 * limited.len()];
-        let mut functions = Allocation::from_bytes(zeros, Align::EIGHT, Mutability::Mut, ());
-        for (index, function) in limited.into_iter().enumerate() {
-            point(tcx, &mut functions, 8 * index, function);
+    if !functions.is_empty() {
+        let zeros = vec![0; 8 * functions.len()];
+        let mut slots = Allocation::from_bytes(zeros, Align::EIGHT, Mutability::Mut, ());
+        for (index, function) in functions.into_iter().enumerate() {
+            point(tcx, &mut slots, 8 * index, function);
         }
-        functions.mutability = Mutability::Not;
-        let functions = tcx.reserve_and_set_memory_alloc(tcx.mk_const_alloc(functions));
-        point(tcx, &mut header, pointer, functions);
+        slots.mutability = Mutability::Not;
+        let slots = tcx.reserve_and_set_memory_alloc(tcx.mk_const_alloc(slots));
+        point(tcx, &mut header, pointer, slots);
     }
     header.mutability = Mutability::Not;
 
     Ok(tcx.mk_const_alloc(header))
+}
+
+/// Finds the functions that start or resume every panic, for the executable that contains them once
+///
+/// There are none without the reviewed standard library. A program then has a panic handler of its
+/// own, and the compiler can copy that into any function
+fn panic_starts(tcx: TyCtxt<'_>, unit: &UnitRequest) -> Result<Vec<DefId>, EntryError> {
+    if unit.target.kind == TargetKind::Lib {
+        return Ok(Vec::new());
+    }
+    let is_std = |krate: &CrateNum| {
+        tcx.crate_name(*krate).as_str() == "std" && standard::reviewed(tcx, *krate)
+    };
+    let Some(krate) = tcx.crates(()).iter().copied().find(is_std) else {
+        return Ok(Vec::new());
+    };
+    let items = tcx.lang_items();
+    let exported = tcx.exported_non_generic_symbols(krate);
+    let raise = RAISE.map(|name| {
+        exported.iter().find_map(|(symbol, _)| match symbol {
+            ExportedSymbol::NonGeneric(id) if defined_at(tcx, *id) == name => Some(*id),
+            _ => None,
+        })
+    });
+
+    [LangItem::PanicFmt, LangItem::PanicImpl]
+        .map(|item| items.get(item))
+        .into_iter()
+        .chain(raise)
+        .map(|start| start.ok_or(EntryError::PanicStart))
+        .collect()
+}
+
+/// Names an item by its definition, although other paths can lead there
+fn defined_at(tcx: TyCtxt<'_>, id: DefId) -> String {
+    with_no_visible_paths!(tcx.def_path_str(id))
 }
 
 /// Writes the address of `target` into the eight bytes at `offset`
@@ -404,6 +453,7 @@ fn unit_build(
         path: item.path.clone(),
         contract: item.contract,
     });
+    let panic_starts = panic_starts(tcx, &selected.unit)?;
 
     Ok(UnitBuild {
         package,
@@ -412,6 +462,10 @@ fn unit_build(
         library,
         inputs: inputs(tcx, selected),
         contracts: contracts.collect(),
+        panic_starts: panic_starts
+            .into_iter()
+            .map(|id| defined_at(tcx, id))
+            .collect(),
     })
 }
 

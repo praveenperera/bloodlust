@@ -1,4 +1,4 @@
-//! Stack limits judged in one finished executable
+//! Clauses judged in one finished executable
 //!
 //! The report keeps the records of the build, so the same file can be judged again with nothing but
 //! this report. See [`ExecutableReport::verify`]
@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{Artifact, EvidenceError, FileDigest, Judgment, StackBound, UnitBuild, UnitRecord};
+use super::{
+    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, UnitBuild, UnitRecord,
+};
 use crate::{
     policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
     report::{DiagnosticCode, InventoryMismatches, ReportSchema, Verdict},
@@ -22,13 +24,13 @@ const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum BuildReport {
-    /// The contracts match the reviewed ones and every stack limit was judged
+    /// The contracts match the reviewed ones and every clause about the executable was judged
     Complete {
         /// Always [`crate::report::REPORT_SCHEMA`]
         schema: ReportSchema,
         /// Judged file
         report: Box<ExecutableReport>,
-        /// Reviewed targets with a stack limit that Cargo did not build for this executable
+        /// Reviewed targets with such a clause that Cargo did not build for this executable
         not_built: Vec<TargetIdentity>,
     },
     /// The contracts differ from the reviewed ones, so there is no judged file
@@ -62,7 +64,7 @@ pub struct TargetMismatch {
     pub mismatches: InventoryMismatches,
 }
 
-/// Every stack limit in one file, with its bound
+/// Every answer about one file
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ExecutableWire", into = "ExecutableWire")]
 pub struct ExecutableReport {
@@ -70,13 +72,13 @@ pub struct ExecutableReport {
     pub path: PathBuf,
     executable: FileDigest,
     profile: ProfileName,
-    targets: Vec<TargetStacks>,
+    targets: Vec<TargetAnswers>,
 }
 
-/// Stack limits of one crate that the project owns
+/// Answers for one crate that the project owns
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TargetStacks {
+pub struct TargetAnswers {
     /// Compilation of the crate, with all of its contracts
     pub build: UnitBuild,
     /// Whether the crate is a part of the executable. Cargo also builds libraries that no source
@@ -84,6 +86,8 @@ pub struct TargetStacks {
     pub in_executable: bool,
     /// One result for each stack limit of a crate in the executable
     pub stacks: Vec<RootStack>,
+    /// One result for each `no_panic` of a crate in the executable
+    pub panics: Vec<RootPanic>,
 }
 
 /// Bound of one function, compared with its limit
@@ -93,6 +97,26 @@ pub struct RootStack {
     path: RootPath,
     limit: u64,
     bound: StackBound,
+}
+
+/// Answer for one function with `no_panic`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RootPanicWire", into = "RootPanicWire")]
+pub struct RootPanic {
+    path: RootPath,
+    answer: PanicAnswer,
+}
+
+/// Result of one `no_panic`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PanicJudgment {
+    /// No call starts or resumes a panic
+    Pass,
+    /// Some path leads to the start of a panic
+    Finding,
+    /// Some code could not be followed
+    Unknown,
 }
 
 /// Report that does not describe the file next to it
@@ -107,7 +131,7 @@ pub enum VerifyError {
 }
 
 impl ExecutableReport {
-    /// Judges every stack limit of the recorded crates in the bytes of a file
+    /// Judges every clause about the executable of the recorded crates in the bytes of a file
     ///
     /// # Errors
     ///
@@ -120,14 +144,18 @@ impl ExecutableReport {
     ) -> Result<Self, EvidenceError> {
         let artifact = Artifact::open(bytes, records)?;
         let stacks = artifact.stacks();
+        let panics = artifact.panics();
         let targets = records
             .iter()
             .map(|UnitRecord { build, .. }| {
                 let own = stacks
                     .iter()
                     .filter(|stack| stack.package == build.package && stack.target == build.target);
+                let own_panics = panics
+                    .iter()
+                    .filter(|panic| panic.package == build.package && panic.target == build.target);
 
-                TargetStacks {
+                TargetAnswers {
                     build: build.clone(),
                     in_executable: artifact.contains(build),
                     stacks: own
@@ -135,6 +163,12 @@ impl ExecutableReport {
                             path: stack.entry.clone(),
                             limit: stack.limit,
                             bound: stack.stack.clone(),
+                        })
+                        .collect(),
+                    panics: own_panics
+                        .map(|panic| RootPanic {
+                            path: panic.entry.clone(),
+                            answer: panic.answer.clone(),
                         })
                         .collect(),
                 }
@@ -151,7 +185,7 @@ impl ExecutableReport {
 
     /// Judges the file again with the recorded crates, and requires the same report
     ///
-    /// The table in the file identifies the contracts of each crate, so a changed limit in the
+    /// The table in the file identifies the contracts of each crate, so a changed contract in the
     /// report is found as well
     ///
     /// # Errors
@@ -186,7 +220,7 @@ impl ExecutableReport {
     }
 
     /// Returns the crates of the project that Cargo built for the executable
-    pub fn targets(&self) -> &[TargetStacks] {
+    pub fn targets(&self) -> &[TargetAnswers] {
         &self.targets
     }
 
@@ -195,9 +229,18 @@ impl ExecutableReport {
         self.targets.iter().flat_map(|target| &target.stacks)
     }
 
-    /// Returns whether every stack limit holds in the file
+    /// Returns every judged `no_panic`
+    pub fn panics(&self) -> impl Iterator<Item = &RootPanic> {
+        self.targets.iter().flat_map(|target| &target.panics)
+    }
+
+    /// Returns whether every clause about the executable holds in the file
     pub fn verdict(&self) -> Verdict {
-        if self.stacks().all(|root| root.outcome() == Judgment::Pass) {
+        let mut stacks = self.stacks().map(RootStack::outcome);
+        let mut panics = self.panics().map(RootPanic::outcome);
+        if stacks.all(|outcome| outcome == Judgment::Pass)
+            && panics.all(|outcome| outcome == PanicJudgment::Pass)
+        {
             Verdict::Pass
         } else {
             Verdict::Fail
@@ -236,6 +279,36 @@ impl RootStack {
     }
 }
 
+impl RootPanic {
+    /// Returns the path of the function in its crate
+    pub const fn path(&self) -> &RootPath {
+        &self.path
+    }
+
+    /// Returns what the judged file shows about panics
+    pub const fn answer(&self) -> &PanicAnswer {
+        &self.answer
+    }
+
+    /// Returns the result of the clause
+    pub const fn outcome(&self) -> PanicJudgment {
+        match self.answer {
+            PanicAnswer::Absent => PanicJudgment::Pass,
+            PanicAnswer::Possible { .. } => PanicJudgment::Finding,
+            PanicAnswer::Unknown(_) => PanicJudgment::Unknown,
+        }
+    }
+
+    /// Returns the code of a clause that was not shown to hold
+    pub const fn code(&self) -> Option<DiagnosticCode> {
+        match self.outcome() {
+            PanicJudgment::Pass => None,
+            PanicJudgment::Finding => Some(DiagnosticCode::PotentialPanic),
+            PanicJudgment::Unknown => Some(DiagnosticCode::UnresolvedCall),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExecutableWire {
@@ -243,7 +316,7 @@ struct ExecutableWire {
     path: PathBuf,
     sha256: FileDigest,
     profile: ProfileName,
-    targets: Vec<TargetStacks>,
+    targets: Vec<TargetAnswers>,
     verdict: Verdict,
 }
 
@@ -320,6 +393,42 @@ impl TryFrom<RootStackWire> for RootStack {
             path: wire.path,
             limit: wire.limit,
             bound: wire.bound,
+        };
+        if (root.outcome(), root.code()) != (wire.outcome, wire.code) {
+            return Err(StoredError::DerivedField);
+        }
+
+        Ok(root)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootPanicWire {
+    path: RootPath,
+    outcome: PanicJudgment,
+    code: Option<DiagnosticCode>,
+    answer: PanicAnswer,
+}
+
+impl From<RootPanic> for RootPanicWire {
+    fn from(root: RootPanic) -> Self {
+        Self {
+            outcome: root.outcome(),
+            code: root.code(),
+            path: root.path,
+            answer: root.answer,
+        }
+    }
+}
+
+impl TryFrom<RootPanicWire> for RootPanic {
+    type Error = StoredError;
+
+    fn try_from(wire: RootPanicWire) -> Result<Self, Self::Error> {
+        let root = Self {
+            path: wire.path,
+            answer: wire.answer,
         };
         if (root.outcome(), root.code()) != (wire.outcome, wire.code) {
             return Err(StoredError::DerivedField);

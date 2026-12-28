@@ -1,0 +1,186 @@
+//! Follows the instructions of one function through all of its blocks
+
+use std::collections::{BTreeMap, BTreeSet, btree_map};
+
+use iced_x86::{Decoder, DecoderOptions};
+
+use super::{
+    gap::GapReason,
+    image::Image,
+    state::State,
+    step::{Exit, Flow, Machine, unsupported},
+    value::StackAddress,
+};
+
+/// Most stack pointers at one block, which allows a probe loop to reserve four megabytes
+const MAX_DEPTHS: usize = 1024;
+
+/// Rounds of a loop before numbers that still change count as unknown
+const MAX_ROUNDS: usize = 16;
+
+/// Way through the code of one function, which its reader decides at every call
+pub struct Walk<'image, 'data> {
+    image: &'image Image<'data>,
+    machine: Machine<'image, 'data>,
+    blocks: BTreeMap<Position, Block>,
+    waiting: BTreeSet<Position>,
+    visited: BTreeMap<u64, BTreeSet<StackAddress>>,
+    /// Instruction to go on with before any other block
+    current: Option<(u64, State)>,
+    /// Blocks that were followed, counting each round of a loop
+    pub followed: usize,
+    /// Most of these blocks
+    limit: usize,
+    /// Addresses of all instructions on the way
+    pub code: BTreeSet<u64>,
+}
+
+/// End of a straight piece of code
+pub struct End {
+    /// Address of its last instruction
+    pub address: u64,
+    /// Address after that instruction
+    pub next: u64,
+    pub exit: Exit,
+}
+
+/// Instruction that cannot be followed
+pub struct Stuck {
+    pub address: u64,
+    pub reason: GapReason,
+}
+
+/// Start of a block, where the stack pointer belongs to the position
+///
+/// A loop that moves the stack pointer is therefore followed round by round
+type Position = (u64, StackAddress);
+
+struct Block {
+    state: State,
+    rounds: usize,
+}
+
+impl<'image, 'data> Walk<'image, 'data> {
+    /// Starts at the first instruction of a function
+    ///
+    /// `limit` is the largest number of blocks, counting each round of a loop
+    pub fn new(image: &'image Image<'data>, start: u64, limit: usize) -> Self {
+        let mut walk = Self {
+            image,
+            machine: Machine::new(image),
+            blocks: BTreeMap::new(),
+            waiting: BTreeSet::new(),
+            visited: BTreeMap::new(),
+            current: None,
+            followed: 0,
+            limit,
+            code: BTreeSet::new(),
+        };
+        walk.enter(start, State::entry());
+
+        walk
+    }
+
+    /// Most bytes below the entry address that the followed instructions can use or reserve
+    pub fn depth(&self) -> u64 {
+        self.machine.depth
+    }
+
+    /// Goes on after a call, before any other block
+    pub fn resume(&mut self, address: u64, state: State) {
+        self.current = Some((address, state));
+    }
+
+    /// Follows the next straight piece of code, or returns nothing when all are done
+    ///
+    /// Without [`Self::enter`] or [`Self::resume`], nothing after the returned end is followed
+    pub fn advance(&mut self) -> Option<Result<End, Stuck>> {
+        let (address, state) = match self.current.take() {
+            Some(current) => current,
+            None => {
+                let position = self.waiting.pop_first()?;
+                if let Err(stuck) = self.count(position) {
+                    self.waiting.clear();
+                    return Some(Err(stuck));
+                }
+                (position.0, self.blocks[&position].state.clone())
+            }
+        };
+
+        Some(self.straight(address, state))
+    }
+
+    fn count(&mut self, (address, stack_pointer): Position) -> Result<(), Stuck> {
+        let reason = GapReason::Limit;
+        if self.followed == self.limit {
+            return Err(Stuck { address, reason });
+        }
+        self.followed += 1;
+        let depths = self.visited.entry(address).or_default();
+        depths.insert(stack_pointer);
+        if depths.len() > MAX_DEPTHS {
+            return Err(Stuck { address, reason });
+        }
+
+        Ok(())
+    }
+
+    fn straight(&mut self, start: u64, mut state: State) -> Result<End, Stuck> {
+        let stuck = |address, reason| Stuck { address, reason };
+        let code = self
+            .image
+            .code(start)
+            .ok_or_else(|| stuck(start, GapReason::InvalidCode))?;
+        let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
+        let mut other_decoder = Decoder::with_ip(64, code, start, DecoderOptions::AMD);
+        loop {
+            let instruction = decoder.decode();
+            let address = instruction.ip();
+            let elsewhere = other_decoder.decode();
+            if instruction.is_invalid() {
+                return Err(stuck(address, GapReason::InvalidCode));
+            }
+            // with a size prefix, AMD jumps and returns with 16 bits where Intel uses 64
+            if !instruction.eq_all_bits(&elsewhere) {
+                return Err(stuck(address, unsupported(&instruction)));
+            }
+            self.code.insert(address);
+            let flow = self.machine.run(&instruction, state);
+            match flow.map_err(|reason| stuck(address, reason))? {
+                Flow::Next(next) => state = next,
+                Flow::Leave(exit) => {
+                    return Ok(End {
+                        address,
+                        next: instruction.next_ip(),
+                        exit,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Adds a way to reach a block, which has to be followed again when it brings something new
+    pub fn enter(&mut self, address: u64, state: State) {
+        let Some(stack_pointer) = state.stack_pointer() else {
+            unreachable!("every instruction that loses the stack pointer is refused");
+        };
+        let position = (address, stack_pointer);
+        match self.blocks.entry(position) {
+            btree_map::Entry::Vacant(entry) => {
+                entry.insert(Block { state, rounds: 0 });
+            }
+            btree_map::Entry::Occupied(mut entry) => {
+                let block = entry.get_mut();
+                let joined = block
+                    .state
+                    .join(&state, address, block.rounds >= MAX_ROUNDS);
+                if joined == block.state {
+                    return;
+                }
+                block.state = joined;
+                block.rounds += 1;
+            }
+        }
+        self.waiting.insert(position);
+    }
+}

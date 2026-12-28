@@ -6,8 +6,8 @@ use iced_x86::{
 };
 
 use super::{
-    image::{Image, Word},
-    stack::GapReason,
+    gap::GapReason,
+    image::{Image, Import, Word},
     state::{Comparison, Limits, Relation, State},
     value::{MAX_KNOWN, StackAddress, Value, mask},
 };
@@ -20,14 +20,44 @@ const RED_ZONE: u64 = 128;
 pub enum Flow {
     /// The following instruction
     Next(State),
+    /// Somewhere else
+    Leave(Exit),
+}
+
+/// Where execution continues after the last instruction of a straight piece of code
+#[derive(Debug)]
+pub enum Exit {
     /// One of these addresses, each with what holds there
     Jump(Vec<(u64, State)>),
     /// One of these functions, and then the following instruction
     Call(Vec<u64>, State),
+    /// Code that this file does not show
+    Outside(Outside),
     /// The caller
     Return(State),
     /// Nothing, because the processor refuses the instruction each time
     Stop,
+}
+
+/// Call or jump whose target is not in this file or not known
+#[derive(Debug)]
+pub struct Outside {
+    /// Name that the loader looks up in other files, absent for a calculated target
+    pub import: Option<Import>,
+    /// Whether the target gets the address of the following instruction to return to
+    pub is_call: bool,
+    pub state: State,
+}
+
+impl Outside {
+    /// Says why the target cannot be followed
+    pub fn reason(&self) -> GapReason {
+        match &self.import {
+            Some(import) => GapReason::Import(import.name.clone()),
+            None if self.is_call => GapReason::IndirectCall,
+            None => GapReason::IndirectJump,
+        }
+    }
 }
 
 /// Follows single instructions and remembers how far they reach down
@@ -59,7 +89,7 @@ struct Parts {
 /// Loaded number, or the name of what is defined in another file
 enum Loaded {
     Value(Value),
-    Import(String),
+    Import(Import),
 }
 
 impl<'image, 'data> Machine<'image, 'data> {
@@ -83,45 +113,57 @@ impl<'image, 'data> Machine<'image, 'data> {
         {
             return Err(unsupported(instruction));
         }
-        let flow = match instruction.flow_control() {
+        let exit = match instruction.flow_control() {
             FlowControl::Next => {
                 self.plain(instruction, &mut state)?;
-                Flow::Next(state)
+                self.reserve(&state)?;
+                return Ok(Flow::Next(state));
             }
             FlowControl::UnconditionalBranch if instruction.is_jmp_short_or_near() => {
-                Flow::Jump(vec![(instruction.near_branch_target(), state)])
+                Exit::Jump(vec![(instruction.near_branch_target(), state)])
             }
             FlowControl::ConditionalBranch if instruction.is_jcc_short_or_near() => {
                 let target = instruction.near_branch_target();
-                Flow::Jump(branch(instruction, target, next, state))
+                Exit::Jump(branch(instruction, target, next, state))
             }
             FlowControl::IndirectBranch if instruction.is_jmp_near_indirect() => {
-                let targets = self.targets(instruction, &state, GapReason::IndirectJump)?;
-                let states = targets.into_iter().map(|target| (target, state.clone()));
-                Flow::Jump(states.collect())
+                match self.targets(instruction, &state)? {
+                    Ok(targets) => {
+                        let states = targets.into_iter().map(|target| (target, state.clone()));
+                        Exit::Jump(states.collect())
+                    }
+                    Err(import) => Exit::Outside(Outside {
+                        import,
+                        is_call: false,
+                        state,
+                    }),
+                }
             }
             FlowControl::Call if instruction.is_call_near() => {
-                Flow::Call(vec![instruction.near_branch_target()], state)
+                Exit::Call(vec![instruction.near_branch_target()], state)
             }
             FlowControl::IndirectCall if instruction.is_call_near_indirect() => {
-                let targets = self.targets(instruction, &state, GapReason::IndirectCall)?;
-                Flow::Call(targets, state)
+                match self.targets(instruction, &state)? {
+                    Ok(targets) => Exit::Call(targets, state),
+                    Err(import) => Exit::Outside(Outside {
+                        import,
+                        is_call: true,
+                        state,
+                    }),
+                }
             }
             FlowControl::Return if instruction.code() == Code::Retnq => {
                 if state.stack_pointer() != Some(StackAddress::ENTRY) {
                     return Err(GapReason::UnbalancedReturn);
                 }
-                Flow::Return(state)
+                Exit::Return(state)
             }
             // the processor refuses it again after a signal handler returns, unlike a breakpoint
-            FlowControl::Exception => Flow::Stop,
+            FlowControl::Exception => Exit::Stop,
             _ => return Err(unsupported(instruction)),
         };
-        if let Flow::Next(state) = &flow {
-            self.reserve(state)?;
-        }
 
-        Ok(flow)
+        Ok(Flow::Leave(exit))
     }
 
     /// Counts the space up to the stack pointer, used or not
@@ -148,12 +190,12 @@ impl<'image, 'data> Machine<'image, 'data> {
         Ok(())
     }
 
+    /// Finds all targets in this file, or at most the name that leads out of it
     fn targets(
         &mut self,
         instruction: &Instruction,
         state: &State,
-        unknown: GapReason,
-    ) -> Result<Vec<u64>, GapReason> {
+    ) -> Result<Result<Vec<u64>, Option<Import>>, GapReason> {
         let loaded = if instruction.op0_kind() == OpKind::Memory {
             let target = self.memory(instruction, state);
             self.touch(&target.lowest, state)?;
@@ -161,10 +203,11 @@ impl<'image, 'data> Machine<'image, 'data> {
         } else {
             Loaded::Value(state.register(instruction.op0_register()))
         };
-        match loaded {
-            Loaded::Value(value) => self.image.places(&value).map(<[_]>::to_vec).ok_or(unknown),
-            Loaded::Import(name) => Err(GapReason::Import(name)),
-        }
+
+        Ok(match loaded {
+            Loaded::Value(value) => self.image.places(&value).map(<[_]>::to_vec).ok_or(None),
+            Loaded::Import(import) => Err(Some(import)),
+        })
     }
 
     /// Calculates the address of the explicit memory operand
@@ -325,7 +368,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             match self.image.constant(place, size as usize) {
                 Some(Word::Number(number)) => numbers.push(number),
                 Some(Word::Address(address)) => addresses.push(address),
-                Some(Word::Import(name)) => return Loaded::Import(name),
+                Some(Word::Import(import)) => return Loaded::Import(import),
                 Some(Word::Unknown) | None => return Loaded::Value(state.hidden(&target.address)),
             }
         }

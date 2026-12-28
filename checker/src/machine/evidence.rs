@@ -1,16 +1,18 @@
 //! Joins the records of the driver with the executable that they describe
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
 use super::{
     build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitBuild, UnitRecord},
+    gap::{Gap, GapReason},
     image::{Image, ImageError, Word},
+    panic::{PanicAnswer, PanicReader},
     stack::{StackBound, bound},
     value::Value,
 };
-use crate::policy::{PackageName, RootPath, Target};
+use crate::policy::{Contract, PackageName, RootPath, Target};
 
 /// Bytes of the magic number, the build digest and the number of entries, before the pointer
 const HEADER: u64 = 48;
@@ -25,6 +27,8 @@ pub struct Artifact<'data> {
     executable: FileDigest,
     main: UnitBuild,
     entries: Vec<Entry>,
+    /// Compiler items that start a panic, by their address in this file
+    panic_starts: BTreeMap<u64, String>,
 }
 
 #[derive(Debug)]
@@ -32,7 +36,7 @@ struct Entry {
     package: PackageName,
     target: Target,
     name: RootPath,
-    limit: u64,
+    contract: Contract,
     address: u64,
 }
 
@@ -51,6 +55,21 @@ pub struct EntryStack {
     pub executable: FileDigest,
     /// Bound, or the reason why there is none
     pub stack: StackBound,
+    /// Addresses of all instructions that were followed, as the linker laid out the file
+    pub code: BTreeSet<u64>,
+}
+
+/// Panics of one entry in one executable
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryPanic {
+    /// Package that defines the entry
+    pub package: PackageName,
+    /// Library or executable of that package
+    pub target: Target,
+    /// Function in that crate
+    pub entry: RootPath,
+    /// Whether a call can start or resume a panic
+    pub answer: PanicAnswer,
     /// Addresses of all instructions that were followed, as the linker laid out the file
     pub code: BTreeSet<u64>,
 }
@@ -99,8 +118,10 @@ pub enum EvidenceError {
 
 /// Table that the driver put into a crate
 struct Table {
+    start: u64,
     build: BuildDigest,
-    addresses: Vec<u64>,
+    /// One slot for each function, where nothing stands for the address of another file
+    addresses: Vec<Option<u64>>,
 }
 
 impl<'data> Artifact<'data> {
@@ -143,25 +164,34 @@ impl<'data> Artifact<'data> {
         let image = Image::parse(bytes)?;
         let mut tables = tables(&image)?;
         let mut entries = Vec::new();
+        let mut panic_starts = BTreeMap::new();
         let builds = records.iter().map(|record| &record.build);
         for build in builds.filter(|build| build.is_part_of(main)) {
             let digest = build.digest();
-            let limits = build.limits().collect::<Vec<_>>();
+            let roots = build.entries().collect::<Vec<_>>();
+            let slots = roots.len() + build.panic_starts.len();
             let position = tables
                 .iter()
-                .position(|table| table.build == digest && table.addresses.len() == limits.len())
+                .position(|table| table.build == digest && table.addresses.len() == slots)
                 .ok_or_else(|| EvidenceError::Missing {
                     package: build.package.clone(),
                 })?;
             let table = tables.swap_remove(position);
-            let named = limits.into_iter().zip(table.addresses);
-            entries.extend(named.map(|((name, limit), address)| Entry {
-                package: build.package.clone(),
-                target: build.target.clone(),
-                name: name.clone(),
-                limit,
-                address,
-            }));
+            let (own, starts) = table.addresses.split_at(roots.len());
+            for (root, address) in roots.into_iter().zip(own) {
+                entries.push(Entry {
+                    package: build.package.clone(),
+                    target: build.target.clone(),
+                    name: root.path.clone(),
+                    contract: root.contract,
+                    // the linker puts every function of this crate into the file
+                    address: address.ok_or(EvidenceError::Table(table.start))?,
+                });
+            }
+            // a program that loads the standard library calls the names of that file instead
+            let starts = build.panic_starts.iter().zip(starts);
+            panic_starts
+                .extend(starts.filter_map(|(name, &address)| Some((address?, name.clone()))));
         }
         if let Some(table) = tables.first() {
             return Err(EvidenceError::Unrecorded(table.build));
@@ -172,6 +202,7 @@ impl<'data> Artifact<'data> {
             executable,
             main: main.clone(),
             entries,
+            panic_starts,
         })
     }
 
@@ -180,19 +211,50 @@ impl<'data> Artifact<'data> {
         build.is_part_of(&self.main)
     }
 
-    /// Follows the machine code of every entry, in the order of the records
+    /// Follows the machine code of every entry with a stack limit, in the order of the records
     pub fn stacks(&self) -> Vec<EntryStack> {
         self.entries
             .iter()
-            .map(|entry| {
+            .filter_map(|entry| {
+                let limit = entry.contract.stack?;
                 let (stack, code) = bound(&self.image, entry.address);
-                EntryStack {
+
+                Some(EntryStack {
                     package: entry.package.clone(),
                     target: entry.target.clone(),
                     entry: entry.name.clone(),
-                    limit: entry.limit,
+                    limit,
                     executable: self.executable,
                     stack,
+                    code,
+                })
+            })
+            .collect()
+    }
+
+    /// Follows the machine code of every entry with `no_panic`, in the order of the records
+    pub fn panics(&self) -> Vec<EntryPanic> {
+        let mut reader = PanicReader::new(&self.image, &self.panic_starts);
+        let has_own_handler = self.main.panic_starts.is_empty();
+        self.entries
+            .iter()
+            .filter(|entry| entry.contract.no_panic)
+            .map(|entry| {
+                let (answer, code) = if has_own_handler {
+                    let gap = Gap {
+                        reason: GapReason::PanicHandler,
+                        address: entry.address,
+                        path: vec![self.image.name(entry.address)],
+                    };
+                    (PanicAnswer::Unknown(gap), BTreeSet::new())
+                } else {
+                    reader.answer(entry.address)
+                };
+                EntryPanic {
+                    package: entry.package.clone(),
+                    target: entry.target.clone(),
+                    entry: entry.name.clone(),
+                    answer,
                     code,
                 }
             })
@@ -236,11 +298,15 @@ fn table(image: &Image<'_>, start: u64, end: u64) -> Option<Table> {
         image.initial(pointers, usize::try_from(size).ok()?)?;
         (pointers..pointers + size)
             .step_by(8)
-            .map(|slot| pointer(image, slot))
+            .map(|slot| match image.initial_word(slot)? {
+                Word::Import(_) => Some(None),
+                _ => pointer(image, slot).map(Some),
+            })
             .collect::<Option<_>>()?
     };
 
     Some(Table {
+        start,
         build: BuildDigest::from_table(*build),
         addresses,
     })

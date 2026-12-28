@@ -179,11 +179,11 @@ pub enum CommandError {
     Analysis(#[from] AnalysisError),
     /// The executable has nothing that `build` can judge
     #[error(
-        "no function in {0} has a stack limit. Add `budget(stack = <bytes>)` to a contract, or use `cargo build`"
+        "no function in {0} has a stack limit or `no_panic`. Add `budget(stack = <bytes>)` or `no_panic` to a contract, or use `cargo build`"
     )]
-    NoStackLimit(String),
+    NoExecutableClause(String),
     /// The records of the driver do not describe the finished executable
-    #[error("the stack limits cannot be judged in the finished executable")]
+    #[error("the contracts about the finished executable cannot be judged")]
     Evidence(#[from] EvidenceError),
     /// The report of `build` does not describe the file next to it
     #[error("the report does not match the executable")]

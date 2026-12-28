@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target};
+use crate::policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, Target};
 
 /// Environment variable with the path of a [`MachineRequest`]
 pub const MACHINE_REQUEST_ENV: &str = "BLOODLUST_MACHINE_REQUEST";
@@ -104,7 +104,7 @@ fn parse_hash(text: &str) -> Option<Hash> {
     Some(hash)
 }
 
-/// Crates whose stack limits need an executable, for every compiler process of the build
+/// Crates with contracts about an executable, for every compiler process of the build
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineRequest {
@@ -114,7 +114,7 @@ pub struct MachineRequest {
     pub units: Vec<UnitRequest>,
 }
 
-/// Crate whose functions with a stack limit stay in the executable
+/// Crate whose functions with such a contract stay in the executable
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitRequest {
@@ -181,9 +181,13 @@ pub struct UnitBuild {
     pub library: Option<String>,
     /// Compiler, options, sources and dependencies
     pub inputs: BuildInputs,
-    /// Every contract in the crate, where those with a stack limit have the slots of the table in
-    /// this order
+    /// Every contract in the crate, where those about the executable have the first slots of the
+    /// table in this order
     pub contracts: Vec<ExpectedRoot>,
+    /// Compiler items that start or resume every Rust panic, which have the remaining slots
+    ///
+    /// A library has none, and neither has a program with its own panic handler
+    pub panic_starts: Vec<String>,
 }
 
 impl UnitBuild {
@@ -193,11 +197,11 @@ impl UnitBuild {
         BuildDigest(Sha256::digest(text).into())
     }
 
-    /// Lists the functions with a stack limit, in the order of their slots
-    pub fn limits(&self) -> impl Iterator<Item = (&RootPath, u64)> {
+    /// Lists the contracts about the executable, in the order of their slots
+    pub fn entries(&self) -> impl Iterator<Item = &ExpectedRoot> {
         self.contracts
             .iter()
-            .filter_map(|root| Some((&root.path, root.contract.stack?)))
+            .filter(|root| root.contract.executable_clause().is_some())
     }
 
     /// Whether the compiler loaded this library for the executable, or it is that executable

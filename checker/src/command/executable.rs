@@ -1,4 +1,4 @@
-//! One finished executable, whose stack limits are judged in exactly its bytes
+//! One finished executable, whose stack limits and `no_panic` are judged in exactly its bytes
 
 use std::{
     fs, io,
@@ -106,8 +106,8 @@ fn judge(arguments: &BuildArguments) -> Result<BuildReport, CommandError> {
     }
     let report =
         ExecutableReport::judge(&bytes, &records, path.clone(), arguments.profile.clone())?;
-    if report.stacks().next().is_none() {
-        return Err(CommandError::NoStackLimit(format!(
+    if report.stacks().next().is_none() && report.panics().next().is_none() {
+        return Err(CommandError::NoExecutableClause(format!(
             "`{}` and the libraries of this workspace that are part of it",
             arguments.bin
         )));
@@ -311,11 +311,11 @@ fn differences(
     Ok((!targets.is_empty()).then_some(targets))
 }
 
-/// One reviewed file can cover several executables, so these limits belong to another one
+/// One reviewed file can cover several executables, so these contracts belong to another one
 fn not_built(reviewed: &[Entry], records: &[UnitRecord]) -> Vec<TargetIdentity> {
-    let has_limit = |entry: &&Entry| {
+    let has_clause = |entry: &&Entry| {
         let mut roots = entry.roots().into_iter().flatten();
-        roots.any(|root| root.contract.stack.is_some())
+        roots.any(|root| root.contract.executable_clause().is_some())
     };
     let is_built = |entry: &Entry| {
         records
@@ -325,7 +325,7 @@ fn not_built(reviewed: &[Entry], records: &[UnitRecord]) -> Vec<TargetIdentity> 
 
     reviewed
         .iter()
-        .filter(has_limit)
+        .filter(has_clause)
         .filter(|entry| !is_built(entry))
         .map(|entry| {
             let (package, target) = entry.identity();
