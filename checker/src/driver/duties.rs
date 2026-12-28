@@ -33,7 +33,7 @@ use rustc_middle::{
     mir::{
         AggregateKind, Body, CastKind, Const, ConstOperand, ConstValue, Local, Location,
         NonDivergingIntrinsic, Operand, Place, ProjectionElem, Promoted, Rvalue, SourceScope,
-        Statement, StatementKind, Terminator, TerminatorKind, UnevaluatedConst,
+        Statement, StatementKind, Terminator, TerminatorKind, UnevaluatedConst, WithRetag,
         interpret::GlobalId, visit::Visitor,
     },
     ty::{
@@ -2109,8 +2109,7 @@ fn raw_target<'tcx>(
     let mut union = None;
     for (base, element) in place.iter_projections().rev() {
         if element == ProjectionElem::Deref {
-            if !base.ty(&body.local_decls, tcx).ty.is_raw_ptr() || is_box_pointer(body, base.local)
-            {
+            if !through_raw_pointer(body, base.local) {
                 return None;
             }
             return Some(match union {
@@ -2128,21 +2127,47 @@ fn raw_target<'tcx>(
     None
 }
 
-/// The compiler reaches the content of a box through a raw pointer of its own
-fn is_box_pointer(body: &Body<'_>, pointer: Local) -> bool {
+/// Each box adds a compiler pointer and can split one place across two temporaries
+fn through_raw_pointer(body: &Body<'_>, mut pointer: Local) -> bool {
+    // after dereference separation only the first projection can be a dereference
+    for _ in body.local_decls.indices() {
+        if !body.local_decls[pointer].ty.is_raw_ptr() {
+            return false;
+        }
+        let Some(Rvalue::Cast(CastKind::BoxDerefTransmute, Operand::Copy(field), _)) =
+            single_assignment(body, pointer)
+        else {
+            return true;
+        };
+        let source = match single_assignment(body, field.local) {
+            Some(
+                Rvalue::CopyForDeref(place) | Rvalue::Use(Operand::Copy(place), WithRetag::No),
+            ) => place,
+            _ => field,
+        };
+        if !source.is_indirect() {
+            return false;
+        }
+        pointer = source.local;
+    }
+    // a cycle cannot prove that the write only goes through a box
+    true
+}
+
+/// Only a unique assignment identifies a compiler temporary
+fn single_assignment<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<&'a Rvalue<'tcx>> {
     let mut assignments = body
         .basic_blocks
         .iter()
         .flat_map(|data| &data.statements)
         .filter_map(|statement| match &statement.kind {
-            StatementKind::Assign(assignment) if assignment.0.as_local() == Some(pointer) => {
+            StatementKind::Assign(assignment) if assignment.0.as_local() == Some(local) => {
                 Some(&assignment.1)
             }
             _ => None,
-        })
-        .peekable();
-    assignments.peek().is_some()
-        && assignments.all(|value| matches!(value, Rvalue::Cast(CastKind::BoxDerefTransmute, ..)))
+        });
+    let source = assignments.next()?;
+    assignments.next().is_none().then_some(source)
 }
 
 /// Finds where a value entered a function, following moves from local to local

@@ -1680,3 +1680,50 @@ fn only_a_use_selects_the_associated_function_pointer() {
         }])
     );
 }
+
+#[test]
+fn raw_writes_continue_through_boxes() {
+    check_losses(
+        &Consumer::new("raw-boxes"),
+        r#"
+        use std::{mem::{ManuallyDrop, MaybeUninit}, ptr};
+        #[repr(C)]
+        pub union Slot<T> { full: ManuallyDrop<Option<T>>, empty: usize }
+        pub struct Field<T> { held: Box<T> }
+        pub fn lose(u: Up) {
+            let mut held = Box::new(Some(u));
+            // SAFETY: Slot has the layout of the option and zero represents None
+            unsafe { (**ptr::from_mut(&mut held).cast::<Box<Slot<Up>>>()).empty = 0 };
+            if let Some(u) = *held { u.abort() }
+        }
+        pub unsafe fn single(p: *mut Box<Slot<Up>>) { unsafe { (**p).empty = 0 } }
+        pub unsafe fn buffer(p: *mut Box<MaybeUninit<Up>>) {
+            unsafe { **p = MaybeUninit::uninit() }
+        }
+        pub unsafe fn field(p: *mut Field<Slot<Up>>) { unsafe { (*p).held.empty = 0 } }
+        pub unsafe fn double(p: *mut Box<Box<Slot<Up>>>) { unsafe { (***p).empty = 0 } }
+        pub unsafe fn plain(p: *mut Box<Slot<u8>>, q: *mut Box<MaybeUninit<u8>>,
+            r: *mut Field<Slot<u8>>, s: *mut Box<Box<Slot<u8>>>) {
+            unsafe {
+                (**p).empty = 0;
+                **q = MaybeUninit::uninit();
+                (*r).held.empty = 0;
+                (***s).empty = 0;
+            }
+        }
+        type Storage = Option<MaybeUninit<Up>>;
+        pub fn normal(mut held: Box<Storage>, mut field: Field<Storage>, borrowed: &mut Box<Storage>) {
+            *held = None;
+            *field.held = None;
+            **borrowed = None;
+        }
+    "#,
+        &[
+            ("::lose", "BL202"),
+            ("::single", "BL202"),
+            ("::buffer", "BL202"),
+            ("::field", "BL202"),
+            ("::double", "BL202"),
+        ],
+    );
+}
