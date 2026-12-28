@@ -830,15 +830,23 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if trust == Trust::Reviewed {
             return;
         }
-        let is_raw = place.iter_projections().any(|(base, element)| {
-            element == ProjectionElem::Deref
-                && base.ty(&body.local_decls, tcx).ty.is_raw_ptr()
-                && !is_box_pointer(body, base.local)
-        });
-        if is_raw {
-            let ty = place.ty(&body.local_decls, tcx).ty;
-            let point = self.point(body, span, passage, Operation::Constant(ty), None);
-            self.raw_write(self.instantiate(ty), "write through a raw pointer", &point);
+        match raw_target(tcx, body, place) {
+            None => {}
+            Some(RawTarget::Value(ty)) => {
+                let point = self.point(body, span, passage, Operation::Constant(ty), None);
+                self.raw_write(self.instantiate(ty), "write through a raw pointer", &point);
+            }
+            Some(RawTarget::Union(ty)) => {
+                // an overlapping field can be overwritten even when the new value is just a number
+                if self.asks(ty, View::Storage) {
+                    let point = self.point(body, span, passage, Operation::Constant(ty), None);
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                        "write through a raw pointer to a union".to_owned(),
+                        point,
+                    );
+                }
+            }
         }
     }
 
@@ -1235,6 +1243,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 use rustc_middle::mir::InlineAsmOperand;
 
                 for operand in operands {
+                    if let InlineAsmOperand::Out { place: Some(place), .. }
+                    | InlineAsmOperand::InOut { out_place: Some(place), .. } = operand
+                    {
+                        self.store(body, *place, caller.trust, passage, span);
+                    }
                     if let InlineAsmOperand::In { value, .. }
                     | InlineAsmOperand::InOut {
                         in_value: value, ..
@@ -1843,6 +1856,43 @@ impl<'tcx> Visitor<'tcx> for ConstantOperands<'tcx> {
     fn visit_const_operand(&mut self, constant: &ConstOperand<'tcx>, _: Location) {
         self.0.push(*constant);
     }
+}
+
+/// A union shares storage across all its fields
+enum RawTarget<'tcx> {
+    Value(Ty<'tcx>),
+    Union(Ty<'tcx>),
+}
+
+/// The outermost union between the last dereference and the destination shares the written bytes
+fn raw_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    place: Place<'tcx>,
+) -> Option<RawTarget<'tcx>> {
+    if !place.is_indirect() {
+        return None;
+    }
+    let mut union = None;
+    for (base, element) in place.iter_projections().rev() {
+        if element == ProjectionElem::Deref {
+            if !base.ty(&body.local_decls, tcx).ty.is_raw_ptr() || is_box_pointer(body, base.local)
+            {
+                return None;
+            }
+            return Some(match union {
+                Some(ty) => RawTarget::Union(ty),
+                None => RawTarget::Value(place.ty(&body.local_decls, tcx).ty),
+            });
+        }
+        if matches!(element, ProjectionElem::Field(..)) {
+            let parent = base.ty(&body.local_decls, tcx).ty;
+            if parent.ty_adt_def().is_some_and(|adt| adt.is_union()) {
+                union = Some(parent);
+            }
+        }
+    }
+    None
 }
 
 /// The compiler reaches the content of a box through a raw pointer of its own

@@ -1021,3 +1021,62 @@ fn sorting_reports_the_drop_and_the_raw_access_separately() {
         ],
     );
 }
+
+#[test]
+fn raw_writes_reach_the_outermost_union() {
+    check_losses(
+        &Consumer::new("raw-union"),
+        r#"
+        use std::{arch::asm, mem::ManuallyDrop, ptr};
+        #[repr(C)]
+        pub union Slot { full: ManuallyDrop<Option<Up>>, empty: usize, inner: Word, pair: Pair }
+        #[derive(Clone, Copy)]
+        pub union Word { bits: usize, bytes: [u8; 8] }
+        #[derive(Clone, Copy)]
+        pub struct Pair { bits: usize }
+        pub struct Record { slot: Slot, sibling: usize }
+        fn zero() -> usize { 0 }
+        pub fn lose(u: Up) {
+            let mut held = Some(u);
+            // SAFETY: Slot has the layout of the option and zero represents None
+            unsafe { (*ptr::from_mut(&mut held).cast::<Slot>()).empty = 0 };
+            if let Some(u) = held { u.abort() }
+        }
+        pub unsafe fn nested(p: *mut Slot) { unsafe { (*p).inner.bits = 0 } }
+        pub unsafe fn record(p: *mut Record) { unsafe { (*p).slot.empty = 0 } }
+        pub unsafe fn array(p: *mut [Slot; 2]) { unsafe { (*p)[1].empty = 0 } }
+        pub unsafe fn pair(p: *mut Slot) { unsafe { (*p).pair.bits = 0 } }
+        pub unsafe fn result(p: *mut Slot) { unsafe { (*p).empty = zero() } }
+        pub unsafe fn output(p: *mut Slot) {
+            unsafe { asm!("xor {0}, {0}", out(reg) (*p).empty) }
+        }
+        pub unsafe fn both(p: *mut Slot) {
+            unsafe { asm!("xor {0}, {0}", inout(reg) 0usize => (*p).empty) }
+        }
+        pub unsafe fn plain(p: *mut Word) { unsafe { (*p).bits = 0 } }
+        pub unsafe fn adjacent(p: *mut Record) { unsafe { (*p).sibling = 0 } }
+        pub fn borrowed(p: &mut Slot, record: &mut Record, array: &mut [Slot; 2]) {
+            p.empty = 0;
+            record.slot.empty = 0;
+            array[1].empty = 0;
+            unsafe {
+                p.inner.bits = 0;
+                p.pair.bits = 0;
+                p.empty = zero();
+                asm!("xor {0}, {0}", out(reg) p.empty);
+                asm!("xor {0}, {0}", inout(reg) 0usize => p.empty);
+            }
+        }
+        "#,
+        &[
+            ("::lose", "BL202"),
+            ("::nested", "BL202"),
+            ("::record", "BL202"),
+            ("::array", "BL202"),
+            ("::pair", "BL202"),
+            ("::result", "BL202"),
+            ("::output", "BL202"),
+            ("::both", "BL202"),
+        ],
+    );
+}
