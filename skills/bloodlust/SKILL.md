@@ -1,21 +1,28 @@
 ---
 name: bloodlust
-description: "Use in Rust projects that depend on Bloodlust, or that need declared services, heap limits or resources that must be finished. Design, write, check and review the code."
+description: "Use for all Rust work in projects that depend on Bloodlust, or that need declared services, heap limits or resources that must be finished."
 license: Apache-2.0
 ---
 
 # Bloodlust
 
-Written for Bloodlust 0.3.3. First read the version of `bloodlust` in `Cargo.lock`. For any other version, follow [docs.rs](https://docs.rs/bloodlust) and that version's tag on [GitHub](https://github.com/praveenperera/bloodlust/tags).
+Written for Bloodlust 0.3.3. Check `Cargo.lock`. For another version, use [docs.rs](https://docs.rs/bloodlust) and its [tag](https://github.com/praveenperera/bloodlust/tags).
 
-Choose algorithms, data structures and ownership for the full workload before placing contracts. Compare allocation frequency with retained memory. Parse input once into types. Do I/O in the caller, and pass times, bytes and buffers as arguments. Measure end-to-end time and peak memory.
+Design for the whole workload, then place contracts where a regression would hurt.
 
-Open only the guide you need.
+- Parse input once into types. Return typed errors.
+- Do I/O in the caller. Pass in times, bytes and buffers.
+- Remove repeated work. Prefer slices and indices.
+- Reuse buffers in hot loops, but cap what they retain.
+- Use fast hashers for trusted keys only.
+- Measure before you claim a gain.
 
-- [Design](references/design.md) for ownership, storage, services and resources.
-- [Contracts](references/contracts.md) to choose, set up or repair a contract or budget.
-- [Checking](references/checking.md) to run `cargo bloodlust` or read its result.
+Open only what you need.
 
-Say what each result covers. Types hold for all safe code. A runtime budget covers the calls that ran. A checker pass covers one target, profile and feature set. Unknown is never a pass.
+- [Design](references/design.md): types, APIs, errors, ownership, services, resources
+- [Performance](references/performance.md): algorithms, layout, hashing, memory, timing
+- [Contracts](references/contracts.md): choose, set up, repair
+- [Checking](references/checking.md): run the checker, read results
+- [Testing](references/testing.md): tests, unsafe code, proofs
 
-Fix the code before you change its contract.
+Runtime budgets cover the calls that ran. A checker pass covers one build configuration. Unknown is never a pass. Fix the code before you change its contract.
