@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- Generated checks compile with `#![deny(unused_qualifications)]`
 - `requires` alone keeps the body’s source positions. A failed check points to the contract unless the function has `#[track_caller]`. `deterministic` rejects reads of the contract caller’s location
 - An input check reads the parameter even when the body declares or imports a constant with the same name
 - A condition on a function with two parameters of the same name now gives a compile error, even when a macro made the two names distinct to Rust

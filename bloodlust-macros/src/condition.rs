@@ -68,12 +68,14 @@ impl Scalar {
         }
     }
 
-    fn primitive(self, span: Span) -> TokenStream {
+    fn primitive(self) -> TokenStream {
         let name = match self {
             Self::Bool => "bool",
             Self::Int(name) => name,
             Self::Literal => "i32",
         };
+        // generated paths must not trigger lints on the user’s parameter or literal
+        let span = Span::mixed_site();
         let name = Ident::new(name, span);
         quote_spanned!(span=> __bloodlust_std::primitive::#name)
     }
@@ -191,7 +193,7 @@ impl<'a> Scope<'a> {
             }
             (
                 Scalar::Int("usize"),
-                quote_spanned!(span=> <[_]>::len(#name)),
+                quote_spanned!(Span::mixed_site()=> <[_]>::len(#name)),
             )
         } else {
             (
@@ -200,7 +202,7 @@ impl<'a> Scope<'a> {
             )
         };
         // an assignment to an absolute primitive rejects even a local type named u32
-        let primitive = ty.primitive(span);
+        let primitive = ty.primitive();
         self.snapshots.insert(
             key,
             quote_spanned!(span=> let #snapshot: #primitive = #value;),
@@ -396,9 +398,10 @@ impl Term {
             Node::Value(value) => quote!(#value),
             Node::Integer(n) => {
                 // the consumer can disable overflowing_literals, and usize has the target width
-                let ty = expected.primitive(span);
+                let ty = expected.primitive();
+                let wide = Scalar::Int("u128").primitive();
                 quote_spanned!(span=> const {
-                    __bloodlust_std::assert!(#n <= #ty::MAX as __bloodlust_std::primitive::u128,
+                    __bloodlust_std::assert!(#n <= #ty::MAX as #wide,
                         "condition literal out of range, use a wider type");
                     #n as #ty
                 })
@@ -408,10 +411,10 @@ impl Term {
                 quote!(!(#a))
             }
             Node::From(a) => {
-                let to = self.ty.primitive(span);
-                let from = a.ty.primitive(a.span);
+                let to = self.ty.primitive();
+                let from = a.ty.primitive();
                 let a = a.emit(a.ty);
-                quote_spanned!(span=> <#to as __bloodlust_std::convert::From<#from>>::from(#a))
+                quote_spanned!(Span::mixed_site()=> <#to as __bloodlust_std::convert::From<#from>>::from(#a))
             }
             Node::Binary(ty, a, op, b) => {
                 let a = a.emit(*ty);
@@ -419,7 +422,7 @@ impl Term {
                 quote!((#a #op #b))
             }
             Node::Arithmetic(method, a, b) => {
-                let ty = expected.primitive(span);
+                let ty = expected.primitive();
                 let method = Ident::new(method, span);
                 let a = a.emit(expected);
                 let b = b.as_ref().map(|b| {
@@ -554,13 +557,13 @@ impl Conditions {
             let text = normalized(closure.to_token_stream());
             let message = format!("bloodlust: {} ensures({text})", sig.ident);
             let result = scalar(output).map(|ty| {
-                let primitive = ty.primitive(output.span());
+                let primitive = ty.primitive();
                 quote_spanned!(span=> let __bloodlust_out: #primitive = __bloodlust_result;)
             });
             // even a parameter absent from the predicate must not hide ownership behind a primitive name
             let inputs = scope.args.values().filter_map(|arg| {
                 let name = arg.name;
-                let ty = scalar(arg.ty)?.primitive(arg.ty.span());
+                let ty = scalar(arg.ty)?.primitive();
                 Some(quote_spanned!(span=> let _: #ty = #name;))
             });
             let body = quote_spanned!(span=>

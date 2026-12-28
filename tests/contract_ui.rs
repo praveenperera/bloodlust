@@ -18,7 +18,7 @@ use crate::json::Json;
 mod json;
 
 const REJECTED_CASES: usize = 44;
-const ACCEPTED_CASES: usize = 7;
+const ACCEPTED_CASES: usize = 8;
 const MARKER_CASES: usize = 19;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable
