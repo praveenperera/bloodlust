@@ -18,7 +18,7 @@ use crate::json::Json;
 mod json;
 
 const REJECTED_CASES: usize = 44;
-const ACCEPTED_CASES: usize = 9;
+const ACCEPTED_CASES: usize = 10;
 const MARKER_CASES: usize = 19;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable
@@ -61,6 +61,17 @@ impl Workspace {
         for (name, source) in sources("fail") {
             workspace.write(&format!("reject/src/bin/{name}.rs"), &source);
         }
+
+        workspace.package("literal", "2024", &runtime, "");
+        workspace.write(
+            "literal/src/main.rs",
+            r#"
+            #![allow(overflowing_literals)]
+            #[bloodlust::contract(requires(n < 128))]
+            fn check(n: i8) {}
+            fn main() { check(1); }
+        "#,
+        );
 
         for edition in ["2021", "2024"] {
             let accept = format!("accept-{edition}");
@@ -197,7 +208,7 @@ struct Target {
 struct Diagnostic {
     level: String,
     message: String,
-    /// The primary span, absent only for a summary such as the number of errors
+    /// The primary span, absent for summaries and spans inside the compiler
     span: Option<Span>,
 }
 
@@ -257,6 +268,7 @@ impl From<&Json> for Diagnostic {
                 .elements()
                 .iter()
                 .find(is_primary)
+                .filter(|span| !span.field("text").elements().is_empty())
                 .map(Span::from),
         }
     }
@@ -379,6 +391,20 @@ fn accepted_contracts_build_cleanly_in_both_editions() {
             run(executable);
         }
     }
+}
+
+#[test]
+fn a_positive_literal_above_the_maximum_is_still_an_error() {
+    let build = WORKSPACE.cargo("literal", &["build"], None);
+    assert!(!build.succeeded);
+    assert!(
+        build.targets["literal"]
+            .diagnostics
+            .iter()
+            .any(|d| d.level == "error" && d.message.contains("condition literal out of range")),
+        "{:?}",
+        build.targets["literal"].diagnostics
+    );
 }
 
 #[test]

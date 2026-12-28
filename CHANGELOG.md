@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- Conditions accept the smallest signed integer of each type, including `-128i8`
 - Conditions accept primitive and slice types passed through a macro’s `$t:ty` argument
 - Generated checks compile with `#![deny(unused_qualifications)]`
 - `requires` alone keeps the body’s source positions. A failed check points to the contract unless the function has `#[track_caller]`. `deterministic` rejects reads of the contract caller’s location

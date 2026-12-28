@@ -327,10 +327,9 @@ impl<'a> Scope<'a> {
                     UnOp::Not(_) if value.ty == Scalar::Bool => {
                         (Scalar::Bool, Node::Not(Box::new(value)))
                     }
-                    UnOp::Neg(_) if value.ty != Scalar::Bool => (
-                        value.ty,
-                        Node::Arithmetic("checked_neg", Box::new(value), None),
-                    ),
+                    UnOp::Neg(_) if value.ty != Scalar::Bool => {
+                        (value.ty, Node::Negate(Box::new(value)))
+                    }
                     _ => return Err(unsupported()),
                 }
             }
@@ -362,7 +361,7 @@ impl<'a> Scope<'a> {
                             BinOp::Rem(_) => "checked_rem",
                             _ => return Err(unsupported()),
                         };
-                        (ty, Node::Arithmetic(method, left, Some(right)))
+                        (ty, Node::Arithmetic(method, left, right))
                     }
                     _ => return Err(unsupported()),
                 }
@@ -385,7 +384,8 @@ enum Node {
     Not(Box<Term>),
     From(Box<Term>),
     Binary(Scalar, Box<Term>, TokenStream, Box<Term>),
-    Arithmetic(&'static str, Box<Term>, Option<Box<Term>>),
+    Negate(Box<Term>),
+    Arithmetic(&'static str, Box<Term>, Box<Term>),
 }
 
 impl Term {
@@ -394,7 +394,7 @@ impl Term {
             Node::Value(_) | Node::Integer(_) => false,
             Node::Not(a) | Node::From(a) => a.checked(),
             Node::Binary(_, a, _, b) => a.checked() || b.checked(),
-            Node::Arithmetic(..) => true,
+            Node::Negate(_) | Node::Arithmetic(..) => true,
         }
     }
 
@@ -427,22 +427,40 @@ impl Term {
                 let b = b.emit(*ty);
                 quote!((#a #op #b))
             }
+            Node::Negate(a) => {
+                let ty = expected.primitive();
+                // the magnitude of MIN is one greater than MAX. Check it before narrowing
+                // and apply the sign in the same constant, even for a target-sized isize
+                if let Node::Integer(n) = a.kind
+                    && !matches!(expected, Scalar::Int(name) if name.starts_with('u'))
+                {
+                    let wide = Scalar::Int("u128").primitive();
+                    return quote_spanned!(span=> const {
+                        __bloodlust_std::assert!(#n <= #ty::MAX as #wide + 1,
+                            "condition literal out of range, use a wider type");
+                        (#n as #ty).wrapping_neg()
+                    });
+                }
+                let a = a.emit(expected);
+                checked(quote!(#ty::checked_neg(#a)))
+            }
             Node::Arithmetic(method, a, b) => {
                 let ty = expected.primitive();
                 let method = Ident::new(method, span);
                 let a = a.emit(expected);
-                let b = b.as_ref().map(|b| {
-                    let b = b.emit(expected);
-                    quote!(,#b)
-                });
-                // overflow makes the whole predicate false, even below ! or on the left of ||
-                quote_spanned!(Span::mixed_site()=> (match #ty::#method(#a #b) {
-                    __bloodlust_std::option::Option::Some(__bloodlust_value) => __bloodlust_value,
-                    __bloodlust_std::option::Option::None => break 'bloodlust_condition false,
-                }))
+                let b = b.emit(expected);
+                checked(quote!(#ty::#method(#a, #b)))
             }
         }
     }
+}
+
+// overflow makes the whole predicate false, even below ! or on the left of ||
+fn checked(operation: TokenStream) -> TokenStream {
+    quote_spanned!(Span::mixed_site()=> (match #operation {
+        __bloodlust_std::option::Option::Some(__bloodlust_value) => __bloodlust_value,
+        __bloodlust_std::option::Option::None => break 'bloodlust_condition false,
+    }))
 }
 
 /// The normalized expressions are also the identities carried by the marker
