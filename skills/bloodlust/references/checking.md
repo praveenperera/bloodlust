@@ -229,7 +229,7 @@ help: restore the contracts, or review the change and update the expectation fil
 result: not judged, the contracts differ from the expectation file
 ```
 
-`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed. One `bloodlust::linear::Duty` entry covers all versions. Check the `subject` of each finding. For an unreviewed version, check which dependency brings it in.
+`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed. One `bloodlust::linear::Duty` entry covers all versions. A re-export of the same definition does not add a second finding. Check the `subject` of each finding. For an unreviewed version, check which dependency brings it in.
 
 ## Stack limits
 

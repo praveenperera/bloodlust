@@ -68,11 +68,13 @@ pub fn check(
     let walker = Walker::new(tcx, ExpansionLimits::DEFAULT);
     let mut judged = Judged::default();
     let mut follow_duty = false;
+    let mut seen = HashSet::new();
     // each definition gets a separate walk. A shorter route to another type must not hide a loss
     for duty in tcx
         .crates(())
         .iter()
         .filter_map(|&krate| find_duty(&walker, krate))
+        .filter(|duty| seen.insert(duty.id))
     {
         let types = Types::new(tcx, duty.id, &walker.rules);
         let named = types.occur();
@@ -155,7 +157,7 @@ fn find_duty(walker: &Walker<'_>, krate: CrateNum) -> Option<DutyType> {
         export
     };
     // a generic destructor could be a different one for each argument
-    let has_one_destructor = tcx.def_kind(export) == DefKind::Struct
+    let has_one_destructor = tcx.def_kind(id) == DefKind::Struct
         && tcx.adt_destructor(id).is_some()
         && tcx.generics_of(id).is_empty();
 

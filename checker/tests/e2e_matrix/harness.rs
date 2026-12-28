@@ -1459,6 +1459,33 @@ fn received_duty_from_another_runtime_is_never_silent() {
     .unwrap();
     let (result, _) = batch_command(&root, "check", &selected, 0);
     assert_eq!(result["report"]["obligations"]["outcome"], "pass");
+
+    // a compatibility release can export the exact same definition as the current runtime
+    write(
+        "other",
+        "name='bloodlust'\n[dependencies]\nreal={package='bloodlust',path='../consumer'}",
+        "pub use real::linear;",
+    );
+    write(
+        "bridge",
+        "name='bridge'\n[dependencies]\nbloodlust={path='../other'}",
+        "pub fn give() -> bloodlust::linear::Duty { bloodlust::linear::Duty::new() }",
+    );
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn once() { drop(bloodlust::linear::Duty::new()) }
+         pub fn two() { bridge::give().fulfil() }",
+    )
+    .unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let (result, text) = batch_command(&root, "check", &selected, 1);
+    let findings = result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(findings.len(), 1, "{text}");
+    assert_eq!(findings[0]["code"], "BL103");
+    assert_eq!(findings[0]["function"], "app::once");
+    assert_eq!(findings[0]["subject"], duty);
 }
 
 #[test]
