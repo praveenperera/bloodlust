@@ -599,3 +599,15 @@ pub fn box_round_trip(value: Box<AtomicU32>) -> u32 {
     // SAFETY: the pointer came from this box and ownership transfers once
     (*unsafe { Box::from_raw(raw) }).into_inner()
 }
+
+/// Reports a short input with a fixed error message
+#[contract(effects(), deterministic)]
+pub fn exact(mut src: &[u8], dst: &mut [u8]) -> std::io::Result<()> {
+    std::io::Read::read_exact(&mut src, dst)
+}
+
+/// Reports a short output with a fixed error message
+#[contract(effects(), deterministic)]
+pub fn write_slice(mut dst: &mut [u8], src: &[u8]) -> std::io::Result<()> {
+    std::io::Write::write_all(&mut dst, src)
+}

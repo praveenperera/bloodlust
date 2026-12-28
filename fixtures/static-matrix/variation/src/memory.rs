@@ -395,3 +395,34 @@ pub fn field_escape(node: &Node<'_>) -> *const usize {
 pub fn field_library(value: &Rc<u32>) -> *const u32 {
     Rc::as_ptr(value)
 }
+
+/// Compares compiler type identifiers
+#[contract(effects(), deterministic)]
+pub fn type_id<T: 'static>() -> bool {
+    std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>()
+}
+
+static WORDS: [&str; 3] = ["low", "middle", "high"];
+
+/// Reads an interior element and a suffix from the same allocation
+#[contract(effects(), deterministic)]
+pub fn table_views() -> usize {
+    const MIDDLE: &&str = &WORDS[1];
+    const TAIL: &[&str] = WORDS.split_at(1).1;
+    MIDDLE.len() + TAIL[1].len()
+}
+
+/// Reads a pointer niche inside a tagged result
+#[contract(effects(), deterministic)]
+pub fn enum_table(index: usize) -> Option<&'static str> {
+    static TABLE: [Result<Option<&str>, u32>; 3] = [Ok(Some("text")), Ok(None), Err(7)];
+    TABLE[index].ok().flatten()
+}
+
+/// The active variant hides an address in a word
+#[contract(effects(), deterministic)]
+pub fn enum_address() -> Result<MaybeUninit<usize>, &'static str> {
+    // SAFETY: the destination can hold any bit pattern
+    const HIDDEN: Result<MaybeUninit<usize>, &str> = Ok(unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) });
+    HIDDEN
+}

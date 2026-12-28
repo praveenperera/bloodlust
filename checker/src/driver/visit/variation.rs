@@ -475,6 +475,20 @@ impl<'tcx> Walker<'tcx> {
         span: Span,
     ) -> Option<Storage> {
         let value = value?;
+        // the pinned I/O constants encode a static SimpleMessage as a pointer to ()
+        if let Const::Unevaluated(item, _) = value
+            && item.promoted.is_none()
+            && matches!(
+                self.rules.trusted_key(item.def).as_deref(),
+                Some(
+                    "core::io::error::Error::READ_EXACT_EOF"
+                        | "core::io::error::Error::WRITE_ALL_EOF"
+                        | "core::io::error::Error::INVALID_UTF8"
+                )
+            )
+        {
+            return Some(Storage::Fixed);
+        }
         let evaluated = match value {
             Const::Val(value, _) => Some(value),
             Const::Ty(..) | Const::Unevaluated(..) => value.eval(self.tcx, env, span).ok(),
@@ -567,6 +581,7 @@ fn is_fixed<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool
             ty::FnDef(..) => {}
             ty::Tuple(fields) => pending.extend(fields.iter()),
             ty::Array(inner, _) | ty::Slice(inner) | ty::Pat(inner, _) => pending.push(inner),
+            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::TypeId) => {}
             ty::Adt(adt, args) if !adt.is_union() && !adt.is_unsafe_cell() => {
                 for field in adt.all_fields() {
                     let field = field.ty(tcx, args);

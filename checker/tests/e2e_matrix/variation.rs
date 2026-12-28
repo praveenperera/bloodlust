@@ -17,6 +17,22 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    generic(holds("crate::memory::type_id<T>", Area::Variation), &[]),
+    holds("crate::memory::table_views", Area::Variation),
+    holds("crate::memory::enum_table", Area::Variation),
+    breaks(
+        "crate::memory::enum_address",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "HIDDEN"),
+        )],
+    ),
+    holds("crate::exact", Area::Variation),
+    holds("crate::write_slice", Area::Variation),
     holds("crate::cell_view", Area::Variation),
     holds("crate::box_round_trip", Area::Variation),
     breaks(
