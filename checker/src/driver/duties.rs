@@ -594,7 +594,10 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             }
             Rvalue::Cast(CastKind::Transmute, operand, target) if trust == Trust::Checked => {
                 let source = operand.ty(&body.local_decls, tcx);
-                if self.asks(source, View::Holds) && !self.asks(*target, View::Holds) {
+                // a different field can keep the target's destructor alive
+                let unchanged =
+                    matches!(self.instantiate((source, *target)), Some((from, to)) if from == to);
+                if !unchanged && self.asks(source, View::Holds) {
                     let point = self.point(
                         body,
                         span,
@@ -713,11 +716,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 if from == to {
                     return;
                 }
-                let is_erased =
-                    self.asks_directly(from, View::Holds) && !self.asks_directly(to, View::Holds);
-                if is_erased && trust == Trust::Checked {
-                    self.escape(Escape::TypeErasure, printed(to), point.clone());
-                }
                 let env = self.walk.walker.env(context);
                 let Some(Coercion {
                     value,
@@ -734,6 +732,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 let ty::Dynamic(predicates, _) = *object.kind() else {
                     return;
                 };
+                // only the changed tail is erased, regardless of what its siblings own
+                let is_erased = !is_lent && self.asks_directly(value, View::Holds);
+                if is_erased && trust == Trust::Checked {
+                    self.escape(Escape::TypeErasure, printed(to), point.clone());
+                }
                 // an object of another object has the methods that were judged when that was created
                 if value.is_trait() {
                     return;
@@ -1266,6 +1269,21 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         match summary(&key) {
             None => Applied::Visit(trust),
             Some(Summary::Keeps) => Applied::Visit(Trust::Reviewed),
+            Some(Summary::CopiesStorage) => {
+                if trust == Trust::Checked
+                    && instance
+                        .args
+                        .types()
+                        .any(|ty| self.asks_directly(ty, View::Holds))
+                {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                        key,
+                        point.clone(),
+                    );
+                }
+                Applied::Done
+            }
             Some(Summary::Joins) => Applied::Done,
             Some(Summary::Escapes(escape)) => {
                 if trust == Trust::Checked

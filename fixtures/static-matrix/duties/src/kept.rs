@@ -551,3 +551,9 @@ pub fn future_in_itself() {
     }
     matrix_helper::block_on(count(3))
 }
+
+pub fn same_representation(value: Up) {
+    // SAFETY: the input and output types are identical
+    let value = unsafe { mem::transmute::<Up, Up>(value) };
+    value.abort()
+}

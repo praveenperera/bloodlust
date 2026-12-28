@@ -115,3 +115,13 @@ pub fn object_for_dependency() {
     // the library could call any object there, also one of its own
     matrix_helper::give_object(&End)
 }
+
+pub fn copy_duty(duty: &Duty) -> Duty {
+    // SAFETY: both types are Duty, whose only field is a shared reference
+    unsafe { mem::transmute_copy(duty) }
+}
+
+pub fn read_duty(duty: &Duty) -> Duty {
+    // SAFETY: the reference is valid and Duty contains only a shared reference
+    unsafe { ptr::read(duty) }
+}

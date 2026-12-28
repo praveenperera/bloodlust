@@ -133,3 +133,22 @@ pub fn once_static() {
 pub fn thread_local_static() {
     thread_local! { static LOCAL: RefCell<Option<Up>> = const { RefCell::new(None) }; }
 }
+
+pub fn transmute_with_spare() {
+    #[repr(C)]
+    struct Open(Option<Duty>, Duty);
+    #[repr(C)]
+    struct Hidden(Option<Duty>, ManuallyDrop<Duty>);
+    let open = Open(None, Duty::new());
+    // SAFETY: ManuallyDrop preserves the layout and validity of the second field
+    let Hidden(spare, _) = unsafe { mem::transmute::<Open, Hidden>(open) };
+    if let Some(duty) = spare {
+        duty.fulfil()
+    }
+}
+
+pub fn erase_tail() -> Box<Pair<dyn Any>> {
+    Box::new(Pair(None, up()))
+}
+
+struct Pair<T: ?Sized>(Option<Up>, T);

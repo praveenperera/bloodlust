@@ -11,6 +11,8 @@ use bloodlust_checker::graph::duty::Escape;
 pub enum Summary {
     /// It returns, stores or visibly drops each of them, also where its body uses raw memory
     Keeps,
+    /// A bitwise copy does not say which copy owns the value
+    CopiesStorage,
     /// It gives them away without an end
     Escapes(Escape),
     /// It can make a collection forget what is inside, through a reference to the collection
@@ -67,6 +69,10 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
         Summary::Escapes(Escape::RawOwnership),
     ),
     ("core::ptr::write", Summary::Escapes(Escape::RawOwnership)),
+    ("core::mem::transmute_copy", Summary::CopiesStorage),
+    ("core::ptr::read", Summary::CopiesStorage),
+    ("core::ptr::read_unaligned", Summary::CopiesStorage),
+    ("core::ptr::read_volatile", Summary::CopiesStorage),
     (
         "alloc::rcs::rc::Rc::new",
         Summary::Escapes(Escape::SharedOwnership),
