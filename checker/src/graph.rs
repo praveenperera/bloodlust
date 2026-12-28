@@ -21,8 +21,8 @@ use crate::{
 use crate::{
     policy::{Contract, RootPath, RuleId, Service, ServiceSet},
     report::{
-        DiagnosticCode, Evidence, Finding, Inferred, MAX_WITNESSES, RootReport, Violation, Witness,
-        WitnessStep,
+        DiagnosticCode, Evidence, Finding, Inferred, LimitPlaces, MAX_WITNESSES, RootReport,
+        Violation, Witness, WitnessStep,
     },
 };
 
@@ -213,6 +213,12 @@ pub enum Fact {
     MayWait,
     /// The operation is a listed source of variation
     MayVary,
+    /// The operation counts as a logical copy
+    ///
+    /// Control flow decides how often it runs, the graph only knows where it is
+    MayCopy,
+    /// The operation creates a step budget
+    NewBudget,
     /// The operation can do something that was not established
     Unknown(Unknown),
 }
@@ -1090,7 +1096,7 @@ fn local_facts(node: &Node) -> Inferred {
     #[cfg_attr(verus_only, verus_spec(iter => invariant
         proof::is_sound(facts),
         proof::iterates(iter.seq(), sources@),
-        forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> fact != Fact::MayExhaust
+        forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> proof::is_summarized(fact)
             && proof::is_listed(sources@.take(iter.index() as int), fact),
     ))]
     for source in &sources {
@@ -1105,8 +1111,8 @@ fn local_facts(node: &Node) -> Inferred {
             Fact::MayAllocate => facts.may_allocate = true,
             Fact::MayWait => facts.may_wait = true,
             Fact::MayVary => facts.may_vary = true,
-            // no contract depends on it, so `judge` looks for it from each root instead
-            Fact::MayExhaust => {}
+            // no verdict follows from these alone, so `judge` looks for them from each root instead
+            Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => {}
             Fact::Unknown(unknown) => {
                 facts.unknowns.insert(unknown);
                 #[cfg(verus_only)]
@@ -1117,7 +1123,7 @@ fn local_facts(node: &Node) -> Inferred {
         proof! {
             assert(*source == sources@[iter.index() as int]);
             assert forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> proof::holds(before, fact)
-                || fact == source.fact && fact != Fact::MayExhaust by {
+                || fact == source.fact && proof::is_summarized(fact) by {
                 match fact {
                     Fact::Unknown(u) => {
                         assert(facts.unknowns@.contains(u) <==> before.unknowns@.contains(u)
@@ -1256,8 +1262,19 @@ fn judge(
         #[cfg(verus_only)]
         proof! { lemma_found_longer(before, findings@); }
     }
-    let index = Routes::index(nodes, callers, cache, Fact::MayExhaust);
-    let exhaustion = reach.evidence(&cache[index]);
+    let exhaustion = reach.look_up(Fact::MayExhaust, callers, cache);
+    let limits = LimitPlaces {
+        copies: if root.contract.copies.is_some() {
+            reach.look_up(Fact::MayCopy, callers, cache)
+        } else {
+            None
+        },
+        budgets: if root.contract.steps {
+            reach.look_up(Fact::NewBudget, callers, cache)
+        } else {
+            None
+        },
+    };
     #[cfg(verus_only)]
     proof! {
         assert forall|v: Violation| #[trigger] is_violation(root.contract, inferred, v) implies
@@ -1273,6 +1290,7 @@ fn judge(
         reach.rule_hits(),
         findings,
         exhaustion,
+        limits,
     )
     .expect("there is one finding for each violation of the same facts");
     #[cfg(verus_only)]
@@ -1603,12 +1621,30 @@ impl<'a> Reach<'a> {
             Violation::PotentialVariation {} => Fact::MayVary,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         };
-        let index = Routes::index(self.nodes, callers, cache, fact);
         let evidence = self
-            .evidence(&cache[index])
+            .look_up(fact, callers, cache)
             .expect("a propagated fact has a reachable source");
 
         Finding::new(violation, evidence)
+    }
+
+    /// Finds every place for a fact, or nothing when the root cannot reach it
+    #[cfg_attr(verus_only, verus_spec(found =>
+        requires
+            proof::is_finished(*self),
+            self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
+            proof::is_caller_list(self.nodes@, callers@), proof::cache_ok(self.nodes@, old(cache)@),
+        ensures
+            proof::cache_ok(self.nodes@, final(cache)@),
+            proof::is_answer(self.nodes@, self.visits@[0].node as int, fact, found),))]
+    fn look_up(
+        &self,
+        fact: Fact,
+        callers: &[Vec<usize>],
+        cache: &mut Vec<Routes>,
+    ) -> Option<Evidence> {
+        let index = Routes::index(self.nodes, callers, cache, fact);
+        self.evidence(&cache[index])
     }
 
     /// Counts each place once even when reached through different concrete instances
@@ -1664,6 +1700,8 @@ impl<'a> Reach<'a> {
             by_id: BTreeMap::new(),
             choices: Vec::new(),
         };
+        #[cfg(verus_only)]
+        proof! { proof::lemma_nothing_scanned(*self, *routes, places.choices@); }
         #[cfg_attr(verus_only, verus_spec(outer => invariant
             proof::is_done(*self),
             routes.hops@.len() == self.nodes@.len(),
@@ -1751,6 +1789,8 @@ impl<'a> Reach<'a> {
                     }
                 }
             }
+            #[cfg(verus_only)]
+            proof! { proof::lemma_visit_scanned(*self, *routes, places.choices@, position as int); }
         }
         #[cfg(verus_only)]
         proof! { proof::lemma_no_places(*self, *routes, places.choices@); }

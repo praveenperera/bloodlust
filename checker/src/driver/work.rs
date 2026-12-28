@@ -2,7 +2,7 @@
 
 use bloodlust_checker::{
     bounds::{Event, Fact},
-    graph::UnknownReason,
+    graph::{Site, UnknownReason},
 };
 
 use super::rules::{
@@ -19,7 +19,7 @@ pub(super) fn record_rule(rule: &RuleMatch, events: &mut Vec<Event>) {
 
 #[derive(Debug)]
 pub(super) struct Boundary {
-    pub(super) site: Option<bloodlust_checker::graph::SourceLocation>,
+    pub(super) site: Option<Site>,
     pub(super) kind: Kind,
 }
 
@@ -32,10 +32,7 @@ pub(super) enum Kind {
     },
 }
 
-pub(super) fn boundary(
-    rule: &RuleMatch,
-    site: Option<bloodlust_checker::graph::SourceLocation>,
-) -> Option<Boundary> {
+pub(super) fn boundary(rule: &RuleMatch, site: Option<Site>) -> Option<Boundary> {
     let Reviewed::As(Loops::Bounded(assumption)) = rule.loops() else {
         return None;
     };

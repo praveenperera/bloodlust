@@ -336,7 +336,7 @@ The analysis adds the facts of each callee to its callers until nothing changes.
 
 The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
 
-`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
+`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding. `Fact::MayCopy` and `Fact::NewBudget` give the places for `BL104` and `BL106`, and only contracts that limit them search for these. See [counts and step coverage](#counts-and-step-coverage).
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
@@ -349,6 +349,8 @@ The bounds use the same method table and failure mode as the service graph. A fi
 A rule that replaces a body hides everything in it, so each fact has its own review in `checker/src/driver/rules/facts.rs`. A service rule says nothing about copies or loops. A rule without a review for a fact makes that fact unknown, and a new rule starts without any. A copy operation in the report includes the buffer type and a call path. See [counts](counts.md) for the units and controls.
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
+
+The driver also adds each recorded copy and each new budget to the graph as a fact of the body that contains the call. The search for places then works as for any other fact. These facts never decide a verdict, which follows from the counts and the step coverage alone. Relocations have no clause, so nothing looks for their places.
 
 The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. A broken limit appears in `findings` and in `checks`. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
 
@@ -466,7 +468,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[]` | `path`, `declared`, `checks`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
 | `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
 | `roots[].checks[]` | `clause`, `evidence` and `outcome` for each request of the contract. See [Result file](cli.md#result-file) |
-| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting and variation or only `paths` for copies and steps |
+| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit and a new budget. Unknown counts and cycles that skip the charge have only `paths` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
 | `obligations` | Result of the [crate-wide check](#obligations): `must_finish`, `functions`, `owners`, `findings`, `open` and `outcome`, which is `pass`, `fail` or `no-owner`. Absent when the crate does not ask for it |
@@ -480,7 +482,7 @@ Each witness has a sequence of `steps` with the callee, its `owner`, kind, contr
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 
-A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
+A report is rejected when it contradicts itself, or when a broken copy limit or a new budget names no place. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
 
 `evidence` has two values because two kinds of evidence exist today. A result for one entry of a finished executable and a result of a prover get their own values together with the tool that produces them. They never reuse `source`. A run-time check is `not-run` in every report of the command, since it runs no program.
 

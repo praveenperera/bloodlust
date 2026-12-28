@@ -172,8 +172,11 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         // the compiler picks one of two ways to write the same value
         "<[] as core::slice::specialize::SpecFill>": spec_fill;
     }
-    // the caller owns the atomic, so no other thread can reach it
+    // the caller owns the storage, so no other thread can reach an atomic in it
     SHARED => {
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next;
+        "alloc::vec::Vec": pop;
+        "core::mem": replace, swap;
         "core::sync::atomic::Atomic": get_mut;
     }
     BYTES => {
@@ -265,6 +268,11 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         // the library ships with this inlined into the next one
         "core::cell::UnsafeCell": get;
         "core::sync::atomic::Atomic": as_ptr;
+        // a copy of a whole value, which can hold an atomic
+        "core::ptr": read, read_unaligned;
+        "core::ptr::const_ptr::_": read;
+        "core::ptr::mut_ptr::_": read;
+        "core::ptr::non_null::NonNull": read;
     }
     INTRINSIC => {
         "core::ptr::const_ptr::_":

@@ -160,7 +160,7 @@ The manifest can ask for the same check of threads and buffered writers. Only th
 must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
 ```
 
-Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
+Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 

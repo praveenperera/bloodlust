@@ -5,8 +5,8 @@ use std::{env, fs, io, process::ExitCode};
 use bloodlust_checker::{
     command::{DISPLAY_PLACES, describe_loss, hash_seed_help},
     graph::{SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT, UnknownDimension},
-    quantities::{Count, Movement, Quantities},
-    report::{DriverReport, Violation},
+    quantities::{Count, Quantities},
+    report::{DiagnosticCode, DriverReport, Evidence, RootReport, Violation},
     work::Coverage,
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -64,9 +64,7 @@ impl Callbacks for Diagnostics {
             // a checker-only clause can be the sole reason an automatic check failed
             let evidence = root.bounds();
             let failures = evidence.findings(root.declared());
-            let emit = |code: bloodlust_checker::report::DiagnosticCode,
-                        reason: &str,
-                        site: Option<&SourceLocation>| {
+            let emit = |code: DiagnosticCode, reason: &str, site: Option<&SourceLocation>| {
                 let message = format!("Bloodlust {}: {} {reason}", code.as_str(), root.path());
                 if let Some(span) = site.and_then(|s| position(tcx, s)) {
                     tcx.dcx().span_err(span, message);
@@ -74,26 +72,27 @@ impl Callbacks for Diagnostics {
                     tcx.dcx().err(message);
                 }
             };
+            let copies = match evidence {
+                Quantities::Checked { prefixes, .. } => Some(&prefixes.copies),
+                Quantities::Unchecked {} => None,
+            };
             if let Some(code) = failures.copies {
-                let site = match evidence {
-                    Quantities::Checked {
-                        prefixes,
-                        operations,
-                        ..
-                    } => match &prefixes.copies {
-                        Count::Repeated { cycle, .. } => {
-                            cycle.iter().find_map(|point| point.site.as_ref())
-                        }
-                        Count::Unknown { at, .. } => at.site.as_ref(),
-                        _ => operations
-                            .iter()
-                            .filter(|op| matches!(op.movement, Movement::Copy { .. }))
-                            .flat_map(|op| &op.path)
-                            .find_map(|point| point.site.as_ref()),
-                    },
-                    Quantities::Unchecked {} => None,
-                };
-                emit(code, "cannot prove the logical copy limit", site);
+                match copies {
+                    // the places below show every copy, only the loop is missing there
+                    Some(Count::Repeated { cycle, .. }) => {
+                        let site = cycle.iter().find_map(|point| point.site.as_ref());
+                        emit(code, "can repeat a copy without a limit", site);
+                    }
+                    Some(Count::Finite { .. } | Count::Overflow {}) => {}
+                    Some(Count::Unknown { at, .. }) => {
+                        emit(
+                            code,
+                            "cannot prove the logical copy limit",
+                            at.site.as_ref(),
+                        );
+                    }
+                    None => emit(code, "cannot prove the logical copy limit", None),
+                }
             }
             let work = match evidence {
                 Quantities::Checked { steps, .. } => steps.as_deref(),
@@ -114,13 +113,24 @@ impl Callbacks for Diagnostics {
                     site,
                 );
             }
-            if let Some(code) = failures.creation {
-                let site =
-                    work.and_then(|w| w.created.iter().flatten().find_map(|p| p.site.as_ref()));
-                emit(code, "creates a new step budget", site);
+            let limits = root.limit_places();
+            for (code, problem, places) in [
+                (
+                    DiagnosticCode::CopyLimit,
+                    "cannot prove the logical copy limit",
+                    &limits.copies,
+                ),
+                (
+                    DiagnosticCode::FreshBudget,
+                    "creates a new step budget",
+                    &limits.budgets,
+                ),
+            ] {
+                if let Some(places) = places {
+                    emit_places(tcx, root, code, problem, places);
+                }
             }
             for finding in root.findings() {
-                let code = finding.violation().code().as_str();
                 let problem = match finding.violation() {
                     Violation::ForbiddenService { service } => {
                         format!("can use undeclared service `{service}`")
@@ -152,41 +162,8 @@ impl Callbacks for Diagnostics {
                         format!("cannot be verified ({:?})", unknown.reason)
                     }
                 };
-                let total = finding.sources().get();
-                let places = finding.witnesses().iter().take(DISPLAY_PLACES);
-                let omitted = total - places.len() as u64;
-                for (index, witness) in places.enumerate() {
-                    let (call, site) = witness.at_place();
-                    let mut message =
-                        format!("Bloodlust {code}: {} {problem} via {call}", root.path());
-                    if call != witness.operation {
-                        message.push_str(&format!(" ({})", witness.operation));
-                    }
-                    if total > 1 {
-                        message.push_str(&format!(", place {} of {total}", index + 1));
-                    }
-                    if index == 0 && omitted > 0 {
-                        message.push_str(&format!(" ({omitted} omitted)"));
-                    }
-                    if let Some(help) = hash_seed_help(witness) {
-                        message.push_str(&format!(". {help}"));
-                    }
-                    // generated code may only have a location for the call leading to it
-                    let span = site
-                        .into_iter()
-                        .chain(
-                            witness.steps[..witness.place]
-                                .iter()
-                                .rev()
-                                .filter_map(|step| step.site.as_ref()),
-                        )
-                        .find_map(|site| position(tcx, site));
-                    if let Some(span) = span {
-                        tcx.dcx().span_err(span, message);
-                    } else {
-                        tcx.dcx().err(message);
-                    }
-                }
+                let code = finding.violation().code();
+                emit_places(tcx, root, code, &problem, finding.evidence());
             }
         }
         if let Some(result) = self.report.obligations() {
@@ -206,6 +183,54 @@ impl Callbacks for Diagnostics {
             }
         }
         Compilation::Continue
+    }
+}
+
+/// Reports each place on its own line, so that an editor can mark all of them
+fn emit_places(
+    tcx: TyCtxt<'_>,
+    root: &RootReport,
+    code: DiagnosticCode,
+    problem: &str,
+    evidence: &Evidence,
+) {
+    let total = evidence.sources().get();
+    let places = evidence.witnesses().iter().take(DISPLAY_PLACES);
+    let omitted = total - places.len() as u64;
+    for (index, witness) in places.enumerate() {
+        let (call, site) = witness.at_place();
+        let mut message = format!(
+            "Bloodlust {}: {} {problem} via {call}",
+            code.as_str(),
+            root.path()
+        );
+        if call != witness.operation {
+            message.push_str(&format!(" ({})", witness.operation));
+        }
+        if total > 1 {
+            message.push_str(&format!(", place {} of {total}", index + 1));
+        }
+        if index == 0 && omitted > 0 {
+            message.push_str(&format!(" ({omitted} omitted)"));
+        }
+        if let Some(help) = hash_seed_help(witness) {
+            message.push_str(&format!(". {help}"));
+        }
+        // generated code may only have a location for the call leading to it
+        let span = site
+            .into_iter()
+            .chain(
+                witness.steps[..witness.place]
+                    .iter()
+                    .rev()
+                    .filter_map(|step| step.site.as_ref()),
+            )
+            .find_map(|site| position(tcx, site));
+        if let Some(span) = span {
+            tcx.dcx().span_err(span, message);
+        } else {
+            tcx.dcx().err(message);
+        }
     }
 }
 

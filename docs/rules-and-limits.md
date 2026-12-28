@@ -359,7 +359,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Lookups, inserts and walks in `HashMap` and `HashSet`, whatever the hasher | `BL108` |
 | Turning a pointer into a number, printing or hashing it, asking for its alignment | `BL108` |
 | Comparing two addresses: `ptr::eq`, `Rc::ptr_eq`, comparing, sorting or searching raw pointers and function pointers | `BL108` |
-| Atomics, locks, a plain read of an atomic through `as_ptr`, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
+| Atomics, locks, a plain read of an atomic through `as_ptr`, a copy of a whole atomic through `ptr::read`, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
 | A `static mut`, a static with a cell or an atomic, a thread-local value, the current thread, starting a thread | `BL108` |
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
 | Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
@@ -373,7 +373,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 Some of these decisions are not obvious.
 
 - **Capacity passes.** It is a number in the vector, and the same requests in the same build give the same number
-- **Every atomic operation fails.** Another thread can change the value between two calls, and the type does not say whether one exists. Reading through `&mut`, as `AtomicU32::get_mut` does, passes. A plain read through `as_ptr` or a cast is no way around it
+- **Every atomic operation fails.** Another thread can change the value between two calls, and the type does not say whether one exists. Reading through `&mut`, as `AtomicU32::get_mut` does, passes. A plain read through `as_ptr`, a cast or a copy with `ptr::read` is no way around it. For the same reason, library functions that copy a value out of storage fail when it holds an atomic, except `mem::replace`, `mem::swap`, `Vec::pop` and `vec::IntoIter::next`
 - **Float arithmetic fails without a `NaN` too.** Rust leaves the sign and payload of a new `NaN` open, and the types do not show whether an input creates one
 - **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first

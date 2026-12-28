@@ -1838,7 +1838,7 @@ impl Root {
             .as_array()
             .unwrap()
             .iter()
-            .partition(|finding| finding.get("witnesses").is_some());
+            .partition(|finding| !LIMITS.contains(&finding["violation"]["kind"].as_str().unwrap()));
         let describe = |finding: &Value| (text(&finding["code"]), subject(finding));
         let actual = found.iter().copied().map(describe).collect::<BTreeSet<_>>();
         let expected = self
@@ -1893,10 +1893,33 @@ impl Root {
     }
 }
 
+/// Findings that come from the control flow
+const LIMITS: [&str; 5] = [
+    "copy-limit",
+    "unknown-copies",
+    "unmetered-cycle",
+    "unknown-steps",
+    "fresh-budget",
+];
+
 impl Runs {
     fn assert(self, report: &Value, limits: &[&Value], fixtures: &path::Path) {
         let bounds = &report["bounds"];
         let coverage = &bounds["steps"]["coverage"];
+        if let Self::Twice = self {
+            // the callback runs twice, but there is one place to change
+            let finding = limits[0];
+            assert_eq!(finding["sources"], 1, "{finding:#}");
+            let copy = Path {
+                via: &["limits::through", "Run>::run", "{closure#0}"],
+                operation: "core::slice::[]::copy_from_slice",
+                source: Some((
+                    "clock-control/src/limits.rs",
+                    "output.copy_from_slice(input)",
+                )),
+            };
+            copy.assert_witness("crate::limits::twice", finding, fixtures);
+        }
         let limits = limits
             .iter()
             .map(|finding| {

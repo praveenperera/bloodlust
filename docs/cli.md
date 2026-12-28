@@ -296,15 +296,17 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
 
-`findings` has all reasons for a failure. Findings about services, allocation, waiting and variation have `witnesses`, a call path for each place. The other findings come from the control flow and have up to 16 `paths`, which repeat positions from `bounds`. They are examples without a count. If two of your calls reach the same copy in a library, only one of them is shown, so check again after a fix:
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
+
+The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
+
+The other findings come from the control flow. They have up to 16 `paths` that repeat positions from `bounds`. These are examples without a count, so check again after a fix:
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
-| `copy-limit` | `BL104` | One path to each copy, or the loop that repeats one |
 | `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
-| `unmetered-cycle` | `BL105` | Each loop or recursion that can skip the charge |
+| `unmetered-cycle` | `BL105` | Loops or recursions that can skip the charge. Nested loops can share one path. For a loop in a dependency, the path is inside the dependency and does not name your call |
 | `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
-| `fresh-budget` | `BL106` | Each call that creates a budget |
 
 This prints the failed contracts of a single target with their codes:
 

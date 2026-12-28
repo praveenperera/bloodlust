@@ -279,6 +279,8 @@ fn pure_assembly_hides_steps_and_what_it_does_in_its_own_frame() {
 mod charges;
 #[path = "copies_tests.rs"]
 mod copies;
+#[path = "places_tests.rs"]
+mod places;
 
 #[test]
 fn a_shared_instance_preserves_each_method_table() {

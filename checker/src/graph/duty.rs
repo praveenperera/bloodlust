@@ -999,6 +999,7 @@ fn length(finding: &LostValue) -> usize {
     finding.callers.len().saturating_add(finding.steps.len())
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 fn place_id(site: Option<&Site>) -> Option<PlaceId> {
     Some(site?.id)
 }

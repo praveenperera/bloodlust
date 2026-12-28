@@ -221,6 +221,13 @@ pub fn atomic_view(value: &AtomicU32) -> u32 {
     unsafe { *std::ptr::from_ref(value).cast::<u32>() }
 }
 
+/// Copies a shared atomic value as a whole and reads the copy
+#[contract(effects(), deterministic)]
+pub fn atomic_copy(value: &AtomicU32) -> u32 {
+    // SAFETY: the value is initialized and aligned, nobody writes it, and a copy frees nothing
+    unsafe { ptr::read(value) }.into_inner()
+}
+
 /// Gives up an atomic value that no other thread can reach
 #[contract(effects(), deterministic)]
 pub fn atomic_taken(value: AtomicU32) -> u32 {

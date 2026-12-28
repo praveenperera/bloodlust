@@ -3,12 +3,13 @@
 use vstd::{prelude::*, std_specs::convert::TryFromSpecImpl};
 
 use super::{
-    CheckScope, DriverReport, DriverReportWire, Evidence, Finding, Inferred, Obligations,
-    ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
+    CheckScope, DiagnosticCode, DriverReport, DriverReportWire, Evidence, Finding, Inferred,
+    LimitPlaces, Obligations, ReportError, RootReport, RootReportWire, Verdict, Violation, Witness,
 };
 use crate::{
     graph::proof::{fact_of, holds, is_forbidden},
     policy::Contract,
+    quantities::BoundFindings,
 };
 
 verus! {
@@ -37,6 +38,22 @@ impl Finding {
     }
 }
 
+impl LimitPlaces {
+    /// Whether each broken limit has at least one place
+    pub open spec fn explains(self, findings: BoundFindings) -> bool {
+        &&& findings.copies == Some(DiagnosticCode::CopyLimit) ==> self.copies is Some
+        &&& findings.creation is Some ==> self.budgets is Some
+    }
+
+    /// The same places without those that no finding asks for
+    pub open spec fn needed(self, findings: BoundFindings) -> Self {
+        LimitPlaces {
+            copies: if findings.copies == Some(DiagnosticCode::CopyLimit) { self.copies } else { None },
+            budgets: if findings.creation is Some { self.budgets } else { None },
+        }
+    }
+}
+
 impl RootReport {
     pub open(super) spec fn with_boundary(self, scope: CheckScope) -> Self {
         RootReport { scope, ..self }
@@ -60,6 +77,11 @@ impl RootReport {
 
     pub open(super) spec fn exhausts(self) -> Option<Evidence> {
         self.exhaustion
+    }
+
+    /// Places behind the limits that control flow judges
+    pub open(super) spec fn behind_limits(self) -> LimitPlaces {
+        self.limits
     }
 
     /// Graph judgment before including the evidence from control flow
