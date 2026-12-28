@@ -896,3 +896,19 @@ fn replacement_through_a_reference_trusts_its_type() {
         &[],
     );
 }
+
+#[test]
+fn sorting_reports_the_drop_and_the_raw_access_separately() {
+    check_losses(
+        &Consumer::new("sort-owners"),
+        r#"
+        pub fn stable(v: &mut [Up]) { v.sort_by_key(|u| u.look()) }
+        pub fn unstable(v: &mut [Up]) { v.sort_unstable_by_key(|u| u.look()) }
+    "#,
+        &[
+            ("::stable", "BL103"),
+            ("::stable", "BL202"),
+            ("::unstable", "BL202"),
+        ],
+    );
+}

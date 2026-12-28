@@ -143,7 +143,7 @@ fn main() {
 | A `Vec`, and ending one can fail | `try_drain(uploads, Upload::finish)` | It stops at the first error and returns the values it has not seen in an `Unfinished` |
 | An `Option` field | `let Self { upload, .. } = self;`, then `if let Some(upload) = upload` | The field is gone for the compiler too. After `self.upload.take()` on a value you own, only you know that it is empty. On a borrowed `&mut Option`, `take` is fine |
 | An array | `[Upload::open(), Upload::open()]` | `map` on an array and `array::from_fn` keep the finished part in a guard that could drop it |
-| A `Vec` in some order | Sort the keys first, or use `swap` | `sort` and its relatives move the values through raw memory (`BL103`, `BL201`) |
+| A `Vec` in some order | Sort the keys first, or use `swap` | Sorting moves the values through raw memory. `sort_by_key` gives `BL103` and `BL202`. `sort_unstable_by_key` gives `BL202` |
 | A type whose `Drop` ends the value | A method that takes `self` | Rust drops the fields after your `drop`, and the checker does not know that they are empty |
 | Worker threads | `linear::Queue` with `thread::scope` | A standard channel drops what nobody received. A queue returns it to its owner |
 | A `BufWriter` | `linear::finish_writer(writer)?` | It reports the write error. After `into_inner()?`, dropping the error writes the buffer a second time |
