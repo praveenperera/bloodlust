@@ -416,8 +416,9 @@ pub struct Node {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Node {
+    /// Calls in the order they were found
     #[cfg_attr(verus_only, verus_spec(edges => ensures edges@ == proof::edges(*self)))]
-    fn edges(&self) -> &[Edge] {
+    pub fn edges(&self) -> &[Edge] {
         match &self.body {
             NodeBody::Analyzed { edges, .. } => edges,
             NodeBody::Reviewed(_) | NodeBody::Opaque { .. } => &[],
@@ -441,7 +442,7 @@ impl Node {
         forall|i: int| 0 <= i < sources@.len() ==> proof::is_source(*self, #[trigger] sources@[i]),
         forall|fact: Fact| #[trigger] proof::establishes(*self, fact)
             ==> proof::is_listed(sources@, fact)))]
-    fn sources(&self) -> Vec<Source<'_>> {
+    pub fn sources(&self) -> Vec<Source<'_>> {
         let mut sources = Vec::new();
         #[cfg_attr(verus_only, verus_spec(iter => invariant
             sources@.len() == iter.index(),
@@ -646,11 +647,15 @@ impl Node {
 /// Fact that a node establishes itself, borrowed with its evidence
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_only, verus_verify)]
-struct Source<'a> {
-    fact: Fact,
-    rule: Option<&'a RuleId>,
-    operation: &'a String,
-    site: Option<&'a Site>,
+pub struct Source<'a> {
+    /// Fact established here
+    pub fact: Fact,
+    /// Rule that established it, if any
+    pub rule: Option<&'a RuleId>,
+    /// Name of the operation
+    pub operation: &'a String,
+    /// Original place when the compiler supplied one
+    pub site: Option<&'a Site>,
 }
 
 /// Contract function where a check starts
@@ -866,6 +871,17 @@ impl GraphBuilder {
             roots: self.roots,
         })
     }
+}
+
+/// Returns the same facts used by [`analyze`], in node order, even without contracts
+#[cfg_attr(verus_only, verus_spec(result =>
+    requires proof::is_closed(graph.all_nodes()),
+    ensures
+        result@.len() == graph.all_nodes().len(),
+        forall|n: int| 0 <= n < result@.len() ==> proof::is_exact(graph.all_nodes(), n, #[trigger] result@[n]),))]
+pub fn summaries(graph: &Graph) -> Vec<Inferred> {
+    let callers = callers(&graph.nodes);
+    propagate(&graph.nodes, &callers)
 }
 
 /// Propagates facts to every root and judges each one against its contract
@@ -1961,6 +1977,33 @@ mod tests {
             },
             entry,
         }
+    }
+
+    #[test]
+    fn summaries_need_no_contract() {
+        let mut builder = GraphBuilder::new();
+        let first = builder.intern("entry", Owner::Local);
+        let second = builder.intern("helper", Owner::Local);
+        builder.describe(first, calls(second)).unwrap();
+        let missing = super::UNREVIEWED_WAIT;
+        builder
+            .describe(
+                second,
+                NodeBody::Opaque {
+                    known: vec![],
+                    missing,
+                },
+            )
+            .unwrap();
+        let graph = builder.finish().unwrap();
+        let facts = super::summaries(&graph);
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].unknowns, [missing].into());
+        assert_eq!(facts[1], facts[0]);
+        assert_eq!(
+            graph.nodes()[1].sources()[0].fact,
+            super::Fact::Unknown(missing)
+        );
     }
 
     #[test]
