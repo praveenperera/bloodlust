@@ -17,6 +17,43 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    breaks(
+        "crate::timed_text",
+        Area::Variation,
+        &[varies(
+            &["::retain"],
+            "std::time::Instant::now",
+            (VARIATION, "Instant::now() < deadline"),
+        )],
+    ),
+    breaks(
+        "crate::reserve_error",
+        Area::Variation,
+        &[varies(
+            &[],
+            "storage that is left, from `<core::io::error::Error as core::convert::From>::from`",
+            (VARIATION, "std::io::Error::from(error)"),
+        )],
+    ),
+    breaks(
+        "crate::filter_text",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &["::retain"],
+            "call through fn(char) -> bool",
+            (VARIATION, "text.retain(keep)"),
+        )],
+    ),
+    holds("crate::sorted_entries", Area::Variation),
+    holds("crate::swap_cells", Area::Variation),
+    holds("crate::update_shared", Area::Variation),
+    holds("crate::share_box", Area::Variation),
+    holds("crate::share_vec", Area::Variation),
+    holds("crate::empty_text", Area::Variation),
+    holds("crate::edit_text", Area::Variation),
+    holds("crate::invalid_data", Area::Variation),
     generic(holds("crate::memory::type_id<T>", Area::Variation), &[]),
     holds("crate::memory::table_views", Area::Variation),
     holds("crate::memory::enum_table", Area::Variation),
@@ -106,17 +143,7 @@ pub const ROOTS: &[Root] = &[
             (VARIATION, "value.to_uppercase()"),
         )],
     ),
-    breaks(
-        "crate::shared_text",
-        Area::Variation,
-        &[finding(
-            "BL201",
-            "opaque-dependency",
-            &["::from", "::allocate_for_slice"],
-            "alloc::rcs::rc::rc_inner_layout_for_value_layout",
-            (VARIATION, "value.into()"),
-        )],
-    ),
+    holds("crate::shared_text", Area::Variation),
     generic(holds("crate::inspect<T>", Area::Variation), &[]),
     generic(holds("crate::inspect_pair<T>", Area::Variation), &[]),
     holds("crate::inspect_number", Area::Variation),

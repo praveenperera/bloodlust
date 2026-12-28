@@ -423,6 +423,7 @@ pub fn enum_table(index: usize) -> Option<&'static str> {
 #[contract(effects(), deterministic)]
 pub fn enum_address() -> Result<MaybeUninit<usize>, &'static str> {
     // SAFETY: the destination can hold any bit pattern
-    const HIDDEN: Result<MaybeUninit<usize>, &str> = Ok(unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) });
+    const HIDDEN: Result<MaybeUninit<usize>, &str> =
+        Ok(unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) });
     HIDDEN
 }

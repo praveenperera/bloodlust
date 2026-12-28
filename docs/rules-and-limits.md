@@ -345,7 +345,7 @@ fn total_by_name(entries: &[Entry]) -> BTreeMap<&str, u64> {
 }
 ```
 
-A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The table assumes the checker can follow each call. Some library functions ship without a body the checker can read. For example, converting Unicode text to uppercase, printing an `i128`, formatting a slice with `Debug` or building an `Rc<str>` from text can give `BL201` (`opaque-dependency`).
+A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The table assumes the checker can follow each call. Some library functions ship without a body the checker can read. For example, converting Unicode text to uppercase, printing an `i128` or formatting a slice with `Debug` can give `BL201` (`opaque-dependency`).
 
 | Operation | Result with `deterministic` |
 |---|---|
@@ -427,7 +427,7 @@ These use no service and no heap storage, so they can appear in every contract.
 |---|---|
 | `support::time-arithmetic` | Adds, subtracts and compares two supplied `Instant` or `SystemTime` values |
 | `support::borrow-descriptor` | Borrow the descriptor of a file, directory, socket or pipe |
-| `support::buffer-data` | Search for a byte and move buffered data after a read or flush. The reader and writer are followed |
+| `support::buffer-data` | Search for a byte, move buffered data, compute the layout of an `Rc` or update a string after `retain` or `drain`. The checker follows the reader, writer and predicate |
 | `support::process-data` | Inspect command arguments and exit results, clear stored environment changes, advance argument and environment snapshots |
 | `support::path-data` | Inspect path components, prefixes, file names and cached metadata. Move existing path storage, set directory fields and iterate borrowed paths |
 | `support::socket-data` | Encode or inspect a Unix socket address, fill and parse existing ancillary buffers |

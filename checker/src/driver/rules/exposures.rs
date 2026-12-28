@@ -74,6 +74,7 @@ pub(super) fn reviewed_paths() -> impl Iterator<Item = &'static str> {
         .chain(PASSES_ON)
         .map(|(name, _)| *name)
         .chain(STORAGE_REPORTS.iter().copied())
+        .chain([IO_ERROR_FROM])
         .chain(ERASED_STORAGE.iter().copied())
         .chain(STORAGE_ERRORS.iter().copied())
 }
@@ -126,7 +127,9 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         "alloc::raw_vec::RawVecInner::reserve": do_reserve_and_handle;
         "alloc::boxed::Box": new_uninit_in, clone_from_ref_in;
         "alloc::vec::in_place_collect": from_iter_in_place;
-        "alloc::rcs::rc::Rc": allocate_for_layout, allocate_for_slice;
+        "alloc::rcs::rc::Rc":
+            allocate_for_layout, allocate_for_ptr_in, allocate_for_slice, allocate_for_slice_in;
+        "alloc::rcs::rc::UniqueRcUninit": new;
         // the closure maps AllocError to TryReserveError, which the caller still sees
         "alloc::raw_vec::RawVecInner": finish_grow;
         // only updates the cursor and peak, whose queries have their own findings
@@ -169,6 +172,10 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
     }
     // a sort, a search and the edges of a tree compare places in one object
     ORDER => {
+        // the iterator compares its current position with the start of its own buffer
+        "<alloc::vec::Vec as alloc::vec::spec_from_iter::SpecFromIter>": from_iter;
+        // swapping a cell with itself has no effect
+        "core::cell::Cell": swap;
         "core::slice::sort::shared::smallsort":
             bidirectional_merge, insert_tail, insertion_sort_shift_left, small_sort_network;
         "core::slice::sort::stable::merge::MergeState": merge_down, merge_up;
@@ -197,7 +204,7 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         // the allocator, whose implementation is judged where it is called
         "<alloc::boxed::Box as core::clone::Clone>": clone;
         "<alloc::boxed::Box as core::ops::drop::Drop>": drop;
-        "alloc::boxed::Box": assume_init, new, try_new_uninit_in;
+        "alloc::boxed::Box": assume_init, new, new_uninit, try_new_uninit_in;
         "alloc::collections::vec_deque::VecDeque":
             buffer_range, buffer_read, copy, copy_nonoverlapping, ptr;
         "alloc::raw_vec::RawVec": from_nonnull_in, from_raw_parts_in;
@@ -224,6 +231,8 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         "core::ptr::const_ptr::_": is_null;
     }
     ADDRESS => {
+        // only used to reject partial overlap of the two cells
+        "core::cell::Cell::swap": is_nonoverlapping;
         // a type identifier is a hash in the shape of two pointers
         "core::intrinsics::reflection": type_id_eq;
         // no object has the address zero, and a `Weak` without a value has a fixed one
@@ -253,6 +262,7 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         "core::ub_checks::maybe_is_nonoverlapping": runtime;
     }
     ORDER => {
+        "core::ptr": eq;
         "<core::ptr::non_null::NonNull as core::cmp::PartialEq>": eq;
         "core::cmp::PartialEq": ne;
         "core::ptr::const_ptr::_::offset_from_unsigned": runtime_ptr_ge;
@@ -285,13 +295,14 @@ const STORAGE_REPORTS: &[&str] = &[
     "core::alloc::global::GlobalAlloc::alloc",
     "core::alloc::global::GlobalAlloc::alloc_zeroed",
     "core::alloc::global::GlobalAlloc::realloc",
-    // an I/O error can stand for the failure
-    "<core::io::error::Error as core::convert::From>::from",
     "bloodlust::scratch::Scratch::used",
     "bloodlust::scratch::Scratch::remaining",
     "bloodlust::scratch::Scratch::peak",
     "<bloodlust::scratch::Scratch as core::fmt::Debug>::fmt",
 ];
+
+// the key omits the source type, so only an input storage error counts
+const IO_ERROR_FROM: &str = "<core::io::error::Error as core::convert::From>::from";
 
 /// Methods of every integer that ask whether the compiler knows a number, to pick one of two ways
 /// to the same result
@@ -437,9 +448,10 @@ impl<'tcx> RuleBook<'tcx> {
             || method.is_some_and(|method| STORAGE_REPORTS.contains(&method.as_str()));
         let signature = tcx.fn_sig(id).instantiate(tcx, instance.args);
         let signature = tcx.try_normalize_erasing_regions(env, signature);
-        let has_error = signature.is_ok_and(|signature| {
+        let has_error = signature.map_or(key == IO_ERROR_FROM, |signature| {
             let signature = tcx.instantiate_bound_regions_with_erased(signature);
             self.names_error(signature.output())
+                || (key == IO_ERROR_FROM && self.names_error(signature.inputs()[0]))
         });
 
         (reports || has_error).then(|| format!("storage that is left, from `{key}`"))

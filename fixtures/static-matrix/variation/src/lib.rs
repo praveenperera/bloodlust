@@ -611,3 +611,70 @@ pub fn exact(mut src: &[u8], dst: &mut [u8]) -> std::io::Result<()> {
 pub fn write_slice(mut dst: &mut [u8], src: &[u8]) -> std::io::Result<()> {
     std::io::Write::write_all(&mut dst, src)
 }
+
+/// The iterator remembers whether it has advanced inside its own buffer
+#[contract(effects(), deterministic)]
+pub fn sorted_entries(items: Vec<(u32, u32)>) -> BTreeMap<u32, u32> {
+    items.into_iter().collect()
+}
+
+/// Exchanges the contents even when the two cells are the same
+#[contract(effects(), deterministic)]
+pub fn swap_cells(a: &Cell<u32>, b: &Cell<u32>) {
+    a.swap(b);
+}
+
+/// Clones the value if another owner still needs it
+#[contract(effects(), deterministic)]
+pub fn update_shared(value: &mut std::rc::Rc<u32>) {
+    *std::rc::Rc::make_mut(value) = 5;
+}
+
+/// Moves a box into shared storage
+#[contract(effects(), deterministic)]
+pub fn share_box(value: Box<u32>) -> std::rc::Rc<u32> {
+    value.into()
+}
+
+/// Moves a vector into shared storage
+#[contract(effects(), deterministic)]
+pub fn share_vec(value: Vec<u32>) -> std::rc::Rc<[u32]> {
+    value.into()
+}
+
+/// Allocates the empty string and its counts
+#[contract(effects(), deterministic)]
+pub fn empty_text() -> std::rc::Rc<String> {
+    std::rc::Rc::default()
+}
+
+/// Removes spaces and then drains the string
+#[contract(effects(), deterministic)]
+pub fn edit_text(text: &mut String) -> usize {
+    text.retain(|c| c != ' ');
+    text.drain(..).count()
+}
+
+/// The predicate can still consult a clock
+#[contract(effects(clock), deterministic)]
+pub fn timed_text(text: &mut String, deadline: Instant) {
+    text.retain(|_| Instant::now() < deadline);
+}
+
+/// An error kind alone says nothing about storage
+#[contract(effects(), deterministic)]
+pub fn invalid_data() -> std::io::Error {
+    std::io::ErrorKind::InvalidData.into()
+}
+
+/// The conversion reports a storage failure even when the caller supplied it
+#[contract(effects(), deterministic)]
+pub fn reserve_error(error: std::collections::TryReserveError) -> std::io::Error {
+    std::io::Error::from(error)
+}
+
+/// A predicate supplied as a pointer can run unreviewed code
+#[contract(effects(), deterministic)]
+pub fn filter_text(text: &mut String, keep: fn(char) -> bool) {
+    text.retain(keep);
+}
