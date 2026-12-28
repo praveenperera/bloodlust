@@ -5,7 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     num::NonZeroU64,
     os::unix::ffi::OsStrExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -701,19 +701,36 @@ fn is_same_entry(output: &Path, input: &Path) -> bool {
 
 /// Finds the directory entry that a file with this path takes
 ///
-/// Files are renamed into place, which replaces a link instead of following it
+/// Files are renamed into place, which replaces a link instead of following it. A link to a
+/// directory counts even before that directory exists, because the build can create it
 fn entry(path: &Path) -> Option<PathBuf> {
+    // the limit of Linux for one path. The system rejects a longer chain too
+    const MAX_LINKS: usize = 40;
+
     let path = std::path::absolute(path).ok()?;
+    let reversed = |path: &Path| {
+        let parts = path.components().rev();
+        parts
+            .map(|part| part.as_os_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = reversed(path.parent()?);
     let mut directory = PathBuf::new();
-    for component in path.parent()?.components() {
-        if component == Component::ParentDir {
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
             directory.pop();
             continue;
         }
-        directory.push(component);
-        // a directory that is created later is no link, so its name already is the real one
-        if let Ok(real) = directory.canonicalize() {
-            directory = real;
+        // the root replaces everything before it
+        directory.push(part);
+        if let Ok(target) = directory.read_link() {
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
+            }
+            directory.pop();
+            pending.extend(reversed(&target));
         }
     }
 

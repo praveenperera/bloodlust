@@ -698,9 +698,14 @@ fn files_at_one_place(profile: Profile) -> Vec<Control> {
         fs::remove_dir(program.parent().unwrap()).unwrap();
     }
 
+    // a link can lead to that directory before it exists, here through a second link
+    symlink("linked", consumer.path("early")).unwrap();
+    symlink(program.parent().unwrap(), consumer.path("linked")).unwrap();
+    refused(Request::agent(profile, "early/packet-agent"), "--json");
+    assert!(!program.exists(), "a refused run left a file");
+
     let built = Request::agent(profile, "result.json").run(&consumer);
     built.report();
-    symlink(program.parent().unwrap(), consumer.path("linked")).unwrap();
     refused(Request::agent(profile, "linked/packet-agent"), "--json");
     assert!(
         fs::read(&program).unwrap().starts_with(b"{"),
