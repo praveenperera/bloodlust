@@ -213,7 +213,10 @@ fn controls(
             if expected == Fate::Escaped {
                 // thread_local! generates two statics. Its drop alone is no evidence of an escape
                 if name == "escaped::thread_local_static" {
-                    assert_eq!(fates.iter().filter(|&&fate| fate == Fate::Escaped).count(), 2);
+                    assert_eq!(
+                        fates.iter().filter(|&&fate| fate == Fate::Escaped).count(),
+                        2
+                    );
                 } else {
                     assert_eq!(fates, [Fate::Escaped], "{name}");
                 }
@@ -303,6 +306,12 @@ fn check_losses(project: &Consumer, source: &str, expected: &[(&str, &str)]) {
     let status = i32::from(!expected.is_empty());
     assert_eq!(checked.status, Some(status), "{}", checked.stderr);
     let findings = obligations["findings"].as_array().unwrap();
+    assert_eq!(
+        obligations["open"],
+        serde_json::json!([]),
+        "{}",
+        checked.stderr
+    );
     assert_eq!(findings.len(), expected.len(), "{}", checked.stderr);
     for &(name, code) in expected {
         let matches = findings.iter().filter(|loss| {
@@ -415,5 +424,94 @@ fn copies_of_owned_storage_are_unknown() {
             ("::intrinsic", "BL202"),
             ("::indirect", "BL202"),
         ],
+    );
+}
+
+#[test]
+fn constant_initializers_follow_the_selected_types() {
+    let project = Consumer::new("constant-instances");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub const LENGTH: usize = 32;
+        pub trait Source: Sized { const NEW: Self; }
+        pub struct External<T>(pub T);
+        impl<T: Source> External<T> {
+            pub const SIZE: usize = LENGTH;
+            pub const LOST: usize = { std::mem::forget(T::NEW); 3 };
+            pub const OWNED: T = T::NEW;
+        }
+    "#,
+    );
+    check_losses(
+        &project,
+        r#"
+        use std::mem::{self, ManuallyDrop};
+        use matrix_helper::{Source, External};
+        impl Source for Up { const NEW: Up = made(); }
+        trait Make: Sized {
+            const NEW: Self;
+            const HIDE: (usize, Option<Self>) = {
+                let _x = ManuallyDrop::new(Self::NEW);
+                (1, None)
+            };
+        }
+        impl Make for Up { const NEW: Self = made(); }
+        pub fn default_item() -> usize {
+            let (n, b) = <Up as Make>::HIDE;
+            if let Some(u) = b { u.abort() }
+            n
+        }
+        pub fn generic_inline() -> usize {
+            fn inner<T: Make>() -> usize { const { mem::forget(T::NEW); 1 } }
+            inner::<Up>()
+        }
+        struct G<T>(T);
+        impl<T: Make> G<T> {
+            const FORGET: usize = { mem::forget(T::NEW); 1 };
+            const MANUAL: usize = { let _v = ManuallyDrop::new(T::NEW); 1 };
+            const MIXED: (usize, Option<T>) = { let _v = ManuallyDrop::new(T::NEW); (1, None) };
+            const NESTED: usize = Self::MANUAL;
+            const UNUSED_VALUE: usize = { mem::forget(T::NEW); 2 };
+        }
+        pub fn associated() -> usize {
+            let (n, b) = G::<Up>::MIXED;
+            if let Some(u) = b { u.abort() }
+            n + G::<Up>::FORGET + G::<Up>::NESTED
+        }
+        trait Chosen { const LOST: usize; }
+        impl<T: Make> Chosen for G<T> {
+            const LOST: usize = { mem::forget(T::NEW); 1 };
+        }
+        pub fn implementation() -> usize { <G<Up> as Chosen>::LOST }
+        pub fn required() { let _ = G::<Up>::UNUSED_VALUE; }
+        pub fn dependency() -> usize { External::<Up>::LOST }
+    "#,
+        &[
+            ("::HIDE", "BL103"),
+            ("::generic_inline::", "BL103"),
+            ("::FORGET", "BL103"),
+            ("::MANUAL", "BL103"),
+            ("::MIXED", "BL103"),
+            ("::LOST", "BL103"),
+            ("::UNUSED_VALUE", "BL103"),
+            ("::dependency", "BL201"),
+        ],
+    );
+    check_losses(
+        &project,
+        r#"
+        use matrix_helper::{Source, External};
+        impl Source for Up { const NEW: Up = made(); }
+        trait Good: Sized { const OWNED: Self; const MORE: Self = Self::OWNED; }
+        impl Good for Up { const OWNED: Up = made(); }
+        pub fn finish() -> usize {
+            fn inline<T: Good>() -> T { const { T::MORE } }
+            inline::<Up>().abort();
+            External::<Up>::OWNED.abort();
+            matrix_helper::LENGTH + External::<Up>::SIZE
+        }
+    "#,
+        &[],
     );
 }

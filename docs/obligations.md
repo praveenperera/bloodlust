@@ -248,7 +248,7 @@ fn main() {
 }
 ```
 
-The same holds for trait objects, destructors, constants and functions of a dependency. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
+The same holds for trait objects, destructors, constants and functions of a dependency. The checker follows the initializer of each generic constant with the types of the use. This includes trait defaults, constants inside other constants and inline `const` blocks, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 

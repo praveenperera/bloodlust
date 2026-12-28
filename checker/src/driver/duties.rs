@@ -426,10 +426,19 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             }
         }
         let code = match self.visit.instance.def {
-            // the query about available code leaves out constants, and a contract refuses each future
-            InstanceKind::Item(id) if id.is_local() || tcx.is_coroutine(id) => Ok(
-                std::borrow::Cow::Borrowed(tcx.instance_mir(self.visit.instance.def)),
-            ),
+            // is_mir_available only covers optimized bodies, not the constant evaluation MIR
+            InstanceKind::Item(id)
+                if id.is_local()
+                    || tcx.is_coroutine(id)
+                    || matches!(
+                        tcx.def_kind(id),
+                        DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+                    ) =>
+            {
+                Ok(std::borrow::Cow::Borrowed(
+                    tcx.instance_mir(self.visit.instance.def),
+                ))
+            }
             _ => self
                 .walk
                 .walker
@@ -518,6 +527,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     }
 
     fn body(&mut self, body: &Body<'tcx>) {
+        // rustc records unevaluated operands before promotion and keeps this list even when
+        // the read disappears. The initializer can lose an owner even if it returns an integer
+        for constant in body.required_consts.iter().flatten() {
+            self.initializer(constant);
+        }
         if self.visit.instance.def_id().is_local()
             && body
                 .local_decls
@@ -902,6 +916,77 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         }
     }
 
+    /// Visits an initializer with the same substitutions as its use, including trait defaults
+    fn initializer(&mut self, constant: &ConstOperand<'tcx>) {
+        let (id, args) = match constant.const_ {
+            Const::Unevaluated(value, _) if value.promoted.is_none() => {
+                (value.def, self.instantiate(value.args))
+            }
+            Const::Ty(_, value) => {
+                let ty::ConstKind::Alias(_, alias) = value.kind() else {
+                    return;
+                };
+                match alias.kind {
+                    ty::AliasConstKind::Projection { def_id }
+                    | ty::AliasConstKind::InherentImpl { def_id }
+                    | ty::AliasConstKind::Free { def_id }
+                    | ty::AliasConstKind::Anon { def_id } => (def_id, self.instantiate(alias.args)),
+                    // Self is not a substitution for the parameters of the impl
+                    ty::AliasConstKind::InherentSelf { def_id } => (def_id, None),
+                }
+            }
+            // a promotion belongs to its enclosing body, whose constants are already on the list
+            Const::Unevaluated(..) | Const::Val(..) => return,
+        };
+        let tcx = self.walk.tcx;
+        let context = self.visit.context;
+        if self.walk.walker.rules.is_standard(id)
+            && args.is_some_and(|args| {
+                !self.walk.types.selects(id, args)
+                    && !args.types().any(|ty| self.asks_directly(ty, View::Names))
+            })
+        {
+            return;
+        }
+        if let Context::Generic(root, _) = context
+            && args.is_some_and(|args| args.has_non_region_param())
+        {
+            let raw = constant.const_;
+            let ty = self.instantiate(raw.ty()).unwrap_or(raw.ty());
+            self.leave_open(root, format!("constant {raw} of type {ty}"));
+            return;
+        }
+        let point = Point {
+            site: self
+                .walk
+                .walker
+                .locate(constant.span, Operation::Constant(constant.const_.ty())),
+            origin: None,
+            passage: Passage::Same,
+        };
+        let env = self.walk.walker.env(context);
+        let instance =
+            args.and_then(|args| Instance::try_resolve(tcx, env, id, args).ok().flatten());
+        let Some(instance) = instance.filter(|instance| !instance.args.has_non_region_param())
+        else {
+            return self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                format!("constant {}", printed_path(tcx, id)),
+                point,
+            );
+        };
+        // rustc stores a literal or a chain of literal aliases as a value instead of a body
+        if self.walk.is_root(instance) || tcx.is_trivial_const(instance.def_id()) {
+            return;
+        }
+        let trust = if self.walk.walker.rules.is_standard(instance.def_id()) {
+            self.visit.trust
+        } else {
+            Trust::Checked
+        };
+        self.transfer(Context::Concrete, instance, trust, &point);
+    }
+
     fn constants(
         &mut self,
         found: Vec<ConstOperand<'tcx>>,
@@ -959,15 +1044,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             passage: Passage::Thread,
             ..point.clone()
         };
-        if let Some(Const::Unevaluated(value, _)) = value
-            && !value.args.has_non_region_param()
-            // a constant of a trait stands for the one of its implementation
-            && let env = self.walk.walker.env(self.visit.context)
-            && let Ok(Some(used)) =
-                Instance::try_resolve(self.walk.tcx, env, value.def, value.args)
-        {
-            self.walk.mark_used(used.def_id());
-        }
         let code = self
             .walk
             .walker
