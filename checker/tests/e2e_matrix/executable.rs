@@ -4,7 +4,7 @@ use std::{
     fs,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
     thread,
 };
 
@@ -80,9 +80,22 @@ impl<'a> Request<'a> {
     }
 
     fn run(&self, consumer: &Consumer) -> Built {
+        let (output, stderr) = self.output(consumer);
         let json = consumer.path(self.json);
-        let (options, directory) = self.profile;
+        let text = fs::read(&json).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
         let target = consumer.path("consumer/fixtures/target");
+
+        Built {
+            status: output.code(),
+            result: serde_json::from_slice(&text).unwrap(),
+            stderr,
+            json,
+            program: target.join("bloodlust").join(self.profile.1).join(self.bin),
+        }
+    }
+
+    /// Returns the status and the messages, also of a run that cannot write its result
+    fn output(&self, consumer: &Consumer) -> (ExitStatus, String) {
         let output = consumer
             .command()
             .envs(self.vars.iter().copied())
@@ -93,20 +106,12 @@ impl<'a> Request<'a> {
             .arg("--expect")
             .arg(consumer.fixtures().join(self.expect))
             .arg("--json")
-            .arg(&json)
-            .args(options)
+            .arg(consumer.path(self.json))
+            .args(self.profile.0)
             .output()
             .unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        let text = fs::read(&json).unwrap_or_else(|error| panic!("{error}\n{stderr}"));
 
-        Built {
-            status: output.status.code(),
-            result: serde_json::from_slice(&text).unwrap(),
-            stderr,
-            json,
-            program: target.join("bloodlust").join(directory).join(self.bin),
-        }
+        (output.status, String::from_utf8(output.stderr).unwrap())
     }
 }
 
@@ -640,7 +645,11 @@ fn ordinary_builds(profile: Profile) -> Vec<Control> {
         });
         runs.map(|run| run.join().unwrap())
     });
-    assert_eq!(first.status, second.status, "{}", second.stderr);
+    assert_eq!(
+        first.status, second.status,
+        "{}\n{}",
+        first.stderr, second.stderr
+    );
     assert_eq!(first.report().executable(), second.report().executable());
     let (status, stderr) = verify(&consumer, &second.program, &first.json);
     assert_eq!(status, first.status, "{stderr}");
@@ -701,7 +710,12 @@ fn files_at_one_place(profile: Profile) -> Vec<Control> {
     // a link can lead to that directory before it exists, here through a second link
     symlink("linked", consumer.path("early")).unwrap();
     symlink(program.parent().unwrap(), consumer.path("linked")).unwrap();
-    refused(Request::agent(profile, "early/packet-agent"), "--json");
+    let (status, stderr) = Request::agent(profile, "early/packet-agent").output(&consumer);
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("`--json` names the file of the judged program"),
+        "{stderr}"
+    );
     assert!(!program.exists(), "a refused run left a file");
 
     let built = Request::agent(profile, "result.json").run(&consumer);
