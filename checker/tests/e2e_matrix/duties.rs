@@ -856,9 +856,9 @@ fn raw_replacement_and_related_operations_are_unknown() {
     "#,
         &[
             ("::unaligned", "BL202"),
-            ("::volatile", "BL201"),
-            ("::bytes", "BL201"),
-            ("::copy", "BL201"),
+            ("::volatile", "BL202"),
+            ("::bytes", "BL202"),
+            ("::copy", "BL202"),
             ("::swap", "BL202"),
             ("::replace", "BL202"),
             ("::method", "BL202"),
@@ -868,6 +868,115 @@ fn raw_replacement_and_related_operations_are_unknown() {
             ("::exchange", "BL202"),
         ],
     );
+}
+
+#[test]
+fn unreviewed_unsafe_operations_on_storage_are_unknown() {
+    let project = Consumer::new("unsafe-storage");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub unsafe fn exchange<T>(a: *mut T, b: *mut T) {
+            unsafe { std::ptr::swap_nonoverlapping(a, b, 1) }
+        }
+    "#,
+    );
+    let checked = check_findings(
+        &project,
+        r#"
+        use std::{mem::MaybeUninit, ptr};
+        type Slot = MaybeUninit<Up>;
+        pub fn lose(u: Up) {
+            let mut held = Some(u);
+            let mut slot = MaybeUninit::<Option<Up>>::uninit();
+            // SAFETY: the zero bit pattern represents None
+            unsafe { slot.as_mut_ptr().cast::<u8>().write_bytes(0, size_of::<Option<Up>>()) }
+            // SAFETY: these are two disjoint initialized options with the same layout
+            unsafe { ptr::swap_nonoverlapping(ptr::from_mut(&mut held).cast(), &mut slot, 1) }
+            if let Some(u) = held { u.abort() }
+        }
+        pub unsafe fn indirect(a: *mut Slot, b: *mut Slot) {
+            let f: unsafe fn(*mut Slot, *mut Slot, usize) = ptr::swap_nonoverlapping;
+            unsafe { f(a, b, 1) }
+        }
+        pub unsafe fn dependency(a: *mut Slot, b: *mut Slot) {
+            unsafe { matrix_helper::exchange(a, b) }
+        }
+        pub unsafe fn other(a: &[Slot]) { unsafe { a.align_to::<u8>(); } }
+        pub fn slices(a: &mut [Slot], b: &mut [Slot]) { a.swap_with_slice(b) }
+        pub unsafe fn plain(a: *mut usize, b: *mut usize) {
+            unsafe { ptr::swap_nonoverlapping(a, b, 1) }
+        }
+    "#,
+        &[
+            ("::lose", "BL202"),
+            ("::indirect", "BL202"),
+            ("::dependency", "BL202"),
+            ("::other", "BL202"),
+        ],
+    );
+    for finding in checked.result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap()
+    {
+        let operation = if finding["function"].as_str().unwrap().ends_with("::other") {
+            "core::slice::[]::align_to"
+        } else {
+            "core::ptr::swap_nonoverlapping"
+        };
+        assert_eq!(finding["operation"], operation, "{finding}");
+    }
+}
+
+#[test]
+fn reviewed_unsafe_operations_reach_the_expected_end() {
+    use std::fmt::Write as _;
+
+    enum Review {
+        Address,
+        Forward,
+        Owner,
+    }
+    macro_rules! reviewed {
+        ($($group:ident $path:literal => $($probe:literal),+;)+ @internal { $($internal:literal,)* }) => {
+            &[$($( (Review::$group, $probe), )+)+]
+        };
+    }
+    let cases = include!("../../src/driver/duties/reviewed.rs");
+    let mut source = String::from(
+        r#"
+        use std::{cell::{RefCell, UnsafeCell}, mem::{self, ManuallyDrop, MaybeUninit},
+                  pin::Pin, ptr::{self, NonNull}, rc::Rc, sync::Arc};
+        type Slot = MaybeUninit<Up>;
+    "#,
+    );
+    let mut unknown = Vec::new();
+    for (index, (review, expression)) in cases.iter().enumerate() {
+        let name = format!("operation_{index}_end");
+        writeln!(
+            source,
+            r#"
+            #[allow(unused)]
+            pub unsafe fn {name}(
+                p: *mut Slot, c: *const Slot, mut n: NonNull<Slot>, v: Slot, s: &mut [Slot],
+                mut x: MaybeUninit<Slot>, xs: &mut [MaybeUninit<Slot>], m: &mut ManuallyDrop<Slot>,
+                r: &RefCell<Slot>, u: &UnsafeCell<Slot>, pin: Pin<&mut Slot>, bpin: Pin<Box<Slot>>,
+                bx: Box<MaybeUninit<Slot>>, bxs: Box<[MaybeUninit<Slot>]>,
+                rc: Rc<MaybeUninit<Slot>>, rcs: Rc<[MaybeUninit<Slot>]>,
+                arc: Arc<MaybeUninit<Slot>>, arcs: Arc<[MaybeUninit<Slot>]>
+            ) {{ unsafe {{ let _ = {expression}; }} }}
+        "#
+        )
+        .unwrap();
+        if matches!(review, Review::Forward) {
+            unknown.push(name);
+        }
+    }
+    let expected = unknown
+        .iter()
+        .map(|name| (name.as_str(), "BL202"))
+        .collect::<Vec<_>>();
+    check_losses(&Consumer::new("reviewed-storage"), &source, &expected);
 }
 
 #[test]

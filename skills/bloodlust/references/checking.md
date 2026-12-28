@@ -157,7 +157,7 @@ After 0.3.3, `BL103` means that a normal path of the crate can lose a value with
 
 The check follows generic constants with the types known at the call, even when the caller ignores the result. It misses an initializer used only in a pattern. An initializer can borrow a value briefly. If a pointer keeps the value alive after initialization, return the owned value instead.
 
-Use a move to transfer ownership. A raw read, `ptr::replace`, `transmute_copy` or `copy_nonoverlapping` of the value gives `BL202`. Raw access can also copy or overwrite an owner inside `MaybeUninit` or `ManuallyDrop`. The checker uses the type at the access and trusts references made from cast pointers.
+Use a move to transfer ownership. A raw read, `ptr::replace`, `transmute_copy` or `copy_nonoverlapping` of the value gives `BL202`. An unreviewed unsafe standard library call or intrinsic gives `BL202` if a type argument can store the value. Use `swap_with_slice` instead of `ptr::swap_nonoverlapping`. Raw access can also copy or overwrite an owner inside `MaybeUninit` or `ManuallyDrop`. The checker uses the type at the access and trusts references made from cast pointers.
 
 The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid. Use `as_pthread_t` to borrow a thread ID and keep the handle for `join`. The check refuses `into_pthread_t`.
 

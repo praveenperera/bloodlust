@@ -1,8 +1,8 @@
 //! Reviewed library operations that move values where the compiler cannot follow the ownership
 //!
 //! Most of the standard library needs no entry. Its bodies are visited like any other code, and one
-//! that only moves values keeps every one of them visible. An operation that goes through raw memory
-//! is unknown until its source was read and it is listed here
+//! that only moves values keeps every one of them visible. Unsafe entry points and intrinsics
+//! operating on storage for a followed type need a review even if their bodies are available
 
 use bloodlust_checker::graph::duty::Escape;
 use rustc_hir::def::DefKind;
@@ -45,6 +45,28 @@ pub fn summary<'tcx>(
         .map(|(_, summary)| *summary)
         .or_else(|| takes_seed(tcx, id, is_seed).then_some(Summary::Unreviewed))
 }
+
+/// An unsafe entry point can erase the type of a pointer before accessing its storage
+pub fn needs_review(tcx: TyCtxt<'_>, id: DefId, key: &str) -> bool {
+    matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+        && (tcx
+            .fn_sig(id)
+            .skip_binder()
+            .skip_binder()
+            .safety()
+            .is_unsafe()
+            || tcx.intrinsic(id).is_some())
+        && !REVIEWED.iter().any(|(path, _)| *path == key)
+}
+
+// one probe per stable definition, including methods with identical paths on different receivers
+macro_rules! reviewed {
+    ($($group:ident $path:literal => $($probe:literal),+;)+ @internal { $($internal:literal,)* }) => {
+        &[$(($path, [$($probe),+].len())),+, $(($internal, 1)),*]
+    };
+}
+
+const REVIEWED: &[(&str, usize)] = include!("reviewed.rs");
 
 /// A generic move of `T` cannot take a handle apart. Check the declaration before substitution
 fn takes_seed<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, is_seed: impl Fn(Ty<'tcx>) -> bool) -> bool {
@@ -121,6 +143,8 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     ("alloc::vec::Vec::set_len", Summary::Forgets),
     ("core::mem::replace", Summary::Keeps),
     ("core::mem::swap", Summary::Keeps),
+    // equal lengths are checked before the exchange of two disjoint slices
+    ("core::slice::[]::swap_with_slice", Summary::Keeps),
     ("core::mem::take", Summary::Keeps),
     // the vector writes and reads its buffer, and its length always counts what is inside
     ("alloc::vec::Vec::push", Summary::Keeps),
@@ -331,4 +355,100 @@ pub fn check_consumers(tcx: TyCtxt<'_>) {
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(consumers.len(), 5, "{consumers:#?}");
+}
+
+/// Checks each reviewed path and shows additions to the stable unsafe API on a compiler update
+#[cfg(test)]
+pub fn check_unsafe_calls(tcx: TyCtxt<'_>) {
+    use super::super::rules::{RuleBook, definitions};
+    use rustc_middle::ty;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let book = RuleBook::new(tcx);
+    let mut counts = BTreeMap::new();
+    let mut unknown = BTreeSet::new();
+    for (id, key) in definitions(&book) {
+        if !matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) {
+            continue;
+        }
+        *counts.entry(key.clone()).or_insert(0usize) += 1;
+        let sig = tcx.fn_sig(id).skip_binder().skip_binder();
+        if sig.safety().is_unsafe()
+            && tcx.lookup_stability(id).is_some_and(|s| s.is_stable())
+            && sig.inputs_and_output.iter().any(|ty| {
+                ty.walk().any(|arg| {
+                    arg.as_type()
+                        .is_some_and(|ty| matches!(ty.kind(), ty::Param(_)))
+                })
+            })
+            && summary(tcx, id, &key, |_| false).is_none()
+            && needs_review(tcx, id, &key)
+        {
+            unknown.insert(key);
+        }
+    }
+    for &(path, expected) in REVIEWED {
+        assert_eq!(counts.remove(path), Some(expected), "{path}");
+        assert!(!SUMMARIES.iter().any(|(key, _)| *key == path), "{path}");
+    }
+
+    // the default is unknown even for operations outside this inventory
+    let expected = [
+        "core::alloc::Allocator::deallocate",
+        "core::alloc::Allocator::grow",
+        "core::alloc::Allocator::grow_zeroed",
+        "core::alloc::Allocator::shrink",
+        "core::alloc::global::GlobalAlloc::alloc",
+        "core::alloc::global::GlobalAlloc::alloc_zeroed",
+        "core::alloc::global::GlobalAlloc::dealloc",
+        "core::alloc::global::GlobalAlloc::realloc",
+        "core::f32::f32::to_int_unchecked",
+        "core::f64::f64::to_int_unchecked",
+        "core::ffi::va_list::VaList::next_arg",
+        "core::intrinsics::copy",
+        "core::intrinsics::transmute",
+        "core::intrinsics::write_bytes",
+        "core::mem::conjure_zst",
+        "core::mem::uninitialized",
+        "core::mem::zeroed",
+        "core::num::nonzero::NonZero::new_unchecked",
+        "core::ptr::const_ptr::_::copy_to",
+        "core::ptr::const_ptr::_::offset_from",
+        "core::ptr::const_ptr::_::offset_from_unsigned",
+        "core::ptr::copy",
+        "core::ptr::mut_ptr::_::copy_from",
+        "core::ptr::mut_ptr::_::copy_to",
+        "core::ptr::mut_ptr::_::offset_from",
+        "core::ptr::mut_ptr::_::offset_from_unsigned",
+        "core::ptr::mut_ptr::_::swap",
+        "core::ptr::mut_ptr::_::write_bytes",
+        "core::ptr::mut_ptr::_::write_unaligned",
+        "core::ptr::mut_ptr::_::write_volatile",
+        "core::ptr::non_null::NonNull::copy_from",
+        "core::ptr::non_null::NonNull::copy_to",
+        "core::ptr::non_null::NonNull::offset_from",
+        "core::ptr::non_null::NonNull::offset_from_unsigned",
+        "core::ptr::non_null::NonNull::swap",
+        "core::ptr::non_null::NonNull::write_bytes",
+        "core::ptr::non_null::NonNull::write_unaligned",
+        "core::ptr::non_null::NonNull::write_volatile",
+        "core::ptr::swap",
+        "core::ptr::swap_nonoverlapping",
+        "core::ptr::write_bytes",
+        "core::ptr::write_unaligned",
+        "core::ptr::write_volatile",
+        "core::slice::[]::align_to",
+        "core::slice::[]::align_to_mut",
+        "core::str::str::get_unchecked",
+        "core::str::str::get_unchecked_mut",
+        "core::sync::atomic::Atomic::from_ptr",
+        "std::collections::hash::map::HashMap::get_disjoint_unchecked_mut",
+        "std::env::remove_var",
+        "std::env::set_var",
+        "std::os::fd::raw::FromRawFd::from_raw_fd",
+        "std::os::unix::process::CommandExt::before_exec",
+        "std::os::unix::process::CommandExt::pre_exec",
+        "std::thread::builder::Builder::spawn_unchecked",
+    ];
+    assert_eq!(unknown, expected.into_iter().map(str::to_owned).collect());
 }

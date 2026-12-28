@@ -215,6 +215,7 @@ A pass means that no function of the crate has a normal path that drops an open 
 | `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` to a different type | Move the value itself |
 | `transmute_copy`, `ptr::copy_nonoverlapping`, `ptr::replace` or a raw pointer read of the value | Move it. The checker cannot follow ownership through the raw access (`BL202`) |
 | A raw read, copy or write through storage such as `MaybeUninit<Upload>` or `ManuallyDrop<Upload>` | Keep the owned type. Raw access can copy or overwrite an open value even when the storage has no destructor (`BL201` or `BL202`) |
+| An unreviewed unsafe standard library function or intrinsic with a type argument that can store the value | Use a safe operation. For example, use `swap_with_slice` on two slices. A raw `ptr::swap_nonoverlapping` gives `BL202`, even through a function pointer or a dependency |
 | `Rc::new`, `Arc::new` | One owner, for example a `Queue` between scoped threads. A cycle would keep the value forever |
 | `Box<dyn Trait>` around a value or around a closure that holds one | A generic parameter or an enum |
 | `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
