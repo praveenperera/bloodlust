@@ -562,7 +562,7 @@ For `no_panic`, the table of the executable also has the addresses of four funct
 
 The reader keeps a summary of each function. It records whether it saw a return, could only assume one because of a gap, or found no way back. It also records which registers the function gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack.
 
-After an assumed return, the next bytes could belong to another function. The reader looks for more panics only in the range of the call in the unwind table (`.eh_frame`) and in the functions called there. Stripping the symbols leaves this table in place. Without a range the search stops at the call. The gap always rules out a pass.
+After an assumed return, the next bytes could belong to another function. The reader looks for more panics only in the range of the call in the unwind table (`.eh_frame`) and in the functions called there. Stripping the symbols leaves this table in place. Without a range the search stops at the call. The gap always rules out a pass. The reader reports a gap in the callee before a gap that follows from it in the caller. For example, a system call in the callee can leave the reader unable to follow the caller's stack pointer.
 
 Each entry starts with empty summaries and its own limit of 1,000,000 blocks. The reader charges a visit when it finishes. At the limit it starts no more visits. Up to 128 visits already in progress can finish, each with a limit of 20,000 blocks. A visit that cannot start leaves a gap.
 

@@ -833,3 +833,68 @@ use std::{arch::asm, hint::black_box};
         }
     }
 }
+
+#[test]
+fn an_unfinished_call_in_a_realigned_frame() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[repr(align(64))] struct Wide([u64; 8]);
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[inline(never)] fn plain(n: u64) -> u64 { black_box(n) }
+#[inline(never)] fn sometimes(n: u64) -> u64 {
+    if n == 3 { return raw(n) ^ 1 }
+    n
+}
+#[entry] #[inline(never)] fn mixed_frame(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    sometimes(n) + black_box(&wide).0[3]
+}
+#[entry] #[inline(never)] fn aligned(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    let a = raw(n);
+    if a == 5 { panic!("after raw") }
+    a + black_box(&wide).0[3]
+}
+#[entry] #[inline(never)] fn aligned_plain(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    plain(n) + black_box(&wide).0[3]
+}
+fn main() { black_box([aligned as fn(u64) -> u64, aligned_plain, mixed_frame]); }
+"#;
+    let workspace = Workspace::new("frames");
+    for (name, strip) in [("named", "-Cstrip=none"), ("stripped", "-Cstrip=symbols")] {
+        let built = program(&workspace, name, TEXT, &["-Copt-level=2", strip]);
+        let answers = built.panics();
+        assert_eq!(answers["aligned_plain"].answer, PanicAnswer::Absent);
+        // sometimes also has an observed return. The first gap is still inside raw
+        let mixed = &answers["mixed_frame"].answer;
+        assert!(
+            matches!(mixed, PanicAnswer::Unknown(gap)
+                if gap.reason == GapReason::Instruction("syscall".into()) && gap.path.len() == 3),
+            "{strip}: {mixed:?}"
+        );
+        let answer = &answers["aligned"].answer;
+        require_line(answer, TEXT, "after raw");
+        assert!(
+            matches!(answer, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                if gap.reason == GapReason::Instruction("syscall".into()) && gap.path.len() == 2),
+            "{strip}: {answer:?}"
+        );
+        if strip == "-Cstrip=symbols" {
+            // without a frame the search ends at raw, but the gap still rules out a pass
+            let frames = section(&built.bytes, ".eh_frame");
+            let without = forge(&built, |bytes| bytes[frames].fill(0));
+            let answers = without.panics();
+            let answer = &answers["aligned"].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Unknown(gap)
+                    if gap.reason == GapReason::Instruction("syscall".into())),
+                "{answer:?}"
+            );
+            assert_eq!(answers["aligned_plain"].answer, PanicAnswer::Absent);
+        }
+    }
+}

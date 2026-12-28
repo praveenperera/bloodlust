@@ -27,8 +27,7 @@ pub struct Walk<'image, 'data> {
     visited: BTreeMap<u64, BTreeSet<StackAddress>>,
     /// Instruction to go on with before any other block
     current: Option<(u64, State)>,
-    /// Only a search after an assumed return is confined to one unwind entry
-    frame: Option<(u64, u64)>,
+    path: Path,
     /// Blocks that were followed, counting each round of a loop
     pub followed: usize,
     /// Most of these blocks
@@ -55,7 +54,15 @@ pub struct Stuck {
 /// Start of a block, where the stack pointer belongs to the position
 ///
 /// A loop that moves the stack pointer is therefore followed round by round
-type Position = (u64, StackAddress, Option<(u64, u64)>);
+type Position = (u64, StackAddress, Path);
+
+/// How the reader got here. Only an assumed return limits the code it can follow
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Path {
+    Direct,
+    AfterGap,
+    Assumed { first: u64, end: u64 },
+}
 
 struct Block {
     state: State,
@@ -79,7 +86,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             waiting: BTreeSet::new(),
             visited: BTreeMap::new(),
             current: None,
-            frame: None,
+            path: Path::Direct,
             followed: 0,
             limit,
             code: BTreeSet::new(),
@@ -106,17 +113,22 @@ impl<'image, 'data> Walk<'image, 'data> {
 
     /// Follows a possible return only where the file still shows code of the caller
     pub fn assume_return(&mut self, call: u64, next: u64, state: State) {
-        if let Some(frame) = self.image.frame(call)
-            && next < frame.1
+        if let Some((first, end)) = self.image.frame(call)
+            && next < end
         {
-            self.frame = Some(frame);
+            self.path = Path::Assumed { first, end };
             self.resume(next, state);
         }
     }
 
-    /// Whether this path goes through a call that was only assumed to return
-    pub fn after_gap(&self) -> bool {
-        self.frame.is_some()
+    /// A callee with a gap can also have an observed return on another path
+    pub fn mark_gap(&mut self) {
+        self.path = self.path.max(Path::AfterGap);
+    }
+
+    /// How the current block was reached
+    pub fn path(&self) -> Path {
+        self.path
     }
 
     /// Follows the next straight piece of code, or returns nothing when all are done
@@ -127,7 +139,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             Some(current) => current,
             None => {
                 let position = self.waiting.pop_first()?;
-                self.frame = position.2;
+                self.path = position.2;
                 if let Err(stuck) = self.count(position) {
                     self.waiting.clear();
                     return Some(Err(stuck));
@@ -160,7 +172,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             .image
             .code(start)
             .ok_or_else(|| stuck(start, GapReason::InvalidCode))?;
-        if let Some((first, end)) = self.frame {
+        if let Path::Assumed { first, end } = self.path {
             if !(first..end).contains(&start) {
                 return Err(stuck(start, GapReason::InvalidCode));
             }
@@ -200,7 +212,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             unreachable!("every instruction that loses the stack pointer is refused");
         };
         // a path through a gap must never limit a path that can still give a pass
-        let position = (address, stack_pointer, self.frame);
+        let position = (address, stack_pointer, self.path);
         match self.blocks.entry(position) {
             btree_map::Entry::Vacant(entry) => {
                 entry.insert(Block { state, rounds: 0 });
