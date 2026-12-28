@@ -22,7 +22,7 @@ use super::{DriverError, runtime::Candidate, utf8_env};
 /// Invocation that does not follow the wrapper convention or the handshake
 #[derive(Debug, Error)]
 pub enum WrapperError {
-    #[error("the driver library path does not match the launcher")]
+    #[error("the launcher supplied an invalid saved library path")]
     LibraryPath,
     #[error("expected the path of rustc as the first argument, as Cargo passes it")]
     MissingCompiler,
@@ -50,20 +50,15 @@ pub enum WrapperError {
 ///
 /// Call before any other thread can read the environment
 pub(super) unsafe fn restore_library_path() -> Result<(), WrapperError> {
-    let Some(lib) = env::var_os(DRIVER_LIB) else {
+    let Some(saved) = env::var_os(DRIVER_LIB) else {
         // a direct invocation supplies its own loader path
         return Ok(());
     };
-    let path = env::var_os("LD_LIBRARY_PATH").ok_or(WrapperError::LibraryPath)?;
-    let suffix = path
-        .as_bytes()
-        .strip_prefix(lib.as_bytes())
-        .ok_or(WrapperError::LibraryPath)?;
     // SAFETY: the caller owns the environment until the compiler starts
     unsafe {
-        match suffix {
+        match saved.as_bytes() {
             [] => env::remove_var("LD_LIBRARY_PATH"),
-            [b':', rest @ ..] => env::set_var("LD_LIBRARY_PATH", OsStr::from_bytes(rest)),
+            [b'=', rest @ ..] => env::set_var("LD_LIBRARY_PATH", OsStr::from_bytes(rest)),
             _ => return Err(WrapperError::LibraryPath),
         }
         env::remove_var(DRIVER_LIB);

@@ -99,12 +99,23 @@ cat >src/main.rs <<'RS'
 fn value() -> Option<&'static str> { option_env!("LD_LIBRARY_PATH") }
 fn main() { print!("{:?}", value()); }
 RS
-export LD_LIBRARY_PATH=
-compare_builds
-[[ $(cat plain) == 'Some("")' ]]
-unset LD_LIBRARY_PATH
-cargo clean -p probe --release
-compare_builds
+echo "not a library" >libz.so.1
+for path in empty absent; do
+    if [[ $path == empty ]]; then export LD_LIBRARY_PATH=; else unset LD_LIBRARY_PATH; fi
+    cargo clean -p probe --release
+    compare_builds
+    if [[ $path == empty ]]; then [[ $(cat plain) == 'Some("")' ]]; fi
+    cargo bloodlust enable
+    # exercise the version probe, nested build and diagnostic driver in one automatic check
+    LD_DEBUG=files LD_DEBUG_OUTPUT="$work/loader" cargo check --release
+    awk '/calling init: .*libz\.so\.1$/ {
+        if ($NF !~ /^\/(usr\/)?lib(64)?\//) exit 1
+        loaded++
+    } END { if (!loaded) exit 1 }' loader.*
+    rm loader.*
+    cargo bloodlust disable
+done
+rm libz.so.1
 
 # both the selected crate and a dependency can attach a revision to their version
 mkdir -p tagged/src

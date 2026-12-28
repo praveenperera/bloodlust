@@ -13,7 +13,7 @@ use crate::{
     report::DriverRequest,
 };
 
-/// Library directory added to the loader path only while starting the driver
+/// Crate library path saved across exec, empty for absent or prefixed with `=` for present
 pub const DRIVER_LIB: &str = "BLOODLUST_DRIVER_LIB";
 
 /// How Cargo separates the selected targets from dependencies of host tools

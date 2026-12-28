@@ -5,6 +5,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 ## Unreleased
 
 - The checker uses the system allocator to reduce startup time for each compiler call
+- An empty or absent library path no longer adds the project directory to the driver's library search
 - Applications and dependencies can set `CARGO_PKG_VERSION` in a build script. The checker reserves this setting only for packages named `bloodlust`, where it identifies the runtime
 - Build scripts can set `LD_LIBRARY_PATH` without stopping the checker. Crates see the same path as in a normal Cargo build. Conflicting [request, marker or package settings](docs/cli.md#environment-and-cargo-configuration) now stop the check, including a package name that could make automatic checks skip the target
 - [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics

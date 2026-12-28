@@ -413,7 +413,7 @@ Cargo can replace a compiler's environment with values from a build script. The 
 
 The launcher checks only `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST`, `BLOODLUST_EMIT_MARKERS` and `BLOODLUST_MARKER_TOOL`. A conflict stops the build and names the variable. By then Cargo has chosen the compiler, wrappers, arguments and output directories. The driver gets the compiler from its arguments and the sysroot from the verified toolchain. A script can set the crate's copies of those variables.
 
-The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
+The launcher puts the verified compiler libraries first and replaces itself with the driver. It omits empty search entries because the loader treats each as the current directory. The driver restores the crate's original value before rustc starts. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
 
 | Variable | Value |
 |---|---|
@@ -421,7 +421,7 @@ The launcher puts the verified compiler libraries first and replaces itself with
 | `CARGO` | Path of the selected Cargo. A script can set the crate's value because Cargo is already running |
 | `SYSROOT` | Sysroot of that compiler |
 | `LD_LIBRARY_PATH` | Cargo's value, including any change from the package's build script |
-| `BLOODLUST_DRIVER_LIB` | Set by the launcher to the sysroot's `lib` directory for driver startup only. A package cannot supply it |
+| `BLOODLUST_DRIVER_LIB` | Private copy of the crate's library path. Empty for an absent variable, otherwise `=` followed by the original bytes. The driver removes it before compilation |
 | `RUSTUP_AUTO_INSTALL` | `0` |
 | `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of the link for this run |
 | `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` | Empty and unset, respectively |

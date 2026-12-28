@@ -93,17 +93,21 @@ impl Launch {
     }
 }
 
-/// Only the loader needs the extra directory. The driver removes it before rustc starts
+/// Empty path entries would let the loader search the current directory
 pub(super) fn driver(path: &Path, sysroot: &Path) -> Command {
-    let lib = sysroot.join("lib");
-    let mut libraries = lib.as_os_str().to_owned();
+    let mut libraries = sysroot.join("lib").into_os_string();
+    let mut saved = OsString::new();
     if let Some(inherited) = env::var_os("LD_LIBRARY_PATH") {
-        libraries.push(":");
-        libraries.push(inherited);
+        for entry in env::split_paths(&inherited).filter(|dir| !dir.as_os_str().is_empty()) {
+            libraries.push(":");
+            libraries.push(entry);
+        }
+        saved.push("=");
+        saved.push(inherited);
     }
     let mut command = Command::new(path);
     command
-        .env(DRIVER_LIB, lib)
+        .env(DRIVER_LIB, saved)
         .env("LD_LIBRARY_PATH", libraries);
     command
 }
