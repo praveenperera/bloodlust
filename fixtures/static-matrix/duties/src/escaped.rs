@@ -70,27 +70,20 @@ pub fn set_len(v: &mut Vec<Up>) {
     unsafe { v.set_len(0) }
 }
 
-pub fn non_null() {
+pub fn non_null_from_leak() {
     let _ = ptr::NonNull::from(Box::leak(Box::new(up())));
+}
+
+pub fn non_null() {
+    let _ = Box::into_non_null(Box::new(up()));
 }
 
 pub fn raw_parts(v: Vec<Up>) {
     let _ = v.into_raw_parts();
 }
 
-pub fn transmute_copy(u: Up) {
-    let c: [u8; mem::size_of::<Up>()] = unsafe { mem::transmute_copy(&u) };
-    mem::forget(u)
-}
-
-pub fn resume(u: Up) {
+pub fn resume() {
     std::panic::resume_unwind(Box::new(up()))
-}
-
-pub fn copy_nonoverlapping(p: *mut Up) {
-    let u = up();
-    unsafe { ptr::copy_nonoverlapping(&u, p, 1) };
-    mem::forget(u)
 }
 
 pub fn hidden_static() {
@@ -167,7 +160,7 @@ pub fn mixed_pointer() -> (*const (), Option<Up>) {
     START
 }
 
-pub fn mixed_object() -> (&'static dyn Any, Up) {
+pub fn mixed_object() {
+    // check the initializer alone, without a second drop at a use of START
     const START: (&dyn Any, Up) = (&made(), made());
-    START
 }

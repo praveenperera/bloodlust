@@ -28,9 +28,9 @@ use bloodlust_checker::{
 use rustc_hir::def::{DefKind, Res};
 use rustc_middle::{
     mir::{
-        AggregateKind, Body, CastKind, Const, ConstOperand, Local, Location, Operand, Place,
-        ProjectionElem, Rvalue, SourceScope, Statement, StatementKind, Terminator, TerminatorKind,
-        visit::Visitor,
+        AggregateKind, Body, CastKind, Const, ConstOperand, Local, Location, NonDivergingIntrinsic,
+        Operand, Place, ProjectionElem, Rvalue, SourceScope, Statement, StatementKind, Terminator,
+        TerminatorKind, visit::Visitor,
     },
     ty::{
         self, GenericArgs, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TypeFoldable,
@@ -542,8 +542,36 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     passage,
                     span,
                 );
-                if let StatementKind::Assign(assignment) = &statement.kind {
-                    self.assign(body, assignment.0, &assignment.1, trust, passage, span);
+                match &statement.kind {
+                    StatementKind::Assign(assignment) => {
+                        self.assign(body, assignment.0, &assignment.1, trust, passage, span);
+                    }
+                    StatementKind::Intrinsic(intrinsic) => match &**intrinsic {
+                        NonDivergingIntrinsic::CopyNonOverlapping(copy) => {
+                            // MIR gives both pointers the same element type
+                            let src = copy.src.ty(&body.local_decls, self.walk.tcx);
+                            if trust == Trust::Checked && src.builtin_deref(true)
+                                .is_none_or(|ty| self.asks(ty, View::Holds))
+                            {
+                                let point = self.point(body, span, passage, Operation::Constant(src), copy.src.place());
+                                self.lose(LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                                    "copy_nonoverlapping".to_owned(), point);
+                            }
+                        }
+                        NonDivergingIntrinsic::Assume(_) => {}
+                    },
+                    // tags do not move fields. Storage markers matter only to constant borrows
+                    StatementKind::SetDiscriminant { .. }
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    // compiler bookkeeping and diagnostics have no run-time ownership effect
+                    | StatementKind::FakeRead(_)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType(..)
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop
+                    | StatementKind::BackwardIncompatibleDropHint { .. } => {}
                 }
             }
             let terminator = data.terminator();
@@ -686,7 +714,33 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     }
                 }
             }
-            _ => {}
+            // reviewed moves, ordinary assignments and borrows keep the owner visible
+            Rvalue::Aggregate(..)
+            | Rvalue::Use(..)
+            | Rvalue::Repeat(..)
+            | Rvalue::Ref(..)
+            | Rvalue::RawPtr(..)
+            | Rvalue::Reborrow(..)
+            | Rvalue::ThreadLocalRef(..)
+            | Rvalue::CopyForDeref(..)
+            | Rvalue::WrapUnsafeBinder(..)
+            | Rvalue::BinaryOp(..)
+            | Rvalue::UnaryOp(..)
+            | Rvalue::Discriminant(_)
+            | Rvalue::Cast(
+                CastKind::Transmute
+                | CastKind::PointerExposeProvenance
+                | CastKind::PointerWithExposedProvenance
+                | CastKind::IntToInt
+                | CastKind::FloatToInt
+                | CastKind::FloatToFloat
+                | CastKind::IntToFloat
+                | CastKind::PtrToPtr
+                | CastKind::FnPtrToPtr
+                | CastKind::BoxDerefTransmute
+                | CastKind::Subtype,
+                ..,
+            ) => {}
         }
         self.store(body, place, trust, passage, span);
     }

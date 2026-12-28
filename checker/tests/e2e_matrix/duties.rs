@@ -210,6 +210,14 @@ fn controls(
     for &expected in expected {
         for name in functions(directory, expected) {
             let fates = found.remove(&name).unwrap_or_default();
+            if expected == Fate::Escaped {
+                // thread_local! generates two statics. Its drop alone is no evidence of an escape
+                if name == "escaped::thread_local_static" {
+                    assert_eq!(fates.iter().filter(|&&fate| fate == Fate::Escaped).count(), 2);
+                } else {
+                    assert_eq!(fates, [Fate::Escaped], "{name}");
+                }
+            }
             let is_open = open.contains(&name);
             let is_open_right = match expected {
                 Fate::Open => is_open,
@@ -350,6 +358,62 @@ fn constant_borrows_end_or_keep_the_storage() {
             ("::FROM_A", "BL103"),
             ("::INLINE::", "BL103"),
             ("::STATIC", "BL103"),
+        ],
+    );
+}
+
+#[test]
+fn copies_of_owned_storage_are_unknown() {
+    let project = Consumer::new("copy-storage");
+    check_losses(
+        &project,
+        r#"
+        use std::{mem::MaybeUninit, ptr::{self, NonNull}};
+        pub fn overwrite(dst: &mut Up, src: &Up) {
+            unsafe { ptr::copy_nonoverlapping(src, dst, 1) }
+        }
+        pub unsafe fn duplicate(u: &Up) -> Up {
+            let mut d = MaybeUninit::<Up>::uninit();
+            unsafe { ptr::copy_nonoverlapping(u, d.as_mut_ptr(), 1); d.assume_init() }
+        }
+        pub unsafe fn to_const(src: *const Up, dst: *mut Up) {
+            unsafe { src.copy_to_nonoverlapping(dst, 1) }
+        }
+        pub unsafe fn to_mut(src: *mut Up, dst: *mut Up) {
+            unsafe { src.copy_to_nonoverlapping(dst, 1) }
+        }
+        pub unsafe fn from_ptr(src: *const Up, dst: *mut Up) {
+            unsafe { dst.copy_from_nonoverlapping(src, 1) }
+        }
+        pub unsafe fn to_nonnull(src: NonNull<Up>, dst: NonNull<Up>) {
+            unsafe { src.copy_to_nonoverlapping(dst, 1) }
+        }
+        pub unsafe fn from_nonnull(src: NonNull<Up>, dst: NonNull<Up>) {
+            unsafe { dst.copy_from_nonoverlapping(src, 1) }
+        }
+        #[expect(unstable_imports, reason = "exercise the legacy intrinsic spelling on this compiler")]
+        pub unsafe fn intrinsic(src: *const Up, dst: *mut Up) {
+            unsafe { std::intrinsics::copy_nonoverlapping(src, dst, 1) }
+        }
+        pub unsafe fn indirect(src: *const Up, dst: *mut Up) {
+            let copy: unsafe fn(*const Up, *mut Up, usize) = ptr::copy_nonoverlapping;
+            unsafe { copy(src, dst, 1) }
+        }
+        pub fn reviewed(mut v: Vec<Up>) -> Vec<Up> { v.insert(0, made()); v }
+        pub fn numbers(src: &u8, dst: &mut u8) {
+            unsafe { ptr::copy_nonoverlapping(src, dst, 1) }
+        }
+    "#,
+        &[
+            ("::overwrite", "BL202"),
+            ("::duplicate", "BL202"),
+            ("::to_const", "BL202"),
+            ("::to_mut", "BL202"),
+            ("::from_ptr", "BL202"),
+            ("::to_nonnull", "BL202"),
+            ("::from_nonnull", "BL202"),
+            ("::intrinsic", "BL202"),
+            ("::indirect", "BL202"),
         ],
     );
 }

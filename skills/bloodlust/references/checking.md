@@ -155,7 +155,7 @@ An allocation failure can reach the caller as an I/O error, even for `read_to_en
 
 After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
 
-A constant can borrow a value while it initializes it. If a pointer keeps the value alive after initialization, return the owned value instead.
+A constant can borrow a value while it initializes it. If a pointer keeps the value alive after initialization, return the owned value instead. Use a move to transfer ownership. A raw read, `transmute_copy` or `copy_nonoverlapping` of the value gives `BL202`.
 
 The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid. Use `as_pthread_t` to borrow a thread ID and keep the handle for `join`. The check refuses `into_pthread_t`.
 

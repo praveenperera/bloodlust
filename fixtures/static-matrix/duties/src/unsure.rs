@@ -121,6 +121,18 @@ pub fn copy_duty(duty: &Duty) -> Duty {
     unsafe { mem::transmute_copy(duty) }
 }
 
+pub fn transmute_copy(u: &Up) -> [mem::MaybeUninit<u8>; mem::size_of::<Up>()] {
+    // SAFETY: the destination has the same size and admits uninitialized padding
+    unsafe { mem::transmute_copy(u) }
+}
+
+pub fn copy_nonoverlapping(p: &mut Up) {
+    let u = up();
+    // SAFETY: the exclusive reference and the local value are disjoint
+    unsafe { ptr::copy_nonoverlapping(&u, p, 1) };
+    u.abort()
+}
+
 pub fn read_duty(duty: &Duty) -> Duty {
     // SAFETY: the reference is valid and Duty contains only a shared reference
     unsafe { ptr::read(duty) }

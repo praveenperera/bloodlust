@@ -213,7 +213,7 @@ A pass means that no function of the crate has a normal path that drops an open 
 | Operation | Use instead |
 |---|---|
 | `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` to a different type | Move the value itself |
-| `transmute_copy` or a raw pointer read of the value | Move it. The checker cannot tell which copy owns it (`BL202`) |
+| `transmute_copy`, `ptr::copy_nonoverlapping` or a raw pointer read of the value | Move it. The checker cannot tell which copy owns it (`BL202`) |
 | `Rc::new`, `Arc::new` | One owner, for example a `Queue` between scoped threads. A cycle would keep the value forever |
 | `Box<dyn Trait>` around a value or around a closure that holds one | A generic parameter or an enum |
 | `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
@@ -279,6 +279,7 @@ The list uses `bloodlust::linear::Duty` once for all runtime versions. The check
 By the check:
 
 - A process exit and an endless loop
+- A read or copy through a pointer cast to bytes. After a cast to `*const u8` or `*mut u8`, the checker sees only bytes
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
 - What a dependency does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost

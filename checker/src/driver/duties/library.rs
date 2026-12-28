@@ -98,6 +98,11 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     ),
     ("core::ptr::write", Summary::Escapes(Escape::RawOwnership)),
     ("core::mem::transmute_copy", Summary::CopiesStorage),
+    ("core::ptr::copy_nonoverlapping", Summary::CopiesStorage),
+    (
+        "core::intrinsics::copy_nonoverlapping",
+        Summary::CopiesStorage,
+    ),
     ("core::ptr::read", Summary::CopiesStorage),
     ("core::ptr::read_unaligned", Summary::CopiesStorage),
     ("core::ptr::read_volatile", Summary::CopiesStorage),
