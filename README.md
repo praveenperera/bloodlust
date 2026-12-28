@@ -14,6 +14,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
 - `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `no_block` rejects operations that [may wait](docs/rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O
+- `deterministic` rejects listed [sources of variation](docs/rules-and-limits.md#sources-of-variation), such as addresses, hash order, atomics and float arithmetic
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 
 Runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).

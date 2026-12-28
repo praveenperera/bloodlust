@@ -149,6 +149,8 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 `BL107` means that a `no_block` contract reaches an operation that may wait. The path can go through a destructor or a dependency. `waiting unknown` means that nobody reviewed the operation for waits, which is no pass.
 
+`BL108` means that a `deterministic` contract reaches a listed source of variation, such as an address, hash order, an atomic or float arithmetic. `variation unknown` means that nobody reviewed the operation, which is no pass.
+
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.

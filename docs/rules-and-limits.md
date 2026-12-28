@@ -16,7 +16,7 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 
 A broken build, a missing report or a crash of the checker is a tool failure with exit status 2. It says nothing about the contracts.
 
-A contract does not say that a function is deterministic, free of panics or isolated from other threads. Shared state, atomics and locks are allowed, unless [`no_block`](#waiting) excludes the locks that can wait.
+A contract does not say that a function always returns the same result, is free of panics or isolated from other threads. Shared state, atomics and locks are allowed, unless [`no_block`](#waiting) excludes the locks that can wait or [`deterministic`](#sources-of-variation) excludes all of them.
 
 ## What each part of a contract checks
 
@@ -30,6 +30,7 @@ A contract does not say that a function is deterministic, free of panics or isol
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
+| `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -329,6 +330,69 @@ A pass is no promise about time.
 
 A result with such a contract lists the assumption `unseen-waits`, and the text output repeats that the clause is not a time limit.
 
+### Sources of variation
+
+`deterministic` rejects every path from the function to a listed source of variation. Such a source can give another result for the same input in the same build, for example an address, the order of a hash table or a relaxed load. One path is a finding (`BL108`), even if nothing in your code depends on the result. An operation that nobody reviewed for variation is unknown. The clause covers the same code as [`no_block`](#waiting).
+
+```rust,ignore
+#[contract(effects(), deterministic)]
+fn total_by_name(entries: &[Entry]) -> BTreeMap<&str, u64> {
+    let mut totals = BTreeMap::new();
+    for entry in entries {
+        *totals.entry(entry.name.as_str()).or_insert(0) += entry.amount;
+    }
+    totals
+}
+```
+
+A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The list is this table.
+
+| Operation | Result with `deterministic` |
+|---|---|
+| Integers, slices, sorting, searching, parsing and printing integers, text | Pass |
+| `Vec`, `String`, `Box`, `VecDeque`, `BTreeMap`, `BTreeSet`, `BinaryHeap`, `Rc`, `Cell`, `RefCell` | Pass, also with their capacity and the counts of an `Rc` |
+| Steps, and a vector on [`Scratch`](scratch-memory.md) that ends the program when the buffer is full | Pass |
+| Comparing floats, their sign and bits, and casts between floats and integers | Pass |
+| Any call with a service, also a declared one: files, network, standard streams, clock, environment, process | `BL108` |
+| Lookups, inserts and walks in `HashMap` and `HashSet`, whatever the hasher | `BL108` |
+| Turning a pointer into a number, printing or hashing it, asking for its alignment | `BL108` |
+| Comparing two addresses: `ptr::eq`, `Rc::ptr_eq`, comparing, sorting or searching raw pointers and function pointers | `BL108` |
+| Atomics, locks, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
+| A `static mut`, a static with a cell or an atomic, a thread-local value, the current thread, starting a thread | `BL108` |
+| Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
+| Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
+| Detecting processor features, volatile reads | `BL108` |
+| Reading a value as other bytes when its type has padding, a pointer or an open layout, and a union whose fields differ | `BL202` |
+| Moving a pointer with `wrapping_add` and its relatives | `BL201` |
+| An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |
+| Any `asm!` block, also a [`pure`](counts.md#assembly) one | `BL202` |
+| Foreign functions, unresolved calls through `dyn` or a function pointer | `BL201` |
+
+Some of these decisions are not obvious.
+
+- **Capacity passes.** It is a number in the vector, and the same requests in the same build give the same number
+- **Every atomic operation fails.** Another thread can change the value between two calls, and the type does not say whether one exists. Reading through `&mut`, as `AtomicU32::get_mut` does, passes
+- **Float arithmetic fails without a `NaN` too.** Rust leaves the sign and payload of a new `NaN` open, and the types do not show whether an input creates one
+- **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
+- **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first
+- **A `HashMap` fails with a fixed hasher too.** Its order also depends on what the table held before. Use a `BTreeMap`
+- **A generic contract leaves the operations of its parameters to the caller.** They appear under `through its caller`. Check a concrete caller
+- **`is_null` passes.** No object has the address zero. A pointer that moved with wrapping arithmetic can reach it, so that move is unknown
+- **`Scratch` shows its fill level.** The padding in front of a block depends on the address of the buffer. That is why `try_push`, `used`, `remaining`, `peak` and scopes fail, although the bytes that you asked for are the same
+
+These differences are outside the clause.
+
+- Another compiler, target, profile, set of features or version of a dependency
+- What the caller passes in, including the contents of memory behind a pointer
+- A pointer or reference that the function returns. Its address counts where code compares it or turns it into a number
+- Running out of storage or stack when that ends the program, and a panic or abort that depends on it
+- Panic hooks, and what other threads do
+- Time. Two calls with equal results can take different times
+
+The checker has no exemption for a crate by its name. Most operations of `arrayvec` 0.7.6 and all tested ones of `either` pass because their code has none of these sources. `ArrayVec::clone` and `extend` fail, because they compare two raw pointers.
+
+A result with such a contract lists the assumption `unlisted-variation`, and the text output repeats what a pass means.
+
 ### Bare descriptors
 
 A service belongs to a type such as `File` or `TcpStream`. An `OwnedFd` does not say what it was opened as, so its service is unknown.
@@ -388,6 +452,7 @@ A result lists the boundaries that it relied on.
 | `allocator-internals` | The checker does not look inside the global allocator or `System`. It assumes that they use no service, that every request ends, and that they copy nothing except the contents of a block they resize. If your program installs its own `GlobalAlloc`, review that code yourself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
 | `unseen-waits` | Listed when a contract has `no_block`. The operating system and the global allocator can stop a thread at any operation, for example for a page fault or a lock of the allocator. Panic hooks and what the process does after it ends are outside the check too. See [waiting](#waiting) |
+| `unlisted-variation` | Listed when a contract has `deterministic`. A pass means no listed sources of variation, for the same build and the same input. It does not prove equal results. See [sources of variation](#sources-of-variation) |
 | `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. With `nostack`, it also assumes that the block copies or moves no buffer inside memory of its own. See [what a pure block covers](counts.md#assembly) |
 
 These hold for every result.
@@ -469,7 +534,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `inlined-call-loss` | `BL201` | The library was shipped with a call already merged into its caller | Use another library function |
 | `missing-drop-glue` | `BL201` | A destructor that could not be resolved | Use a concrete type |
 | `expansion-cap` | `BL201` | More than 50,000 functions or 250,000 calls | Put contracts on smaller functions |
-| `inline-assembly` | `BL202` | Assembly without the pure and memory promises. For a limit on copies, also a pure block without `nostack`. For `no_block` and `steps` any assembly, because no option excludes a wait or a loop | Call it outside of the contract |
+| `inline-assembly` | `BL202` | Assembly without the pure and memory promises. For a limit on copies, also a pure block without `nostack`. For `no_block`, `deterministic` and `steps` any assembly, because no option excludes a wait, an open result or a loop | Call it outside of the contract |
 | `coroutine` | `BL202` | Polling or dropping a future | Await in the caller |
 | `task-spawn` | `BL202` | Starting a thread | Create workers before the contract |
 | `tls-init` | `BL202` | Raw thread-local storage or a key whose initializer is unknown | Pass the value in |
@@ -477,7 +542,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
-An unknown says which facts it hides. One that can affect services fails every contract. One that hides only whether an operation can wait fails contracts with `no_block`, and is listed under `unknowns` for the others.
+An unknown says which facts it hides. One that can affect services fails every contract. One that hides only whether an operation can wait fails contracts with `no_block`, and one that hides only variation fails contracts with `deterministic`. The other contracts list it under `unknowns`.
 
 ### Builds
 

@@ -21,6 +21,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Reports a bound, and leaves the limit to the runtime |
 | A bounded number of buffer copies | `effects(), budget(copies = 1)`, or `no_copy` for none | Checks the syntax only | Fails when a path can copy more |
 | No wait for a lock, a thread, a timer or I/O | `effects(), no_block` | Checks the syntax only | Fails when an operation may wait |
+| No listed source of variation, such as addresses or hash order | `effects(), deterministic` | Checks the syntax only | Fails when an operation may vary |
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
@@ -46,6 +47,19 @@ The checker does not look inside the global allocator. When a result lists `allo
 - `mpsc` channels fail even with `try_recv` and `send`, because they take a lock inside. Use a ring buffer with atomics
 - Move files, sockets, printing and `JoinHandle::join` to another thread. Waking that thread with `unpark` passes
 - Watch destructors. Dropping a `File` or the last end of a channel can wait too
+- A generic contract leaves calls on its parameters to the caller. Check a concrete caller
+
+## Code whose result must not vary
+
+`deterministic` is newer than 0.3.3. It suits a cache key, a simulation step, a codec or generated output. A pass means "no listed sources of variation". Use those words, and never say that the checker proved the function deterministic.
+
+- Replace `HashMap` and `HashSet` with `BTreeMap`, `BTreeSet` or a sorted `Vec`. A fixed hasher does not help, because even a lookup fails
+- Pass in the time, a seed or a setting as an argument. A declared service such as `effects(clock)` still fails the clause
+- Use integers or fixed point. Float arithmetic fails, while comparisons and `to_bits` pass
+- Compare values and not addresses. `ptr::eq`, `Rc::ptr_eq`, `{:p}` and sorting raw pointers fail
+- Keep `Arc`, atomics, locks and `LazyLock` out of the function. Take `&T` instead of `Arc<T>`
+- Reserve storage with `reserve` or `with_capacity`. `try_reserve` and `try_push` fail, because their result depends on the storage that is left
+- Do not turn values with padding into bytes. Write each field with `to_le_bytes`
 - A generic contract leaves calls on its parameters to the caller. Check a concrete caller
 
 ## Where it can go
