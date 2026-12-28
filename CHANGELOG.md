@@ -7,7 +7,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - Automatic checks compare the selected crate's environment and the environment inputs rustc records for dependencies. This catches settings from a member directory or `--config` that could hide a violation
 - Automatic checks keep build script settings local to each crate. In 0.3.3 a dependency could see the selected crate's settings and a violation could pass. Automatic checks now stop if they cannot verify the parent Cargo process or read its initial environment through Linux `/proc`
 - The checker uses the system allocator to reduce startup time for each compiler call
-- An empty or absent library path no longer adds the project directory to the driver's library search
+- The driver ignores empty library search entries separated by `:` or `;`. A build script or Cargo configuration that changes the private `BLOODLUST_DRIVER_LIB` setting now stops the check
 - Applications and dependencies can set `CARGO_PKG_VERSION` in a build script. The checker reserves this setting only for packages named `bloodlust`, where it identifies the runtime
 - Build scripts can set `LD_LIBRARY_PATH` without stopping the checker. Crates see the same path as in a normal Cargo build. Conflicting [request, marker or package settings](docs/cli.md#environment-and-cargo-configuration) now stop the check, including a package name that could make automatic checks skip the target
 - [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics

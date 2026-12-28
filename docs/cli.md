@@ -71,7 +71,7 @@ The command adds `build.rustc-workspace-wrapper` to the local `.cargo/config.tom
 
 The mode starts off. If `disable` cannot find `.cargo/bloodlust.json`, it reports that checks are not enabled here and exits with status 2.
 
-Before enabling, remove any `rustc-wrapper` or `rustc-workspace-wrapper` setting, including sccache in `~/.cargo/config.toml`, or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. When `cargo check` requests the selected target's test harness, Bloodlust checks that compilation too. Use the compiler host and standard Cargo profiles.
+Before enabling, remove any `rustc-wrapper` or `rustc-workspace-wrapper` setting, including sccache in `~/.cargo/config.toml`, or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. `cargo fix` skips automatic checks. Run `cargo check` after it. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. When `cargo check` requests the selected target's test harness, Bloodlust checks that compilation too. Use the compiler host and standard Cargo profiles.
 
 A violation or an unknown is an **error**. Rustc reports a separate error at each of the first eight places to change, with the exact total and the number omitted. For a generated call it uses the last known local caller when available. Generated code may have no source position. A change to the inventory, a missing driver or an unsupported compiler also fails the check. The editor can read the same diagnostics with `cargo check --message-format=json`. A passing check gives no runtime measurement of positive budgets.
 
@@ -579,7 +579,9 @@ A script that rewrites another crate can run after Cargo has read that crate. Ev
 
 Build scripts can set `LD_LIBRARY_PATH` with `cargo:rustc-env`. The crate sees the same value with `env!` and `option_env!` as in a normal Cargo build. Without that directive the caller's path applies. You do not need to add the compiler libraries to it. Packages other than `bloodlust` can also set `CARGO_PKG_VERSION`, for example to include a Git revision.
 
-Leave the [request, marker and package identity settings](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflict can come from a build script's `rustc-env` directive or from the `[env]` table in a Cargo configuration file. The error names the variable.
+Leave the [private driver settings and package identity](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. If a build script's `rustc-env` directive or Cargo's `[env]` table changes a request, a marker or `BLOODLUST_DRIVER_LIB`, the launcher stops and names the variable.
+
+For package identity, the checker names conflicting build script directives. Cargo ignores `[env]` entries for identity variables it already sets. Other entries can reach units where Cargo leaves the name unset. For example, setting `CARGO_BIN_NAME` for a library can cause a missing report, and setting `CARGO_PRIMARY_PACKAGE` can mark dependencies as primary without a warning.
 
 | Setting | Behavior |
 |---|---|
