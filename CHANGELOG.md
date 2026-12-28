@@ -17,6 +17,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - `no_panic` says that a call [cannot start or resume a panic](docs/rules-and-limits.md#no-panic), not even one that it would catch. `cargo bloodlust build` judges it in the machine code of the finished executable. A path to a panic has the new code `BL110` and names the source line. Code that cannot be followed is unknown and never a pass. A pass does not exclude an abort, an endless loop or a failed allocation
 - `cargo bloodlust check` lists a stack limit and `no_panic` as `not-run` with the evidence `executable`, and says `pass (source only)` for such a contract
 - [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
+- Two checks of the same target at the same moment no longer end with `cargo reused an earlier build of the selected target`. A rare case, and never a wrong pass
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first
 
 ## 0.3.3

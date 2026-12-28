@@ -163,7 +163,7 @@ pub(super) fn analyze(
     deadline: Deadline,
     outer: Option<&UnitOptions>,
 ) -> Result<Analysis, AnalysisError> {
-    let request_path = run.path("request.json");
+    let request_path = run.request();
     // --target changes which flags reach host tools, even for the host triple
     let explicit = outer.is_none_or(|options| options.target().is_some());
     let mut requests = plan
@@ -291,6 +291,7 @@ pub(super) struct CargoBuild {
 /// Successful build whose directory no other run can change
 pub(super) struct Compiled<'a> {
     plan: &'a BuildPlan,
+    run: &'a RunDirectory,
     cache: Option<Build>,
     evidence: Evidence,
     shows_notes: bool,
@@ -311,7 +312,7 @@ impl Compiled<'_> {
     /// Keeps the dependencies for the next run
     pub(super) fn publish(self) {
         self.evidence
-            .publish(self.cache, self.plan, self.shows_notes);
+            .publish(self.cache, self.run, self.plan, self.shows_notes);
     }
 }
 
@@ -321,7 +322,7 @@ impl CargoBuild {
         self,
         plan: &'a BuildPlan,
         toolchain: &Toolchain,
-        run: &RunDirectory,
+        run: &'a RunDirectory,
         deadline: Deadline,
         outer: Option<&UnitOptions>,
     ) -> Result<Compiled<'a>, AnalysisError> {
@@ -380,7 +381,7 @@ impl CargoBuild {
                 && evidence.finished == Some(false)
                 && evidence.compiler_error
             {
-                evidence.publish(cache, plan, style.is_some());
+                evidence.publish(cache, run, plan, style.is_some());
             } else if outer.is_some()
                 && let Ok(text) = fs::read_to_string(stderr_path)
                 && !text.trim().is_empty()
@@ -394,6 +395,7 @@ impl CargoBuild {
         }
         Ok(Compiled {
             plan,
+            run,
             cache,
             evidence: evidence?,
             shows_notes: style.is_some(),
@@ -529,7 +531,13 @@ impl Evidence {
         Ok(Some(artifact))
     }
 
-    fn publish(&self, cache: Option<Build>, plan: &BuildPlan, show_notes: bool) {
+    fn publish(
+        &self,
+        cache: Option<Build>,
+        run: &RunDirectory,
+        plan: &BuildPlan,
+        show_notes: bool,
+    ) {
         let Some(cache) = cache else { return };
         if show_notes && let Some(first) = self.editable_scripts.first() {
             let subject = match self.editable_scripts.len() - 1 {
@@ -542,7 +550,7 @@ impl Evidence {
             ));
         }
         if let Some(deps) = &self.reusable
-            && let Err(error) = cache.publish(plan, deps, &self.artifacts, &self.script_dirs)
+            && let Err(error) = cache.publish(run, plan, deps, &self.artifacts, &self.script_dirs)
         {
             super::print_error(&format!("warning: cannot save dependencies: {error}\n"));
         }
