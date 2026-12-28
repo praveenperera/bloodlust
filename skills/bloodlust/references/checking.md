@@ -169,6 +169,8 @@ The manifest can ask for the same check of threads and buffered writers, with `m
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104`, `BL105` and `BL106` list the places in your code, including calls into dependencies. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows loops and recursive calls that can skip a successful charge. Check every path back to the loop and handle exhaustion. Read `bounds.steps.coverage.cycles` for the paths. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
+A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
+
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 
 A `requires` or `ensures` check always has evidence `run-time` and outcome `not-run`. Review changes to the expression like other contract changes. With `effects: null` the verdict is `run-time-only`. A target with only those contracts exits 2, unless the crate-wide check found a value that must be finished. A mixed target judges only the contracts with source checks.
