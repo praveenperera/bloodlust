@@ -558,3 +558,177 @@ fn if_valid_all_twelve_everyday_bodies_and_clause_matrix() {
         assert_eq!(out, PanicJudgment::Conditional, "{path} {det}");
     }
 }
+
+#[test]
+fn if_valid_dependency_memset_with_chain_is_refused() {
+    let consumer = Consumer::new("if-valid-dep-memset");
+    consumer.edit(
+        "packet-codec/src/lib.rs",
+        "/// Appends the checksum",
+        r#"
+#[inline(never)]
+pub fn relay(n: usize) -> usize { n }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn memset(dst: *mut u8, val: i32, n: usize) -> *mut u8 {
+    let limit = relay(n);
+    let mut i = 0;
+    while i < limit {
+        unsafe { *dst.add(i) = val as u8 };
+        i += 1;
+    }
+    dst
+}
+
+/// Appends the checksum"#,
+    );
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::ok","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn ok(n: u8) -> u8 { n }
+
+        fn main() {
+            black_box((packet_codec::relay(1), ok(1)));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "dep.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let (outcome, detail) = built.panic("packet-agent", "crate::ok");
+    assert_eq!(outcome, PanicJudgment::Unknown, "{detail}");
+    assert!(
+        detail.contains("FixedFunction(\"packet_codec::memset\")"),
+        "{detail}"
+    );
+    let (verified, text) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(verified, Some(1), "{text}");
+}
+
+#[test]
+fn if_valid_remaining_clauses_and_duty() {
+    let consumer = Consumer::new("if-valid-clauses-duty");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["must_finish"] = json!(["bloodlust::linear::Duty"]);
+    inventory["targets"][0]["roots"] = json!([
+        {
+            "path": "crate::with_alloc_budget",
+            "effects": [],
+            "allocation": {"kind": "limited", "allocations": 4},
+            "clauses": [{"kind": "no-panic-if-valid"}, {"kind": "requires", "text": "n > 0"}]
+        },
+        {
+            "path": "crate::with_copies",
+            "effects": [],
+            "allocation": {"kind": "unlimited"},
+            "clauses": [
+                {"kind": "copies", "limit": 0},
+                {"kind": "no-panic-if-valid"},
+                {"kind": "requires", "text": "n > 0"}
+            ]
+        },
+        {
+            "path": "crate::with_stack",
+            "effects": [],
+            "allocation": {"kind": "unlimited"},
+            "clauses": [
+                {"kind": "stack", "limit": 4096},
+                {"kind": "no-panic-if-valid"},
+                {"kind": "requires", "text": "n > 0"}
+            ]
+        }
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[contract(effects(), budget(allocations = 4), no_panic(if_valid), requires(n > 0))]
+        fn with_alloc_budget(n: u8) -> u8 { n }
+
+        #[contract(effects(), budget(copies = 0), no_panic(if_valid), requires(n > 0))]
+        fn with_copies(n: u8) -> u8 { n }
+
+        #[contract(effects(), budget(stack = 4096), no_panic(if_valid), requires(n > 0))]
+        fn with_stack(n: u8) -> u8 { n }
+
+        fn main() {
+            bloodlust::linear::Duty::new().fulfil();
+            black_box((with_alloc_budget(1), with_copies(1), with_stack(1)));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "clauses.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let (out, det) = built.panic("packet-agent", "crate::with_alloc_budget");
+    assert_eq!(out, PanicJudgment::Unknown, "{det}");
+    assert!(det.contains("BudgetGuard"), "{det}");
+    let (out, det) = built.panic("packet-agent", "crate::with_copies");
+    assert_eq!(out, PanicJudgment::Conditional, "{det}");
+    let (out, det) = built.panic("packet-agent", "crate::with_stack");
+    assert_eq!(out, PanicJudgment::Conditional, "{det}");
+}
+
+#[test]
+fn if_valid_failure_addresses_with_icf_all() {
+    let consumer = Consumer::new("if-valid-icf");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::first","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::second","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::bad","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn first(n: u8) -> u8 { n }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn second(n: u8) -> u8 { n }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn bad(n: u8) -> u8 { assert!(n != 1); n }
+
+        fn main() {
+            black_box((first(1), second(1), bad(2)));
+        }
+        "#,
+    );
+    let built = Request {
+        vars: &[(
+            "RUSTFLAGS",
+            "-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=all",
+        )],
+        ..Request::agent(Profile::Release, "icf.json")
+    }
+    .run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let (bad_out, bad_det) = built.panic("packet-agent", "crate::bad");
+    assert_eq!(bad_out, PanicJudgment::Finding, "{bad_det}");
+    for path in ["crate::first", "crate::second"] {
+        let (out, det) = built.panic("packet-agent", path);
+        assert!(
+            out == PanicJudgment::Conditional
+                || (out == PanicJudgment::Unknown && det.contains("SharedGuard")),
+            "{path} {out:?} {det}"
+        );
+    }
+}
