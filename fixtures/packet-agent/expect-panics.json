@@ -1,0 +1,103 @@
+{
+  "targets": [
+    {
+      "schema": 2,
+      "package": "packet-agent",
+      "target": {
+        "kind": "bin",
+        "name": "packet-panics"
+      },
+      "features": [],
+      "roots": [
+        {
+          "path": "crate::reading",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "stack",
+              "limit": 256
+            },
+            {
+              "kind": "no-panic"
+            }
+          ]
+        },
+        {
+          "path": "crate::recursive",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "no-panic"
+            }
+          ]
+        },
+        {
+          "path": "crate::indexed",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "no-panic"
+            }
+          ]
+        },
+        {
+          "path": "crate::through_pointer",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "no-panic"
+            }
+          ]
+        },
+        {
+          "path": "crate::guarded",
+          "effects": [],
+          "allocation": {
+            "kind": "none"
+          },
+          "clauses": [
+            {
+              "kind": "no-panic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schema": 2,
+      "package": "packet-codec",
+      "target": {
+        "kind": "lib",
+        "name": "packet_codec"
+      },
+      "features": [],
+      "roots": [
+        {
+          "path": "crate::checksum",
+          "effects": [],
+          "allocation": {
+            "kind": "none-static-only"
+          },
+          "clauses": [
+            {
+              "kind": "stack",
+              "limit": 64
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

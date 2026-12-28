@@ -262,7 +262,10 @@ fn write_panics(out: &mut String, root: &RootPanic, build: &UnitBuild) -> fmt::R
             let noun = if *total == 1 { "place" } else { "places" };
             writeln!(out, "  {code} a call can panic, {total} {noun} found")?;
             for PanicSite { path, sources, .. } in sites {
-                let lines = sources.iter().map(position).collect::<Vec<_>>();
+                let name = |SourceLocation { file, line, column }: &SourceLocation| {
+                    format!("{file}:{line}:{column}")
+                };
+                let lines = sources.iter().map(name).collect::<Vec<_>>();
                 let lines = if lines.is_empty() {
                     "unknown line".to_owned()
                 } else {

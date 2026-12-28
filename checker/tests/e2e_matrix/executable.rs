@@ -9,7 +9,7 @@ use std::{
 };
 
 use bloodlust_checker::{
-    machine::{BuildReport, ExecutableReport, Judgment, StackBound},
+    machine::{BuildReport, ExecutableReport, Judgment, PanicJudgment, StackBound},
     report::CheckReport,
 };
 use serde_json::{Value, json};
@@ -22,9 +22,10 @@ use crate::{
 };
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 8] = [
+pub const JOBS: [(&str, Sequence); 9] = [
     ("limits that hold", limits_that_hold),
     ("limits without a pass", limits_without_a_pass),
+    ("panics in the executable", panics_in_the_executable),
     ("another build than the judged one", other_builds),
     ("contracts that changed", changed_contracts),
     ("libraries with one name", libraries_with_one_name),
@@ -139,6 +140,19 @@ impl Built {
         let root = stacks.find(|root| root.path().as_str() == path).unwrap();
 
         (root.outcome(), root.bound().clone())
+    }
+
+    /// Returns the outcome of `no_panic` in one contract, with the answer as text
+    fn panic(&self, package: &str, path: &str) -> (PanicJudgment, String) {
+        let report = self.report();
+        let mut targets = report.targets().iter();
+        let target = targets
+            .find(|target| target.build.package.as_str() == package)
+            .unwrap();
+        let mut panics = target.panics.iter();
+        let root = panics.find(|root| root.path().as_str() == path).unwrap();
+
+        (root.outcome(), format!("{:?}", root.answer()))
     }
 
     /// Requires that nothing was judged and that no program is left, and returns the reason
@@ -295,6 +309,137 @@ fn limits_without_a_pass(profile: Profile) -> Vec<Control> {
     }
 
     controls.into()
+}
+
+/// `no_panic` has a pass, a finding and an unknown, also next to a stack limit and in a library
+fn panics_in_the_executable(profile: Profile) -> Vec<Control> {
+    use PanicJudgment::{Finding, Pass, Unknown};
+
+    const PANICS: &str = "packet-agent/expect-panics.json";
+    let consumer = Consumer::new("panics");
+    let checked = consumer
+        .command()
+        .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+        .args(["check", "-p", "packet-agent", "-p", "packet-codec"])
+        .args(["--lib", "--bin", "packet-panics", "--manifest-path"])
+        .arg(consumer.fixtures().join("Cargo.toml"))
+        .arg("--expect")
+        .arg(consumer.fixtures().join(PANICS))
+        .arg("--json")
+        .arg(consumer.path("check.json"))
+        .args(profile.args())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(checked.stderr).unwrap();
+    for line in [
+        "pass (source only) crate::reading\n",
+        "  no_panic: was not judged. `cargo bloodlust build` judges it in the finished executable\n",
+    ] {
+        assert!(stderr.contains(line), "{line}\n{stderr}");
+    }
+
+    let request = Request {
+        bin: "packet-panics",
+        expect: PANICS,
+        ..Request::agent(profile, "result.json")
+    };
+    let built = request.run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let expected = [
+        ("reading", Pass, ""),
+        ("recursive", Pass, ""),
+        ("indexed", Finding, "panic_bounds_check"),
+        ("through_pointer", Unknown, "Indirect"),
+        ("guarded", Finding, "bloodlust::"),
+    ];
+    let mut controls = Vec::new();
+    for (name, outcome, part) in expected {
+        let (found, answer) = built.panic("packet-agent", &format!("crate::{name}"));
+        // without optimization the standard library checks its own arguments
+        if profile == Profile::Release || outcome != Pass {
+            assert_eq!(found, outcome, "{name}: {answer}");
+        }
+        assert!(answer.contains(part), "{name}: {answer}");
+        controls.push(control(profile, &format!("no_panic in {name}")));
+    }
+    let text = &built.stderr;
+    for part in [
+        "FAIL crate::indexed\n  BL110 a call can panic, 1 place found\n    packet-agent/src/bin/packet-panics.rs:31:5: ",
+        "UNKNOWN crate::through_pointer\n",
+        "the run-time guard of this contract can panic. `no_alloc(static)` has no guard",
+        "It does not exclude an abort, a failed allocation, an endless loop, a signal or too little stack.",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    if profile == Profile::Release {
+        assert!(text.contains("  no_panic: no path leads to a panic\n"));
+        assert_eq!(
+            built.root("packet-agent", "crate::reading").0,
+            Judgment::Pass
+        );
+    }
+    let (status, stderr) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(stderr.contains("FAIL crate::indexed\n  BL110 "), "{stderr}");
+
+    let forged = consumer.path("forged.json");
+    let mut result = built.result.clone();
+    let panics = result["report"]["targets"][0]["panics"].as_array_mut();
+    let indexed = panics
+        .unwrap()
+        .iter_mut()
+        .find(|root| root["path"] == "crate::indexed")
+        .unwrap();
+    indexed["outcome"] = json!("pass");
+    indexed["answer"] = json!({ "kind": "absent" });
+    fs::write(&forged, result.to_string()).unwrap();
+    let (status, stderr) = verify(&consumer, &built.program, &forged);
+    assert_eq!(status, Some(2), "{stderr}");
+    assert!(!stderr.contains("result: "), "{stderr}");
+
+    // the clause also belongs to a library, where the inventory has to know it
+    consumer.edit(
+        CODEC,
+        "budget(stack = 64))]",
+        "budget(stack = 64), no_panic)]",
+    );
+    let unknown = Request::agent(profile, "unknown.json").run(&consumer);
+    assert_eq!(unknown.status, Some(2), "{}", unknown.stderr);
+    let mut reviewed =
+        serde_json::from_slice::<Value>(&fs::read(consumer.fixtures().join(EXPECT)).unwrap())
+            .unwrap();
+    let targets = reviewed["targets"].as_array_mut().unwrap();
+    let codec = targets
+        .iter_mut()
+        .find(|target| target["package"] == "packet-codec")
+        .unwrap();
+    let clauses = codec["roots"][0]["clauses"].as_array_mut().unwrap();
+    clauses.push(json!({ "kind": "no-panic" }));
+    fs::write(
+        consumer.fixtures().join("with-library.json"),
+        reviewed.to_string(),
+    )
+    .unwrap();
+    let library = Request {
+        expect: "with-library.json",
+        ..Request::agent(profile, "library.json")
+    }
+    .run(&consumer);
+    let (outcome, answer) = library.panic("packet-codec", "crate::checksum");
+    if profile == Profile::Release {
+        assert_eq!(library.status, Some(0), "{}", library.stderr);
+        assert_eq!(outcome, Pass, "{answer}");
+        let line = "result: pass, 2 stack limits and 1 `no_panic` hold in this file";
+        assert!(library.stderr.contains(line), "{}", library.stderr);
+    }
+
+    controls.extend([
+        control(profile, "source check leaves `no_panic` to the build"),
+        control(profile, "verify repeats a panic"),
+        control(profile, "edited answer about a panic"),
+        control(profile, "library function without a panic"),
+    ]);
+    controls
 }
 
 /// Only the file of one build has its report, whatever else is at the same place
@@ -582,7 +727,7 @@ fn libraries_with_one_name(profile: Profile) -> Vec<Control> {
         .find(|target| target.build.package.as_str() == "palette")
         .unwrap();
     assert!(!palette.in_executable && palette.stacks.is_empty());
-    let note = "not judged: package `palette`, lib `palette` has stack limits";
+    let note = "not judged: package `palette`, lib `palette` has contracts about an executable";
     assert!(unused.stderr.contains(note), "{}", unused.stderr);
 
     // Cargo built it, so its contracts still have to be in the reviewed file
@@ -662,7 +807,7 @@ fn ordinary_builds(profile: Profile) -> Vec<Control> {
     assert!(
         coverage
             .stderr
-            .contains("cannot judge a stack limit with `-C instrument-coverage`"),
+            .contains("cannot judge a contract about the executable with `-C instrument-coverage`"),
         "{}",
         coverage.stderr
     );
