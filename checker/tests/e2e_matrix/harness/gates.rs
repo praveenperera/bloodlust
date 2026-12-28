@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 
-use super::{Consumer, batch_command, reuse};
+use super::{COMMAND, Consumer, batch_command, binary, clean_command, reuse};
 
 fn workspace(root: &Path) {
     for name in ["app", "helper", "other"] {
@@ -219,4 +219,22 @@ fn a_skipped_binary_can_use_another_release() {
         let message = outcome["message"].as_str().unwrap();
         assert!(message.contains(reason), "{message}");
     }
+
+    // without another target nobody asks Cargo, so an empty list would hide this binary
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['helper']\nresolver='3'\n",
+    )
+    .unwrap();
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let output = clean_command(&binary(COMMAND))
+        .current_dir(&root)
+        .env("BLOODLUST_CACHE_DIR", project.root.path("consumer/cache"))
+        .args(["inventory", "--manifest-path", "Cargo.toml", "--workspace"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert!(text.contains(reason), "{text}");
+    assert!(output.stdout.is_empty(), "a refused run printed contracts");
 }

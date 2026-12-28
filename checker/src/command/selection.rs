@@ -449,8 +449,12 @@ impl BuildPlan {
             }
             return Err(SelectionError::MissingAcrossPackages(target.describe()));
         }
-        if units.is_empty() && unsupported.is_empty() && refused.is_empty() {
-            return Err(SelectionError::NoTargets);
+        // Cargo only runs for a target that can be judged, so without one nothing would find
+        // out whether it builds a refused target
+        if units.is_empty() && (unsupported.is_empty() || !refused.is_empty()) {
+            let first = refused.drain(..).next();
+            let reason = first.and_then(|target| Arc::into_inner(target.reason));
+            return Err(reason.unwrap_or(SelectionError::NoTargets));
         }
         Ok(Self {
             packages,
