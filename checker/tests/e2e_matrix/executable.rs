@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 7] = [
+pub const JOBS: [(&str, Sequence); 8] = [
     ("limits that hold", limits_that_hold),
     ("limits without a pass", limits_without_a_pass),
     ("another build than the judged one", other_builds),
@@ -30,6 +30,7 @@ pub const JOBS: [(&str, Sequence); 7] = [
     ("libraries with one name", libraries_with_one_name),
     ("ordinary builds next to it", ordinary_builds),
     ("files at one place", files_at_one_place),
+    ("libraries of another release", libraries_of_another_release),
 ];
 
 const CODEC: &str = "packet-codec/src/lib.rs";
@@ -713,5 +714,71 @@ fn files_at_one_place(profile: Profile) -> Vec<Control> {
         control(profile, "result at the place of the program"),
         control(profile, "reviewed contracts at the place of the program"),
         control(profile, "result that was a link to the program"),
+    ]
+}
+
+/// Another release of the library matters only when its contracts are in the build
+fn libraries_of_another_release(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-release");
+    for (file, text) in [
+        (
+            "../../old/Cargo.toml",
+            "[package]\nname = \"bloodlust\"\nversion = \"0.0.1\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("../../old/src/lib.rs", ""),
+        (
+            "legacy/Cargo.toml",
+            "[package]\nname = \"legacy\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\nbloodlust = { path = \"../../../old\" }\n",
+        ),
+        ("legacy/src/lib.rs", "pub fn value() -> u8 {\n    3\n}\n"),
+    ] {
+        let path = consumer.fixtures().join(file);
+        fs::create_dir_all(consumer.fixtures().join("../../old/src")).unwrap();
+        fs::create_dir_all(consumer.fixtures().join("legacy/src")).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    consumer.edit(
+        "Cargo.toml",
+        "    \"palette\",\n",
+        "    \"legacy\",\n    \"palette\",\n",
+    );
+    let target = consumer.path("consumer/fixtures/target");
+    // adds the new packages to the lockfile and leaves the others alone
+    let lock = || {
+        let output = stable_cargo(&target)
+            .args([
+                "metadata",
+                "--offline",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
+            .arg(consumer.fixtures().join("Cargo.toml"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+    };
+    lock();
+    let unused = Request::agent(profile, "unused.json").run(&consumer);
+    assert_eq!(unused.report().targets().len(), 2);
+    assert!(!unused.stderr.contains("Compiling legacy "));
+
+    consumer.edit(
+        "packet-agent/Cargo.toml",
+        "packet-codec = { path = \"../packet-codec\" }",
+        "packet-codec = { path = \"../packet-codec\" }\nlegacy = { path = \"../legacy\" }",
+    );
+    lock();
+    let used = Request::agent(profile, "used.json").run(&consumer);
+    let reason = used.refusal();
+    assert!(
+        reason.contains("`legacy` uses bloodlust 0.0.1, but bloodlust-checker is "),
+        "{reason}"
+    );
+
+    vec![
+        control(profile, "unused member with another release"),
+        control(profile, "library with another release"),
     ]
 }
