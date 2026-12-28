@@ -77,7 +77,7 @@ The model is a separate text, so it has to be tied to the code. A test records a
 
 Run `just prove-conditions` to check the [guarded functions and their callers](../proofs/conditions/lib.rs). The recipe tests them on stable Rust first. It then runs four Kani harnesses and requires all 15 covers.
 
-To check a function of your own, put `#[requires_fn(frame_input)]` directly below its `#[contract(...)]`. This generates a private function from the same input expression. It takes only the inputs the expression reads, in declaration order, without a receiver. For an inherent method, call the helper on the type. Without the extra attribute there is no helper. Ordinary contracts need no Kani dependency, feature or configuration.
+To check a function of your own, put `#[requires_fn(frame_input)]` directly below its `#[contract(...)]`. This generates a private function from the same input expression. Its result is the primitive `bool`, even if you declare a type with that name or rename `std`. It takes only the inputs the expression reads, in declaration order, without a receiver. For an inherent method, call the helper on the type. Without the extra attribute there is no helper. Ordinary contracts need no Kani dependency, feature or configuration.
 
 ```rust,ignore
 #[cfg(kani)]

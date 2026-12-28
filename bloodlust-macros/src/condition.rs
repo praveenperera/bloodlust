@@ -519,7 +519,7 @@ impl Conditions {
                 let generics = (!elements.is_empty()).then(|| quote!(<#(#elements),*>));
                 let snapshots = scope.snapshots.values();
                 definition = quote_spanned!(span=>
-                    fn #name #generics(#(#params),*) -> bool {
+                    fn #name #generics(#(#params),*) -> ::core::primitive::bool {
                         extern crate std as __bloodlust_std;
                         #(#snapshots)*
                         #predicate
