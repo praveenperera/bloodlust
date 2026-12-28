@@ -49,9 +49,9 @@ pub fn slice_sum(values: &[u32]) -> u32 {
 }
 
 #[contract(effects(), no_block)]
-pub fn slice_chunks(values: &mut [f32]) {
-    for frame in values.chunks_exact_mut(2) {
-        frame.swap(0, 1);
+pub fn slice_chunks(values: &mut [f32], channels: usize) {
+    for frame in values.chunks_exact_mut(channels) {
+        frame.reverse();
     }
 }
 
@@ -132,6 +132,7 @@ pub fn vec_remove(values: &mut Vec<String>) {
     values.drain(..1).for_each(drop);
 }
 
+#[expect(clippy::ptr_arg, reason = "a slice would test another operation")]
 #[contract(effects(), no_block)]
 pub fn vec_clone(values: &Vec<String>) -> Vec<String> {
     values.clone()
@@ -201,8 +202,7 @@ pub fn scratch_scope(scratch: &Scratch<'_>) -> bool {
     let Ok(scope) = scratch.scope() else {
         return false;
     };
-    let is_stored = scope.try_box(7_u32).is_ok();
-    is_stored
+    scope.try_box(7_u32).is_ok()
 }
 
 #[contract(effects(), steps, no_block)]
