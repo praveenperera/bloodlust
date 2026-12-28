@@ -36,6 +36,7 @@ fn import(name: &str) -> Expected {
 
 fn controls() -> Vec<(&'static str, Expected)> {
     vec![
+        ("twice", At("panic!(\"helper\")")),
         ("located", At("called from {at}")),
         ("located_known", At("called from {at}")),
         ("located_both", At("choose(n)")),
@@ -200,6 +201,11 @@ fn pairs_with_and_without_a_panic() {
             "{name}: {answer:?}"
         );
     }
+    let twice = &answers["twice"].answer;
+    assert!(
+        matches!(twice, PanicAnswer::Possible { total: 1, sites, .. } if sites.len() == 1),
+        "{twice:?}"
+    );
     let started = require_no_wrong_pass(&built, &answers);
     // each function that is expected to panic does, so none of the controls is empty
     let expected = controls

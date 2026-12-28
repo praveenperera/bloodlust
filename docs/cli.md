@@ -432,7 +432,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 }
 ```
 
-`total` counts all places, also those that `sites` leaves out. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
+`total` counts all places, also those that `sites` leaves out. Each instruction and its target count once. The list gives a shortest path to each place and the known source lines. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
 
 `not_built` lists reviewed targets with a stack limit or `no_panic` that Cargo did not build for this program.
 

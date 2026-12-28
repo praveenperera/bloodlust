@@ -515,9 +515,26 @@ fn filled(n: u64) -> u64 {
     x
 }
 
+#[inline(never)]
+fn helper(n: u64) -> u64 {
+    if black_box(n) == 3 {
+        panic!("helper")
+    }
+    n.wrapping_mul(3)
+}
+
+/// The second call becomes a jump into the helper
+#[entry]
+#[inline(never)]
+fn twice(n: u64) -> u64 {
+    let a = helper(n);
+    helper(a)
+}
+
 /// Runs one function, or prints the names of all without an argument
 fn main() {
-    const FUNCTIONS: [(&str, fn(u64) -> u64); 54] = [
+    const FUNCTIONS: [(&str, fn(u64) -> u64); 55] = [
+        ("twice", twice),
         ("located", located),
         ("located_known", located_known),
         ("located_both", located_both),

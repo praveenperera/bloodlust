@@ -545,19 +545,34 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                     && ways.distances.contains_key(&call.callee)
         };
         let (order, parents) = self.order(entry, |call| !is_last(call));
-        let mut sites = Vec::new();
-        let mut total = 0;
+        let mut sites: Vec<PanicSite> = Vec::new();
+        let mut places = BTreeMap::new();
         for start in order {
             let calls = self.functions[&start].calls.iter();
             for (&call, arguments) in calls.filter(|&(&call, _)| is_last(call)) {
-                total += 1;
-                if sites.len() < MAX_SITES {
-                    let before = trail(&parents, start);
-                    sites.push(self.site(&before, start, call, arguments, &ways, &mut known));
+                // a tail jump and an ordinary call can reach the same instruction
+                let index = *places.entry(call).or_insert(sites.len());
+                if index >= MAX_SITES {
+                    continue;
+                }
+                let before = trail(&parents, start);
+                let site = self.site(&before, start, call, arguments, &ways, &mut known);
+                if let Some(first) = sites.get_mut(index) {
+                    if site.path.len() < first.path.len() {
+                        first.path = site.path;
+                    }
+                    for line in site.sources {
+                        if first.sources.len() < MAX_SOURCES && !first.sources.contains(&line) {
+                            first.sources.push(line);
+                        }
+                    }
+                } else {
+                    sites.push(site);
                 }
             }
         }
 
+        let total = places.len();
         let answer = match gap {
             gap if !sites.is_empty() => PanicAnswer::Possible { sites, total, gap },
             Some(gap) => PanicAnswer::Unknown(gap),
