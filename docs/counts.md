@@ -36,6 +36,7 @@ One logical copy duplicates buffer contents and leaves the source usable. The co
 | Collecting copied bytes into `Cow<[u8]>` | One for the owned vector |
 | Collecting copied items into a B-tree set or map | One for the input vector. Sorting and moving entries into the tree can add relocations |
 | Set union, intersection, difference and symmetric difference with `\|`, `&`, `-` and `^` on borrowed B-tree sets | One for the cloned elements, plus any copies inside each clone |
+| Filling with one value: `vec![x; n]`, vector and deque `resize`, slice `fill`, collecting `repeat_n` | None for the fill itself, plus the buffers that each `clone` of the value copies |
 | Explicit raw pointer copies in application code | One per call |
 | Moving a value, passing a scalar, cloning an `Rc` or `Arc`, formatting, reading a device | No logical copy for the operation itself |
 
@@ -43,7 +44,9 @@ An iterator such as `a.iter().copied().rev().take(3)` still supplies copies. Thi
 
 A user-defined iterator also defines its own items. For example, consider `struct Wrap<'a>(std::iter::Copied<std::slice::Iter<'a, u8>>);` with a `next` method that returns `self.0.next()`. Collecting `Wrap(a.iter().copied())` adds no buffer copy for the iterator. The checker still follows `next` and counts any buffer operations inside it.
 
-The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice`, filling a slice with a single value and resizing a vector with a single value also make no buffer copy of their own.
+The count does not detect all ways to produce the same bytes. A loop with `push`, `s.chars().collect::<String>()` and `a.iter().map(|x| *x).collect::<Vec<_>>()` do not count as buffer copies. Arrays are values, so cloning a `Box<[u8; N]>` can allocate without a buffer copy. Exchanging two slices with `swap_with_slice` makes no buffer copy either.
+
+A fill repeats one value, so there is no source buffer to duplicate. This holds for a value of any size, such as `[u8; 4096]`. If the value owns a buffer, each clone copies that buffer: `v.resize(n, vec![])` has no bound on copies. A fill that grows a vector can still relocate the old elements once.
 
 For a user-defined collector, the checker follows its `Extend` implementation. Suppose `struct Output(Vec<u8>);` forwards `extend(items)` to `self.0.extend(items)`. A direct call to `out.extend(a.iter().copied())` counts one copy. A call to `a.iter().copied().partition::<Output, _>(predicate)` gives each collector one item at a time. Like a loop with `push`, this adds no buffer copy. A call to `copy_from_slice` inside the collector still counts each time it runs.
 

@@ -1025,3 +1025,103 @@ fn collectors_charge_only_the_buffers_they_fill() {
         }
     }
 }
+
+#[test]
+fn filling_with_one_value_copies_no_buffer() {
+    use crate::driver::tests::{ExpansionLimits, Source, Workspace, try_analyze_in};
+    let text = r#"
+    #![feature(allocator_api,maybe_uninit_fill)]
+    use std::{collections::VecDeque,mem::MaybeUninit};
+    #[derive(Clone,Copy)] struct Pair(u8,u32);
+    static BYTES:[u8;4]=[1;4];
+    struct Table([u8;4]);
+    impl Clone for Table {fn clone(&self)->Self{let mut a=[0;4];a.copy_from_slice(&BYTES);Self(a)}}
+    struct Raw(u8);
+    impl Clone for Raw {
+        fn clone(&self)->Self{
+            let mut a=0; unsafe{std::ptr::copy_nonoverlapping(&self.0,&mut a,1)}; Self(a)
+        }
+    }
+
+    #[root] fn zero_resize(v:&mut Vec<u8>,n:usize){v.resize(n,7);}
+    #[root] fn zero_resize_word(v:&mut Vec<u32>,n:usize){v.resize(n,7);}
+    #[root] fn zero_resize_pair(v:&mut Vec<Pair>,n:usize){v.resize(n,Pair(1,2));}
+    #[root] fn zero_resize_array(v:&mut Vec<[u8;64]>,n:usize){v.resize(n,[1;64]);}
+    #[root] fn zero_resize_ref<'a>(v:&mut Vec<&'a str>,n:usize,s:&'a str){v.resize(n,s);}
+    #[root] fn zero_system(v:&mut Vec<u8,std::alloc::System>,n:usize){v.resize(n,7);}
+    #[root] fn zero_macro(n:usize)->Vec<u8>{vec![7;n]}
+    #[root] fn zero_macro_zeroed(n:usize)->Vec<u8>{vec![0;n]}
+    #[root] fn zero_macro_word(n:usize)->Vec<u32>{vec![7;n]}
+    #[root] fn zero_macro_pair(n:usize)->Vec<Pair>{vec![Pair(1,2);n]}
+    #[root] fn zero_macro_float(n:usize)->Vec<f32>{vec![1.5;n]}
+    #[root] fn zero_fill(v:&mut [u8]){v.fill(1);}
+    #[root] fn zero_fill_word(v:&mut [u32],x:u32){v.fill(x);}
+    #[root] fn zero_fill_pair(v:&mut [Pair]){v.fill(Pair(1,2));}
+    #[root] fn zero_fill_uninit(v:&mut [MaybeUninit<Pair>]){v.write_filled(Pair(1,2));}
+    #[root] fn zero_repeat_n(n:usize)->Vec<u32>{std::iter::repeat_n(7,n).collect()}
+    #[root] fn zero_deque(v:&mut VecDeque<u32>,n:usize){v.resize(n,7);}
+
+    #[root] fn one_beside(v:&mut Vec<u8>,a:&[u8]){v.resize(64,0);v[..a.len()].copy_from_slice(a);}
+    #[root] fn one_within(v:&mut Vec<u8>){v.resize(64,0);v.extend_from_within(..32);}
+    #[root] fn many_nested(v:&mut Vec<Vec<u8>>,n:usize,x:Vec<u8>){v.resize(n,x);}
+    #[root] fn many_macro(n:usize,x:String)->Vec<String>{vec![x;n]}
+    #[root] fn many_table(v:&mut Vec<Table>,n:usize){v.resize(n,Table([0;4]));}
+    #[root] fn many_raw(v:&mut Vec<Raw>,n:usize){v.resize(n,Raw(1));}
+    #[root] fn many_fill(v:&mut [Vec<u8>],x:Vec<u8>){v.fill(x);}
+
+    #[root] fn unknown_repeat(a:&[u8],n:usize)->Vec<u8>{a.repeat(n)}
+    #[root] fn unknown_generic<T:Copy>(v:&mut Vec<T>,n:usize,x:T){v.resize(n,x);}
+    "#;
+    let count = text.matches("#[root]").count();
+    let text = text.replace(
+        "#[root]",
+        r#"#[bloodlust_check_run_1::v1(schema=1,effects(),alloc="unlimited",copies=0)]"#,
+    );
+    let mut failures = vec![];
+    for is_inlined in [false, true] {
+        let source = Source {
+            name: "sample",
+            package: "sample",
+            text: &text,
+            dependencies: &[],
+            is_inlined,
+        };
+        let roots =
+            reports(try_analyze_in(&Workspace::new(), &source, ExpansionLimits::DEFAULT).unwrap());
+        assert_eq!(roots.len(), count);
+        for root in &roots {
+            let name = root.path().as_str().rsplit("::").next().unwrap();
+            let Quantities::Checked { prefixes, .. } = root.bounds() else {
+                panic!("{name}")
+            };
+            let (kind, _) = name.split_once('_').unwrap();
+            let is_expected = match kind {
+                "zero" => prefixes.copies == Count::Finite { maximum: 0 },
+                "one" => prefixes.copies == Count::Finite { maximum: 1 },
+                "many" => matches!(prefixes.copies, Count::Repeated { .. }),
+                "unknown" => matches!(prefixes.copies, Count::Unknown { .. }),
+                _ => unreachable!(),
+            };
+            // only growth can move the old elements
+            let relocations = match name {
+                "zero_resize" | "zero_resize_word" | "zero_resize_pair" | "zero_resize_array"
+                | "zero_resize_ref" | "zero_system" | "one_beside" => Some(1),
+                "zero_fill" | "zero_fill_word" | "zero_fill_pair" | "zero_fill_uninit" => Some(0),
+                _ => None,
+            };
+            if !is_expected
+                || relocations
+                    .is_some_and(|maximum| prefixes.relocations != Count::Finite { maximum })
+                || (root.verdict() == Verdict::Pass) != (kind == "zero")
+            {
+                failures.push(format!(
+                    "{is_inlined} {name} {:?} {:?} {:?}",
+                    prefixes.copies,
+                    prefixes.relocations,
+                    root.verdict()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

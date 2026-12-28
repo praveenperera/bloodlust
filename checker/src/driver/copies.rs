@@ -244,6 +244,11 @@ fn raw_transfer(caller: Option<&str>) -> Transfer {
         Some("hashbrown::raw::RawTableInner::resize_inner"
             | "hashbrown::raw::RawTableInner::rehash_in_place"
             | "hashbrown::raw::RawTableInner::prepare_rehash_in_place") => Transfer::Follow,
+        // writes one value into each new slot. The value is not a buffer, and the reserve
+        // call before the loop owns the possible move
+        Some("<alloc::vec::Vec as alloc::vec::spec_extend_with::SpecExtendWith>::spec_extend_with") => {
+            Transfer::Follow
+        }
         // these are unaligned loads into a single integer or SIMD register
         Some("core::core_arch::x86::sse2::_mm_loadu_si128"
             | "<core::hash::sip::Hasher as core::hash::Hasher>::write"
