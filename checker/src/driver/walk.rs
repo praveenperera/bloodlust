@@ -105,12 +105,23 @@ pub enum Failure {
 /// Facts established by a direct call, each keyed by its own argument position
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Inputs<'tcx> {
+    /// The hidden location argument still comes from outside the contract
+    pub(super) caller_location: bool,
     /// One borrowed implementation
     pub object: Option<Binding<'tcx>>,
     /// A constant or unchanged parameter of the table's private Fallibility type
     pub failure: Option<(Local, Failure)>,
     /// What the callee shows to its caller, and a reviewed caller keeps to itself
     pub(super) accounted: Exposures,
+}
+
+impl<'tcx> Inputs<'tcx> {
+    fn root(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Self {
+        Self {
+            caller_location: instance.def.requires_caller_location(tcx),
+            ..Self::default()
+        }
+    }
 }
 
 /// The same helper may also be reached with different or unknown inputs
@@ -245,18 +256,19 @@ impl<'tcx> Walker<'tcx> {
                     self.intern(Invocation {
                         context: Context::Concrete,
                         instance,
-                        inputs: Inputs::default(),
+                        inputs: Inputs::root(self.tcx, instance),
                     })
                 }
                 RootForm::Generic => {
                     let root = item.def_id.to_def_id();
                     let args = ty::GenericArgs::identity_for_item(self.tcx, root);
+                    let instance = Instance::new_raw(root, args);
                     self.callers
                         .insert(root, Caller::new(self.tcx, root, item.path.clone()));
                     self.intern(Invocation {
                         context: Context::Generic(root, None),
-                        instance: Instance::new_raw(root, args),
-                        inputs: Inputs::default(),
+                        instance,
+                        inputs: Inputs::root(self.tcx, instance),
                     })
                 }
                 RootForm::Unsupported(form) => self.unsupported_root(&item, form)?,
@@ -432,7 +444,7 @@ impl<'tcx> Walker<'tcx> {
                     });
                 }
                 Coverage::Invoke(callback) => {
-                    return self.invoke_callback(context, instance, callback);
+                    return self.invoke_callback(call, callback);
                 }
                 Coverage::LazyFunction => {
                     return opaque(facts(rule, None), UnknownReason::FunctionPointer);
@@ -469,7 +481,7 @@ impl<'tcx> Walker<'tcx> {
             Err(BodyGap::Selects(callee)) => {
                 let id = instance.def_id();
                 let site = self.locate(self.tcx.def_span(id), Operation::Intrinsic(id));
-                let mut visit = BodyVisit::new(self, context, instance);
+                let mut visit = BodyVisit::new(self, context, instance, call.inputs);
                 return match visit.link(callee, EdgeKind::Call, EdgePath::Normal, site) {
                     Ok(()) => visit.finish(),
                     Err(CapReached) => opaque(visit.into_known(), UnknownReason::ExpansionCap),
@@ -494,8 +506,7 @@ impl<'tcx> Walker<'tcx> {
         }
 
         let is_argument = rule.is_some_and(|rule| rule.coverage == Coverage::FormatArgument);
-        let mut visit = BodyVisit::new(self, context, instance);
-        visit.inputs = call.inputs;
+        let mut visit = BodyVisit::new(self, context, instance, call.inputs);
         if is_argument {
             visit.expect_callback();
         }
@@ -506,12 +517,12 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Resolve the single method of the callback bound with the actual argument types
-    fn invoke_callback(
-        &mut self,
-        context: Context,
-        instance: Instance<'tcx>,
-        callback: Callback,
-    ) -> NodeBody {
+    fn invoke_callback(&mut self, invocation: Invocation<'tcx>, callback: Callback) -> NodeBody {
+        let Invocation {
+            context,
+            instance,
+            inputs,
+        } = invocation;
         let tcx = self.tcx;
         let id = instance.def_id();
         let Some((method, args)) = (|| {
@@ -564,7 +575,7 @@ impl<'tcx> Walker<'tcx> {
         let links = [Some(call), argument, replaced].map(|link| {
             link.map(|(callee, kind, operation)| (callee, kind, self.locate(span, operation)))
         });
-        let mut visit = BodyVisit::new(self, context, instance);
+        let mut visit = BodyVisit::new(self, context, instance, inputs);
         for (callee, kind, site) in links.into_iter().flatten() {
             if visit.link(callee, kind, EdgePath::Normal, site).is_err() {
                 return opaque(visit.into_known(), UnknownReason::ExpansionCap);

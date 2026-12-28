@@ -47,7 +47,9 @@ fn frame_end(mut n: u16) -> u16 {
 }
 ```
 
-Here `frame_end(4096)` returns 4103. A call with 4097 panics before the body runs. The result check uses the original `n`. It runs after the body's locals drop on every normal exit, including `return`, `?`, `Err` and the final expression. It does not run during a panic. A failure names the function and condition. Direct calls use Rust's caller tracking. A function pointer or an untracked trait method can report the function site instead.
+Here `frame_end(4096)` returns 4103. A call with 4097 panics before the body runs. The result check uses the original `n`. It runs after the body's locals drop on every normal exit, including `return`, `?`, `Err` and the final expression. It does not run during a panic. A failure names the function and condition.
+
+With `requires` alone, a failure points to the contract. Add `#[track_caller]` to point to the caller instead. This also affects the body, including `Location::caller()`, indexing and `unwrap()`. With `ensures`, the macro tracks the caller for both checks and keeps the body in its own untracked closure. A function pointer or an untracked trait method can still report the function site.
 
 Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions. A constant or import in the body cannot hide an input from a condition.
 
@@ -386,6 +388,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
 | Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
 | Detecting processor features, volatile reads | `BL108` |
+| `Location::caller()` | `BL108` if the contract and each function down to the read track the caller. An untracked frame fixes the location in this build |
 | Reading a value as other bytes when its type has padding, a pointer, an atomic or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |
 | An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |

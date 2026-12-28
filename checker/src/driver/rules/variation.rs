@@ -71,11 +71,14 @@ pub(super) fn intrinsic<'tcx>(tcx: TyCtxt<'tcx>, name: &str, args: GenericArgs<'
         | "wrapping_add"
         | "wrapping_mul"
         | "wrapping_sub" => Variation::Never,
+        // the call boundary checks for a hidden argument from outside the contract
+        "caller_location" => Variation::Never,
         // facts of the build and of a type
-        "align_of" | "align_of_val" | "caller_location" | "field_offset" | "needs_drop"
-        | "offset_of" | "overflow_checks" | "size_of" | "size_of_val" | "type_id"
-        | "type_id_eq" | "type_name" | "ub_checks" | "variant_count" | "vtable_align"
-        | "vtable_size" => Variation::Never,
+        "align_of" | "align_of_val" | "field_offset" | "needs_drop" | "offset_of"
+        | "overflow_checks" | "size_of" | "size_of_val" | "type_id" | "type_id_eq"
+        | "type_name" | "ub_checks" | "variant_count" | "vtable_align" | "vtable_size" => {
+            Variation::Never
+        }
         // checks that panic on a type, hints, and the end of a path
         "assert_inhabited"
         | "assert_mem_uninitialized_valid"

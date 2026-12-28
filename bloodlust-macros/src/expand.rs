@@ -92,12 +92,11 @@ pub fn contract(
             } else {
                 Some(policy.conditions.expand(&function, helper)?)
             };
-            let tracked = guards.is_some()
-                && !function
-                    .attributes
-                    .iter()
-                    .any(|a| a.path().is_ident("track_caller"));
-            let track = tracked.then(|| quote!(#[track_caller]));
+            // only an exit check moves the body into a separate, untracked frame
+            let track = guards
+                .as_ref()
+                .and_then(|g| g.ensures.as_ref())
+                .map(|_| quote!(#[track_caller]));
             let helper = guards.as_ref().map(|g| &g.helper);
             instrument(policy.allocation, &function, guards.as_ref(), runtime_crate).map(
                 |function| {

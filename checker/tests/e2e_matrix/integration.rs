@@ -1199,3 +1199,89 @@ fn conditions_keep_only_directly_forwarded_helper_charges() {
         }
     }
 }
+
+#[test]
+fn conditions_keep_the_callers_location_only_across_tracked_frames() {
+    let consumer = Consumer::new("condition-location");
+    consumer.write("frame-renderer/src/main.rs", r#"
+        use std::{panic::Location, cell::RefCell};
+        #[inline(always)] #[track_caller]
+        fn read() -> u32 { Location::caller().line() }
+        #[inline(always)]
+        fn fixed() -> u32 { read() }
+        trait Site { #[track_caller] fn get(&self) -> u32; }
+        impl Site for () { fn get(&self) -> u32 { read() } }
+        #[track_caller] fn dispatch(x: &dyn Site) -> u32 { x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn direct() -> u32 { Location::caller().line() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic<T>(_: &T) -> u32 { read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn dynamic() -> u32 { dispatch(&()) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn mixed() -> u32 { fixed() ^ read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn broken_chain() -> u32 { fixed() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn closure() -> u32 { (|| read())() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn pointer() -> fn() -> u32 { read }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn panics(xs: &[u8], n: usize, x: Option<u8>, y: Option<u8>, v: &mut Vec<u8>, c: &RefCell<u8>) {
+            v.push(x.unwrap() ^ y.expect("empty") ^ xs[n]);
+            *c.borrow_mut() = 1;
+        }
+        #[bl::contract(effects(), deterministic)]
+        fn untracked() -> u32 { read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn unresolved(f: fn() -> u32) -> u32 { f() }
+        fn main() {}
+    "#);
+    let cases = [
+        ("panics", ""),
+        ("untracked", ""),
+        ("broken_chain", ""),
+        ("closure", ""),
+        ("pointer", ""),
+        ("unresolved", "BL201"),
+        ("direct", "BL108"),
+        ("generic<T>", "BL108"),
+        ("dynamic", "BL108"),
+        ("mixed", "BL108"),
+    ];
+    let expected = cases.map(|(name, _)| {
+        json!({
+            "path":format!("crate::{name}"),"effects":[],"allocation":{"kind":"unlimited"},
+            "clauses":[{"kind":"deterministic"}]
+        })
+    });
+    consumer.write(
+        RENDERER.selection.expect,
+        &json!({
+            "schema":2,"package":"frame-renderer","features":[],
+            "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+        })
+        .to_string(),
+    );
+    for profile in [Profile::Dev, Profile::Release] {
+        let checked = consumer.check(RENDERER.selection, profile);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), cases.len());
+        for (name, code) in cases {
+            let root = roots
+                .iter()
+                .find(|r| r["path"] == format!("crate::{name}"))
+                .unwrap();
+            assert_eq!(
+                root["verdict"],
+                if code.is_empty() { "pass" } else { "fail" },
+                "{name} {}",
+                root["findings"]
+            );
+            if !code.is_empty() {
+                assert_eq!(root["findings"][0]["code"], code, "{name}");
+            }
+        }
+    }
+}

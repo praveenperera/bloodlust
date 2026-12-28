@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- `requires` alone keeps the body’s source positions. A failed check points to the contract unless the function has `#[track_caller]`. `deterministic` rejects reads of the contract caller’s location
 - An input check reads the parameter even when the body declares or imports a constant with the same name
 - A condition on a function with two parameters of the same name now gives a compile error, even when a macro made the two names distinct to Rust
 - [`steps`](docs/counts.md#check-every-loop) now follows the caller’s budget into an immediately called closure with no arguments. A loop that charges the caller on every cycle can pass with `ensures`. Charge in the loop or use a charge helper without `ensures`
