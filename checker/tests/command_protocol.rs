@@ -2685,14 +2685,15 @@ fn a_build_is_offered_only_after_its_request_is_gone() {
     setup.on_build = format!("{usual}\nchmod 555 \"$(dirname \"$BLOODLUST_DRIVER_REQUEST\")\"");
     setup.install();
     let output = setup.command(Path::new(COMMAND), &CHECK).output().unwrap();
+    let request = PathBuf::from(setup.build_env("BLOODLUST_DRIVER_REQUEST").unwrap());
+    let run = request.parent().unwrap();
+    // before any assertion, as a failed test must not leave a directory that no later run can delete
+    fs::set_permissions(run, Permissions::from_mode(0o700)).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("cannot save dependencies"), "{stderr}");
-    let request = PathBuf::from(setup.build_env("BLOODLUST_DRIVER_REQUEST").unwrap());
     assert!(request.exists(), "the request was not protected");
 
-    let run = request.parent().unwrap();
-    fs::set_permissions(run, Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir_all(run).unwrap();
     setup.on_build = usual;
     setup.install();
