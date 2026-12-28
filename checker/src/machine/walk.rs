@@ -65,6 +65,11 @@ impl<'image, 'data> Walk<'image, 'data> {
     ///
     /// `limit` is the largest number of blocks, counting each round of a loop
     pub fn new(image: &'image Image<'data>, start: u64, limit: usize) -> Self {
+        Self::from_state(image, start, limit, State::entry())
+    }
+
+    /// Starts with the argument locations tracked by this reader
+    pub fn from_state(image: &'image Image<'data>, start: u64, limit: usize, entry: State) -> Self {
         let mut walk = Self {
             image,
             machine: Machine::new(image),
@@ -76,7 +81,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             limit,
             code: BTreeSet::new(),
         };
-        walk.enter(start, State::entry());
+        walk.enter(start, entry);
 
         walk
     }
@@ -84,6 +89,11 @@ impl<'image, 'data> Walk<'image, 'data> {
     /// Most bytes below the entry address that the followed instructions can use or reserve
     pub fn depth(&self) -> u64 {
         self.machine.depth
+    }
+
+    /// Whether the instructions use memory other than to return
+    pub fn uses_memory(&self) -> bool {
+        self.machine.uses_memory
     }
 
     /// Goes on after a call, before any other block

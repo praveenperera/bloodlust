@@ -521,7 +521,7 @@ These things can end a path without a gap:
 
 Everything else that cannot be followed is unknown, as for a bound. That includes `ud2` and `int3`, because the file does not show whether they stand for an abort or for a panic.
 
-A function with `#[track_caller]` gets the source line of its caller as an argument. The reader follows this argument back to the constant in the file. Some lines get lost on the way, for example when the program calculates which one to use. The finding then has the calls and no line.
+A function with `#[track_caller]` gets the source line of its caller as an argument. The reader traces the location used by the panic back to the constant in the file. It follows the six argument registers and the first two words of arguments on the stack. A saved argument survives a call when every returning target uses only registers. It keeps both lines when one path uses the caller's line and another uses the function's own line. When it loses track of the location, the finding has the calls and no line.
 
 A program without the reviewed standard library has its own panic handler. The compiler can copy a short one, such as an endless loop, into any function, where nothing marks it as a handler. Every `no_panic` in such a program is therefore unknown.
 

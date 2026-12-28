@@ -127,6 +127,9 @@ const ARGUMENTS: [Register; 6] = [
     Register::R9,
 ];
 
+/// The location of an assertion can follow seven other words, so it can occupy the second stack slot
+const STACK_WORDS: usize = 2;
+
 /// Answer to the question whether a call of an entry can start or resume a panic
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -181,7 +184,9 @@ struct Function {
     returns: bool,
     /// Registers of the caller that every return gives back
     preserved: Vec<Register>,
-    /// Functions that rely on the two fields above
+    /// Whether a call can change a saved argument in the caller's frame
+    uses_memory: bool,
+    /// Functions that rely on the summary above
     callers: BTreeSet<u64>,
     /// A later condition on the inputs of a contract would leave out exactly one of these, the
     /// failure of its own check
@@ -200,7 +205,7 @@ struct Call {
 /// Source lines in the arguments of a call, on any path to it
 ///
 /// A function with `#[track_caller]` gets the line of its caller as its last argument
-type Arguments = [Lines; ARGUMENTS.len()];
+type Arguments = [Lines; ARGUMENTS.len() + STACK_WORDS];
 
 /// Function and call that lead to each function on a shortest path, and nothing for the entry
 type Parents = BTreeMap<u64, Option<(u64, Call)>>;
@@ -222,10 +227,6 @@ struct Lines {
 }
 
 impl Lines {
-    fn is_empty(&self) -> bool {
-        self.known.is_empty() && self.passed.is_empty()
-    }
-
     fn know(&mut self, lines: &[SourceLocation]) {
         for line in lines {
             if !self.known.contains(line) {
@@ -245,6 +246,7 @@ impl Default for Function {
         Self {
             returns: false,
             preserved: CALLEE_SAVED.to_vec(),
+            uses_memory: false,
             callers: BTreeSet::new(),
             calls: BTreeMap::new(),
             gap: None,
@@ -322,7 +324,14 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             return self.learn(start, found, BTreeSet::new());
         }
         self.nested += 1;
-        let mut walk = Walk::new(self.image, start, MAX_FUNCTION);
+        let mut entry = State::entry();
+        for index in 1..=STACK_WORDS {
+            let slot = StackAddress::ENTRY.add(8 * index as i64).expect("argument");
+            entry
+                .store(0, slot, Some(8), Some(Value::Opaque))
+                .expect("above the return address");
+        }
+        let mut walk = Walk::from_state(self.image, start, MAX_FUNCTION, entry);
         while let Some(end) = walk.advance() {
             match end {
                 Ok(end) => self.end(start, &mut found, &mut walk, end),
@@ -331,6 +340,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         }
         self.nested -= 1;
         self.followed += walk.followed;
+        found.uses_memory = walk.uses_memory();
         self.learn(start, found, walk.code);
     }
 
@@ -338,13 +348,17 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     fn learn(&mut self, start: u64, found: Function, code: BTreeSet<u64>) {
         let known = self.functions.get_mut(&start).expect("inserted before");
         let returns = known.returns || found.returns;
+        let uses_memory = known.uses_memory || found.uses_memory || found.gap.is_some();
         let mut preserved = known.preserved.clone();
         preserved.retain(|register| found.preserved.contains(register));
-        if (returns, &preserved) != (known.returns, &known.preserved) {
+        if (returns, &preserved, uses_memory)
+            != (known.returns, &known.preserved, known.uses_memory)
+        {
             self.outdated.extend(&known.callers);
         }
         *known = Function {
             returns,
+            uses_memory,
             preserved,
             callers: std::mem::take(&mut known.callers),
             code,
@@ -377,6 +391,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 let arguments = self.arguments(&after);
                 let mut kept = CALLEE_SAVED.to_vec();
                 let mut comes_back = false;
+                let mut uses_memory = false;
                 for callee in callees {
                     found.call(Call { address, callee }, &arguments);
                     if self.starts.contains_key(&callee) {
@@ -388,11 +403,17 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                     // a function that never returns says nothing about later code
                     if summary.returns {
                         comes_back = true;
+                        uses_memory |= summary.uses_memory;
                         kept.retain(|register| summary.preserved.contains(register));
                     }
                 }
                 if comes_back {
-                    after.call(address, |register| kept.contains(&register));
+                    let preserved = |register| kept.contains(&register);
+                    if uses_memory {
+                        after.call(address, preserved);
+                    } else {
+                        after.call_registers_only(address, preserved);
+                    }
                     walk.resume(next, after);
                 }
             }
@@ -429,15 +450,30 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     }
 
     fn arguments(&self, state: &State) -> Arguments {
-        ARGUMENTS.map(|register| {
+        std::array::from_fn(|index| {
+            let value = if let Some(&register) = ARGUMENTS.get(index) {
+                state.register(register)
+            } else {
+                let offset = 8 * (index - ARGUMENTS.len()) as i64;
+                let Some(slot) = state.stack_pointer().and_then(|sp| sp.add(offset)) else {
+                    return Lines::default();
+                };
+                state.load(slot, 8)
+            };
             let mut lines = Lines::default();
-            match state.register(register) {
+            match value {
                 Value::Symbol(Symbol {
                     origin, bits: 64, ..
                 }) if origin.address == 0 => {
-                    let is_passed =
-                        |argument: &Register| origin.place == Place::Register(argument.number());
-                    lines.passed.extend(ARGUMENTS.iter().position(is_passed));
+                    let passed = match origin.place {
+                        Place::Register(number) => {
+                            ARGUMENTS.iter().position(|r| r.number() == number)
+                        }
+                        Place::Slot(slot) => (1..=STACK_WORDS)
+                            .find(|&n| StackAddress::ENTRY.add(8 * n as i64) == Some(slot))
+                            .map(|n| ARGUMENTS.len() + n - 1),
+                    };
+                    lines.passed.extend(passed);
                 }
                 value => {
                     let places = self.image.places(&value);
@@ -649,26 +685,22 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         known: &mut BTreeMap<u64, Lines>,
         depth: usize,
     ) -> Lines {
-        if self.starts.contains_key(&call.callee) {
-            // the item that starts the panic has at most the format string before the line
-            let mut arguments = arguments[..3].iter().rev();
-            let line = arguments.find(|argument| !argument.is_empty());
-            return line.cloned().unwrap_or_default();
+        if let Some(item) = self.starts.get(&call.callee) {
+            // only these two items take a location directly, after a two-word argument
+            return match item.as_str() {
+                "core::panicking::panic_fmt" | "std::panicking::panic_with_hook" => {
+                    arguments[2].clone()
+                }
+                _ => Lines::default(),
+            };
         }
 
-        let mut lines = Lines::default();
         let inner = self.lines_of_function(call.callee, ways, known, depth);
+        let mut lines = Lines::default();
+        lines.know(&inner.known);
         for &index in &inner.passed {
             lines.add(&arguments[index]);
         }
-        if inner.passed.is_empty() {
-            // the line can take a way through memory after this call passed it on
-            let mut arguments = arguments.iter().rev();
-            if let Some(line) = arguments.find(|argument| !argument.known.is_empty()) {
-                return line.clone();
-            }
-        }
-        lines.know(&inner.known);
 
         lines
     }

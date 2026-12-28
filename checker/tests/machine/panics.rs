@@ -36,6 +36,10 @@ fn import(name: &str) -> Expected {
 
 fn controls() -> Vec<(&'static str, Expected)> {
     vec![
+        ("located", At("called from {at}")),
+        ("located_known", At("called from {at}")),
+        ("located_both", At("choose(n)")),
+        ("filled", At("panic!(\"filled\")")),
         ("explicit", At("panic!(\"three\")")),
         ("explicit_not", Pass),
         ("formatted", At("assert!(n < 1000")),
@@ -187,6 +191,14 @@ fn pairs_with_and_without_a_panic() {
             }
             _ => panic!("{name}: {answer:?}"),
         }
+    }
+    require_line(&answers["located_both"].answer, &text, "called from {at}");
+    for (name, count) in [("located", 1), ("located_known", 1), ("located_both", 2)] {
+        let answer = &answers[name].answer;
+        assert!(
+            matches!(answer, PanicAnswer::Possible { sites, .. } if sites.len() == 1 && sites[0].sources.len() == count),
+            "{name}: {answer:?}"
+        );
     }
     let started = require_no_wrong_pass(&built, &answers);
     // each function that is expected to panic does, so none of the controls is empty

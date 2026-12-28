@@ -452,9 +452,76 @@ fn written(n: u64) -> u64 {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn fail(at: &'static panic::Location<'static>) -> ! {
+    panic!("called from {at}")
+}
+
+#[track_caller]
+#[inline(never)]
+fn need(n: u64) {
+    if n == 3 {
+        fail(panic::Location::caller())
+    }
+}
+
+#[entry]
+#[inline(never)]
+fn located(n: u64) -> u64 {
+    need(n);
+    n
+}
+
+#[entry]
+#[inline(never)]
+fn located_known(n: u64) -> u64 {
+    if n == 3 {
+        fail(panic::Location::caller())
+    }
+    n
+}
+
+/// One path uses the caller's line and another has its own
+#[track_caller]
+#[inline(never)]
+fn choose(n: u64) -> ! {
+    if n == 3 {
+        fail(panic::Location::caller())
+    }
+    panic!("at caller")
+}
+
+#[entry]
+#[inline(never)]
+fn located_both(n: u64) -> u64 {
+    choose(n)
+}
+
+#[inline(never)]
+fn fill(slot: &mut u64, n: u64) {
+    *slot = n;
+}
+
+/// A write in a leaf must invalidate the caller's saved zero
+#[entry]
+#[inline(never)]
+fn filled(n: u64) -> u64 {
+    let mut x = 0;
+    fill(&mut x, n);
+    if x == 5 {
+        panic!("filled")
+    }
+    x
+}
+
 /// Runs one function, or prints the names of all without an argument
 fn main() {
-    const FUNCTIONS: [(&str, fn(u64) -> u64); 50] = [
+    const FUNCTIONS: [(&str, fn(u64) -> u64); 54] = [
+        ("located", located),
+        ("located_known", located_known),
+        ("located_both", located_both),
+        ("filled", filled),
         ("explicit", explicit),
         ("explicit_not", explicit_not),
         ("formatted", formatted),

@@ -66,6 +66,8 @@ pub struct Machine<'image, 'data> {
     info: InstructionInfoFactory,
     /// Most bytes below the entry address that one instruction can use or reserve
     pub depth: u64,
+    /// A leaf that uses only registers cannot change the caller's saved arguments
+    pub uses_memory: bool,
 }
 
 /// Memory operand
@@ -98,6 +100,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             image,
             info: InstructionInfoFactory::new(),
             depth: 0,
+            uses_memory: false,
         }
     }
 
@@ -163,6 +166,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             _ => return Err(unsupported(instruction)),
         };
 
+        self.uses_memory |= matches!(exit, Exit::Call(..) | Exit::Outside(_));
         Ok(Flow::Leave(exit))
     }
 
@@ -404,6 +408,7 @@ impl<'image, 'data> Machine<'image, 'data> {
     /// Runs an instruction that is followed by the next one
     fn plain(&mut self, instruction: &Instruction, state: &mut State) -> Result<(), GapReason> {
         let used = self.info.info(instruction).used_memory().to_vec();
+        self.uses_memory |= !used.is_empty();
         let is_stack = instruction.is_stack_instruction();
         if !is_stack {
             for memory in used
