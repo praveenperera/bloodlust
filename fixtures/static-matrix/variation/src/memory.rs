@@ -42,9 +42,9 @@ pub struct Handle(NonNull<u32>);
 
 /// Follows a pointer without a look at its address
 #[contract(effects(), deterministic)]
-pub fn address_follow(values: &[u32]) -> Option<u32> {
+pub fn address_follow(values: &[u32; 4]) -> Option<u32> {
     let start = values.as_ptr();
-    // SAFETY: the pointer comes from a reference
+    // SAFETY: the pointer leads to the first of four values
     unsafe { start.as_ref() }.copied()
 }
 

@@ -5,16 +5,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use bloodlust_checker::{
     bounds::{self, Block, BlockId, Body, Bound, Edge, End, Event, Fact, Metric, Program, Returns},
     graph::{
-        self, Graph, GraphBuilder, NodeBody, NodeId, Observation, SourceLocation, UnknownDimension,
-        UnknownReason,
+        self, Graph, GraphBuilder, NodeBody, NodeId, Observation, Site, SourceLocation,
+        UnknownDimension, UnknownReason,
     },
-    quantities::{Count, Counts, Operation, Position, Quantities},
+    quantities::{self, Count, Counts, Movement, Position, Quantities},
     report::RootReport,
     work::{Coverage, LibraryLoop, Work},
 };
 use rustc_middle::mir::{self, BasicBlock, TerminatorKind, UnwindAction};
 
 use super::{
+    DriverError,
     assembly::Assembly,
     charges, copies,
     guard::Guard,
@@ -22,7 +23,7 @@ use super::{
         RuleMatch,
         facts::{Requests, Reviewed},
     },
-    walk::Walker,
+    walk::{Operation, Walker},
     work,
 };
 
@@ -159,7 +160,7 @@ pub(super) struct Recording {
     ret: BlockId,
     unmetered: bool,
     library: Vec<work::Boundary>,
-    choices: HashMap<BasicBlock, std::ops::Range<usize>>,
+    calls: copies::Calls,
 }
 
 impl Recording {
@@ -178,7 +179,7 @@ impl Recording {
             ret: at(size + 2),
             unmetered: false,
             library: vec![],
-            choices: HashMap::new(),
+            calls: copies::Calls::default(),
         }
     }
 
@@ -222,6 +223,9 @@ impl Recording {
             UnwindAction::Cleanup(target) => at(target),
             UnwindAction::Terminate(_) | UnwindAction::Unreachable => self.stop,
         };
+        if let Some(site) = calls.first().and_then(|edge| edge.site.clone()) {
+            self.calls.sites.insert(bb, site);
+        }
         let current = &mut self.body.blocks[bb.as_usize()];
         current.site = site;
         for observation in observations {
@@ -333,7 +337,7 @@ impl Recording {
                 index,
             })
         }));
-        self.choices.insert(bb, first..first + calls.len());
+        self.calls.choices.insert(bb, first..first + calls.len());
         self.body.blocks.extend(calls.iter().map(|edge| Block {
             events: vec![],
             site: site.clone(),
@@ -446,7 +450,7 @@ impl Recording {
                     && walker.rules.trusted_key(instance.def_id()).as_deref() == Some(charges::NEW)
                 {
                     self.library.push(work::Boundary {
-                        site: walker.location(span),
+                        site: walker.locate(span, Operation::Inlined(instance)),
                         kind: work::Kind::Fresh,
                     });
                 }
@@ -462,7 +466,7 @@ impl Recording {
             &mut self.body,
             instance,
             env,
-            self.choices,
+            &self.calls,
         );
         if !operations.is_empty() {
             walker.input.operations.insert(self.function, operations);
@@ -576,11 +580,45 @@ impl Input {
         self.bodies.insert(id, stub(id, events, callee));
     }
 
+    /// Adds the recorded copies and budgets to the graph, which finds every place that leads there
+    ///
+    /// The lists in the report come from the same records, so the two cannot disagree about what
+    /// is in reach
+    pub(super) fn observe(&self, id: NodeId, node: &mut NodeBody) {
+        let (NodeBody::Analyzed { observations, .. }
+        | NodeBody::Opaque {
+            known: observations,
+            ..
+        }) = node
+        else {
+            return;
+        };
+        let copies = self.operations.get(&id).into_iter().flatten();
+        let copies = copies
+            .filter(|operation| matches!(operation.movement, Movement::Copy { .. }))
+            .map(|copy| (graph::Fact::MayCopy, copy.name.as_str(), &copy.site));
+        let budgets = self.boundaries.get(&id).into_iter().flatten();
+        let budgets = budgets
+            .filter(|boundary| matches!(boundary.kind, work::Kind::Fresh))
+            .map(|budget| (graph::Fact::NewBudget, charges::NEW, &budget.site));
+        observations.extend(
+            copies
+                .chain(budgets)
+                .map(|(fact, operation, site)| Observation {
+                    fact,
+                    // no rule classified it, the call itself did
+                    rule: None,
+                    operation: operation.to_owned(),
+                    site: site.clone(),
+                }),
+        );
+    }
+
     pub(super) fn reports(
         mut self,
         graph: &Graph,
         scope: &super::Callers,
-    ) -> Result<Vec<RootReport>, bounds::InputError> {
+    ) -> Result<Vec<RootReport>, DriverError> {
         let mut namespace = Namespace::new(graph);
         // an opaque call can also reach a path that bypasses the meter
         self.unmetered
@@ -627,7 +665,7 @@ impl Input {
         let index = namespace.builder.finish().expect("all ids described");
         let program = Program::new(&index, self.bodies)?;
         let analysis = bounds::analyze(&program);
-        Ok(super::Analysis::graph_reports(graph, scope)
+        super::Analysis::graph_reports(graph, scope)
             .into_iter()
             .zip(graph.roots())
             .map(|(report, root)| {
@@ -660,7 +698,8 @@ impl Input {
                     },
                 })
             })
-            .collect())
+            .collect::<Result<_, _>>()
+            .map_err(DriverError::from)
     }
 }
 
@@ -761,10 +800,10 @@ impl Sources<'_> {
         }
     }
 
-    fn path(&self, mut id: NodeId, site: Option<SourceLocation>) -> Vec<Position> {
+    fn path(&self, mut id: NodeId, site: Option<&Site>) -> Vec<Position> {
         let mut path = vec![Position {
             function: self.graph.nodes()[id.index()].label.clone(),
-            site,
+            site: site.map(|site| site.location.clone()),
         }];
         while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
             path.push(Position {
@@ -814,13 +853,13 @@ impl Sources<'_> {
         for id in owners {
             for boundary in &boundaries[&id] {
                 match &boundary.kind {
-                    work::Kind::Fresh => created.push(self.path(id, boundary.site.clone())),
+                    work::Kind::Fresh => created.push(self.path(id, boundary.site.as_ref())),
                     work::Kind::Library {
                         operation,
                         assumption,
                     } => {
                         let at = self
-                            .path(id, boundary.site.clone())
+                            .path(id, boundary.site.as_ref())
                             .into_iter()
                             .rev()
                             .find(|point| point.site.is_some())
@@ -850,7 +889,7 @@ impl Sources<'_> {
         &self,
         root: NodeId,
         operations: &HashMap<NodeId, Vec<copies::Operation>>,
-    ) -> Vec<Operation> {
+    ) -> Vec<quantities::Operation> {
         let mut result = Vec::new();
         let mut owners = self
             .paths
@@ -863,8 +902,8 @@ impl Sources<'_> {
         owners.sort_by_key(|id| id.index());
         for owner in owners {
             for op in &operations[&owner] {
-                let path = self.path(owner, op.site.clone());
-                result.push(Operation {
+                let path = self.path(owner, op.site.as_ref());
+                result.push(quantities::Operation {
                     movement: op.movement.clone(),
                     name: op.name.clone(),
                     path,

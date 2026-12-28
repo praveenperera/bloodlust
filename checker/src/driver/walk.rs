@@ -145,6 +145,8 @@ pub enum Operation<'tcx> {
     Source(Exposure),
     /// Inline assembly block
     Assembly,
+    /// Copy that the compiler turned into a statement
+    RawCopy,
 }
 
 /// Calls and destructors that a recipient can run at one site
@@ -268,7 +270,7 @@ impl<'tcx> Walker<'tcx> {
 
         let mut expanded = 0;
         while let Some((call, node)) = self.queue.pop_front() {
-            let (body, rule) =
+            let (mut body, rule) =
                 if expanded >= self.limits.instances || self.edges >= self.limits.edges {
                     (opaque(Vec::new(), UnknownReason::ExpansionCap), None)
                 } else {
@@ -277,6 +279,7 @@ impl<'tcx> Walker<'tcx> {
                 };
             expanded += 1;
             self.input.complete(node, &body, rule);
+            self.input.observe(node, &mut body);
             self.builder.describe(node, body)?;
         }
 
