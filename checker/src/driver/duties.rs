@@ -948,7 +948,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             Callee::CallerMethod {
                 root, operation, ..
             } => {
-                if self.hands(inputs) {
+                if self.hands(inputs) || inputs.iter().any(|ty| depends_on_caller(*ty)) {
                     self.leave_open(root, operation);
                 }
             }
@@ -989,6 +989,19 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         self.walk.open.entry(root).or_default().insert(operation);
     }
 
+    /// Whether a caller could supply a value that must be finished and that the callee then has
+    ///
+    /// A type parameter owns nothing itself, so the search does not follow such a call
+    fn supplies_value(&self, instance: Instance<'tcx>, inputs: &[Ty<'tcx>]) -> bool {
+        instance
+            .args
+            .types()
+            .any(|ty| ty.has_non_region_param())
+            // code outside of the library can also create the value itself
+            && (!self.walk.walker.rules.is_standard(instance.def_id())
+                || inputs.iter().any(|ty| depends_on_caller(*ty)))
+    }
+
     fn enter(
         &mut self,
         context: Context,
@@ -1013,6 +1026,16 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         } else {
             &declared
         };
+        if let Context::Generic(root, _) = context
+            && self.supplies_value(instance, inputs)
+        {
+            let label = label(instance);
+            let operation = match instance.def {
+                InstanceKind::Shim(ShimKind::DropGlue(..)) => label,
+                _ => format!("call of {label}"),
+            };
+            self.leave_open(root, operation);
+        }
         let trust = match self.apply(instance, inputs, trust, point) {
             Applied::Visit(trust) => trust,
             Applied::Done => return,
@@ -1268,6 +1291,12 @@ fn is_chosen_by_caller<'tcx>(tcx: TyCtxt<'tcx>, callee: Ty<'tcx>) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether a type parameter decides what a callee receives, other than to look at it
+fn depends_on_caller(ty: Ty<'_>) -> bool {
+    ty.has_non_region_param()
+        && !matches!(ty.kind(), ty::Ref(_, _, mutability) if mutability.is_not())
 }
 
 /// Returns whether a type mentions a definition of the checked crate
