@@ -43,6 +43,8 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
 - Two checks of the same target at the same moment no longer end with `cargo reused an earlier build of the selected target`. A rare case, and never a wrong pass
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first
+- The [skill for coding agents](README.md#skill-for-coding-agents) now covers general Rust design, performance, testing and the ownership of threads and tasks, so agents need no second Rust skill
+- The [guide to `cargo fix`](docs/cli.md#after-cargo-fix) explains how to keep it from skipping automatic checks. Earlier versions have the same gap
 
 ## 0.3.3
 

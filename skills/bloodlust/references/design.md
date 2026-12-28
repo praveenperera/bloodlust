@@ -20,8 +20,13 @@ Hold each guarantee with the simplest tool that can keep it.
 | An invalid value or state can't exist | A type with private fields, or an enum |
 | Callers can tell the outcomes apart | `Result` or an enum of your own |
 | A resource is finished or aborted before a normal return | [`linear::run`](#resources-that-must-be-finished) |
+| A resource that is stored, returned or sent still gets finished | [`linear::Duty`](#resources-that-travel) and the checker |
+| A call that runs has valid input and an acceptable result | [`requires` and `ensures`](contracts.md#conditions) |
 | Core logic reaches no clock, file or other service | `effects()` and the checker |
 | A hot path stays off the heap, or below a bound | `no_alloc` or `budget(...)`, see [Contracts](contracts.md) |
+| A callback or a frame never waits | [`no_block`](contracts.md#code-that-must-not-wait) and the checker |
+| A result has no listed source of variation | [`deterministic`](contracts.md#code-whose-result-must-not-vary) and the checker |
+| No path panics, or the stack stays below a bound | `no_panic` or `budget(stack = n)`, and `cargo bloodlust build` on the finished executable |
 | A request stops at a fixed amount of temporary storage or charged work | [`Scratch`](performance.md#lists-without-the-heap) or [`Steps`](testing.md#test-both-sides-of-a-limit) |
 | The result is right | [Tests](testing.md) |
 
@@ -62,8 +67,22 @@ Hold each guarantee with the simplest tool that can keep it.
 - Use `Rc` or `Arc` when several owners need the same lifetime, not to quiet the borrow checker
 - Give state that changes together one owner, with one method for each complete change
 - Keep a lock guard in the smallest scope. Before you hold one across I/O or an `await`, check who needs that lock to make progress
-- Give every thread and task an owner that waits for it, cancels it and sees its error. Use scoped threads for borrowed data. Dropping a Tokio `JoinHandle` detaches the task
+- Give every thread and task [an owner](#threads-and-tasks)
 - `Drop` can't return an error. When a flush or a commit can fail, offer a method that reports it, or use `linear::run`
+
+## Threads and tasks
+
+Decide who owns each task, who stops new ones and who waits after a failure. The checker doesn't follow async code or work that a contract hands to another thread, so the design has to hold this.
+
+- Use scoped threads or `rayon::scope` for computations on borrowed data. Both wait for their work. An error in one job doesn't stop the others, so share a flag that they read
+- Await futures directly when they only wait for I/O. `try_join!` returns at the first error and drops the other futures, which stops each one at its current `await`. Spawn when work has to run in parallel or on its own
+- Keep spawned tasks in a `JoinSet`, and read every result with `join_next`. It reports a panic apart from an error that the task returned
+- Before you return an error, call `shutdown().await` on the set. It aborts the tasks and waits for them. Dropping the set only asks them to stop
+- To let tasks end cleanly, signal a `CancellationToken` and then wait for them. A task that never looks at the token keeps running
+- Dropping a `JoinHandle` detaches the task, also when a `timeout` owned it. Pass `&mut handle` to `timeout`. When the time is up, abort the task and await the handle
+- Take a `Semaphore` permit before you spawn, not inside the task. Otherwise the number of waiting tasks has no limit. `buffer_unordered(n)` limits futures that you don't spawn
+- `spawn_blocking` can't be stopped once it runs. Limit how many run, and give long work a flag to read
+- A dropped future runs no more code after its current `await`, and `Drop` can't wait. Give cleanup that has to wait to a task that outlives the request
 
 ## Services as arguments
 

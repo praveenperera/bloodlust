@@ -1,6 +1,6 @@
 # Testing
 
-Contracts cover services, heap requests, copies, charged work and the end of a resource. They don't say that a result is right, or that code can't panic, block or race. Tests have to cover that.
+The checker covers services, heap requests, copies, charged work, waiting, panics, stack use, listed sources of variation and the end of a resource, each only where a contract or a `Duty` asks for it. `requires` and `ensures` check conditions on the calls that run. None of this says that a result is right for every input, that code can't race, or that a loop ends. Tests have to cover that.
 
 ## Test behavior
 
@@ -10,6 +10,8 @@ Contracts cover services, heap requests, copies, charged work and the end of a r
 - Cover the empty input, one item, the largest accepted input, one more than that, and malformed input
 - Cover errors too. Assert the variant, and what the operation left behind. A writer that fails halfway finds more than one that always works
 - Pass in the time and other services, so a test needs no sleep. For threads, force the order with a channel or a barrier
+- In async tests, use Tokio's paused clock for timeouts and retries. Cancel at each wait, then assert which tasks still run and what was written
+- For a lock-free structure or a protocol between threads, let Loom or Shuttle try many orders. Turmoil does the same kind of work for network faults. None of them shows that every order is safe in the whole program
 - Compare an optimized function with a simple, slow one on many generated inputs. Use fuzzing or property tests for parsers
 - Check that the test ran. A filter that matches nothing also succeeds
 

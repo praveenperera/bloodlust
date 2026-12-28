@@ -372,7 +372,7 @@ Bloodlust doesn't prove determinism, panic-freedom, non-blocking execution, or t
 
 ## Skill for coding agents
 
-[`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
+[`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. It also covers general Rust design, performance, and testing, so it doesn't need a second skill. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
 
 ```sh
 npx skills add 'praveenperera/bloodlust#v0.3.3' --skill bloodlust --agent claude-code codex --yes

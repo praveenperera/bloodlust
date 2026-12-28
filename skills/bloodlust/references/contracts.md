@@ -13,7 +13,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 
 Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. A runtime guard costs a little on every call, so put it on the function that handles a batch and not on a tiny helper that runs for each item.
 
-A contract doesn't say that a function is deterministic, correct, or free of panics and blocking. Shared state, atomics, and locks are allowed under `effects()`. [Test](testing.md) those properties.
+Each clause promises only what its row below says. `effects()` alone still allows shared state, atomics, locks and panics, so add `no_block`, `no_panic` or `deterministic` when you need them. No clause shows that a result is right for every input. [Test](testing.md) that.
 
 ## Choose the clause
 

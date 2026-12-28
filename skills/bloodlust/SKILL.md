@@ -8,7 +8,7 @@ license: Apache-2.0
 
 Written for Bloodlust 0.3.3. Check `Cargo.lock`. For another version, use [docs.rs](https://docs.rs/bloodlust) and its [tag](https://github.com/praveenperera/bloodlust/tags).
 
-Design for the whole workload, then place contracts where a regression would hurt.
+Design for the whole workload, then place contracts where a regression would hurt. Skip weak contracts. Prefer static checks in CI. Meter batches only when needed.
 
 - Parse input once into types. Return typed errors.
 - Do I/O in the caller. Pass in times, bytes and buffers.
@@ -19,7 +19,7 @@ Design for the whole workload, then place contracts where a regression would hur
 
 Open only what you need.
 
-- [Design](references/design.md): types, APIs, errors, ownership, services, resources
+- [Design](references/design.md): types, APIs, errors, ownership, tasks, services, resources
 - [Performance](references/performance.md): algorithms, layout, hashing, memory, timing
 - [Contracts](references/contracts.md): choose, set up, repair
 - [Checking](references/checking.md): run the checker, read results
