@@ -279,6 +279,8 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `steps` | `steps` |
 | `no-block` | `no_block` |
 
+`inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
+
 `evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`.
 
 | Outcome | Meaning |

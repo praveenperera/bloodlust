@@ -351,23 +351,25 @@ _checker-matrix:
     fi
 
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "cache-key" "--lib" "cache-key") (_judge "matrix-clean" "--lib" "static-matrix/clean")
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "cache-key" "--lib" "cache-key") (_judge "matrix-clean" "--lib" "static-matrix/clean" '[["crate::rotate_sum", "inline-assembly", "waiting"]]')
 
-# require a pass with exactly the reviewed contracts and nothing unknown
+# require a pass with exactly the reviewed contracts and exactly the expected unknowns, each as
+# contract, reason and dimension
 [script]
-_judge package target directory:
+_judge package target directory unknowns="[]":
     output=$(cargo +{{ stable }} metadata --manifest-path checker/Cargo.toml --no-deps --format-version 1 | jq -er .target_directory)
     report=$(mktemp)
     trap 'rm -f "$report"' EXIT
     BLOODLUST_PIN_HOME={{ quote(pin_home) }} "$output/debug/cargo-bloodlust" check \
         --manifest-path fixtures/Cargo.toml -p {{ package }} {{ target }} --release \
         --expect fixtures/{{ directory }}/expect.json --json "$report"
-    jq -er --slurpfile expected fixtures/{{ directory }}/expect.json '
+    jq -er --slurpfile expected fixtures/{{ directory }}/expect.json --argjson allowed {{ quote(unknowns) }} '
         ([.report.roots[].path] | sort) as $found
         | ($expected[0].roots | map(.path) | sort) as $reviewed
-        | [.report.roots[].inferred.unknowns[]] as $unknowns
-        | if .result == "complete" and .report.verdict == "pass" and $found == $reviewed and $unknowns == [] then
-            "{{ package }}: \($found | length) reviewed contracts, 0 unexpected, 0 unknown"
+        | ([.report.roots[] | .path as $path | .inferred.unknowns[] | [$path, .reason, .dimension]] | sort) as $unknowns
+        | (if $allowed == [] then "0 unknown" else "\($allowed | length) expected unknown" end) as $summary
+        | if .result == "complete" and .report.verdict == "pass" and $found == $reviewed and $unknowns == ($allowed | sort) then
+            "{{ package }}: \($found | length) reviewed contracts, 0 unexpected, \($summary)"
           else error("{{ package }}: unexpected report") end' "$report"
 
 # build, test and run the independent consumers on stable, with and without injected faults

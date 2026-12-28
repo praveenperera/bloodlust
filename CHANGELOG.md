@@ -9,6 +9,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - [`no_block`](docs/rules-and-limits.md#waiting) asks the checker to reject every path to an operation that may wait for a lock, another thread, a timer or I/O, with the new code `BL107`. `try_lock`, atomics and waking a thread pass. Channel operations such as `try_recv` fail, because they take a lock inside. The clause is not a time limit
 - Dropping an `RwLock` guard, `Condvar::notify_one`, `Condvar::notify_all`, `Thread::unpark` and `spin_loop` no longer give an unknown
 - Expectation files use schema 2, where `clauses` lists `copies`, `steps` and `no-block`. `review --accept` updates a file of schema 1
+- `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
 - Reports use schema 4 with rules version 10. Install the matching checker
 
 ## 0.3.3
