@@ -7,7 +7,7 @@ use std::{
 
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypingEnv};
-use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
+use rustc_span::def_id::{CrateNum, DefId};
 
 use super::super::{caller::Context, rules::RuleBook};
 
@@ -24,6 +24,31 @@ pub enum View {
     Holds,
 }
 
+/// Returns the types that a future captured or keeps while it waits
+///
+/// The end of a future has no code to read, and it drops some of these. The arguments of the future
+/// are in place already, so a caller must not replace any parameter that is left
+pub fn held_by_future<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    future: Ty<'tcx>,
+) -> Vec<ty::Unnormalized<'tcx, Ty<'tcx>>> {
+    let ty::Coroutine(id, args) = *future.kind() else {
+        return Vec::new();
+    };
+    let captured = args
+        .as_coroutine()
+        .upvar_tys()
+        .iter()
+        .map(ty::Unnormalized::new_wip);
+    let kept = tcx
+        .mir_coroutine_witnesses(id)
+        .into_iter()
+        .flat_map(|layout| &layout.field_tys)
+        .map(|field| ty::EarlyBinder::bind(tcx, field.ty).instantiate(tcx, args));
+
+    captured.chain(kept).collect()
+}
+
 /// Largest number of distinct types inside one type before the answer is assumed to be yes
 const MAX_PARTS: usize = 2_000;
 
@@ -32,13 +57,11 @@ pub struct Types<'tcx> {
     tcx: TyCtxt<'tcx>,
     /// Types whose own destructor is the loss
     seeds: Vec<DefId>,
-    /// Types whose trait impls mention a watched value, which generic code can then obtain
-    sources: HashSet<DefId>,
-    /// An impl without any type of a crate, so every generic function can obtain a value
-    is_open: bool,
     /// Crates of the reviewed standard library
     libraries: HashSet<CrateNum>,
     answers: HashMap<(Context, Ty<'tcx>, View), bool>,
+    /// Which types mention an item from outside of these libraries
+    foreign: HashMap<Ty<'tcx>, bool>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -46,8 +69,6 @@ impl<'tcx> Types<'tcx> {
         Self {
             tcx,
             seeds,
-            sources: HashSet::new(),
-            is_open: false,
             libraries: tcx
                 .crates(())
                 .iter()
@@ -55,6 +76,7 @@ impl<'tcx> Types<'tcx> {
                 .filter(|krate| rules.is_standard(krate.as_def_id()))
                 .collect(),
             answers: HashMap::new(),
+            foreign: HashMap::new(),
         }
     }
 
@@ -85,74 +107,10 @@ impl<'tcx> Types<'tcx> {
             })
     }
 
-    /// Adds the types that let generic code obtain a value
-    pub fn with_sources(mut self, rules: &RuleBook<'tcx>) -> Self {
-        self.find_sources(rules);
-        self
-    }
-
     /// Returns whether dropping the type itself is the loss
     pub fn is_seed(&self, ty: Ty<'tcx>) -> bool {
         ty.ty_adt_def()
             .is_some_and(|adt| self.seeds.contains(&adt.did()))
-    }
-
-    /// Generic code can obtain a value through an associated type or a method of its parameter
-    ///
-    /// The type of the parameter need not mention the value then
-    fn find_sources(&mut self, rules: &RuleBook<'tcx>) {
-        let tcx = self.tcx;
-        let impls = std::iter::once(LOCAL_CRATE)
-            .chain(tcx.crates(()).iter().copied())
-            .filter(|krate| !rules.is_standard(krate.as_def_id()))
-            .flat_map(|krate| tcx.trait_impls_in_crate(krate).iter().copied())
-            .collect::<Vec<_>>();
-        // an impl can lead to another one, so repeat until nothing is new
-        loop {
-            let known = (self.sources.len(), self.is_open);
-            for &id in &impls {
-                self.find_source(id, rules);
-            }
-            if known == (self.sources.len(), self.is_open) {
-                return;
-            }
-            self.answers.clear();
-        }
-    }
-
-    fn find_source(&mut self, id: DefId, rules: &RuleBook<'tcx>) {
-        let tcx = self.tcx;
-        let env = TypingEnv::post_analysis(tcx, id);
-        let mut mentioned = false;
-        for item in tcx.associated_items(id).in_definition_order() {
-            let ty = if item.is_fn() {
-                let signature = tcx
-                    .fn_sig(item.def_id)
-                    .instantiate_identity()
-                    .skip_norm_wip();
-                Ty::new_fn_ptr(tcx, signature)
-            } else {
-                tcx.type_of(item.def_id)
-                    .instantiate_identity()
-                    .skip_norm_wip()
-            };
-            mentioned |= self.inspect(env, ty, View::Names);
-        }
-        if !mentioned {
-            return;
-        }
-        let owners = tcx
-            .impl_trait_ref(id)
-            .skip_binder()
-            .args
-            .types()
-            .flat_map(|ty| ty.walk())
-            .filter_map(|arg| arg.as_type()?.ty_adt_def())
-            .map(|adt| adt.did())
-            .filter(|owner| !rules.is_standard(*owner))
-            .collect::<Vec<_>>();
-        self.is_open |= owners.is_empty();
-        self.sources.extend(owners);
     }
 
     /// Answers a question about one type
@@ -171,27 +129,27 @@ impl<'tcx> Types<'tcx> {
         answer
     }
 
-    /// Returns whether an instance has to be visited because a value can pass through it
+    /// Returns whether an instance has to be visited because it can lose a value
+    ///
+    /// No type says what a body does. Generic code can create the value itself and hand it to code that
+    /// its type arguments select, so two kinds of instances are visited whatever their types say:
+    ///
+    /// - Code outside of the standard library with an argument that selects other code
+    /// - Code of the standard library with an item from elsewhere in its arguments. Without one, the
+    ///   library can only select code of its own
     pub fn concerns(
         &mut self,
         context: Context,
         env: TypingEnv<'tcx>,
         instance: Instance<'tcx>,
-        rules: &RuleBook<'tcx>,
     ) -> bool {
         let tcx = self.tcx;
         let id = instance.def_id();
-        let is_generic = instance.args.types().next().is_some();
-        if self.is_open && is_generic && !rules.is_standard(id) {
-            return true;
-        }
-        if let ty::InstanceKind::Shim(ty::ShimKind::DropGlue(_, Some(ty))) = instance.def {
-            return self.ask(context, env, ty, View::Names);
-        }
-        if instance
-            .args
-            .types()
-            .any(|ty| self.ask(context, env, ty, View::Names))
+        if self.selects(id, instance.args)
+            || instance
+                .args
+                .types()
+                .any(|ty| self.ask(context, env, ty, View::Names))
         {
             return true;
         }
@@ -203,6 +161,39 @@ impl<'tcx> Types<'tcx> {
             return true;
         };
         self.ask(context, env, Ty::new_fn_ptr(tcx, signature), View::Names)
+    }
+
+    /// Returns whether the arguments of a definition can lead it to code that its types do not show
+    pub fn selects(&mut self, id: DefId, args: GenericArgs<'tcx>) -> bool {
+        if self.libraries.contains(&id.krate) {
+            return args.types().any(|ty| self.is_foreign(ty));
+        }
+        let tcx = self.tcx;
+        // a closure has arguments of its own, and only the ones of its function select anything
+        tcx.generics_of(tcx.typeck_root_def_id(id))
+            .requires_monomorphization(tcx)
+    }
+
+    /// Whether a type mentions an item from outside of the standard library
+    fn is_foreign(&mut self, ty: Ty<'tcx>) -> bool {
+        if let Some(answer) = self.foreign.get(&ty) {
+            return *answer;
+        }
+        let is_outside = |id: DefId| !self.libraries.contains(&id.krate);
+        let answer = ty.walk().any(|part| {
+            part.as_type().is_some_and(|ty| match *ty.kind() {
+                ty::Adt(adt, _) => is_outside(adt.did()),
+                ty::FnDef(id, _)
+                | ty::Closure(id, _)
+                | ty::Coroutine(id, _)
+                | ty::CoroutineClosure(id, _)
+                | ty::Foreign(id) => is_outside(id),
+                ty::Dynamic(predicates, _) => predicates.principal_def_id().is_some_and(is_outside),
+                _ => false,
+            })
+        });
+        self.foreign.insert(ty, answer);
+        answer
     }
 
     fn inspect(&self, env: TypingEnv<'tcx>, ty: Ty<'tcx>, view: View) -> bool {
@@ -270,18 +261,9 @@ impl<'tcx> Inspection<'_, 'tcx> {
                 .upvar_tys()
                 .iter()
                 .any(|part| self.visit(part, is_shared)),
-            ty::Coroutine(id, args) => {
-                args.as_coroutine()
-                    .upvar_tys()
-                    .iter()
-                    .any(|part| self.visit(part, is_shared))
-                    || tcx.mir_coroutine_witnesses(id).is_some_and(|layout| {
-                        layout.field_tys.iter().any(|field| {
-                            let ty = ty::EarlyBinder::bind(tcx, field.ty).instantiate(tcx, args);
-                            self.normalized(ty, is_shared)
-                        })
-                    })
-            }
+            ty::Coroutine(..) => held_by_future(tcx, ty)
+                .into_iter()
+                .any(|part| self.normalized(part, is_shared)),
             ty::Dynamic(predicates, _) => {
                 self.view == View::Names
                     && predicates
@@ -329,9 +311,6 @@ impl<'tcx> Inspection<'_, 'tcx> {
         let tcx = self.types.tcx;
         if self.types.seeds.contains(&adt.did()) {
             return !is_shared;
-        }
-        if self.view == View::Names && self.types.sources.contains(&adt.did()) {
-            return true;
         }
         if self.view != View::Names && adt.is_phantom_data() {
             return false;

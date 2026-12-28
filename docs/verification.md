@@ -76,7 +76,7 @@ An unknown about allocation alone does not fail a contract that sets no limit of
 
 The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
 
-The search for [values that must be finished](obligations.md#find-lost-values-before-the-program-runs) has its own proofs. For every graph, it reports nothing exactly when no path from a function of the crate leads to a loss in normal execution. Each reported place has a real path to a real loss. A callee on a cleanup path runs in the unwinding state, and a new thread starts in the normal one. A call that can lead to a known loss and to an unknown one is reported for both. If the report has a finding there, the whole report fails.
+The search for [values that must be finished](obligations.md#find-lost-values-before-the-program-runs) has its own proofs. For every graph, it reports nothing exactly when no path from a function of the crate leads to a loss in normal execution. Each reported place has a real path to a real loss. A callee on a cleanup path runs in the unwinding state, and a new thread starts in the normal one. A call that can lead to a known loss and to an unknown one is reported for both. If the report has a finding there, the whole report fails. The report then sorts its findings by their place in the source. That step is outside the proof, and tests cover that it keeps every finding.
 
 ### How the checker finds the places
 

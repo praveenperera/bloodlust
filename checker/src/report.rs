@@ -1174,6 +1174,9 @@ pub struct DriverRequest {
     pub profile: Profile,
     /// Types of the standard library that the manifest wants to have finished
     pub must_finish: BTreeSet<MustFinish>,
+    /// Whether a dependency can create a `Duty` and hand it to code of the package, which then need
+    /// not name one
+    pub can_receive_duty: bool,
 }
 
 /// Request that a driver cannot follow
@@ -1199,6 +1202,8 @@ struct DriverRequestWire {
     profile: Profile,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     must_finish: BTreeSet<MustFinish>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    can_receive_duty: bool,
 }
 
 impl From<DriverRequest> for DriverRequestWire {
@@ -1212,6 +1217,7 @@ impl From<DriverRequest> for DriverRequestWire {
             host: request.host,
             profile: request.profile,
             must_finish: request.must_finish,
+            can_receive_duty: request.can_receive_duty,
         }
     }
 }
@@ -1235,6 +1241,7 @@ impl TryFrom<DriverRequestWire> for DriverRequest {
             host: wire.host,
             profile: wire.profile,
             must_finish: wire.must_finish,
+            can_receive_duty: wire.can_receive_duty,
         })
     }
 }

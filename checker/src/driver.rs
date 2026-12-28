@@ -301,7 +301,11 @@ impl SelectedUnit {
             analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
-            duties::check(tcx, &self.request.must_finish)?,
+            duties::check(
+                tcx,
+                &self.request.must_finish,
+                self.request.can_receive_duty,
+            )?,
         )?;
 
         write_report(&self.request.report_path, &report)

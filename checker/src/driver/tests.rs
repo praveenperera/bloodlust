@@ -1670,6 +1670,7 @@ fn request(kind: TargetKind, report_path: PathBuf) -> DriverRequest {
         host: "x86_64-unknown-linux-gnu".parse().unwrap(),
         profile: Profile::Dev,
         must_finish: BTreeSet::new(),
+        can_receive_duty: false,
     }
 }
 

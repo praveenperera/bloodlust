@@ -221,7 +221,32 @@ A pass means that no function of the crate has a normal path that drops an open 
 
 ### Generic functions
 
-A function such as `fn close<T, R>(value: T, end: impl FnOnce(T) -> R) -> R` is judged for each type that the crate uses it with. If no use has a duty, the result names the function and the calls and drops that depend on its caller. A crate that calls it is judged there.
+A function such as `fn close<T, R>(value: T, end: impl FnOnce(T) -> R) -> R` is judged for each type that the crate uses it with, also when that type has nothing to do with a duty. Below, `send_one` creates the duty itself, and only the type of `target` decides whether it ends.
+
+```rust,should_panic
+use bloodlust::linear::Duty;
+
+trait Target<T> {
+    fn take(&self, value: T);
+}
+
+struct Discard;
+
+impl<T> Target<T> for Discard {
+    fn take(&self, _: T) {}
+}
+
+fn send_one(target: &impl Target<Duty>) {
+    target.take(Duty::new());
+}
+
+fn main() {
+    // `BL103` in `take` of `Discard`
+    send_one(&Discard);
+}
+```
+
+The same holds for trait objects, destructors, constants and functions of a dependency. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 
@@ -248,7 +273,7 @@ By the check:
 - A process exit and an endless loop
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
-- What a dependency does with duties of its own
+- What a dependency does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost
 
 At run time also `mem::forget`, `ManuallyDrop`, `Box::leak`, a reference cycle of `Rc` or `Arc`, and a value in a `static`. While a thread unwinds, a second panic would abort the process, so the duty stays silent.
 

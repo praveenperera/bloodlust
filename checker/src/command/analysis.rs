@@ -164,6 +164,7 @@ pub(super) fn analyze(
             host: toolchain.pin.host.clone(),
             profile: selection.profile,
             must_finish: unit.must_finish.clone(),
+            can_receive_duty: unit.can_receive_duty,
         })
         .collect::<Vec<_>>();
     let batch = if requests.len() == 1 {

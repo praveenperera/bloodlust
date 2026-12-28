@@ -129,6 +129,7 @@ pub(super) struct SelectedUnit {
     pub(super) resolved_features: FeatureSet,
     pub(super) requirement: Requirement,
     pub(super) must_finish: BTreeSet<MustFinish>,
+    pub(super) can_receive_duty: bool,
 }
 
 /// Table `[package.metadata.bloodlust]` of a manifest
@@ -437,10 +438,14 @@ impl SelectedUnit {
             }
         }
 
+        let can_receive_duty = has_user_of_runtime(metadata, node)
+            .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
+
         Ok(Self {
             package_id: package.id.clone(),
             requirement,
             must_finish,
+            can_receive_duty,
             package: name.clone(),
             target: Target {
                 kind,
@@ -450,6 +455,30 @@ impl SelectedUnit {
             resolved_features: parse_features(node.features.iter().map(ToString::to_string))?,
         })
     }
+}
+
+/// Returns whether a dependency uses the runtime itself, so that it can create a `Duty`
+fn has_user_of_runtime(metadata: &Metadata, node: &cargo_metadata::Node) -> Option<bool> {
+    let graph = metadata.resolve.as_ref()?;
+    let mut has_user = false;
+    for dep in &node.deps {
+        let package = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
+        let is_linked = dep
+            .dep_kinds
+            .iter()
+            .any(|kind| kind.kind == DependencyKind::Normal);
+        // the runtime creates none on its own
+        if !is_linked || matches!(package.name.as_str(), "bloodlust" | "bloodlust-macros") {
+            continue;
+        }
+        let dependency = graph.nodes.iter().find(|n| n.id == dep.pkg)?;
+        has_user |= matches!(
+            ContractAccess::resolve(metadata, graph, dependency)?,
+            ContractAccess::Possible
+        );
+    }
+
+    Some(has_user)
 }
 
 /// Reads a feature list written by Cargo

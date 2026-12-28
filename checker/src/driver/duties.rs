@@ -23,7 +23,7 @@ use bloodlust_checker::{
         duty::{Custody, CustodyBuilder, Escape, Loss, LossReason, Passage, Transfer},
     },
     policy::{MustFinish, Watch},
-    report::{Obligations, OpenObligation},
+    report::{LostValue, Obligations, OpenObligation},
 };
 use rustc_hir::def::{DefKind, Res};
 use rustc_middle::{
@@ -33,7 +33,7 @@ use rustc_middle::{
         visit::Visitor,
     },
     ty::{
-        self, GenericArgs, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypeFoldable,
+        self, GenericArgs, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TypeFoldable,
         TypeVisitableExt, adjustment::PointerCoercion,
     },
 };
@@ -48,7 +48,7 @@ use self::{
 };
 use super::{
     DriverError,
-    caller::Context,
+    caller::{Context, inherited},
     marker,
     visit::{StoredCode, instantiate},
     walk::{BodyGap, Callee, ExpansionLimits, Operation, Walker, label, printed, printed_path},
@@ -57,20 +57,27 @@ use super::{
 /// Runs the check when the crate handles a `Duty` or its manifest asks for another type
 ///
 /// Every crate that depends on the runtime can name a `Duty`. One that never does gets no result, so
-/// it pays for a look at its expression types and for nothing else
+/// it pays for a look at its expression types and for nothing else. The exception is a crate with a
+/// dependency that uses the runtime. That one can hand a value to code that never names it, so the
+/// crate is searched, and only a finding becomes a result
 pub fn check(
     tcx: TyCtxt<'_>,
     must_finish: &BTreeSet<MustFinish>,
+    can_receive_duty: bool,
 ) -> Result<Option<Obligations>, DriverError> {
     let walker = Walker::new(tcx, ExpansionLimits::DEFAULT);
     let runtime = tcx
         .crates(())
         .iter()
         .find_map(|&krate| find_duty(&walker, krate));
-    let runtime = runtime.filter(|duty| Types::new(tcx, vec![duty.id], &walker.rules).occur());
-    let Some(watch) = Watch::new(runtime.is_some(), must_finish.clone()) else {
+    let is_named = runtime
+        .as_ref()
+        .is_some_and(|duty| Types::new(tcx, vec![duty.id], &walker.rules).occur());
+    let runtime = runtime.filter(|duty| is_named || (can_receive_duty && duty.is_reviewed));
+    if runtime.is_none() && must_finish.is_empty() {
         return Ok(None);
-    };
+    }
+    let is_received = runtime.is_some() && !is_named;
     let library = must_finish.iter().map(|name| {
         let id = tcx
             .crates(())
@@ -88,7 +95,7 @@ pub fn check(
         .collect();
     let is_reviewed = runtime.is_none_or(|duty| duty.is_reviewed);
 
-    let types = Types::new(tcx, seeds, &walker.rules).with_sources(&walker.rules);
+    let types = Types::new(tcx, seeds, &walker.rules);
     let walk = DutyWalk {
         tcx,
         walker,
@@ -104,7 +111,29 @@ pub fn check(
         owners: HashSet::new(),
     };
 
-    Ok(Some(walk.run(watch, is_reviewed)?))
+    let judged = walk.run(is_reviewed)?;
+    let watch = Watch::new(
+        is_named || (is_received && !judged.findings.is_empty()),
+        must_finish.clone(),
+    );
+
+    Ok(watch.map(|watch| {
+        Obligations::new(
+            watch,
+            judged.functions,
+            judged.owners,
+            judged.findings,
+            judged.open,
+        )
+    }))
+}
+
+/// What the search says about the crate
+struct Judged {
+    functions: u64,
+    owners: u64,
+    findings: Vec<LostValue>,
+    open: Vec<OpenObligation>,
 }
 
 /// The type behind `bloodlust::linear::Duty`
@@ -189,7 +218,7 @@ struct DutyWalk<'tcx> {
 }
 
 impl<'tcx> DutyWalk<'tcx> {
-    fn run(mut self, watch: Watch, is_reviewed: bool) -> Result<Obligations, DriverError> {
+    fn run(mut self, is_reviewed: bool) -> Result<Judged, DriverError> {
         if !is_reviewed {
             self.refuse_runtime()?;
         }
@@ -215,13 +244,12 @@ impl<'tcx> DutyWalk<'tcx> {
             })
             .collect::<BTreeSet<_>>();
 
-        Ok(Obligations::new(
-            watch,
-            self.functions,
-            self.owners.len() as u64,
-            custody.findings(),
-            open.into_iter().collect(),
-        ))
+        Ok(Judged {
+            functions: self.functions,
+            owners: self.owners.len() as u64,
+            findings: custody.findings(),
+            open: open.into_iter().collect(),
+        })
     }
 
     /// A changed runtime can have any destructor, so nothing about its duty is known
@@ -295,14 +323,21 @@ impl<'tcx> DutyWalk<'tcx> {
             _ if self.walker.rules.is_standard(id) => Owner::StandardLibrary,
             _ => Owner::Dependency,
         };
-        if id.is_local() && !visit.instance.args.has_non_region_param() {
-            self.used.insert(self.tcx.typeck_root_def_id(id));
+        if !visit.instance.args.has_non_region_param() {
+            self.mark_used(id);
         }
         let node = self.builder.intern(label(visit.instance), owner);
         self.nodes.insert(visit, node);
         self.queue.push_back((visit, node));
 
         node
+    }
+
+    /// Notes that a definition is judged with the types of a concrete use
+    fn mark_used(&mut self, id: DefId) {
+        if id.is_local() {
+            self.used.insert(self.tcx.typeck_root_def_id(id));
+        }
     }
 
     /// Returns whether an instance is judged as a root already
@@ -356,16 +391,15 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             if let DefKind::Static { .. } = tcx.def_kind(id) {
                 self.reserve_static(id);
             }
-            if tcx.is_coroutine(id) {
-                self.refuse_coroutine(id);
+            if tcx.is_coroutine(id) && self.refuse_coroutine(id) {
                 return;
             }
         }
         let code = match self.visit.instance.def {
-            // the query about available code leaves out constants
-            InstanceKind::Item(id) if id.is_local() => Ok(std::borrow::Cow::Borrowed(
-                tcx.instance_mir(self.visit.instance.def),
-            )),
+            // the query about available code leaves out constants, and a contract refuses each future
+            InstanceKind::Item(id) if id.is_local() || tcx.is_coroutine(id) => Ok(
+                std::borrow::Cow::Borrowed(tcx.instance_mir(self.visit.instance.def)),
+            ),
             _ => self
                 .walk
                 .walker
@@ -675,25 +709,80 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                         point,
                     );
                 };
-                if !self.asks_directly(from, View::Names) {
+                // only a lifetime changes
+                if from == to {
                     return;
                 }
-                if trust == Trust::Checked
-                    && self.asks_directly(from, View::Holds)
-                    && !self.asks_directly(to, View::Holds)
-                {
-                    self.escape(Escape::TypeErasure, printed(to), point);
+                let is_erased =
+                    self.asks_directly(from, View::Holds) && !self.asks_directly(to, View::Holds);
+                if is_erased && trust == Trust::Checked {
+                    self.escape(Escape::TypeErasure, printed(to), point.clone());
                 }
-                for (kind, callee) in self.walk.walker.object(context, from, to) {
-                    // the end of the object was judged above
-                    if kind != bloodlust_checker::graph::EdgeKind::Drop {
-                        self.call(callee, &[from], Trust::Checked, &later);
-                    }
+                let env = self.walk.walker.env(context);
+                let Some(Coercion {
+                    value,
+                    object,
+                    is_lent,
+                }) = Coercion::find(self.walk.tcx, env, from, to)
+                else {
+                    return self.lose(
+                        LossReason::Unknown(UnknownReason::HandedOver),
+                        format!("coercion from {} to {}", printed(from), printed(to)),
+                        point,
+                    );
+                };
+                let ty::Dynamic(predicates, _) = *object.kind() else {
+                    return;
+                };
+                // an object of another object has the methods that were judged when that was created
+                if value.is_trait() {
+                    return;
+                }
+                // nobody who has the object can see what its type does, so all of it is judged here
+                // the end of a value inside was judged above, and nobody can end what is only lent
+                if !is_erased && !is_lent {
+                    let callee = self.walk.walker.resolve_glue(context, value);
+                    self.call(callee, &[value], Trust::Checked, &later);
+                }
+                if let Some(principal) = predicates.principal() {
+                    let tcx = self.walk.tcx;
+                    let implemented = principal.with_self_ty(tcx, value);
+                    let implemented = tcx.instantiate_bound_regions_with_erased(implemented);
+                    self.object_methods(implemented, &later);
                 }
             }
             PointerCoercion::UnsafeFnPointer
             | PointerCoercion::MutToConstPointer
             | PointerCoercion::ArrayToPointer => {}
+        }
+    }
+
+    /// Judges every method that an object offers, also the ones of supertraits
+    fn object_methods(&mut self, implemented: TraitRef<'tcx>, point: &Point) {
+        let tcx = self.walk.tcx;
+        let context = self.visit.context;
+        let env = self.walk.walker.env(context);
+        for reference in inherited(tcx, env, implemented) {
+            let Some(reference) = reference else {
+                self.lose(
+                    LossReason::Unknown(UnknownReason::HandedOver),
+                    format!("supertrait of {implemented}"),
+                    point.clone(),
+                );
+                continue;
+            };
+            for &method in tcx.own_existential_vtable_entries(reference.def_id) {
+                // a method of an object has no parameters of its own except lifetimes
+                let args = reference
+                    .args
+                    .extend_to(tcx, method, |_, _| tcx.lifetimes.re_erased.into());
+                // the compiler leaves the slot of a method empty when nobody can call it
+                if tcx.instantiate_and_check_impossible_clauses((method, args)) {
+                    continue;
+                }
+                let callee = self.walk.walker.resolve(context, method, args);
+                self.call(callee, &[reference.self_ty()], Trust::Checked, point);
+            }
         }
     }
 
@@ -724,12 +813,19 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if raw.ty().is_primitive() || matches!(raw.ty().kind(), ty::FnDef(..)) {
             return;
         }
-        let names = match raw {
-            // the type of a table of callbacks can hide what the callbacks take
-            Const::Unevaluated(value, _) => value.args.types().any(|ty| self.asks(ty, View::Names)),
-            Const::Ty(..) | Const::Val(..) => false,
+        let value = self.instantiate(raw);
+        let selects = match value {
+            // the type of a table of callbacks can hide what the callbacks do
+            Some(Const::Unevaluated(value, _)) => {
+                self.walk.types.selects(value.def, value.args)
+                    || value
+                        .args
+                        .types()
+                        .any(|ty| self.asks_directly(ty, View::Names))
+            }
+            Some(Const::Ty(..) | Const::Val(..)) | None => false,
         };
-        if !names && !self.asks(raw.ty(), View::Names) {
+        if !selects && !self.asks(raw.ty(), View::Names) {
             return;
         }
         let point = Point {
@@ -747,7 +843,15 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             passage: Passage::Thread,
             ..point.clone()
         };
-        let value = self.instantiate(raw);
+        if let Some(Const::Unevaluated(value, _)) = value
+            && !value.args.has_non_region_param()
+            // a constant of a trait stands for the one of its implementation
+            && let env = self.walk.walker.env(self.visit.context)
+            && let Ok(Some(used)) =
+                Instance::try_resolve(self.walk.tcx, env, value.def, value.args)
+        {
+            self.walk.mark_used(used.def_id());
+        }
         let code = self
             .walk
             .walker
@@ -757,11 +861,17 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 StoredCode::Function(instance) | StoredCode::Destructor(instance) => {
                     self.enter(self.visit.context, instance, &[], trust, &later);
                 }
-                StoredCode::Missing(operation) => self.lose(
-                    LossReason::Unknown(UnknownReason::FunctionPointer),
-                    operation,
-                    point.clone(),
-                ),
+                StoredCode::Missing(operation) => match self.visit.context {
+                    // the compiler has no value before the caller chose the types
+                    Context::Generic(root, _) if value.has_non_region_param() => {
+                        self.leave_open(root, operation);
+                    }
+                    _ => self.lose(
+                        LossReason::Unknown(UnknownReason::FunctionPointer),
+                        operation,
+                        point.clone(),
+                    ),
+                },
             }
         }
     }
@@ -807,17 +917,17 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         }
     }
 
-    /// The end of a suspended function is outside the supported set
-    fn refuse_coroutine(&mut self, id: DefId) {
+    /// The end of a suspended function with a value inside is outside the supported set
+    fn refuse_coroutine(&mut self, id: DefId) -> bool {
         let tcx = self.walk.tcx;
         let ty = tcx.type_of(id).instantiate_identity().skip_norm_wip();
         let body = tcx.instance_mir(self.visit.instance.def);
-        if self.asks(ty, View::Hands)
+        let is_owner = self.asks(ty, View::Hands)
             || body
                 .local_decls
                 .iter()
-                .any(|local| self.asks(local.ty, View::Holds))
-        {
+                .any(|local| self.asks(local.ty, View::Holds));
+        if is_owner {
             self.walk.owners.insert(id);
             let site = self
                 .walk
@@ -833,6 +943,8 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 },
             );
         }
+
+        is_owner
     }
 
     fn terminator(
@@ -976,9 +1088,16 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 }
             }
             Callee::Unresolved(reason, operation) => {
-                let is_ours = reason == UnknownReason::FunctionPointer
-                    && inputs.iter().any(|ty| names_local(*ty));
-                if self.hands(inputs) && !is_ours {
+                let is_judged = match reason {
+                    // the code behind a pointer or an object was judged where that was created
+                    UnknownReason::FunctionPointer => {
+                        !self.hands(inputs) || inputs.iter().any(|ty| names_local(*ty))
+                    }
+                    UnknownReason::DynamicDispatch => !self.hands(inputs),
+                    // each use of a generic function is judged again with the types it has there
+                    _ => matches!(self.visit.context, Context::Generic(..)) && !self.hands(inputs),
+                };
+                if !is_judged {
                     self.lose(LossReason::Unknown(reason), operation, point.clone());
                 }
             }
@@ -1040,27 +1159,70 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             Applied::Visit(trust) => trust,
             Applied::Done => return,
         };
+        // without a parameter left, the bounds of the caller say nothing more
+        let context = if instance.args.has_non_region_param() {
+            context
+        } else {
+            Context::Concrete
+        };
         let env = self.walk.walker.env(context);
-        if self.walk.is_root(instance)
-            || !self
-                .walk
-                .types
-                .concerns(context, env, instance, &self.walk.walker.rules)
-        {
+        if self.walk.is_root(instance) || !self.walk.types.concerns(context, env, instance) {
             return;
         }
         if let Err(gap) = self.walk.walker.code(context, instance) {
             match gap {
+                // a contract refuses every future, and here only one with a value inside
+                BodyGap::Missing(UnknownReason::Coroutine) if !self.hands(inputs) => {
+                    match instance.def {
+                        InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => {
+                            self.end_future(context, ty, trust, point);
+                        }
+                        _ => self.transfer(context, instance, trust, point),
+                    }
+                }
                 BodyGap::Inert => {}
                 BodyGap::Selects(callee) => self.call(callee, inputs, trust, point),
                 BodyGap::Missing(reason) => {
-                    if trust == Trust::Checked && self.hands(inputs) {
+                    // unread code can receive a value, or create one and hand it to the crate's code
+                    let is_hidden = match reason {
+                        UnknownReason::UnsupportedShim => true,
+                        UnknownReason::OpaqueDependency => {
+                            self.walk.types.selects(instance.def_id(), instance.args)
+                        }
+                        _ => false,
+                    };
+                    if is_hidden || (trust == Trust::Checked && self.hands(inputs)) {
                         self.lose(LossReason::Unknown(reason), label(instance), point.clone());
                     }
                 }
             }
             return;
         }
+        self.transfer(context, instance, trust, point);
+    }
+
+    /// Drops everything that a future can hold at one of its stops
+    fn end_future(&mut self, context: Context, future: Ty<'tcx>, trust: Trust, point: &Point) {
+        let env = self.walk.walker.env(context);
+        for part in types::held_by_future(self.walk.tcx, future) {
+            let part = self
+                .walk
+                .tcx
+                .try_normalize_erasing_regions(env, part)
+                .unwrap_or_else(|_| part.skip_norm_wip());
+            let callee = self.walk.walker.resolve_glue(context, part);
+            self.call(callee, &[part], trust, point);
+        }
+    }
+
+    /// Adds the way into an instance with a body, and visits it once
+    fn transfer(
+        &mut self,
+        context: Context,
+        instance: Instance<'tcx>,
+        trust: Trust,
+        point: &Point,
+    ) {
         if self.walk.nodes.len() >= MAX_INSTANCES {
             return self.lose(
                 LossReason::Unknown(UnknownReason::ExpansionCap),
@@ -1277,6 +1439,56 @@ fn supplied_closure(instance: Instance<'_>) -> Ty<'_> {
         .types()
         .next()
         .expect("every operation of this kind takes a closure")
+}
+
+/// Change of the type behind one pointer, such as `Local` to `dyn Trait` in `Arc<Local>`
+struct Coercion<'tcx> {
+    value: Ty<'tcx>,
+    object: Ty<'tcx>,
+    /// Whether the pointer is a reference, which never ends the value
+    is_lent: bool,
+}
+
+impl<'tcx> Coercion<'tcx> {
+    fn find(
+        tcx: TyCtxt<'tcx>,
+        env: ty::TypingEnv<'tcx>,
+        from: Ty<'tcx>,
+        to: Ty<'tcx>,
+    ) -> Option<Self> {
+        match (from.kind(), to.kind()) {
+            (
+                &(ty::Ref(_, value, _) | ty::RawPtr(value, _)),
+                &(ty::Ref(_, object, _) | ty::RawPtr(object, _)),
+            ) => {
+                // only the last field of a structure can become an object
+                let (value, object) = tcx.struct_lockstep_tails_for_codegen(value, object, env);
+
+                Some(Self {
+                    value,
+                    object,
+                    is_lent: from.is_ref(),
+                })
+            }
+            (ty::Pat(from, _), ty::Pat(to, _)) => Self::find(tcx, env, *from, *to),
+            (ty::Adt(outer, from), ty::Adt(other, to)) if outer == other => {
+                // exactly one field changes its type, apart from markers
+                outer.all_fields().find_map(|field| {
+                    let field_of = |args| {
+                        tcx.try_normalize_erasing_regions(env, field.ty(tcx, args))
+                            .ok()
+                    };
+                    let (from, to) = (field_of(*from)?, field_of(*to)?);
+                    let is_marker = from.ty_adt_def().is_some_and(|adt| adt.is_phantom_data());
+                    if from == to || is_marker {
+                        return None;
+                    }
+                    Self::find(tcx, env, from, to)
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Returns whether a generic body calls whatever its type argument supplies
