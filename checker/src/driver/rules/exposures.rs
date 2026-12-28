@@ -20,6 +20,8 @@ pub(in crate::driver) enum Exposure {
     Order,
     /// The storage of a value under another type
     Bytes,
+    /// A pointer that can leave its field without a change of type
+    Field,
     /// The bits of a new floating point number
     Float,
     /// Memory that a call before this one, or another thread, can change
@@ -33,10 +35,11 @@ pub(in crate::driver) enum Exposure {
 }
 
 impl Exposure {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Address,
         Self::Order,
         Self::Bytes,
+        Self::Field,
         Self::Float,
         Self::Shared,
         Self::Failure,
@@ -47,7 +50,7 @@ impl Exposure {
 
 /// Set of exposures that somebody accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(in crate::driver) struct Exposures(u8);
+pub(in crate::driver) struct Exposures(u16);
 
 impl Exposures {
     pub(in crate::driver) const fn contains(self, exposure: Exposure) -> bool {
@@ -102,6 +105,7 @@ const BYTES: &[Exposure] = &[Exposure::Bytes];
 const INTRINSIC: &[Exposure] = &[Exposure::Intrinsic];
 const SHARED: &[Exposure] = &[Exposure::Shared];
 const FAILURE: &[Exposure] = &[Exposure::Failure];
+const FIELD: &[Exposure] = &[Exposure::Field];
 
 /// A position in a sequence, or how many elements without a size are left, kept as an address
 const POSITION: &[Exposure] = &[Exposure::Address, Exposure::Order, Exposure::Bytes];
@@ -118,12 +122,39 @@ macro_rules! reviews {
 /// None of them compares two elements itself. They use the function of the caller for that, or a
 /// trait method, and both get their own review
 const KEEPS: &[(&str, &[Exposure])] = reviews! {
+    FIELD => {
+        // moves one field, or one element of the field, under its own type
+        "<alloc::collections::binary_heap::Hole as core::ops::drop::Drop>": drop;
+        "<alloc::collections::btree::map::BTreeMap as core::clone::Clone>::clone": clone_subtree;
+        "alloc::collections::btree::navigate::LazyLeafRange": init_front, init_back;
+        "alloc::collections::btree::node::InternalNode": new;
+        "alloc::collections::btree::node::NodeRef": into_key_val_mut_at;
+        "alloc::raw_vec::RawVec": into_box;
+        "alloc::rcs::rc::Rc": try_unwrap;
+        "alloc::vec::Vec": into_boxed_slice;
+        "<alloc::vec::Vec as core::iter::traits::collect::IntoIterator>": into_iter;
+        // access to the end pointer or the count of zero-size elements
+        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next, size_hint, fold;
+        "core::slice::iter::Iter": post_inc_start, pre_dec_end;
+        "<core::slice::iter::Iter as core::iter::traits::iterator::Iterator>": nth;
+        // the pointer stays in its field, including when put in a borrow guard
+        "core::cell::Cell": get, replace;
+        "core::cell::RefCell": try_borrow, try_borrow_mut;
+        // the atomic field has its own shared-storage finding except under unique access
+        "core::sync::atomic::Atomic": as_ptr, get_mut, load;
+        "hashbrown::raw::RawTable": into_allocation;
+        "core::mem::maybe_uninit::MaybeUninit": assume_init_drop;
+        "std::sync::once_lock::OnceLock": get_unchecked;
+        "std::sync::poison::rwlock::RwLockReadGuard": new;
+        "<std::sync::poison::mutex::MutexGuard as core::ops::deref::Deref>": deref;
+    }
     FAILURE => {
         // refusal goes to handle_error or handle_alloc_error, never to the caller
         "alloc::raw_vec::RawVecInner": with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
         "alloc::raw_vec::RawVecInner::reserve": do_reserve_and_handle;
         "alloc::boxed::Box": new_uninit_in, clone_from_ref_in;
         "alloc::vec::in_place_collect": from_iter_in_place;
+        "alloc::rcs::rc::Rc": allocate_for_layout;
         // the closure maps AllocError to TryReserveError, which the caller still sees
         "alloc::raw_vec::RawVecInner": finish_grow;
         // only updates the cursor and peak, whose queries have their own findings
@@ -246,6 +277,10 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
 
 /// Functions that only move, compare or convert one pointer, or check a rule about it
 const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
+    FIELD => {
+        "core::cell::UnsafeCell": get;
+        "core::mem::maybe_uninit::MaybeUninit": as_mut_ptr;
+    }
     ADDRESS => {
         "core::num::nonzero::NonZero": new, new_unchecked;
         "core::ptr::const_ptr::_": addr, is_aligned, is_aligned_to;

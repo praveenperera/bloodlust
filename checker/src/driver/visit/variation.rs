@@ -203,6 +203,29 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         match value {
             Rvalue::Cast(kind, operand, target) => self.cast(kind, operand, *target),
             Rvalue::BinaryOp(op, operands) => self.binary(*op, &operands.0),
+            // a raw pointer can leave any enclosing field without another cast
+            Rvalue::RawPtr(_, place) => {
+                let tcx = self.visit.walker.tcx;
+                for (base, projection) in place.iter_projections() {
+                    if let PlaceElem::Field(_, field) = projection {
+                        let owner = base.ty(&self.body.local_decls, tcx).ty;
+                        if self
+                            .visit
+                            .instantiate((owner, field))
+                            .is_none_or(|(owner, field)| {
+                                // Atomic has a single field, judged separately as shared storage
+                                !is_atomic(tcx, owner) && self.shape(owner) != self.shape(field)
+                            })
+                        {
+                            self.show(
+                                Exposure::Field,
+                                format!("raw pointer to a field of `{}`", printed(owner)),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
             Rvalue::ThreadLocalRef(id) => {
                 let name = printed_path(self.visit.walker.tcx, *id);
                 self.show(Exposure::Shared, format!("thread local `{name}`"));
@@ -211,7 +234,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             Rvalue::Use(..)
             | Rvalue::Repeat(..)
             | Rvalue::Ref(..)
-            | Rvalue::RawPtr(..)
             | Rvalue::UnaryOp(..)
             | Rvalue::Discriminant(_)
             | Rvalue::Aggregate(..)
@@ -421,7 +443,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         }
         let fact = match exposure {
             // the bytes may hold no padding and no address at all, which their type does not say
-            Exposure::Bytes => Fact::Unknown(Unknown {
+            Exposure::Bytes | Exposure::Field => Fact::Unknown(Unknown {
                 reason: UnknownReason::UnsupportedOperation,
                 dimension: UnknownDimension::Variation,
             }),

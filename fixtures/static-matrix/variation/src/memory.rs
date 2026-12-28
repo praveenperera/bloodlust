@@ -344,3 +344,54 @@ pub fn constant_safe(value: &u32) -> u32 {
     // SAFETY: the target is a safe function
     unsafe { LOAD(value) }
 }
+
+/// Neighbors with the same size and different contents
+#[repr(C)]
+pub struct Node<'a> {
+    count: usize,
+    next: &'a u32,
+}
+
+/// Keeps a typed reference to one field
+#[contract(effects(), deterministic)]
+pub fn field_value(node: &Node<'_>) -> usize {
+    node.count
+}
+
+/// Moves within an array whose elements all hold numbers
+#[contract(effects(), deterministic)]
+pub fn field_numbers(pair: &[usize; 2]) -> usize {
+    // SAFETY: the second element is initialized and in the array
+    unsafe { pair.as_ptr().add(1).read() }
+}
+
+/// Moves a raw pointer out of its field without a cast
+#[contract(effects(), deterministic)]
+pub fn neighbor(node: &Node<'_>) -> usize {
+    let start = ptr::from_ref(node);
+    // SAFETY: both fields are initialized words of the same size and alignment
+    unsafe { (&raw const (*start).count).add(1).read() }
+}
+
+/// Passes the field pointer through NonNull
+#[contract(effects(), deterministic)]
+pub fn neighbor_nonnull(node: &Node<'_>) -> usize {
+    let start = ptr::from_ref(node);
+    // SAFETY: both initialized fields belong to the same live node
+    unsafe {
+        let field = NonNull::new_unchecked((&raw const (*start).count).cast_mut());
+        field.byte_add(size_of::<usize>()).read()
+    }
+}
+
+/// Returns a pointer that can move to another field
+#[contract(effects(), deterministic)]
+pub fn field_escape(node: &Node<'_>) -> *const usize {
+    &raw const node.count
+}
+
+/// The library returns a pointer into a block that also contains the counts
+#[contract(effects(), deterministic)]
+pub fn field_library(value: &Rc<u32>) -> *const u32 {
+    Rc::as_ptr(value)
+}

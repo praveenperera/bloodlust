@@ -17,6 +17,58 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::field_value", Area::Variation),
+    holds("crate::memory::field_numbers", Area::Variation),
+    breaks(
+        "crate::memory::neighbor",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (
+                MEMORY,
+                "unsafe { (&raw const (*start).count).add(1).read() }",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::neighbor_nonnull",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (
+                MEMORY,
+                "let field = NonNull::new_unchecked((&raw const (*start).count).cast_mut());",
+            ),
+        )],
+    ),
+    breaks(
+        "crate::memory::field_escape",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Node",
+            (MEMORY, "&raw const node.count"),
+        )],
+    ),
+    breaks(
+        "crate::memory::field_library",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &["::as_ptr"],
+            "raw pointer to a field of `alloc::rcs::rc::RcInner",
+            (MEMORY, "Rc::as_ptr(value)"),
+        )],
+    ),
     holds("crate::memory::constant_links", Area::Variation),
     holds("crate::memory::constant_safe", Area::Variation),
     breaks(

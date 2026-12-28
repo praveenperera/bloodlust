@@ -370,7 +370,9 @@ cache_key_unknowns := '''[
     ["crate::batch_keys", "unsupported-operation", "variation"],
     ["crate::cache_key", "opaque-dependency", "variation"]
 ]'''
+# lazy thread-local storage returns a pointer to its value field
 clean_unknowns := '''[
+    ["crate::first_use", "unsupported-operation", "variation"],
     ["crate::rotate_sum", "inline-assembly", "variation"],
     ["crate::rotate_sum", "inline-assembly", "waiting"],
     ["crate::rotate_sum", "opaque-dependency", "variation"]
