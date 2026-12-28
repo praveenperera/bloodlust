@@ -1218,3 +1218,46 @@ fn collecting_into_a_vector_checks_the_callers_code() {
         ],
     );
 }
+
+#[test]
+fn generic_raw_writes_wait_for_the_storage_type() {
+    let checked = check_findings(
+        &Consumer::new("open-raw-writes"),
+        r#"
+        use std::mem::{ManuallyDrop, MaybeUninit};
+        pub union Slot<T> { full: ManuallyDrop<T>, empty: usize }
+        pub unsafe fn union<T>(p: *mut Slot<T>) { unsafe { (*p).empty = 0 } }
+        pub unsafe fn direct<T>(p: *mut MaybeUninit<T>, v: MaybeUninit<T>) { unsafe { *p = v } }
+        pub unsafe fn call<T>(p: *mut MaybeUninit<T>, v: MaybeUninit<T>) { unsafe { p.write(v) } }
+        pub unsafe fn plain<T>(p: *mut usize, _: &T) { unsafe { *p = 0 } }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+    let open = checked.result["report"]["obligations"]["open"]
+        .as_array()
+        .unwrap();
+    assert_eq!(open.len(), 3, "{open:?}");
+    for (name, operation) in [
+        (
+            "union",
+            "write through a raw pointer to matrix_duties::Slot<T>",
+        ),
+        (
+            "direct",
+            "write through a raw pointer to core::mem::maybe_uninit::MaybeUninit<T>",
+        ),
+        ("call", "call of core::ptr::mut_ptr"),
+    ] {
+        assert!(
+            open.iter()
+                .any(|item| item["function"] == format!("matrix_duties::{name}")
+                    && item["operations"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|op| op.as_str().unwrap().starts_with(operation))),
+            "{name}: {open:?}"
+        );
+    }
+}

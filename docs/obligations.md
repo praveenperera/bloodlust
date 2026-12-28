@@ -251,7 +251,7 @@ fn main() {
 }
 ```
 
-The same holds for trait objects, destructors, constants and functions of a dependency. When code reads a generic constant, the checker follows its initializer with the types known at that use. If the compiler can evaluate the constant, the checker follows only the function pointers in the result. It still checks calls and drops in the initializer. This includes trait defaults, constants inside other constants and inline `const` blocks, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
+The same holds for trait objects, destructors, constants and functions of a dependency. When code reads a generic constant, the checker follows its initializer with the types known at that use. If the compiler can evaluate the constant, the checker follows only the function pointers in the result. It still checks calls and drops in the initializer. This includes trait defaults, constants inside other constants and inline `const` blocks, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls, drops and raw writes that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 

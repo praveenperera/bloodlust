@@ -863,23 +863,33 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if trust == Trust::Reviewed {
             return;
         }
-        match raw_target(tcx, body, place) {
-            None => {}
-            Some(RawTarget::Value(ty)) => {
-                let point = self.point(body, span, passage, Operation::Constant(ty), None);
-                self.raw_write(self.instantiate(ty), "write through a raw pointer", &point);
+        let Some(target) = raw_target(tcx, body, place) else {
+            return;
+        };
+        let (RawTarget::Value(ty) | RawTarget::Union(ty)) = target;
+        let storage = self.instantiate(ty);
+        if let Some(storage) = storage
+            && !self.asks_directly(storage, View::Storage)
+        {
+            if let Context::Generic(root, _) = self.visit.context
+                && depends_on_caller(storage)
+            {
+                self.leave_open(
+                    root,
+                    format!("write through a raw pointer to {}", printed(storage)),
+                );
             }
-            Some(RawTarget::Union(ty)) => {
-                // an overlapping field can be overwritten even when the new value is just a number
-                if self.asks(ty, View::Storage) {
-                    let point = self.point(body, span, passage, Operation::Constant(ty), None);
-                    self.lose(
-                        LossReason::Unknown(UnknownReason::UnsupportedOperation),
-                        "write through a raw pointer to a union".to_owned(),
-                        point,
-                    );
-                }
-            }
+            return;
+        }
+        let point = self.point(body, span, passage, Operation::Constant(ty), None);
+        match target {
+            RawTarget::Value(_) => self.raw_write(storage, "write through a raw pointer", &point),
+            // an overlapping field can be overwritten even when the new value is just a number
+            RawTarget::Union(_) => self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                "write through a raw pointer to a union".to_owned(),
+                point,
+            ),
         }
     }
 
