@@ -52,6 +52,10 @@ while IFS=$'\t' read -r name release path; do
     dir="$stage/licenses/$name-$release"
     mkdir "$dir"
     find "$(dirname "$path")" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'notice*' \) -exec cp -t "$dir" {} +
+    # some packages leave the text out, so it comes from the commit in their .cargo_vcs_info.json
+    if [[ -z "$(ls -A "$dir")" && -d "checker/dist/licenses/$name-$release" ]]; then
+        cp "checker/dist/licenses/$name-$release/"* "$dir/"
+    fi
     [[ -n "$(ls -A "$dir")" ]] || { echo "missing license for $name" >&2; exit 1; }
     if [[ "$name" == libmimalloc-sys ]]; then
         find "$(dirname "$path")" -mindepth 2 -name LICENSE -exec cp {} "$dir/mimalloc-LICENSE" \;

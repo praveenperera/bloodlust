@@ -34,25 +34,35 @@ pub(super) struct Root {
     verdict: Verdict,
 }
 
-/// Any reason that a root fails, with calls through the graph or positions in the control flow
+/// Any reason that a root fails
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredFinding {
-    code: DiagnosticCode,
-    violation: StoredViolation,
-    sources: NonZeroU64,
-    omitted: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    witnesses: Option<Vec<Witness>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    paths: Option<Vec<Vec<Position>>>,
+#[serde(untagged)]
+enum StoredFinding {
+    Graph(GraphFinding),
+    Limit(LimitFinding),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum StoredViolation {
-    Graph(Violation),
-    Limit(LimitViolation),
+/// Operation that a root can reach, with every place in the checked crate counted
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphFinding {
+    code: DiagnosticCode,
+    violation: Violation,
+    sources: NonZeroU64,
+    omitted: u64,
+    witnesses: Vec<Witness>,
+}
+
+/// Limit that a root breaks, with examples
+///
+/// The counts keep one path per operation, not one per call that leads to it, so a number of
+/// places next to `paths` would be wrong
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitFinding {
+    code: DiagnosticCode,
+    violation: LimitViolation,
+    paths: Vec<Vec<Position>>,
 }
 
 // the variants are braced because serde ignores unknown fields on tagged unit variants
@@ -82,7 +92,7 @@ impl LimitViolation {
     }
 }
 
-impl From<Finding> for StoredFinding {
+impl From<Finding> for GraphFinding {
     fn from(finding: Finding) -> Self {
         let violation = finding.violation();
         let EvidenceWire {
@@ -93,18 +103,17 @@ impl From<Finding> for StoredFinding {
 
         Self {
             code: violation.code(),
-            violation: StoredViolation::Graph(violation),
+            violation,
             sources,
             omitted,
-            witnesses: Some(witnesses),
-            paths: None,
+            witnesses,
         }
     }
 }
 
 /// Reads what the contract asks from the counts. The positions repeat those in `bounds`, so that
 /// a reader of the findings needs no other field
-fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> Vec<StoredFinding> {
+fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> Vec<LimitFinding> {
     let required = bounds.findings(declared);
     // without any analysis the function itself is the place where it is missing
     let whole = || {
@@ -117,16 +126,12 @@ fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> V
         if paths.is_empty() {
             paths = whole();
         }
-        let sources = NonZeroU64::new(paths.len() as u64).unwrap_or(NonZeroU64::MIN);
         paths.truncate(MAX_WITNESSES);
 
-        StoredFinding {
+        LimitFinding {
             code: violation.code(),
-            violation: StoredViolation::Limit(violation),
-            sources,
-            omitted: sources.get() - paths.len() as u64,
-            witnesses: None,
-            paths: Some(paths),
+            violation,
+            paths,
         }
     };
     let mut findings = Vec::new();
@@ -205,8 +210,8 @@ impl From<RootReport> for Root {
             findings: report
                 .findings
                 .into_iter()
-                .map(StoredFinding::from)
-                .chain(limits)
+                .map(|finding| StoredFinding::Graph(finding.into()))
+                .chain(limits.into_iter().map(StoredFinding::Limit))
                 .collect(),
             bounds: report.bounds,
             exhaustion: report.exhaustion,
@@ -221,9 +226,9 @@ impl TryFrom<Root> for RootReport {
         let mut findings = Vec::new();
         let mut limits = Vec::new();
         for stored in root.findings {
-            match stored.violation {
-                StoredViolation::Graph(violation) => findings.push(stored.into_graph(violation)?),
-                StoredViolation::Limit(_) => limits.push(stored),
+            match stored {
+                StoredFinding::Graph(finding) => findings.push(finding.try_into()?),
+                StoredFinding::Limit(finding) => limits.push(finding),
             }
         }
 
@@ -250,31 +255,35 @@ impl TryFrom<Root> for RootReport {
     }
 }
 
-impl StoredFinding {
-    fn into_graph(self, violation: Violation) -> Result<Finding, ReportError> {
-        if self.code != violation.code() {
-            return Err(ReportError::WrongCode(self.code.as_str()));
+impl TryFrom<GraphFinding> for Finding {
+    type Error = ReportError;
+
+    fn try_from(finding: GraphFinding) -> Result<Self, Self::Error> {
+        let GraphFinding {
+            code,
+            violation,
+            sources,
+            omitted,
+            witnesses,
+        } = finding;
+        if code != violation.code() {
+            return Err(ReportError::WrongCode(code.as_str()));
         }
-        let (Some(witnesses), None) = (self.witnesses, self.paths) else {
-            return Err(ReportError::WrongEvidence);
-        };
         let evidence = EvidenceWire {
-            omitted: self.omitted,
-            sources: self.sources,
+            omitted,
+            sources,
             witnesses,
         };
 
-        Ok(Finding::new(violation, evidence.try_into()?))
+        Ok(Self::new(violation, evidence.try_into()?))
     }
 }
 
 /// Collects the codes that the stored findings claim for each limit
-fn claimed(limits: &[StoredFinding]) -> Result<BoundFindings, ReportError> {
+fn claimed(limits: &[LimitFinding]) -> Result<BoundFindings, ReportError> {
     let mut claimed = BoundFindings::default();
     for finding in limits {
-        let StoredViolation::Limit(violation) = finding.violation else {
-            continue;
-        };
+        let violation = finding.violation;
         if finding.code != violation.code() {
             return Err(ReportError::WrongCode(finding.code.as_str()));
         }

@@ -90,12 +90,16 @@ assert_eq!(space.used(), 0);
 
 ### Choose the size
 
-Run your largest input on a generous buffer and read `peak()`. These rules explain the number.
+Run your largest input on a generous buffer and read `peak()`. Use that number and not the smallest size that you find by trying. A list that moves takes room for twice its values if it can, so a program can fail in a buffer below the peak although it worked in a smaller one.
+
+These rules explain the number.
 
 - A block costs its exact size, plus padding for its alignment.
 - One list at the end of the used space grows in place. `try_push` then takes exactly what it needs.
 - A list with another block behind it has to move. It needs room for the old and the new block at the same time, and the old one can stay behind as a hole. 16 lists of 64 numbers that grew in turn needed 8,128 bytes for 4,096 bytes of data. With `try_reserve_exact` before the first value they needed 4,096.
 - `push` and `extend` round up like on the heap. An input that just fits with `try_push` can be too large for `push`.
+
+Call `try_reserve_exact(count)?` before a loop when you know the count or have a good guess. A list with enough room never moves, and the loop is [much faster](performance.md#what-the-try_-methods-cost) for long lists. This also holds for `try_extend` with an iterator that does not know its length, such as a `filter`. For lists of one to three values it is not worth a call. If the guess was too low, the list grows as before.
 
 ### When the buffer is full
 

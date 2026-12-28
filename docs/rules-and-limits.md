@@ -575,6 +575,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive | transitive | direct | transitive |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |  |  | transitive |  |
+| `iced-x86` | 1.22.0 | MIT |  | direct |  |  |
 | `indenter` | 0.3.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
 | `indexmap` | 2.15.0 | Apache-2.0 OR MIT | transitive | transitive | transitive | transitive |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 |  |  | transitive |  |
@@ -586,7 +587,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `memchr` | 2.8.4 | Unlicense OR MIT | transitive | transitive | transitive | transitive |
 | `mimalloc` | 0.1.52 | MIT | direct | direct | direct | direct |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  | transitive |  | transitive |
-| `object` | 0.40.0 | Apache-2.0 OR MIT |  | transitive |  | transitive |
+| `object` | 0.40.0 | Apache-2.0 OR MIT |  | direct |  | transitive |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
 | `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `owo-colors` | 4.4.2 | MIT |  | transitive |  | transitive |
@@ -600,7 +601,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `regex` | 1.13.2 | MIT OR Apache-2.0 |  |  | direct |  |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |  |  | transitive |  |
-| `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | transitive |  | transitive |
+| `rustc-demangle` | 0.1.28 | MIT/Apache-2.0 |  | direct |  | transitive |
 | `rustix` | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | direct |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 |  | transitive |  |  |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 |  | transitive |  |  |

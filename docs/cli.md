@@ -294,11 +294,11 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
 
-`findings` has all reasons for a failure. Findings about services, allocation and waiting have `witnesses`, a call path for each place. The other findings come from the control flow and have `paths`, which repeat positions from `bounds`:
+`findings` has all reasons for a failure. Findings about services, allocation and waiting have `witnesses`, a call path for each place. The other findings come from the control flow and have up to 16 `paths`, which repeat positions from `bounds`. They are examples without a count. If two of your calls reach the same copy in a library, only one of them is shown, so check again after a fix:
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
-| `copy-limit` | `BL104` | Each counted copy, or the loop that repeats one |
+| `copy-limit` | `BL104` | One path to each copy, or the loop that repeats one |
 | `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
 | `unmetered-cycle` | `BL105` | Each loop or recursion that can skip the charge |
 | `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
@@ -375,7 +375,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. The [JSON report](architecture.md#driver-report-schema-4) stores up to 16. Both give the exact total and say how many places they omit, except for findings about copies and steps, whose [`paths`](#result-file) are examples. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 

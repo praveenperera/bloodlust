@@ -1045,9 +1045,6 @@ pub enum ReportError {
     /// A diagnostic code belongs to another violation
     #[error("diagnostic code {0} does not match its violation")]
     WrongCode(&'static str),
-    /// A finding lacks the kind of evidence that its violation needs
-    #[error("a finding about a call needs `witnesses` and no `paths`")]
-    WrongEvidence,
     /// A stored verdict, check or count disagrees with the data it summarizes
     #[error("a derived field does not match the data it summarizes")]
     DerivedFieldMismatch,
@@ -1439,16 +1436,16 @@ mod tests {
         root["findings"] = json!([
             {
                 "code": "BL104", "violation": {"kind": "copy-limit"},
-                "sources": 2, "omitted": 0, "paths": [[at(8)], [at(9)]],
+                "paths": [[at(8)], [at(9)]],
             },
             {
                 "code": "BL202",
                 "violation": {"kind": "unknown-steps", "reason": "inline-assembly"},
-                "sources": 1, "omitted": 0, "paths": [[at(10)]],
+                "paths": [[at(10)]],
             },
             {
                 "code": "BL106", "violation": {"kind": "fresh-budget"},
-                "sources": 1, "omitted": 0, "paths": [[at(11)]],
+                "paths": [[at(11)]],
             },
         ]);
         root["verdict"] = json!("fail");
@@ -1463,7 +1460,7 @@ mod tests {
         assert_eq!(report.roots()[1].verdict(), Verdict::Fail);
         assert_eq!(to_value(&report).unwrap(), original);
 
-        let edits: [Edit; 9] = [
+        let edits: [Edit; 10] = [
             (|root| root["findings"] = json!([]), "derived field"),
             (
                 |root| {
@@ -1499,6 +1496,11 @@ mod tests {
             ),
             (
                 |root| root["findings"][0]["violation"] = json!({"kind": "copy-limit", "note": 1}),
+                "did not match any variant",
+            ),
+            (
+                // nobody counted the places
+                |root| root["findings"][0]["sources"] = json!(2),
                 "did not match any variant",
             ),
         ];
