@@ -39,7 +39,7 @@ Prefer zero when it's possible, because it's the only heap limit that the checke
 
 ## Conditions
 
-After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use distinct parameter names, including in macros. Use integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. The helper returns a primitive boolean. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
+Since 0.4.0, use `requires` before the body and `ensures` on every normal return, including `?`. Use distinct parameter names, including in macros. Use integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. The helper returns a primitive boolean. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
 
 With `requires` alone, a failure points to the contract. Add `#[track_caller]` to report the caller for both the check and the body. With `ensures`, only the checks track the caller. A `deterministic` function fails with `BL108` if every frame from the contract to `Location::caller()` tracks the caller. Converting a tracked function to a function pointer breaks this chain. A trait object forwards the caller only if the trait method tracks it.
 
@@ -55,11 +55,11 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 ## Code that must not wait
 
-`budget(stack = n)` is newer than 0.3.3. It limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. With `ensures` or `#[track_caller]`, the larger bound of the direct call and the function pointer adapter counts. The adapter of a `dyn Fn` call belongs to the caller and can copy large arguments, so pass those by reference. A condition that can still panic leaves the bound unknown.
+Since 0.4.0, `budget(stack = n)` limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. With `ensures` or `#[track_caller]`, the larger bound of the direct call and the function pointer adapter counts. The adapter of a `dyn Fn` call belongs to the caller and can copy large arguments, so pass those by reference. A condition that can still panic leaves the bound unknown.
 
-`no_panic` is newer than 0.3.3 and also needs `cargo bloodlust build`. It includes both `requires` and `ensures` if their panic paths remain. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
+Since 0.4.0, `no_panic` excludes panics and also needs `cargo bloodlust build`. It includes both `requires` and `ensures` if their panic paths remain. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
 
-`no_block` is newer than 0.3.3. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
+`no_block` works since 0.4.0. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
 
 - Replace `lock()` with `try_lock()` and handle the case that the lock is taken
 - `mpsc` channels fail even with `try_recv` and `send`, because they take a lock inside. Use a ring buffer with atomics
@@ -69,7 +69,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 ## Code whose result must not vary
 
-`deterministic` is newer than 0.3.3. It suits a cache key, a simulation step, a codec or generated output. A pass means "no listed sources of variation". Use those words, and never say that the checker proved the function deterministic.
+`deterministic` works since 0.4.0. It suits a cache key, a simulation step, a codec or generated output. A pass means "no listed sources of variation". Use those words, and never say that the checker proved the function deterministic.
 
 A plain read uses the input, even when it reads atomic storage through `as_ptr` or `ptr::read`. A conflicting unsynchronized write would cause undefined behavior. Atomic operations, including relaxed loads, and fences still fail.
 
@@ -138,7 +138,7 @@ fn main() {
 - Prepare the workers of a pool in its start hook, such as `start_handler` in Rayon or `on_thread_start` in Tokio
 - A budget sees only its own thread. Work handed to a pool isn't counted
 
-**In a library,** `no_alloc` and a heap `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.3", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
+**In a library,** `no_alloc` and a heap `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.4", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
 
 **In an application,** `no_alloc` and a heap `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
 

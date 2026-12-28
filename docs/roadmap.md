@@ -17,22 +17,22 @@ Bloodlust brings strengths of the [Blood](https://github.com/anomalyco/blood) pr
 
 The order follows one question: which mistakes get past the compiler, Clippy, the tests and a review when an agent writes most of the code? Such mistakes can sit in a rare path or several calls away from the edit. Text that an agent has to write counts little. Declarations that can become wrong, unclear errors and slow checks count more.
 
-### Available now or in 0.4
+### Available now
 
-Published work is on crates.io. Entries marked 0.4 are built and wait for their release.
+All of this is on crates.io. Entries marked 0.4 need that version or a later one.
 
 | Capability | What it catches | State |
 |---|---|---|
 | Service effects | A helper that starts to read the clock, a file or the network | Published. Services passed in and results without a contract follow in 0.5 |
 | Values that must be finished | An early `?` that skips the final flush, join or commit | Published for values lent to a closure. Everywhere else in 0.4, for normal paths. It can also report a container that is empty |
 | `no_alloc` | An allocation that only a long input triggers | Published |
-| `no_block` | A lock or a file read below a callback that must not wait | 0.4 |
-| `no_panic` | An index, an `unwrap` or a formatter that can panic in a rare path. Needs the linked program | 0.4 |
-| Conditions on inputs and results | A wrong assumption between two functions, when the call runs | 0.4 |
+| `no_block` | A lock or a file read below a callback that must not wait | Published in 0.4 |
+| `no_panic` | An index, an `unwrap` or a formatter that can panic in a rare path. Needs the linked program | Published in 0.4 |
+| Conditions on inputs and results | A wrong assumption between two functions, when the call runs | Published in 0.4 |
 | Allocation and copy budgets | One more `clone` or `collect` after a later edit | Published. The checker enforces copy limits. The run-time guard enforces allocation limits above zero. Limits for loops follow in 0.6 |
-| Sources of different results | The order of a hash map in an export | 0.4 |
+| Sources of different results | The order of a hash map in an export | Published in 0.4 |
 | Step budgets | A retry loop that skips its charge | Published. Totals follow in 0.6 |
-| Stack budgets | A large frame on a small worker stack. Needs the linked program | 0.4 |
+| Stack budgets | A large frame on a small worker stack. Needs the linked program | Published in 0.4 |
 | Scratch memory | Temporary data on the heap. Lists and boxes in a fixed buffer let such code pass `no_alloc` | Published |
 
 ### Work that remains, in order
@@ -54,7 +54,7 @@ Approval of all services of a whole program has no version. It needs an answer f
 
 ### Not planned
 
-- **An async runtime or task scopes of its own.** Tokio, Rayon, `futures` and `tokio-util` have them. The [skill for coding agents](../README.md#skill-for-coding-agents) will explain from 0.4 on who should wait for a task and who should stop it
+- **An async runtime or task scopes of its own.** Tokio, Rayon, `futures` and `tokio-util` have them. The [skill for coding agents](../README.md#skill-for-coding-agents) explains who should wait for a task and who should stop it
 - **A macro language for errors.** `match`, [`thiserror`](https://docs.rs/thiserror) and [`error_set`](https://docs.rs/error_set) cover the syntax, and the planned check works on the enums they produce
 - **A `Scratch` that falls back to the heap.** Its fixed size is the guarantee
 

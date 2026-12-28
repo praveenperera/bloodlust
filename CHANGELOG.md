@@ -2,7 +2,18 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
-## Unreleased
+## 0.4.0
+
+Checks for values that must be finished, for code that must not wait or panic, for hidden sources of different results and for stack use.
+
+**Upgrade**
+
+- Install the checker of the same version. Reports use schema 4 with rules version 10, and expectation files use schema 2. `cargo bloodlust review --accept` updates an older expectation file
+- Scripts that read the JSON result have to use `findings` instead of `bound_findings`, `checks` instead of `check_mode` and the dimension `all` instead of `both`
+- If you use automatic checks, upgrade. In 0.3.3 a build script of the checked crate could change what a dependency sees, and a violation could pass. `cargo bloodlust check` was not affected
+
+**Changes**
+
 
 - `cargo bloodlust check` now works without `--json`. Add `--json result.json` to save a report
 - Repeated counts show the counted place and the loop once. The JSON report keeps every step
@@ -38,7 +49,6 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - Dropping an `RwLock` guard, `Condvar::notify_one`, `Condvar::notify_all`, `Thread::unpark` and `spin_loop` no longer give an unknown
 - Expectation files use schema 2, where `clauses` lists `copies`, `steps`, `no-block`, `deterministic`, `stack`, `no-panic`, `no-panic-if-valid`, `requires` and `ensures`. `review --accept` updates a file of schema 1
 - `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`, or `variation` for one without `deterministic`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
-- Reports use schema 4 with rules version 10. Install the matching checker
 - `budget(stack = n)` [limits the bytes of stack](docs/rules-and-limits.md#stack-limits) that a call uses with everything that it calls. The new command [`cargo bloodlust build`](docs/cli.md#build) builds one x86-64 Linux executable, [follows its machine code](docs/architecture.md#stack-bounds-of-an-executable) and judges every limit in exactly the file that it then writes to `target/bloodlust/`. A bound above the limit has the new code `BL109`. Code that cannot be followed completely, such as a path that can panic, is unknown and never a pass
 - `no_panic` says that a call [cannot start or resume a panic](docs/rules-and-limits.md#no-panic), not even one that it would catch. `cargo bloodlust build` judges it in the machine code of the finished executable. A path to a panic has the new code `BL110` and lists the known source lines. Code that cannot be followed is unknown and never a pass. A pass does not exclude an abort, an endless loop or a failed allocation
 - [`no_panic(if_valid)`](docs/rules-and-limits.md#no-panic) asks for a guarantee when the caller meets `requires`. The check stays in the program. A `conditional` result shows the caller’s obligation and one valid input. A failing result check or a failing input check of a callee still counts

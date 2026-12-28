@@ -266,7 +266,7 @@ error[E0277]: the `?` operator can only be used in a closure that returns `Resul
 
 ## Resources that travel
 
-After 0.3.3, `linear::Duty` in a struct marks a value that has to be finished wherever it goes. A dropped one panics at run time, and `cargo bloodlust check` reports each path that can lose one, without a contract.
+Since 0.4.0, `linear::Duty` in a struct marks a value that has to be finished wherever it goes. A dropped one panics at run time, and `cargo bloodlust check` reports each path that can lose one, without a contract.
 
 ```rust
 use bloodlust::linear::{Duty, drain};

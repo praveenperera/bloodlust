@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Bloodlust
 
-Written for Bloodlust 0.3.3. Check `Cargo.lock`. For another version, use [docs.rs](https://docs.rs/bloodlust) and its [tag](https://github.com/praveenperera/bloodlust/tags).
+Written for Bloodlust 0.4.0. Check `Cargo.lock`. For another version, use [docs.rs](https://docs.rs/bloodlust) and its [tag](https://github.com/praveenperera/bloodlust/tags).
 
 Design for the whole workload, then place contracts where a regression would hurt. Skip weak contracts. Prefer static checks in CI. Meter batches only when needed.
 

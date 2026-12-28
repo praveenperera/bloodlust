@@ -10,10 +10,10 @@ The checker must have the version of `bloodlust` in `Cargo.lock`, so put that ve
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.3.3 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.4.0 --all-features --locked
 ```
 
-The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.3/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
+The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
@@ -159,7 +159,7 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 An allocation failure can reach the caller as an I/O error, even for `read_to_end` on a byte slice. A raw field pointer in your code can reach another field. The checker can report this as `BL202` even when you only read the first field. If text conversion or formatting gives `BL201` with `opaque-dependency`, check which library function has no visible body.
 
-After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
+Since 0.4.0, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
 
 The check follows generic constants with the types known at the call, even when the caller ignores the result. In a dependency, it follows generic constants and constants whose type names a value that must be finished. In each initializer it follows, every conversion to a function pointer counts, even in a branch that the compiler does not select. Only standard library constants can narrow the choice to the stored functions. It misses an initializer used only in a pattern. An initializer can borrow a value briefly. If a pointer keeps the value alive after initialization, return the owned value instead.
 
@@ -167,11 +167,11 @@ Use a move to transfer ownership. A raw read, `ptr::replace`, `transmute_copy` o
 
 The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid. Use `as_pthread_t` to borrow a thread ID and keep the handle for `join`. The check refuses `into_pthread_t`.
 
-Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104`, `BL105` and `BL106` list the places in your code, including calls into dependencies. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows loops and recursive calls that can skip a successful charge. Check every path back to the loop and handle exhaustion. Read `bounds.steps.coverage.cycles` for the paths. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
+Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. Since 0.4.0, `BL104`, `BL105` and `BL106` list the places in your code, including calls into dependencies. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows loops and recursive calls that can skip a successful charge. Check every path back to the loop and handle exhaustion. Read `bounds.steps.coverage.cycles` for the paths. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
 
-After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
+Since 0.4.0, `findings` in the JSON result has every reason for a failure. Before 0.4.0, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 
 A `requires` or `ensures` check always has evidence `run-time` and outcome `not-run`. Review changes to the expression like other contract changes. With `effects: null` the verdict is `run-time-only`. A target with only those contracts exits 2, unless the crate-wide check found a value that must be finished. A mixed target judges only the contracts with source checks.
 
@@ -243,7 +243,7 @@ result: not judged, the contracts differ from the expectation file
 
 ## Stack limits
 
-After 0.3.3, a contract can limit the stack of one call. `check` lists `budget(stack = n)` as `not-run` and says `pass (source only)`.
+Since 0.4.0, a contract can limit the stack of one call. `check` lists `budget(stack = n)` as `not-run` and says `pass (source only)`.
 
 ```rust
 use bloodlust::contract;
@@ -274,7 +274,7 @@ It judges the stack limits and `no_panic` of the binary and of the workspace lib
 
 ## No panic
 
-After 0.3.3, `no_panic` excludes every path to a panic in one executable. `check` lists it as `not-run`. Judge it with the same `cargo bloodlust build` as a [stack limit](#stack-limits).
+Since 0.4.0, `no_panic` excludes every path to a panic in one executable. `check` lists it as `not-run`. Judge it with the same `cargo bloodlust build` as a [stack limit](#stack-limits).
 
 Use `no_panic(if_valid)` with `requires(...)` in the same contract when the caller must supply valid arguments. Report a `conditional` result with the caller's obligation and the example input. Check each call against that obligation. Status 0 includes this result. The input guard stays active. A panic in `ensures`, the body or a callee still counts. The answer is unknown without a valid example, for methods with `self`, for more than eight parameters or unsupported parameter types, when the program defines a non-sysroot Rust function with a fixed symbol name (`no_mangle` or `export_name`), or when the function might call itself or run an unreviewed operation. In the last two cases it is a finding if the machine code has another path to a panic.
 
@@ -337,4 +337,4 @@ Install the checker as above on an `x86_64` Linux runner, and run one `check` fo
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.3.3/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.3.3/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/rules-and-limits.md) lists the operations that the checker knows.
