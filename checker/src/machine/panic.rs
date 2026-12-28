@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     gap::{Gap, GapReason},
-    image::{Image, Import, Version, Word},
+    image::{Callbacks, Image, Import, Version, Word},
     stack::callee_start,
     state::{CALLEE_SAVED, State},
     step::{Exit, Outside},
@@ -49,6 +49,16 @@ struct Known {
     names: &'static [&'static str],
 }
 
+/// The symbol version of `malloc` does not distinguish libraries with hooks from those without
+const ALLOCATION: [&str; 6] = [
+    "aligned_alloc",
+    "calloc",
+    "free",
+    "malloc",
+    "posix_memalign",
+    "realloc",
+];
+
 /// Reviewed functions of the GNU C library. None of them takes a function pointer
 ///
 /// The second file has numeric functions. The versions that are not here, such as `atan2` and the
@@ -58,19 +68,7 @@ const KNOWN: [Known; 6] = [
         library: "libc.so.6",
         version: None,
         names: &[
-            "aligned_alloc",
-            "bcmp",
-            "calloc",
-            "free",
-            "malloc",
-            "memchr",
-            "memcmp",
-            "memcpy",
-            "memmove",
-            "memset",
-            "posix_memalign",
-            "realloc",
-            "strlen",
+            "bcmp", "memchr", "memcmp", "memcpy", "memmove", "memset", "strlen",
         ],
     },
     Known {
@@ -429,7 +427,11 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 }
             }
             Exit::Outside(outside) => {
-                if !outside.import.as_ref().is_some_and(is_known) {
+                if !outside
+                    .import
+                    .as_ref()
+                    .is_some_and(|import| is_known(import, &self.image.callbacks))
+                {
                     found.gap_at(address, outside.reason());
                 }
                 let import = outside.import.as_ref();
@@ -775,11 +777,17 @@ impl<'image, 'data> PanicReader<'image, 'data> {
 ///
 /// The version belongs to the file that the linker saw. A function of the program or of another
 /// library with the same name has none, or the name of that library
-fn is_known(import: &Import) -> bool {
+fn is_known(import: &Import, callbacks: &Callbacks) -> bool {
     let Some(Version { library, name }) = &import.version else {
         return false;
     };
 
+    if library == "libc.so.6" && ALLOCATION.contains(&import.name.as_str()) {
+        return !callbacks.allocator;
+    }
+    if library == "libm.so.6" && callbacks.math {
+        return false;
+    }
     KNOWN.iter().any(|known| {
         known.library == library
             && known.version.is_none_or(|version| version == name)

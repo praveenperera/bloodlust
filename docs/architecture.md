@@ -536,7 +536,7 @@ The build runs in the [private cache](cli.md#dependency-cache) under its lock. T
 ### What a bound and `no_panic` assume
 
 - Unsafe code and assembly keep the rules of Rust and of the ABI. They do not write to registers that the compiler saved in the frame, and they use nothing more than 128 bytes below the stack pointer through a calculated address
-- At run time, the loader finds the libraries that the linker saw. Nothing such as `LD_PRELOAD` puts another function in place of a reviewed one
+- At run time, the loader finds the libraries that the linker saw. No shared or preloaded library replaces a reviewed function or installs a callback in it. The program does not use dynamic lookup to set hooks that leave no name in the executable
 - The recorded jump table sizes are right. An index beyond the table would already be undefined behavior
 - The loader applies the relocations and makes the protected data read-only before the program starts
 - Signal handlers and the kernel use other stack space, which is not counted

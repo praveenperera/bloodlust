@@ -9,7 +9,7 @@ use std::{
 };
 
 use bloodlust_checker::machine::{Artifact, EntryPanic, EvidenceError, GapReason, PanicAnswer};
-use object::{Object, ObjectSegment};
+use object::{Object, ObjectSegment, ObjectSymbol, SymbolFlags, elf};
 
 use crate::{
     forge,
@@ -387,6 +387,7 @@ fn names_that_promise_too_much() {
         fn main() { println!("{}", raises(1)); }"#;
     // the older version of a reviewed name can call `matherr` of the program
     const OLDER: &str = r#"
+        #[unsafe(no_mangle)] pub extern "C" fn matherr(_: *mut u8) -> i32 { 0 }
         std::arch::global_asm!(".symver older_exp, exp@GLIBC_2.2.5");
         unsafe extern "C" { safe fn older_exp(n: f64) -> f64; }
         #[entry] #[inline(never)] fn older(n: f64) -> f64 { older_exp(n) + 1.0 }
@@ -461,7 +462,14 @@ fn names_that_promise_too_much() {
             require_line(&answers["calls_harmful"].answer, NAMES, "harmful(n: u64) {");
         });
         scope.spawn(|| {
-            let answers = program(workspace, "older", OLDER, &["-Copt-level=2"]).panics();
+            let flags = ["-Copt-level=2", "-Clink-arg=-rdynamic"];
+            let built = program(workspace, "older", OLDER, &flags);
+            let file = object::File::parse(&*built.bytes).unwrap();
+            assert!(
+                file.dynamic_symbols()
+                    .any(|symbol| symbol.name() == Ok("matherr") && !symbol.is_undefined())
+            );
+            let answers = built.panics();
             assert_eq!(answers["newer"].answer, PanicAnswer::Absent);
             let PanicAnswer::Unknown(gap) = &answers["older"].answer else {
                 panic!("another version of a reviewed name is not reviewed");
@@ -662,4 +670,100 @@ fn everyday_functions() {
         };
         assert!(is_expected, "{name}: {answer:?}");
     }
+}
+
+/// Allocation can call a hook even without a relocation for it in the executable
+#[test]
+fn allocator_hooks() {
+    const TEXT: &str = r#"
+        unsafe extern "C" { fn malloc(size: usize) -> *mut u8; }
+        #[entry] #[inline(never)] fn allocate(size: usize) -> *mut u8 {
+            unsafe { malloc(size) }
+        }
+        #[entry] #[inline(never)] fn sine(x: f32) -> f32 { x.sin() }
+        fn main() {}
+    "#;
+    const IMPORT: &str = r#"
+        std::arch::global_asm!(".symver hook, __free_hook@GLIBC_2.2.5");
+        unsafe extern "C" { static hook: usize; }
+        #[unsafe(no_mangle)] pub fn address() -> *const usize { &raw const hook }
+    "#;
+    let workspace = Workspace::new("hooks");
+    let normal = program(&workspace, "normal", TEXT, &["-O"]).panics();
+    assert_eq!(normal["allocate"].answer, PanicAnswer::Absent);
+    for name in [
+        "__malloc_hook",
+        "__free_hook",
+        "__realloc_hook",
+        "__memalign_hook",
+        "__malloc_initialize_hook",
+        "__morecore",
+        "__after_morecore_hook",
+    ] {
+        let imported = name == "__free_hook";
+        let definition = if imported {
+            IMPORT.to_owned()
+        } else {
+            format!("#[unsafe(no_mangle)] pub static mut {name}: usize = 0;")
+        };
+        let flags = ["-O", "-Clink-arg=-rdynamic", "-Cstrip=symbols"];
+        let built = program(&workspace, name, &format!("{definition}{TEXT}"), &flags);
+        let file = object::File::parse(&*built.bytes).unwrap();
+        assert!(
+            file.dynamic_symbols()
+                .any(|symbol| { symbol.name() == Ok(name) && symbol.is_undefined() == imported }),
+            "{name}"
+        );
+        let answers = built.panics();
+        assert_eq!(answers["sine"].answer, PanicAnswer::Absent);
+        let answer = &answers["allocate"].answer;
+        assert!(
+            matches!(answer, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Import("malloc".into())),
+            "{name}: {answer:?}"
+        );
+    }
+}
+
+/// An old libm can call the program's own errno accessor from sinf
+#[test]
+fn indirect_function_in_the_program() {
+    const TEXT: &str = r#"
+        std::arch::global_asm!(
+            ".globl __errno_location",
+            ".type __errno_location, @gnu_indirect_function",
+            "__errno_location:",
+            "lea rax, [rip + replacement]",
+            "ret",
+        );
+        #[unsafe(no_mangle)] extern "C" fn replacement() -> *mut i32 { panic!("replacement") }
+        unsafe extern "C" { safe fn __errno_location() -> *mut i32; }
+        #[entry] #[inline(never)] fn direct() -> *mut i32 { __errno_location() }
+        #[entry] #[inline(never)] fn sine(x: f32) -> f32 { x.sin() }
+        fn main() {}
+    "#;
+    let workspace = Workspace::new("ifunc");
+    let built = program(
+        &workspace,
+        "indirect",
+        TEXT,
+        &["-O", "-Clink-arg=-rdynamic"],
+    );
+    let file = object::File::parse(&*built.bytes).unwrap();
+    assert!(file.dynamic_symbols().any(|symbol| {
+        symbol.name() == Ok("__errno_location")
+            && !symbol.is_undefined()
+            && matches!(symbol.flags(), SymbolFlags::Elf { st_info, .. }
+                if st_info.st_type() == elf::STT_GNU_IFUNC)
+    }));
+    let answers = built.panics();
+    assert!(
+        matches!(answers["direct"].answer, PanicAnswer::Unknown(_)),
+        "{:?}",
+        answers["direct"].answer
+    );
+    let answer = &answers["sine"].answer;
+    assert!(
+        matches!(answer, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Import("sinf".into())),
+        "{answer:?}"
+    );
 }

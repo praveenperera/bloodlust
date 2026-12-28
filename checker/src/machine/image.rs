@@ -92,11 +92,48 @@ pub struct Image<'data> {
     /// Memory that the loader protects before the program starts
     protected: Range<u64>,
     relocations: BTreeMap<u64, Word>,
+    /// Ways for a library function to call back into this program
+    pub callbacks: Callbacks,
     functions: BTreeMap<u64, Function>,
     stack_records: BTreeMap<u64, u64>,
     jump_tables: BTreeMap<u64, u64>,
     /// Position and size of the section with the entry tables
     pub entries: Option<Range<u64>>,
+}
+
+/// Dynamic symbols that can change the behavior of reviewed library functions
+#[derive(Debug, Default)]
+pub struct Callbacks {
+    pub allocator: bool,
+    pub math: bool,
+}
+
+fn callbacks<'data>(
+    sections: &SectionTable<'data, Header>,
+    data: &'data [u8],
+) -> Result<Callbacks, ImageError> {
+    let symbols = sections.symbols(LE, data, elf::SHT_DYNSYM)?;
+    let mut found = Callbacks::default();
+    for symbol in symbols.iter() {
+        match symbol.name(LE, symbols.strings())? {
+            // an import lets the program set the hook, a definition can replace it
+            b"__malloc_hook"
+            | b"__realloc_hook"
+            | b"__free_hook"
+            | b"__memalign_hook"
+            | b"__malloc_initialize_hook"
+            | b"__morecore"
+            | b"__after_morecore_hook" => {
+                found.allocator = true;
+            }
+            // older libm calls these through the loader, including indirect definitions
+            b"__errno_location" | b"memset" | b"memmove" if !symbol.is_undefined(LE) => {
+                found.math = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
 }
 
 /// Function in the symbol table
@@ -156,6 +193,7 @@ impl<'data> Image<'data> {
             segments,
             protected,
             relocations: relocations(&sections, data)?,
+            callbacks: callbacks(&sections, data)?,
             functions: functions(&sections, data)?,
             stack_records: BTreeMap::new(),
             jump_tables: BTreeMap::new(),
@@ -444,6 +482,7 @@ pub(super) mod test_support {
             }],
             protected: 0..0,
             relocations: Default::default(),
+            callbacks: Default::default(),
             functions: Default::default(),
             stack_records: Default::default(),
             jump_tables: Default::default(),

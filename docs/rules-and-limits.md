@@ -84,7 +84,8 @@ What to expect in practice:
 - Allocation is judged by the code that is there. `Vec::push` can panic when the capacity overflows, and a failed allocation calls a hook that the program can replace. `try_reserve` and `pop` pass with the system allocator
 - `sort` and `sort_unstable` are findings, because they panic when an order contradicts itself. The machine code does not show that the order of integers never does
 - `format!` is a finding because it can panic when a formatter returns an error. `write!` through an unresolved trait object or function pointer is unknown. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
-- The C library is known for copying, comparing and filling memory, for `malloc` and its relatives, and for numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call a function of the program when they report an error
+- The C library is known for copying, comparing and filling memory. Calls to `malloc` and related functions are unknown if the executable imports or defines an allocator hook. Before glibc 2.34 these hooks could run program code. The version recorded for `malloc` does not tell the checker which glibc will run
+- The checker recognizes specific versions of numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call `matherr` in the program. Numeric imports are also unknown when the executable supplies `__errno_location`, `memset` or `memmove`, which older math libraries can call
 - Recursion and long loops are fine, when all of their code is known
 - The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
 - A build without optimization has checks for arguments that never fail. Use `--release`
