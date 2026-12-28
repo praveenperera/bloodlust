@@ -1,6 +1,8 @@
 # Roadmap
 
-Bloodlust brings strengths of the [Blood](https://github.com/anomalyco/blood) programming language to Rust: a function says what it may do and how much, and the claim is checked. The aim is to catch costly mistakes that hide several calls away or arrive with a later edit. This page lists what is planned. Order and content can change, and nothing here is available before its release is in the [changelog](../CHANGELOG.md).
+Bloodlust brings strengths of the [Blood](https://github.com/anomalyco/blood) programming language to Rust: a function says what it may do and how much, and the claim is checked. The aim is to catch costly mistakes that hide several calls away or arrive with a later edit.
+
+**New features pause after 0.4.** What follows for 0.5 to 0.7 is a list of ideas in order of value, without dates. Whether they are built is open. Nothing here is available before its release is in the [changelog](../CHANGELOG.md).
 
 | Version | What it adds |
 |---|---|
@@ -62,7 +64,7 @@ A limit keeps a program from getting worse. It does not make the program fast. I
 
 One small trial has covered programs that were written with Bloodlust from the start. Agents wrote the same program, which groups and sums a table, from different instructions, one agent for each. General advice on fast Rust made the largest difference. Bloodlust gave no clear gain in speed, and one task on a busy machine cannot settle the question.
 
-A comparison after 0.4 decides how far the checker should grow. It starts with deliberate mistakes in the same code, to see which ones only Bloodlust finds. Then agents get the same tasks and later changes with guidance alone, with the library, and with the checker. It counts the mistakes that got through and the unfinished tasks, and measures the time for each edit and the speed of the result. If good guidance alone prevents as many mistakes, that speaks against a larger checker.
+A comparison should come before any larger checker. It would start with deliberate mistakes in the same code, to see which ones only Bloodlust finds. Then agents would get the same tasks and later changes with guidance alone, with the library, and with the checker. It would count the mistakes that got through and the unfinished tasks, and measure the time for each edit and the speed of the result. If good guidance alone prevents as many mistakes, that speaks against a larger checker.
 
 An optional prelude with fast default types needs a test of its own, against the standard types and against direct use of the same crates. It has no version until then.
 
