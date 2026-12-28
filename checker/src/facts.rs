@@ -18,6 +18,7 @@ use crate::{
     report::{Assumption, CheckScope, Inferred},
 };
 
+pub mod compare;
 #[path = "facts/stored.rs"]
 mod stored;
 

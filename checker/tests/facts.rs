@@ -1,12 +1,14 @@
 //! Saved facts and the decisions that a reader can make from them
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bloodlust_checker::{
     facts::{
-        BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, Place, PlaceFact,
+        BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
+        PlaceFact,
+        compare::{Bound, BuildField, Cause, Change, Metric, Side, compare},
     },
-    graph::{Unknown, UnknownDimension, UnknownReason},
+    graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
     policy::{Profile, RunId, Service, Target, TargetKind},
     quantities::{Count, Position},
     report::{CallerOperation, CheckScope, Inferred},
@@ -270,4 +272,203 @@ fn wire_input_cannot_bypass_checks() {
         .unwrap()
         .replace("\"schema\":1", "\"schema\":1,\"schema\":1");
     assert!(from_str::<FactsReport>(&duplicate).is_err());
+}
+
+fn location(line: u32) -> SourceLocation {
+    SourceLocation {
+        file: "lib.rs".into(),
+        line: line.try_into().unwrap(),
+        column: 1.try_into().unwrap(),
+    }
+}
+
+#[test]
+fn place_changes_are_shared_through_cycles_in_both_directions() {
+    let entries = vec![
+        body("a", &[], &[1]),
+        body("b", &[], &[0, 2]),
+        body("c", &[], &[]),
+    ];
+    let before = report(entries.clone());
+    let mut changed = entries;
+    let facts = [CLOCK, HEAP, WAIT, VARY, MISSING];
+    changed[2].places.extend(facts.map(place));
+    for entry in &mut changed {
+        entry.counts.allocations = finite(1);
+    }
+    let after = report(inferred(changed));
+    let leaf = &after.bodies()[2].key;
+    for (left, right, side) in [
+        (&before, &after, Side::After),
+        (&after, &before, Side::Before),
+    ] {
+        let differences = compare(left, right).unwrap();
+        assert_eq!(differences.len(), facts.len());
+        for (i, fact) in facts.into_iter().enumerate() {
+            let mut expected = vec![if side == Side::After {
+                Change::Added(fact)
+            } else {
+                Change::Lost(fact)
+            }];
+            if fact == HEAP {
+                let (a, b) = if side == Side::After { (0, 1) } else { (1, 0) };
+                expected.push(Change::Bound(
+                    Metric::Allocations,
+                    Bound::Finite(a),
+                    Bound::Finite(b),
+                ));
+            }
+            assert_eq!(
+                differences[&Cause::Place(side, leaf, i)],
+                after
+                    .bodies()
+                    .iter()
+                    .map(|b| (&b.key, expected.clone()))
+                    .collect()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_changed_edge_explains_a_fact_across_renumbering_and_moved_lines() {
+    let mut old = inferred(vec![
+        body("b", &[], &[1]),
+        body("c", &[], &[]),
+        body("d", &[CLOCK], &[]),
+    ]);
+    old[2].places[0].source = Some(location(1));
+    let before = report(old.clone());
+    old[2].places[0].source = Some(location(90));
+    old[0].source = Some(location(3));
+    assert_eq!(compare(&before, &report(old)).unwrap(), BTreeMap::new());
+    let after = report(inferred(vec![
+        body("a", &[], &[]),
+        body("b", &[], &[2]),
+        body("c", &[], &[3]),
+        body("d", &[CLOCK], &[]),
+    ]));
+    let [a, b, c, d] = std::array::from_fn(|i| &after.bodies()[i].key);
+    assert_eq!(
+        compare(&before, &after).unwrap(),
+        BTreeMap::from([
+            (Cause::Body(a), BTreeMap::from([(a, vec![Change::New])])),
+            (
+                Cause::Edge(Side::After, c, d),
+                BTreeMap::from([
+                    (b, vec![Change::Added(CLOCK)]),
+                    (c, vec![Change::Added(CLOCK)])
+                ])
+            ),
+        ])
+    );
+    assert_eq!(
+        compare(&after, &before).unwrap(),
+        BTreeMap::from([
+            (Cause::Body(a), BTreeMap::from([(a, vec![Change::Gone])])),
+            (
+                Cause::Edge(Side::Before, c, d),
+                BTreeMap::from([
+                    (b, vec![Change::Lost(CLOCK)]),
+                    (c, vec![Change::Lost(CLOCK)])
+                ])
+            ),
+        ])
+    );
+}
+
+#[test]
+fn counts_compare_as_limits_and_keep_unknown_distinct() {
+    let mut a = body("a", &[COPY], &[]);
+    a.counts.copies = finite(1);
+    let key = &a.key;
+    let baseline = report(vec![a.clone()]);
+    for (count, expected) in [
+        (finite(2), Bound::Finite(2)),
+        (repeated(), Bound::Repeated),
+        (unknown(), Bound::Unknown),
+        (Count::Overflow {}, Bound::Overflow),
+    ] {
+        assert!(Bound::Finite(1) < expected);
+        let mut changed = a.clone();
+        changed.counts.copies = count;
+        assert_eq!(
+            compare(&baseline, &report(vec![changed])).unwrap(),
+            BTreeMap::from([(
+                Cause::CountOnly(key, Metric::Copies),
+                BTreeMap::from([(
+                    key,
+                    vec![Change::Bound(Metric::Copies, Bound::Finite(1), expected)]
+                )])
+            )])
+        );
+    }
+    assert_eq!(Bound::Repeated.partial_cmp(&Bound::Unknown), None);
+    let mut more = a.clone();
+    more.places.push(place(COPY));
+    more.counts.copies = finite(2);
+    assert_eq!(
+        compare(&baseline, &report(vec![more])).unwrap(),
+        BTreeMap::from([(
+            Cause::Place(Side::After, key, 1),
+            BTreeMap::from([(
+                key,
+                vec![Change::Bound(
+                    Metric::Copies,
+                    Bound::Finite(1),
+                    Bound::Finite(2)
+                )]
+            )])
+        )])
+    );
+    a.counts.copies = unknown();
+    let first = report(vec![a.clone()]);
+    a.counts.copies = Count::Unknown {
+        reason: UnknownReason::RawFfi,
+        at: Position {
+            function: "other".into(),
+            site: Some(location(2)),
+        },
+    };
+    assert_eq!(compare(&first, &report(vec![a])).unwrap(), BTreeMap::new());
+}
+
+#[test]
+fn a_gap_retains_its_reason_and_a_different_build_needs_a_new_judgment() {
+    let before = report(vec![body("a", &[], &[])]);
+    let key = &before.bodies()[0].key;
+    let gap = Gap {
+        name: "crate::a".into(),
+        source: None,
+        reason: GapReason::Async,
+    };
+    let after = make(build(), vec![], vec![gap]).unwrap();
+    assert_eq!(
+        compare(&before, &after).unwrap(),
+        BTreeMap::from([(
+            Cause::Body(key),
+            BTreeMap::from([(key, vec![Change::Gap(GapReason::Async)])])
+        )])
+    );
+    let mut other = build();
+    other.package = "other".parse().unwrap();
+    other.target.kind = TargetKind::Bin;
+    other.compiler_commit = "b".repeat(40).parse().unwrap();
+    other.features = vec!["extra".parse().unwrap()].try_into().unwrap();
+    other.host = "aarch64-apple-darwin".parse().unwrap();
+    other.profile = Profile::Release;
+    other.rules_version += 1;
+    let other = make(other, vec![], vec![]).unwrap();
+    assert_eq!(
+        compare(&before, &other).unwrap_err().fields(),
+        &BTreeSet::from([
+            BuildField::Package,
+            BuildField::Target,
+            BuildField::Compiler,
+            BuildField::Host,
+            BuildField::Features,
+            BuildField::Profile,
+            BuildField::Rules,
+        ])
+    );
 }
