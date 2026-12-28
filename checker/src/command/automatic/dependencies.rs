@@ -156,15 +156,21 @@ struct Node {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Inputs {
-    ScriptRun,
+    ScriptRun(BTreeSet<OsString>),
     Compilation {
         output: PathBuf,
         reads: BTreeMap<String, Option<String>>,
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptOwner {
+    Selected,
+    Dependency,
+}
+
 impl Node {
-    fn read(path: &Path) -> io::Result<Self> {
+    fn read(path: &Path, owner: ScriptOwner) -> io::Result<Self> {
         let package = parent(parent(parent(path)?)?)?
             .file_name()
             .and_then(|s| s.to_str())
@@ -173,15 +179,19 @@ impl Node {
         let mut record: Record = serde_json::from_slice(&fs::read(path)?)?;
         // run-custom-build has no features of its own and points at the compiled build script
         let (features, inputs) = if record.script_execution() {
-            if let [LocalInput::Precalculated(value)] = record.local.as_slice()
-                && package_mtime(value)
-            {
+            let timestamp = matches!(record.local.as_slice(), [LocalInput::Precalculated(value)] if package_mtime(value));
+            // Cargo overrides have no compiled script dependency or saved stdout
+            let mut names = BTreeSet::new();
+            if timestamp || (owner == ScriptOwner::Selected && !record.deps.is_empty()) {
                 let unit = parent(parent(path)?)?;
                 let stdout = fs::read(unit.join("run/stdout"))?;
-                record.local[0] =
-                    LocalInput::ScriptOutput(native::script_output(&stdout, &unit.join("out")));
+                let script = native::script_output(&stdout, &unit.join("out"), owner);
+                names = script.names;
+                if timestamp {
+                    record.local[0] = LocalInput::ScriptOutput(script.digest);
+                }
             }
-            (Vec::new(), Inputs::ScriptRun)
+            (Vec::new(), Inputs::ScriptRun(names))
         } else {
             let output = parent(parent(path)?)?.join("out");
             let reads = recorded_reads(&output)?;
@@ -248,16 +258,16 @@ impl Graph {
         Ok(Self { files })
     }
 
-    fn lookup(&self, name: &str, hash: u64) -> io::Result<Node> {
+    fn lookup(&self, name: &str, hash: u64, owner: ScriptOwner) -> io::Result<Node> {
         let Some((first, others)) = self.files.get(&hash).and_then(|paths| paths.split_first())
         else {
             return Err(io::Error::other(format!(
                 "missing Cargo fingerprint for {name}"
             )));
         };
-        let node = Node::read(first)?;
+        let node = Node::read(first, owner)?;
         for path in others {
-            if Node::read(path)? != node {
+            if Node::read(path, owner)? != node {
                 return Err(io::Error::other(format!(
                     "ambiguous Cargo fingerprint for {name}"
                 )));
@@ -392,7 +402,7 @@ fn recorded_reads(output: &Path) -> io::Result<BTreeMap<String, Option<String>>>
 
 fn differs(key: &OsStr) -> io::Error {
     io::Error::other(format!(
-        "environment variable {} differs",
+        "environment variable {} differs. If a build script changes this value on each build, use the explicit check",
         key.to_string_lossy()
     ))
 }
@@ -401,17 +411,18 @@ fn compare_environment(
     outer: &UnitEnvironment,
     inner: Vec<(OsString, [u8; 32])>,
     changes: &BTreeSet<OsString>,
+    script_names: &BTreeSet<OsString>,
 ) -> io::Result<()> {
+    let ignored = |name: &OsStr| per_build(name, changes) || script_names.contains(name);
     let mut remaining: BTreeMap<_, _> = outer.0.iter().collect();
     for (name, digest) in inner {
         let value = remaining.remove(&name);
-        if !per_build(&name, changes)
-            && value.is_none_or(|v| blake3::hash(v.as_bytes()).as_bytes() != &digest)
+        if !ignored(&name) && value.is_none_or(|v| blake3::hash(v.as_bytes()).as_bytes() != &digest)
         {
             return Err(differs(&name));
         }
     }
-    if let Some(name) = remaining.keys().find(|name| !per_build(name, changes)) {
+    if let Some(name) = remaining.keys().find(|name| !ignored(name)) {
         return Err(differs(name));
     }
     Ok(())
@@ -495,17 +506,10 @@ pub(in crate::command) fn compare(
         serde_json::from_slice(&fs::read(inputs)?).map_err(io::Error::other)?;
     let mut scripts =
         compare_arguments(&options.arguments, &inputs.arguments, output, inner_output)?;
-    compare_environment(&unit.environment, inputs.environment, changes)?;
-    // even a per-build value must match exactly when the selected crate reads it
-    let selected = Node::read(&adjacent(inner_output)?)?;
+    let selected = Node::read(&adjacent(inner_output)?, ScriptOwner::Selected)?;
     let Inputs::Compilation { reads, .. } = &selected.inputs else {
         return Err(io::Error::other("missing selected compilation").into());
     };
-    for (name, value) in reads {
-        if unit.environment.get(name) != value.as_deref().map(OsStr::new) {
-            return Err(differs(OsStr::new(name)).into());
-        }
-    }
     let inner = Graph::open(inner_output, options.target())?;
     let outer = Graph::open(output, options.target())?;
     let mut roots = BTreeMap::new();
@@ -527,34 +531,50 @@ pub(in crate::command) fn compare(
         .map(|dir| fingerprint(&adjacent(Path::new(dir))?))
         .transpose()?;
     let mut work = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut script_names = BTreeSet::new();
+    // only a direct script edge can supply the selected crate's environment
     for (_, name, _, hash) in selected.record.deps {
-        let actual = if inner.lookup(&name, hash)?.record.script_execution() {
+        let b = inner.lookup(&name, hash, ScriptOwner::Selected)?;
+        let actual = if b.record.script_execution() {
             script.take()
         } else {
             roots.remove(&name)
         }
         .ok_or_else(|| io::Error::other(format!("missing dependency {name} in cargo check")))?;
-        work.push((name, actual, hash));
+        let a = outer.lookup(&name, actual, ScriptOwner::Selected)?;
+        if let (Inputs::ScriptRun(left), Inputs::ScriptRun(right)) = (&a.inputs, &b.inputs) {
+            script_names = left.intersection(right).cloned().collect();
+        }
+        if seen.insert((actual, hash)) {
+            work.push(((actual, hash), a, b));
+        }
+    }
+    compare_environment(
+        &unit.environment,
+        inputs.environment,
+        changes,
+        &script_names,
+    )?;
+    // even a per-build value must match exactly when the selected crate reads it
+    for (name, value) in reads {
+        if unit.environment.get(name) != value.as_deref().map(OsStr::new) {
+            return Err(differs(OsStr::new(name)).into());
+        }
     }
     if script.is_some() {
         return Err(io::Error::other("extra build script in cargo check").into());
     }
     if let Some((name, hash)) = roots.first_key_value() {
-        let extra = outer.lookup(name, *hash)?;
+        let extra = outer.lookup(name, *hash, ScriptOwner::Dependency)?;
         return Err(io::Error::other(format!(
             "extra dependency {} with features {:?}",
             extra.package, extra.features
         ))
         .into());
     }
-    let mut seen = BTreeSet::new();
     let mut matched = BTreeSet::new();
-    while let Some((name, actual, analyzed)) = work.pop() {
-        if !seen.insert((actual, analyzed)) {
-            continue;
-        }
-        let a = outer.lookup(&name, actual)?;
-        let b = inner.lookup(&name, analyzed)?;
+    while let Some((pair, a, b)) = work.pop() {
         if a.package != b.package || a.features != b.features {
             return Err(io::Error::other(format!(
                 "cargo check built {} with features {:?}, analysis built {} with features {:?}. With --all-targets, dev-dependencies can add features. Try cargo check without --all-targets or set rust-analyzer.check.allTargets to false",
@@ -576,9 +596,9 @@ pub(in crate::command) fn compare(
         }
         if matches!(
             (&a.inputs, &b.inputs),
-            (Inputs::ScriptRun, Inputs::ScriptRun)
+            (Inputs::ScriptRun(_), Inputs::ScriptRun(_))
         ) {
-            matched.insert((actual, analyzed));
+            matched.insert(pair);
         } else {
             compare_reads(&a.inputs, &b.inputs, &mut scripts)?;
         }
@@ -597,7 +617,11 @@ pub(in crate::command) fn compare(
                 ))
                 .into());
             }
-            work.push((alias, left, right));
+            if seen.insert((left, right)) {
+                let a = outer.lookup(&alias, left, ScriptOwner::Dependency)?;
+                let b = inner.lookup(&alias, right, ScriptOwner::Dependency)?;
+                work.push(((left, right), a, b));
+            }
         }
     }
     if let Some((_, name)) = scripts.iter().find(|(pair, _)| !matched.contains(pair)) {

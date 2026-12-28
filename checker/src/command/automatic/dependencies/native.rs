@@ -1,8 +1,12 @@
 //! Paths below a Cargo build script's output directory
 
-use std::path::{Component, Path};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    path::{Component, Path},
+};
 
-use super::{adjacent, fingerprint, profile_dir};
+use super::{ScriptOwner, adjacent, fingerprint, profile_dir};
 
 /// A candidate match until the dependency walk verifies the two script runs
 #[derive(Debug)]
@@ -58,26 +62,45 @@ fn below<'a>(path: &'a str, out: &Path) -> Option<&'a str> {
     .then_some(suffix)
 }
 
-/// Only the script's own output directory can move in these directives
-pub(super) fn script_output(stdout: &[u8], out: &Path) -> blake3::Hash {
+pub(super) struct ScriptOutput {
+    pub(super) digest: blake3::Hash,
+    pub(super) names: BTreeSet<OsString>,
+}
+
+/// The selected compilation checks values it reads separately. Keep each
+/// directive's name and position in the output of a timestamped package
+pub(super) fn script_output(stdout: &[u8], out: &Path, owner: ScriptOwner) -> ScriptOutput {
     let mut hash = blake3::Hasher::new();
+    let mut names = BTreeSet::new();
     for line in stdout.split_inclusive(|b| *b == b'\n') {
-        let relative = std::str::from_utf8(line).ok().and_then(|text| {
-            let text = text.trim_end_matches(['\r', '\n']);
-            let directive = text
+        let field = std::str::from_utf8(line).ok().and_then(|text| {
+            // Cargo trims UTF-8 lines and ignores other output
+            let text = text.trim_end();
+            let trimmed = text.trim_start();
+            let directive = trimmed
                 .strip_prefix("cargo::")
-                .or_else(|| text.strip_prefix("cargo:"))?;
-            let path = directive
-                .strip_prefix("rustc-link-search=native=")
-                .or_else(|| Some(directive.strip_prefix("rustc-env=")?.split_once('=')?.1))?;
-            let suffix = below(path, out)?;
+                .or_else(|| trimmed.strip_prefix("cargo:"))?;
+            let (tag, value, suffix) = if let Some(setting) = directive.strip_prefix("rustc-env=") {
+                let (name, value) = setting.split_once('=')?;
+                // Cargo never exports this directive, even when it only issues a warning
+                if owner == ScriptOwner::Selected && name != "RUSTC_BOOTSTRAP" {
+                    names.insert(OsString::from(name));
+                    (2, value, "")
+                } else {
+                    (1, value, below(value, out)?)
+                }
+            } else {
+                let value = directive.strip_prefix("rustc-link-search=native=")?;
+                (1, value, below(value, out)?)
+            };
             Some((
-                &line[..text.len() - path.len()],
+                tag,
+                &line[..text.len() - value.len()],
                 &line[text.len() - suffix.len()..],
             ))
         });
-        if let Some((prefix, rest)) = relative {
-            hash.update(&[1])
+        if let Some((tag, prefix, rest)) = field {
+            hash.update(&[tag])
                 .update(&prefix.len().to_le_bytes())
                 .update(prefix)
                 .update(rest);
@@ -85,5 +108,8 @@ pub(super) fn script_output(stdout: &[u8], out: &Path) -> blake3::Hash {
             hash.update(&[0]).update(line);
         }
     }
-    hash.finalize()
+    ScriptOutput {
+        digest: hash.finalize(),
+        names,
+    }
 }
