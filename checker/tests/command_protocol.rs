@@ -2643,6 +2643,29 @@ fn a_second_writer_waits_within_its_deadline() {
     assert_eq!(assert_cache(&setup, "warm"), build);
 }
 
+/// Cargo reuses a target while its request exists, so the next run must not start before that ends
+#[test]
+fn a_build_is_offered_only_after_its_request_is_gone() {
+    let mut setup = cached_setup("request");
+    let usual = setup.on_build.clone();
+    setup.on_build = format!("{usual}\nchmod 555 \"$(dirname \"$BLOODLUST_DRIVER_REQUEST\")\"");
+    setup.install();
+    let output = setup.command(Path::new(COMMAND), &CHECK).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("cannot save dependencies"), "{stderr}");
+    let request = PathBuf::from(setup.build_env("BLOODLUST_DRIVER_REQUEST").unwrap());
+    assert!(request.exists(), "the request was not protected");
+
+    let run = request.parent().unwrap();
+    fs::set_permissions(run, Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(run).unwrap();
+    setup.on_build = usual;
+    setup.install();
+    assert_cache(&setup, "cold");
+    assert_cache(&setup, "warm");
+}
+
 #[test]
 fn cargo_options_do_not_share_a_build_directory() {
     let mut setup = cached_setup("options");

@@ -151,7 +151,7 @@ fn link(
         records: run.path("records"),
         units: plan.units.iter().map(request).collect(),
     };
-    let request_path = run.path("request.json");
+    let request_path = run.request();
     let content = serde_json::to_vec(&request).map_err(AnalysisError::Request)?;
     fs::create_dir(&request.records).map_err(at(&request.records))?;
     fs::write(&request_path, content).map_err(at(&request_path))?;

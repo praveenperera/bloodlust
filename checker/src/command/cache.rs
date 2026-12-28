@@ -466,11 +466,14 @@ impl Build {
     /// Retain every surviving artifact even if this run chose another profile override
     pub(super) fn publish(
         mut self,
+        run: &RunDirectory,
         plan: &BuildPlan,
         artifacts: &[(Artifact, Reuse)],
         targets: &[Artifact],
         scripts: &[PathBuf],
     ) -> io::Result<()> {
+        // a waiting run continues at once, and Cargo would reuse the targets as long as this exists
+        output::discard(&run.request())?;
         let root = self.root();
         self.inventory.outputs.retain(|path, _| path.exists());
         self.inventory.scripts = scripts.iter().cloned().collect();
