@@ -3,10 +3,10 @@ fails in: local_facts
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -1063,5 +1063,5 @@
+@@ -1069,5 +1069,5 @@
              Fact::MayWait => facts.may_wait = true,
-             // no contract depends on it, so `judge` looks for it from each root instead
--            Fact::MayExhaust => {}
-+            Fact::MayExhaust => facts.may_allocate = true,
+             // no verdict follows from these alone, so `judge` looks for them from each root instead
+-            Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => {}
++            Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => facts.may_allocate = true,
              Fact::Unknown(unknown) => {
                  facts.unknowns.insert(unknown);

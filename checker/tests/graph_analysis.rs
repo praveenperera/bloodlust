@@ -17,10 +17,12 @@ use bloodlust_checker::{
         UnknownReason, Waiting, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
+    quantities::{Count, Counts, Position, Quantities},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, MAX_WITNESSES, RootReport, Verdict,
-        Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
+        RootReport, Verdict, Violation, Witness,
     },
+    work::{Coverage, Work},
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
@@ -44,6 +46,8 @@ mod oracle {
         pub rule_hits: BTreeMap<String, u64>,
         pub findings: BTreeMap<Violation, Evidence>,
         pub exhaustion: Option<Evidence>,
+        pub copies: Option<Evidence>,
+        pub budgets: Option<Evidence>,
     }
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -161,6 +165,8 @@ mod oracle {
         let mut rule_hits = BTreeMap::new();
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
         let mut exhaustion = None::<Evidence>;
+        let mut copies = None::<Evidence>;
+        let mut budgets = None::<Evidence>;
 
         for (node, _) in distances(graph, root.entry.index(), false) {
             let node = &graph.nodes()[node];
@@ -168,6 +174,19 @@ mod oracle {
                 let violation = match fact {
                     Fact::MayExhaust => {
                         exhaustion.get_or_insert_default();
+                        continue;
+                    }
+                    // only a contract with the clause needs to know where these are
+                    Fact::MayCopy => {
+                        if root.contract.copies.is_some() {
+                            copies.get_or_insert_default();
+                        }
+                        continue;
+                    }
+                    Fact::NewBudget => {
+                        if root.contract.steps {
+                            budgets.get_or_insert_default();
+                        }
                         continue;
                     }
                     Fact::Service(service) => {
@@ -199,6 +218,8 @@ mod oracle {
             .iter_mut()
             .map(|(v, e)| (fact(*v), e))
             .chain(exhaustion.iter_mut().map(|e| (Fact::MayExhaust, e)))
+            .chain(copies.iter_mut().map(|e| (Fact::MayCopy, e)))
+            .chain(budgets.iter_mut().map(|e| (Fact::NewBudget, e)))
         {
             let places = places(graph, root.entry.index(), fact);
             entry.sources = places.len() as u64;
@@ -216,6 +237,8 @@ mod oracle {
             rule_hits,
             findings: evidence,
             exhaustion,
+            copies,
+            budgets,
         }
     }
 
@@ -415,6 +438,8 @@ fn check(graph: &Graph) -> Vec<RootReport> {
                 .map(|finding| (finding.violation(), summary(finding.evidence())))
                 .collect(),
             exhaustion: report.exhaustion().map(summary),
+            copies: report.limit_places().copies.as_ref().map(summary),
+            budgets: report.limit_places().budgets.as_ref().map(summary),
         };
         assert_eq!(found, oracle::judge(graph, root), "{graph:#?}");
         assert!(
@@ -426,7 +451,21 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         let findings = report.findings().iter();
         let explained = findings
             .map(|finding| (oracle::fact(finding.violation()), finding.evidence()))
-            .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)));
+            .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)))
+            .chain(
+                report
+                    .limit_places()
+                    .copies
+                    .iter()
+                    .map(|found| (Fact::MayCopy, found)),
+            )
+            .chain(
+                report
+                    .limit_places()
+                    .budgets
+                    .iter()
+                    .map(|found| (Fact::NewBudget, found)),
+            );
         for (fact, evidence) in explained {
             oracle::check_places(graph, root.entry.index(), fact, evidence);
             for witness in evidence.witnesses() {
@@ -443,11 +482,85 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         instances: graph.nodes().len() as u64,
         edges: edges.sum::<usize>() as u64,
     };
+    let reports = reports
+        .into_iter()
+        .map(|report| {
+            let declared = report.declared();
+            if declared.copies.is_some() || declared.steps {
+                counted(report)
+            } else {
+                report
+            }
+        })
+        .collect::<Vec<_>>();
     let driver = driver_report(reports.clone(), size);
     let text = serde_json::to_string(&driver).unwrap();
     assert_eq!(from_str::<DriverReport>(&text).unwrap(), driver);
 
     reports
+}
+
+/// Attaches counts in which each place copies once, and checks what the report keeps of the places
+fn counted(report: RootReport) -> RootReport {
+    let places = report.limit_places().clone();
+    // without counts the places prove no finding, so the stored form leaves them out
+    let text = serde_json::to_string(&report).unwrap();
+    let stored = from_str::<RootReport>(&text).unwrap();
+    assert_eq!(stored.limit_places(), &LimitPlaces::default());
+    assert_eq!(stored.findings(), report.findings());
+    assert_eq!(stored.declared(), report.declared());
+    assert_eq!(stored.verdict(), Verdict::Fail);
+    let copies = places
+        .copies
+        .as_ref()
+        .map_or(0, |found| found.sources().get());
+    let count = |maximum| Count::Finite { maximum };
+    let counts = Counts {
+        allocations: count(0),
+        copies: count(copies),
+        relocations: count(0),
+    };
+    let at = Position {
+        function: report.path().to_string(),
+        site: None,
+    };
+    let declared = report.declared();
+    let bounds = |created| Quantities::Checked {
+        prefixes: Box::new(counts.clone()),
+        returns: Some(Box::new(counts.clone())),
+        operations: vec![],
+        steps: declared.steps.then(|| {
+            Box::new(Work {
+                coverage: Coverage::Acyclic {},
+                created: if created {
+                    vec![vec![at.clone()]]
+                } else {
+                    vec![]
+                },
+                library: vec![],
+            })
+        }),
+    };
+
+    let is_beyond = declared.copies.is_some_and(|limit| copies > limit);
+    let has_budget = places.budgets.is_some();
+    // the counts cannot claim a cause that no place explains
+    if declared.steps && !has_budget {
+        let error = report.clone().with_bounds(bounds(true)).unwrap_err();
+        assert!(matches!(error, ReportError::MissingPlaces(_)), "{error}");
+    }
+    let counted = report.clone().with_bounds(bounds(has_budget)).unwrap();
+    assert_eq!(
+        counted.limit_places().copies,
+        places.copies.filter(|_| is_beyond)
+    );
+    assert_eq!(counted.limit_places().budgets, places.budgets);
+    assert_eq!(
+        counted.verdict() == Verdict::Pass,
+        report.findings().is_empty() && !is_beyond && !has_budget
+    );
+
+    counted
 }
 
 /// Wraps judged roots in the build identity of the golden report
@@ -1375,11 +1488,13 @@ impl Random {
         let count = self.pick(&[0, 0, 0, 1, 1, 2, 4]);
         (0..count)
             .map(|_| Observation {
-                fact: match self.below(5) {
+                fact: match self.below(7) {
                     0 => Fact::Service(self.pick(&Service::ALL)),
                     1 => Fact::MayAllocate,
                     2 => Fact::MayExhaust,
                     3 => Fact::MayWait,
+                    4 => Fact::MayCopy,
+                    5 => Fact::NewBudget,
                     _ => Fact::Unknown(self.unknown()),
                 },
                 rule: (self.below(2) == 0).then(|| self.rule()),
@@ -1402,8 +1517,8 @@ impl Random {
         ]);
 
         Contract {
-            copies: None,
-            steps: false,
+            copies: self.pick(&[None, Some(0), Some(2)]),
+            steps: self.below(2) == 0,
             no_block: self.below(2) == 0,
             effects,
             allocation,
@@ -1473,6 +1588,7 @@ fn generated_graphs_agree_with_the_reference() {
     let mut many_places = 0;
     let mut distant = 0;
     let mut exhausted = 0;
+    let mut beyond_limits = 0;
     let mut seen = BTreeSet::new();
     for _ in 0..5_000 {
         for report in check(&random.graph()) {
@@ -1480,6 +1596,8 @@ fn generated_graphs_agree_with_the_reference() {
             seen.extend(codes(&report));
             let is_noted = report.exhaustion().is_some();
             exhausted += usize::from(is_noted && report.verdict() == Verdict::Pass);
+            let limits = report.limit_places();
+            beyond_limits += usize::from(limits.copies.is_some() && limits.budgets.is_some());
             for finding in report.findings() {
                 many_places += usize::from(finding.sources().get() > 3);
                 distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
@@ -1489,8 +1607,12 @@ fn generated_graphs_agree_with_the_reference() {
 
     // agreement means little if the generator stops producing these cases
     assert!(
-        passed > 100 && many_places > 100 && distant > 100 && exhausted > 100,
-        "{passed} {many_places} {distant} {exhausted}"
+        passed > 100
+            && many_places > 100
+            && distant > 100
+            && exhausted > 100
+            && beyond_limits > 100,
+        "{passed} {many_places} {distant} {exhausted} {beyond_limits}"
     );
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),

@@ -1,0 +1,12 @@
+property: stored reports
+fails in: keep
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -515,5 +515,5 @@
+     fn keep(self, findings: crate::quantities::BoundFindings) -> Option<Self> {
+         let copies = if let Some(DiagnosticCode::CopyLimit) = findings.copies {
+-            Some(self.copies?)
++            self.copies
+         } else {
+             None
