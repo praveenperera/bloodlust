@@ -1786,6 +1786,8 @@ impl<'a> Reach<'a> {
                     }
                 }
             }
+            #[cfg(verus_only)]
+            proof! { proof::lemma_visit_covered(*self, *routes, places.choices@, position as int); }
         }
         #[cfg(verus_only)]
         proof! { proof::lemma_no_places(*self, *routes, places.choices@); }
