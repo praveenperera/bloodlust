@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
@@ -30,7 +31,7 @@ use super::{
 };
 use crate::{
     policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
-    report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
+    report::{BuildIdentity, DriverReport, DriverRequest, REQUEST_ENV},
 };
 
 /// Build that did not produce trustworthy evidence
@@ -65,6 +66,16 @@ pub enum AnalysisError {
     /// Cargo exited successfully without saying that the build finished
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
+    /// A script replaced a setting that Cargo supplies for the unit
+    #[error(
+        "build script of `{package}` sets `{name}` with rustc-env. Let Cargo supply this setting"
+    )]
+    UnitOverride {
+        /// Package responsible for the setting
+        package: String,
+        /// Conflicting Cargo variable
+        name: String,
+    },
     /// Cargo did not report exactly one artifact for the selected target
     #[error("cargo reported {0} artifacts for {1} instead of one")]
     ArtifactCount(usize, String),
@@ -86,9 +97,7 @@ pub enum AnalysisError {
     #[error("the analysis build failed: {0}")]
     Cargo(String),
     /// Cargo selected different compiler inputs or did not record enough to compare them
-    #[error(
-        "cannot verify compiler inputs for {package}: {reason}. Put settings in the workspace root configuration or environment, or run cargo bloodlust check for the selected package"
-    )]
+    #[error("cannot verify compiler inputs for {package}: {reason}")]
     Inputs {
         /// Selected package
         package: String,
@@ -161,7 +170,7 @@ pub(super) fn analyze(
     toolchain: &Toolchain,
     run: &RunDirectory,
     deadline: Deadline,
-    outer: Option<&UnitOptions>,
+    outer: Option<&super::automatic::OuterUnit>,
 ) -> Result<Analysis, AnalysisError> {
     let requests = plan
         .units
@@ -192,12 +201,15 @@ pub(super) fn analyze(
         targets: &selection.targets,
         features: &selection.features,
         // always named, because `build.profile` can change the default
-        profile: match (outer.is_some_and(UnitOptions::harness), selection.profile) {
+        profile: match (
+            outer.is_some_and(|unit| unit.options.harness()),
+            selection.profile,
+        ) {
             (true, Profile::Dev) => "test",
             (true, Profile::Release) => "bench",
             (false, profile) => profile_name(profile),
         },
-        outer,
+        outer: outer.map(|unit| &unit.options),
     };
     let (compiled, requests) = check.run(requests, plan, toolchain, run, deadline)?;
     let mut analysis = Analysis::default();
@@ -205,18 +217,17 @@ pub(super) fn analyze(
         match compiled.artifact(unit, &request.report_path)? {
             Some(artifact) => {
                 let features = parse_features(artifact.features.clone())?;
-                let arguments = request.report_path.with_extension("arguments.json");
+                let inputs = request.report_path.with_extension("inputs.json");
                 analysis
                     .reports
                     .push(read_report(request, features, toolchain)?);
                 // the cache lock protects the dependency graph until comparison is complete
                 if let Some(options) = outer {
-                    super::automatic::compare(options, artifact, &arguments).map_err(|error| {
-                        AnalysisError::Inputs {
+                    super::automatic::compare(options, artifact, &inputs, &compiled.changes)
+                        .map_err(|error| AnalysisError::Inputs {
                             package: unit.package.to_string(),
                             reason: error.to_string(),
-                        }
-                    })?;
+                        })?;
                 }
             }
             None => analysis.skip(request.package, request.target),
@@ -299,11 +310,6 @@ impl SourceBuild<'_> {
         }
         command
             .args(["--config", "build.rustc-workspace-wrapper=\"\""])
-            .env("RUSTC_WRAPPER", &toolchain.driver)
-            .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            // the driver requests markers for the selected unit only, so build scripts must not inherit it
-            .env_remove(EMIT_MARKERS_ENV)
             .env(REQUEST_ENV, &request_path);
         for target in self.targets {
             target.apply(&mut command);
@@ -341,6 +347,7 @@ pub(super) struct Compiled<'a> {
     run: &'a RunDirectory,
     cache: Option<Build>,
     evidence: Evidence,
+    changes: BTreeSet<OsString>,
     shows_notes: bool,
 }
 
@@ -395,6 +402,7 @@ impl CargoBuild {
         command
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_BUILD_BUILD_DIR", &build);
+        super::launcher::install(&mut command, toolchain, run)?;
         // added after the arguments chose the cache entry, so a terminal and a pipe share one build
         let style = outer.is_none().then(Style::detect);
         command.arg(style.map_or(
@@ -418,8 +426,7 @@ impl CargoBuild {
                 dir
             }
         });
-        let harness = outer.is_some_and(UnitOptions::harness);
-        let evidence = Evidence::read(plan, &messages_path, &target_dirs, harness);
+        let evidence = Evidence::read(plan, &messages_path, &target_dirs, outer);
         if let Err(error) = result {
             // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
             // complete stream before keeping any dependencies of an unsuccessful build
@@ -445,6 +452,7 @@ impl CargoBuild {
             run,
             cache,
             evidence: evidence?,
+            changes: toolchain.environment.changes(&command),
             shows_notes: style.is_some(),
         })
     }
@@ -511,8 +519,9 @@ impl Evidence {
         plan: &BuildPlan,
         messages: &Path,
         target_dirs: &[PathBuf],
-        harness: bool,
+        outer: Option<&UnitOptions>,
     ) -> Result<Self, AnalysisError> {
+        let harness = outer.is_some_and(UnitOptions::harness);
         let file = File::open(messages).map_err(at(messages))?;
         let mut evidence = Self {
             finished: None,
@@ -539,8 +548,28 @@ impl Evidence {
                 }
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
-                    if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
-                        let name = plan.sources.name(&script.package_id);
+                    let id = &script.package_id;
+                    let conflict = script
+                        .env
+                        .into_iter()
+                        .find(|(name, _)| match name.as_str() {
+                            "CARGO_PKG_NAME" | "CARGO_MANIFEST_DIR" => true,
+                            "CARGO_BIN_NAME" => plan.packages.contains(id),
+                            "CARGO_PKG_VERSION" => plan.sources.may_be_runtime(id),
+                            // the driver checks only the presence of the primary marker
+                            "CARGO_PRIMARY_PACKAGE" => !plan.packages.contains(id),
+                            // automatic checks locate the outer unit's build script fingerprint here
+                            "OUT_DIR" => outer.is_some() && plan.packages.contains(id),
+                            _ => false,
+                        });
+                    if let Some((name, _)) = conflict {
+                        return Err(AnalysisError::UnitOverride {
+                            package: plan.sources.name(id).to_owned(),
+                            name,
+                        });
+                    }
+                    if plan.sources.reuse(id) != Reuse::Cargo {
+                        let name = plan.sources.name(id);
                         evidence.editable_scripts.insert(name.to_owned());
                         evidence
                             .script_dirs

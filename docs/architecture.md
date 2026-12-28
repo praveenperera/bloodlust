@@ -250,7 +250,7 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
+Cargo starts the [launcher](#command-and-driver-handshake), which replaces itself with the driver. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
 
 | Invocation | Treatment |
 |---|---|
@@ -407,20 +407,48 @@ Conditions have a kind of `requires` or `ensures` and a `text` field. The macro 
 
 ### Command and driver handshake
 
-The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
+The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds.
+
+Cargo can replace a compiler's environment with values from a build script. The command therefore puts a link to `cargo-bloodlust` in the private run directory and gives Cargo that path as its wrapper. The launcher finds the driver path, sysroot and expected settings beside the link, using its program name. A build script cannot redirect this lookup with `rustc-env`. The command checks the archive driver's SHA-256 before the first probe, as for a direct launch.
+
+The launcher checks only `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST`, `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` and `BLOODLUST_DRIVER_LIB`. A conflict stops the build and names the variable. By then Cargo has chosen the compiler, wrappers, arguments and output directories. The driver gets the compiler from its arguments and the sysroot from the verified toolchain. A script can set the crate's copies of those variables.
+
+The launcher puts the verified compiler libraries first and replaces itself with the driver. It splits the search path at both `:` and `;`, as glibc does. It omits empty entries because the loader treats each as the current directory. The driver restores the crate's original value before rustc starts. This preserves an empty value, an absent value and every byte of a supplied value. The driver version probe and automatic diagnostics use the same startup code. The driver asks `rustc -vV` for its commit without the crate’s library path, so this separate query uses the compiler’s own libraries.
 
 | Variable | Value |
 |---|---|
-| `RUSTC`, `CARGO` | Absolute paths of the verified compiler and its Cargo |
+| `RUSTC` | Absolute path of the verified compiler |
+| `CARGO` | Path of the selected Cargo. A script can set the crate's value because Cargo is already running |
 | `SYSROOT` | Sysroot of that compiler |
-| `LD_LIBRARY_PATH` | `lib` in that sysroot, in front of an inherited value. The driver finds the compiler libraries there |
+| `LD_LIBRARY_PATH` | Cargo's value, including any change from the package's build script |
+| `BLOODLUST_DRIVER_LIB` | Private copy of the crate's library path. Empty for an absent variable, otherwise `=` followed by the original bytes. The driver removes it before compilation |
 | `RUSTUP_AUTO_INSTALL` | `0` |
-| `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
-| `RUSTC_WORKSPACE_WRAPPER` | Empty |
+| `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of the link for this run |
+| `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` | Empty and unset, respectively |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
-| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile |
-| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-2) sets it only for the selected unit |
-| `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
+| `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile. A script can set the crate's value after Cargo chooses the compiler arguments |
+| `RUSTC_BOOTSTRAP` | Removed from the caller's environment. The compiler honors Cargo's project setting as in a plain build. It controls rustc feature gates and does not select driver behavior |
+| `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` | Unset. The [driver](#marker-attribute-schema-2) sets both only for a selected unit |
+| `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST` | Path of the request file for source analysis or for linking, respectively. The other is unset |
+
+The command checks Cargo's build script records against the package IDs from Cargo metadata. A crate keeps its script's values unless they can change which code the driver checks.
+
+| Variable | Effect of a build script directive |
+|---|---|
+| `CARGO_PKG_NAME` | Rejected because this name selects both the package under review and the runtime |
+| `CARGO_PKG_VERSION` | Rejected for `bloodlust` because the driver uses the version to recognize the runtime. Other packages can add a revision. Missing metadata cannot rule out the runtime |
+| `CARGO_MANIFEST_DIR` | Rejected because the directory identifies the package and its source files in an executable |
+| `CARGO_PRIMARY_PACKAGE` | Rejected on a dependency that could appear to be a selected package. Only the presence of the marker matters |
+| `CARGO_BIN_NAME` | Rejected for packages in the selection because the exact binary name distinguishes targets that share a Rust crate name |
+| `CARGO_CRATE_NAME` | Passed through because Cargo already sets it on compiler units and the driver reads the name from `--crate-name` |
+| `OUT_DIR` | Rejected for the selected package in automatic mode because its directory identifies the outer build script's fingerprint |
+
+In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file.
+
+Cargo 1.101 starts the workspace wrapper directly. It applies `[env]` and build script output to child commands. A script can replace any variable for its own crate, including `PATH` or `BLOODLUST_DRIVER`. The wrapper therefore keeps two environments separate.
+
+- The initial environment of the parent Cargo process supplies tool lookup, command settings, metadata, cache inputs and the nested Cargo build. On Linux the wrapper reads the original bytes from `/proc/<parent>/environ`. It checks the parent's executable name and matches the device and inode of `/proc/<parent>/exe` against Cargo in the verified sysroot. Missing access or a different parent stops the check. The nested Cargo applies project configuration and script output to its own units.
+- The environment of the selected unit supplies its identity, its build script directory and the values compared with recorded `env!` inputs. The ordinary compiler and diagnostic driver inherit that environment. A value supplied to this unit cannot become a default for its dependencies.
 
 The analysis driver sets its own incremental directory for the selected unit.
 It keeps rustc queries under that unit's output directory in the verified
@@ -468,9 +496,23 @@ Explicit checks pass `--target <host>`. Automatic checks follow the outer Cargo 
 
 The driver creates `report_path` only after analysis, and fails when it already exists. A second matching unit is therefore an error instead of a silent replacement.
 
-For automatic checks the wrapper compares the ordered arguments in the driver’s `report.arguments.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check. The wrapper also compares each `env-dep` in the selected artifact's rustc dep-info against its own environment.
+For automatic checks the wrapper compares the ordered arguments in the driver’s `report.inputs.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check.
 
-Cargo gives each build script a private output directory. For a differing `-L native=` argument, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in `cargo::rustc-link-search=native=` and `cargo:rustc-link-search=native=` lines. Other output must match byte for byte.
+#### Limits of automatic environment checks
+
+The driver records the selected unit's environment names and hashes of the value bytes after it restores the library path. The wrapper compares both sets, including variables the selected unit never reads. This can detect settings that only the outer Cargo sees. The wrapper skips changes the command makes to the nested Cargo environment and four settings Cargo supplies per build (`OUT_DIR`, `CARGO_MAKEFLAGS`, `CARGO_PRIMARY_PACKAGE` and `LD_LIBRARY_PATH`).
+
+The wrapper also skips a name if the selected package's own build script sets it with `rustc-env` in both builds. It checks the saved script output for each build. A name set in only one build gets the usual comparison. Every `env-dep` that rustc records for the selected crate must match the outer value exactly, even for these exceptions.
+
+For each pair of dependency compilations the wrapper compares all `env-dep` records in both directions. A missing record, a read of an unset variable and a read of an empty value are distinct. Missing dep-info stops the check.
+
+A build script or procedural macro can read a variable without declaring that input. A setting that affects this read in only one build can go undetected in three cases.
+
+- The wrapper skips the variable because the command or Cargo changes it per build.
+- The selected package's own script overrides the variable in both builds.
+- Cargo sets the variable on the selected unit. For example, Cargo sets `CARGO_BIN_NAME` for a binary. The binary can see the same name in both builds while a dependency's script sees a value from `--config` in only one.
+
+Cargo gives each build script a private output directory. For a differing `-L native=` argument or a dependency's recorded path, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares the saved output. It allows the script's own output directory to move in native link search paths and dependency `rustc-env` values. For the selected package it compares the `rustc-env` names in order and checks the values the crate reads separately. Other output must match byte for byte.
 
 ### Driver report, schema 4
 

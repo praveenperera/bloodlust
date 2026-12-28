@@ -17,6 +17,10 @@ The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.3.3/doc
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
+Keep the package's `LD_LIBRARY_PATH`. The driver finds the compiler libraries itself. A build script can set `CARGO_PKG_VERSION` unless the package is named `bloodlust`. If a check names a conflicting setting, look for `cargo:rustc-env` in the build script or `[env]` in Cargo configuration and remove the override. Leave `BLOODLUST_DRIVER_LIB` and package identity settings out of both.
+
+Automatic checks compare the selected crate's environment and the variables rustc records across dependencies. Put shared values in the workspace root configuration or export them before starting Cargo. Use `cargo bloodlust check` if the selected crate or a dependency reads a value that its build script changes on each build, such as a time stamp. If Cargo kept an old build script record, repeat the same check once. If automatic mode cannot verify the parent Cargo process through `/proc`, use `cargo bloodlust check`. Run `cargo bloodlust check` after `cargo fix`, which skips automatic checks. The next `cargo check` can pass without a check until a source file changes.
+
 ## Inventory, review, check
 
 This is the whole `src/main.rs` of a package called `demo`.

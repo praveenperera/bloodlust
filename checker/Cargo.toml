@@ -28,7 +28,6 @@ cargo_metadata = "0.23"
 color-eyre = "0.6"
 gimli = { version = "0.34", default-features = false, features = ["read"] }
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info"] }
-mimalloc = "0.1"
 object = { version = "0.40", default-features = false, features = ["elf", "read_core", "std"] }
 rustc-demangle = "0.1"
 serde = { version = "1", features = ["derive"] }

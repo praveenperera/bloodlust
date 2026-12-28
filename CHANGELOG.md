@@ -5,6 +5,12 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 ## Unreleased
 
 - `build` checks a workspace library again when an earlier `check` of the program used it only as a dependency. Both commands can use the same cache
+- Automatic checks can detect settings from a member directory or `--config` that affect only one build. A changing value from the selected package's build script, such as a time stamp, can now pass if the crate does not read it. See the [limits of automatic environment checks](docs/architecture.md#limits-of-automatic-environment-checks)
+- Automatic checks keep build script settings local to each crate. In 0.3.3 a dependency could see the selected crate's settings and a violation could pass. Automatic checks now stop if they cannot verify the parent Cargo process or read its initial environment through Linux `/proc`
+- The checker uses the system allocator to reduce startup time for each compiler call
+- The driver ignores empty library search entries separated by `:` or `;`. A build script or Cargo configuration that changes the private `BLOODLUST_DRIVER_LIB` setting now stops the check
+- Applications and dependencies can set `CARGO_PKG_VERSION` in a build script. The checker reserves this setting only for packages named `bloodlust`, where it identifies the runtime
+- Build scripts can set `LD_LIBRARY_PATH` without stopping the checker. Crates see the same path as in a normal Cargo build. Conflicting [request, marker or package settings](docs/cli.md#environment-and-cargo-configuration) now stop the check, including a package name that could make automatic checks skip the target
 - [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
 - `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
 - [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`

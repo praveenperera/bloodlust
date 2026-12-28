@@ -84,7 +84,7 @@ A build with local caches took 26 seconds for the Rust 1.101.0 driver and 24 sec
 
 Each additional host needs a native job for every supported compiler, reviewed standard crate hashes, host-specific rules and a minimal consumer. Linux AArch64 needs its own linker baseline and platform code review. Apple Silicon needs Mach-O library lookup, a deployment target, Developer ID signing and notarization for distribution. Windows needs a port of the Unix process, filesystem and signal handling, DLL discovery and a Windows installer. Only `x86_64-unknown-linux-gnu` has been tested. The glibc floor is checked from ELF requirements, without a test on a glibc 2.17 system.
 
-Include Bloodlust's Apache-2.0 license, applicable copyright and attribution notices, library licenses and notices for statically linked dependencies. Keep the license of bundled native code such as mimalloc. Recheck the archive contents when dependencies change. Distributing a compiler would add its own components and third-party notices.
+Include Bloodlust's Apache-2.0 license, applicable copyright and attribution notices, library licenses and notices for statically linked dependencies. Keep the license of any bundled native code. Recheck the archive contents when dependencies change. Distributing a compiler would add its own components and third-party notices.
 
 ## Evidence for the compiler choice
 

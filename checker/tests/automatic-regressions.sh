@@ -54,6 +54,327 @@ reject() {
 }
 source_file 'let _ = std::time::Instant::now();'
 cargo check -q -p probe
+# separate projects keep the script fingerprints of one case out of the next
+new_project() {
+    unset MODE OUT_DIR CARGO_BIN_NAME
+    mkdir -p "$work/$1"/{.cargo,app/{.cargo,src},sub/.cargo,client/src,helper/src}
+    cp "$work"/{Cargo.lock,expect.json} "$work/$1"/
+    cp "$work/helper/Cargo.toml" "$work/$1"/helper/
+    cd "$work/$1"
+    printf '[workspace]\nmembers=["app"]\nresolver="3"\n' >Cargo.toml
+    printf '[package]\nname="probe"\nedition="2024"\n[dependencies]\nbloodlust={path="%s"}\nhelper={path="../helper"}\n' "$repo" >app/Cargo.toml
+    printf '[package]\nname="client"\nedition="2024"\n[dependencies]\nprobe={path="../app"}\n' >client/Cargo.toml
+    echo 'pub fn call() { probe::run(); }' >client/src/lib.rs
+    printf '#[bloodlust::contract(effects())]\npub fn run() { helper::work(); }\n' >app/src/lib.rs
+    echo 'pub fn work() {}' >helper/src/lib.rs
+    cargo metadata --format-version 1 >/dev/null
+}
+clock_if_bad() {
+    cat >helper/src/lib.rs <<RS
+struct Pick<const BAD: bool>;
+trait Run { fn run(); }
+impl Run for Pick<false> { fn run() {} }
+impl Run for Pick<true> { fn run() { let _ = std::time::Instant::now(); } }
+const BAD: bool = match option_env!("$1") {
+    Some(value) => matches!(value.as_bytes(), b"/bad"),
+    None => false,
+};
+pub fn work() { <Pick<BAD> as Run>::run() }
+RS
+}
+stamp_script() {
+    cat >"$1/build.rs" <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    println!("cargo::rustc-env=BUILD_TIME={stamp}");
+}
+RS
+}
+case ${3:-all} in
+all|stamps|unread)
+    for kind in tracked timestamp; do
+        (
+            new_project "unread-$kind"
+            stamp_script app
+            if [[ $kind == timestamp ]]; then sed -i '/rerun-if-changed/d' app/build.rs; fi
+            cargo bloodlust enable
+            cargo check -p probe || { echo "unread-$kind failed"; exit 1; }
+            cargo check -p probe
+            sed -i 's/helper::work();/let _ = std::time::Instant::now();/' app/src/lib.rs
+            reject "unread-$kind-clock" BL101 cargo check -p probe
+            cargo bloodlust disable
+        )
+    done
+    (
+        new_project binary-path
+        mkdir app/src/bin
+        echo 'fn main() { println!("cargo:rustc-env=GENERATED={}/x.rs", std::env::var("OUT_DIR").unwrap()); }' >app/build.rs
+        echo 'fn main() { println!("{}", env!("GENERATED")); }' >app/src/bin/tool.rs
+        cargo bloodlust enable
+        cargo check -p probe
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|stamps|stamp-read)
+    for package in app helper; do
+        (
+            new_project "read-$package"
+            stamp_script "$package"
+            echo 'pub const T: &str = env!("BUILD_TIME");' >>"$package/src/lib.rs"
+            cargo bloodlust enable
+            reject "read-$package" 'environment variable BUILD_TIME differs.*each build.*workspace root configuration or environment.*cargo bloodlust check' cargo check -p probe
+            cargo bloodlust disable
+        )
+    done
+    ;;
+esac
+case ${3:-all} in
+all|stamps|one-sided)
+    (
+        new_project one-sided
+        cat >app/build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    if std::env::var_os("BLOODLUST_DRIVER_REQUEST").is_some() {
+        println!("cargo::rustc-env=ONLY_INNER=yes");
+    }
+}
+RS
+        cargo bloodlust enable
+        reject one-sided 'environment variable ONLY_INNER differs' cargo check -p probe
+        cargo bloodlust disable
+    )
+    (
+        new_project stamp-config
+        stamp_script app
+        cat >helper/build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(bad)");
+    if std::env::var_os("MODE").is_some() {
+        println!("cargo::rustc-cfg=bad");
+    }
+}
+RS
+        echo 'pub fn work() { #[cfg(bad)] let _ = std::time::Instant::now(); }' >helper/src/lib.rs
+        cargo bloodlust enable
+        reject stamp-config 'environment variable MODE differs' cargo check -p probe --config 'env.MODE="/bad"'
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|stale-script)
+    (
+        new_project stale
+        echo 'fn main() { println!("cargo::rerun-if-changed=build.rs"); }' >helper/build.rs
+        cargo bloodlust enable
+        # only the outer build has seen the previous directive
+        cargo check -p helper
+        echo 'fn main() {}' >helper/build.rs
+        reject stale 'dependency helper.*Run the same command again' cargo check -p probe
+        cargo check -p probe
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|configuration)
+    (
+        new_project configured
+        clock_if_bad MODE
+        cargo bloodlust enable
+        cargo check -p probe
+        reject exported BL101 env MODE=/bad cargo check -p probe
+        cp .cargo/config.toml enabled
+        printf '\n[env]\nMODE="/bad"\n' >>.cargo/config.toml
+        reject shared BL101 cargo check -p probe
+        mv enabled .cargo/config.toml
+        # no crate needs to read this name for the difference to matter
+        reject unknown 'environment variable UNLISTED differs' cargo check -p probe --config 'env.UNLISTED="/private-value"'
+        if grep -F /private-value err; then exit 1; fi
+        for kind in dependency script hidden; do
+            case $kind in
+                script)
+                    cargo bloodlust disable
+                    new_project scripted
+                    cargo bloodlust enable
+                    clock_if_bad SWITCH
+                    cat >helper/build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-env=SWITCH={}", std::env::var("MODE").unwrap_or_default());
+}
+RS
+                    ;;
+                hidden)
+                    cargo bloodlust disable
+                    new_project hidden
+                    cargo bloodlust enable
+                    clock_if_bad MODE
+                    echo 'fn main() { println!("cargo::rustc-env=MODE=/own"); }' >app/build.rs
+                    echo 'const _: () = assert!(matches!(env!("MODE").as_bytes(), b"/own"));' >>app/src/lib.rs
+                    ;;
+            esac
+            reject "$kind-option" 'environment variable MODE differs' cargo check -p probe --config 'env.MODE="/bad"'
+            for dir in sub app; do
+                (
+                    cd "$dir"
+                    printf '[env]\nMODE="/bad"\n' >.cargo/config.toml
+                    reject "$kind-$dir" 'environment variable MODE differs' cargo check -p probe
+                    rm .cargo/config.toml
+                )
+            done
+        done
+        reject hidden-empty 'environment variable MODE differs' cargo check -p probe --config 'env.MODE=""'
+        clock_if_bad OUT_DIR
+        reject configured-output 'environment variable OUT_DIR differs' cargo check -p probe --config 'env.OUT_DIR="/bad"'
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|binary-config)
+    (
+        new_project binary
+        rm app/src/lib.rs
+        clock_if_bad CARGO_BIN_NAME
+        printf '#[bloodlust::contract(effects())]\npub fn run() { helper::work(); }\nfn main() { run(); }\n' >app/src/main.rs
+        sed -i 's/"kind":"lib"/"kind":"bin"/' expect.json
+        cargo bloodlust enable
+        reject configured-binary 'environment variable CARGO_BIN_NAME differs' cargo check -p probe --config 'env.CARGO_BIN_NAME="/bad"'
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|unpaired)
+    (
+        new_project unpaired
+        cargo bloodlust enable
+        # a compiler output directory has a fingerprint too, but is not a script run
+        cat >helper/build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    let compiler = std::env::current_exe().unwrap();
+    println!("cargo::rustc-env=GENERATED={}/file", compiler.parent().unwrap().display());
+}
+RS
+        echo 'pub fn work() { let _ = env!("GENERATED"); }' >helper/src/lib.rs
+        reject unpaired 'GENERATED.*matching build scripts' cargo check -p probe
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|generated)
+    (
+        new_project generated
+        sed -i 's/\["app"\]/["app","client"]/' Cargo.toml
+        echo 'mimalloc="0.1"' >>app/Cargo.toml
+        echo '#[global_allocator] static HEAP: bloodlust::Counting<mimalloc::MiMalloc> = bloodlust::Counting::new(mimalloc::MiMalloc);' >>app/src/lib.rs
+        cp "$repo/Cargo.lock" .
+        cargo metadata --format-version 1 >/dev/null
+        cargo bloodlust enable
+        cat >helper/build.rs <<'RS'
+fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{out}/file.rs"), "fn generated() {}").unwrap();
+    std::fs::write(format!("{out}/second.rs"), "fn second() {}").unwrap();
+    println!("cargo::rustc-env=GENERATED={out}/second.rs");
+    println!("cargo::rustc-link-search=native={out}");
+}
+RS
+        cat >helper/src/lib.rs <<'RS'
+include!(concat!(env!("OUT_DIR"), "/file.rs"));
+include!(env!("GENERATED"));
+pub fn work() { generated(); second(); }
+RS
+        cargo check -p probe
+        cargo check -p client
+        printf 'check:\n\t+cargo check -p probe\n' | make -j2 -f - check
+        sed -i 's/helper::work();/helper::work(); let _ = std::time::Instant::now();/' app/src/lib.rs
+        reject generated BL101 cargo check -p client
+        cargo bloodlust disable
+    )
+    ;;
+esac
+case ${3:-all} in
+all|environment)
+    (
+        unset MODE
+        export LD_LIBRARY_PATH=/caller/lib
+        cp helper/src/lib.rs original
+        cp src/lib.rs original-probe
+        source_file 'helper::work();'
+        clock_unless_script() {
+            cat >helper/src/lib.rs <<RS
+struct Pick<const SCRIPT: bool>;
+trait Run { fn run(); }
+impl Run for Pick<true> { fn run() {} }
+impl Run for Pick<false> { fn run() { let _ = std::time::Instant::now(); } }
+const SCRIPT: bool = match option_env!("$1") {
+    Some(value) => matches!(value.as_bytes(), b"/script"),
+    None => false,
+};
+pub fn work() { <Pick<SCRIPT> as Run>::run() }
+RS
+        }
+        clock_unless_script MODE
+        cargo bloodlust enable
+        reject no-script BL101 cargo check -p probe
+        # the same compiler arguments do not establish that Cargo started the wrapper
+        wrapper=$(jq -r .wrapper .cargo/bloodlust.json)
+        reject parent 'direct child of Cargo' env CARGO_PKG_NAME=probe CARGO_CRATE_NAME=probe \
+            "$wrapper" "$sysroot/bin/rustc" --crate-name probe --crate-type lib --emit metadata \
+            --edition 2024 --out-dir "$work/target/debug/deps" src/lib.rs
+        for input in LD_LIBRARY_PATH unset caller config; do
+            name=MODE
+            case $input in
+                LD_LIBRARY_PATH) name=LD_LIBRARY_PATH ;;
+                unset) unset MODE ;;
+                caller) export MODE=/caller ;;
+                config) unset MODE; printf '\n[env]\nMODE = "/config"\n' >>.cargo/config.toml ;;
+            esac
+            clock_unless_script "$name"
+            cat >build.rs <<RS
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-env=$name=/script");
+    println!("cargo::rustc-env=BLOODLUST_DRIVER=/no/such/driver");
+    println!("cargo::rustc-env=BLOODLUST_CACHE_DIR=/dev/null/cache");
+    println!("cargo::rustc-env=CARGO_HOME=/no/such/home");
+    println!("cargo::rustc-env=PATH=/no/such/path");
+}
+RS
+            source_file 'helper::work();'
+            echo "const _: () = assert!(matches!(env!(\"$name\").as_bytes(), b\"/script\"));" >>src/lib.rs
+            reject "$input-explicit" BL101 "${check[@]}"
+            reject "$input-automatic" BL101 cargo check -p probe
+        done
+        # Cargo must also apply [env] to a dependency's build script and track the same value
+        cat >helper/build.rs <<'RS'
+use std::{env, ffi::OsStr, os::unix::ffi::OsStrExt};
+fn main() {
+    println!("cargo::rerun-if-env-changed=MODE");
+    assert_eq!(env::var("MODE").unwrap(), "/config");
+    assert_eq!(env::var_os(OsStr::from_bytes(b"RAW_\xff")).unwrap().as_bytes(), b"\xfe=x");
+}
+RS
+        echo 'pub fn work() { const { assert!(matches!(env!("MODE").as_bytes(), b"/config")); } }' >helper/src/lib.rs
+        env $'RAW_\xff=\xfe=x' "${check[@]}"
+        jq -e '.report.verdict=="pass"' result.json
+        env $'RAW_\xff=\xfe=x' cargo check -p probe
+        cargo bloodlust disable
+        mv original helper/src/lib.rs
+        mv original-probe src/lib.rs
+        rm build.rs helper/build.rs .cargo/config.toml
+    )
+    ;;
+esac
 case ${3:-all} in
 all|types)
     cp Cargo.toml base

@@ -516,26 +516,33 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
     setup.env("CARGO_TARGET_DIR", "/shared/target");
     setup.env("CARGO_BUILD_BUILD_DIR", "/shared/build");
     setup.env("BLOODLUST_EMIT_MARKERS", "1");
+    setup.env("BLOODLUST_MACHINE_REQUEST", "/another/run");
+    setup.on_compile = format!("env > \"$ROOT/driver-env\"\n{WRITE_REPORT}");
     setup.check().complete(0);
 
-    let driver = setup.path("driver/bloodlust-driver");
-    let driver = driver.to_str().unwrap();
     let sysroot = setup.sysroot();
     let sysroot = sysroot.to_str().unwrap();
     let env = |name: &str| setup.build_env(name).unwrap_or_else(|| panic!("no {name}"));
-    assert_eq!(env("RUSTC_WRAPPER"), driver);
-    assert_eq!(env("CARGO_BUILD_RUSTC_WRAPPER"), driver);
+    let request = env("BLOODLUST_DRIVER_REQUEST");
+    let run = request.strip_suffix("/request.json").unwrap();
+    assert_eq!(env("RUSTC_WRAPPER"), format!("{run}/bloodlust-launch"));
+    assert_eq!(env("CARGO_BUILD_RUSTC_WRAPPER"), env("RUSTC_WRAPPER"));
     assert_eq!(env("RUSTC_WORKSPACE_WRAPPER"), "");
     assert_eq!(env("CARGO_INCREMENTAL"), "0");
     // only the driver knows which unit is judged, so Cargo and its build scripts get no request
     assert_eq!(setup.build_env("BLOODLUST_EMIT_MARKERS"), None);
+    assert_eq!(setup.build_env("BLOODLUST_MACHINE_REQUEST"), None);
     assert_eq!(env("RUSTUP_AUTO_INSTALL"), "0");
     assert_eq!(env("RUSTC"), format!("{sysroot}/bin/rustc"));
     assert_eq!(env("CARGO"), format!("{sysroot}/bin/cargo"));
-    assert_eq!(env("LD_LIBRARY_PATH"), format!("{sysroot}/lib:/inherited"));
+    assert_eq!(env("LD_LIBRARY_PATH"), "/inherited");
+    let driver_env = fs::read_to_string(setup.path("driver-env")).unwrap();
+    assert!(
+        driver_env
+            .lines()
+            .any(|line| line == format!("LD_LIBRARY_PATH={sysroot}/lib:/inherited"))
+    );
 
-    let request = env("BLOODLUST_DRIVER_REQUEST");
-    let run = request.strip_suffix("/request.json").unwrap();
     assert!(run.starts_with(setup.path("runs").to_str().unwrap()));
     let target = PathBuf::from(env("CARGO_TARGET_DIR"));
     assert!(target.starts_with(setup.path("home/.cache/bloodlust")));
@@ -554,6 +561,31 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
          --config build.rustc-workspace-wrapper=\"\" --bin frame-demo --profile release \
          --message-format=json\n"
     )));
+}
+
+#[test]
+fn a_compiler_environment_override_cannot_redirect_a_run() {
+    for name in [
+        "BLOODLUST_DRIVER_REQUEST",
+        "BLOODLUST_MACHINE_REQUEST",
+        "BLOODLUST_EMIT_MARKERS",
+        "BLOODLUST_MARKER_TOOL",
+    ] {
+        let mut setup = Setup::new(&format!("override-{name}"));
+        // Cargo chooses the executable and arguments before applying rustc-env
+        setup.on_build = format!("{name}=changed {BUILD_ONCE}");
+        setup.on_compile = format!("touch \"$ROOT/driver-started\"\n{WRITE_REPORT}");
+        let outcome = setup.check();
+        outcome.tool_failure("the build failed");
+        assert!(
+            outcome
+                .stderr
+                .contains(&format!("compiler setting `{name}` changed")),
+            "{}",
+            outcome.stderr
+        );
+        assert!(!setup.path("driver-started").exists(), "{name}");
+    }
 }
 
 #[test]

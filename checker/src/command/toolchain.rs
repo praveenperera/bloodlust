@@ -2,9 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    env,
-    ffi::OsString,
-    fs, io,
+    env, fs, io,
     path::{self, Path, PathBuf},
     process::Command,
 };
@@ -14,9 +12,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
-    environment::{self, DRIVER, PIN_CARGO, PIN_HOME, PIN_RUSTC},
+    environment::{CargoEnvironment, DRIVER, PIN_CARGO, PIN_HOME, PIN_RUSTC},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
+    unit::RESERVED,
 };
 use crate::policy::{CompilerCommit, HostTriple};
 
@@ -32,6 +31,9 @@ const GUIDE: &str = "https://github.com/praveenperera/bloodlust/blob/master/docs
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ToolchainError {
+    /// Automatic mode must check the same build as its parent
+    #[error("cannot verify parent Cargo: {0}. Run cargo bloodlust check directly")]
+    Parent(io::Error),
     /// The pin compiled into this command is broken
     #[error("the built-in toolchain pin is invalid")]
     InvalidPin(#[source] serde_json::Error),
@@ -172,12 +174,12 @@ impl Pin {
 }
 
 /// Pinned toolchain and driver, verified for this run
-#[derive(Debug)]
 pub(super) struct Toolchain {
+    pub(super) environment: CargoEnvironment,
     pub(super) pin: Pin,
     pub(super) rustc: PathBuf,
     pub(super) cargo: PathBuf,
-    sysroot: PathBuf,
+    pub(super) sysroot: PathBuf,
     pub(super) driver: PathBuf,
 }
 
@@ -187,13 +189,16 @@ impl Toolchain {
         run: &RunDirectory,
         deadline: Deadline,
         compiler: Option<&Path>,
+        environment: CargoEnvironment,
     ) -> Result<Self, ToolchainError> {
         let releases = Releases::load()?;
         let source = match compiler {
-            None => CompilerSource::find(&releases)?,
+            None => CompilerSource::find(&releases, &environment)?,
             Some(path) if path.is_file() => CompilerSource::SearchPath(path.to_owned()),
             Some(path) => CompilerSource::SearchPath(
-                search_path(path).ok_or_else(|| ToolchainError::MissingTool(path.to_owned()))?,
+                environment
+                    .search_path(path)
+                    .ok_or_else(|| ToolchainError::MissingTool(path.to_owned()))?,
             ),
         };
         let candidate = absolute("rustc", source.rustc())?;
@@ -210,11 +215,11 @@ impl Toolchain {
             })
         };
 
-        let version = ask("rustc", Command::new(&candidate).arg("-Vv"))?;
+        let version = ask("rustc", environment.command(&candidate).arg("-Vv"))?;
         let pin = releases.select(&candidate, &version)?;
         let sysroot = ask(
             "rustc",
-            Command::new(&candidate).args(["--print", "sysroot"]),
+            environment.command(&candidate).args(["--print", "sysroot"]),
         )?;
         let sysroot = PathBuf::from(sysroot.trim_end());
 
@@ -231,8 +236,12 @@ impl Toolchain {
             }
         }
 
+        environment
+            .verify_parent(&cargo)
+            .map_err(ToolchainError::Parent)?;
         let toolchain = Self {
-            driver: find_driver(&pin)?,
+            driver: find_driver(&pin, &environment)?,
+            environment,
             pin,
             rustc,
             cargo,
@@ -242,9 +251,14 @@ impl Toolchain {
         toolchain.verify_driver()?;
 
         // a driver without its compiler libraries fails here with a clear cause
-        let mut probe = Command::new(&toolchain.driver);
+        let mut command = toolchain.environment.command(&toolchain.driver);
+        toolchain.apply(&mut command);
+        let mut probe = super::launcher::driver(
+            command,
+            &toolchain.sysroot,
+            toolchain.environment.get("LD_LIBRARY_PATH"),
+        );
         probe.arg(&toolchain.rustc).arg("-vV");
-        toolchain.apply(&mut probe);
         let version = ask(DRIVER_NAME, &mut probe).map_err(|error| {
             ToolchainError::DriverProbe(toolchain.pin.channel.clone(), Box::new(error))
         })?;
@@ -277,11 +291,11 @@ impl Toolchain {
 
     /// Returns the pinned Cargo with the pinned compiler
     pub(super) fn cargo(&self) -> Command {
-        let mut command = Command::new(&self.cargo);
+        let mut command = self.environment.command(&self.cargo);
         self.apply(&mut command);
         // Cargo only sets some variables on primary units and binaries. A dependency
         // must never inherit its caller's identity, even if both have the same name
-        for (name, _) in env::vars_os() {
+        for (name, _) in self.environment.entries() {
             let Some(key) = name.to_str() else { continue };
             if matches!(
                 key,
@@ -307,8 +321,8 @@ impl Toolchain {
     }
 
     pub(super) fn diagnostic_driver(&self, report: &Path) -> Command {
-        let mut command = Command::new(&self.driver);
-        self.apply(&mut command);
+        let mut command = super::launcher::unit_driver(&self.driver, &self.sysroot);
+        // the diagnostic compilation belongs to the outer unit and must see its settings
         command
             .arg("--bloodlust-diagnostics")
             .arg(report)
@@ -317,18 +331,15 @@ impl Toolchain {
     }
 
     fn apply(&self, command: &mut Command) {
-        let mut libraries = OsString::from(self.sysroot.join("lib"));
-        if let Some(inherited) = environment::var("LD_LIBRARY_PATH") {
-            libraries.push(":");
-            libraries.push(inherited);
+        for name in RESERVED {
+            command.env_remove(name);
         }
-
         command
             .env_remove("RUSTC_BOOTSTRAP")
+            .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
             .env("RUSTC", &self.rustc)
             .env("CARGO", &self.cargo)
             .env("SYSROOT", &self.sysroot)
-            .env("LD_LIBRARY_PATH", libraries)
             .env("RUSTUP_AUTO_INSTALL", "0");
     }
 }
@@ -348,15 +359,15 @@ enum CompilerSource {
 }
 
 impl CompilerSource {
-    fn find(releases: &Releases) -> Result<Self, ToolchainError> {
+    fn find(releases: &Releases, environment: &CargoEnvironment) -> Result<Self, ToolchainError> {
         let pin = &releases.primary;
         let not_installed = |searched: String| ToolchainError::NotInstalled {
             channel: pin.channel.clone(),
             searched,
         };
 
-        let cargo = environment::var(PIN_CARGO).map(PathBuf::from);
-        if let Some(rustc) = environment::var(PIN_RUSTC).map(PathBuf::from) {
+        let cargo = environment.var(PIN_CARGO).map(PathBuf::from);
+        if let Some(rustc) = environment.var(PIN_RUSTC).map(PathBuf::from) {
             return if rustc.is_file() {
                 Ok(Self::Explicit { rustc, cargo })
             } else {
@@ -368,7 +379,7 @@ impl CompilerSource {
         }
 
         // a home chosen for the pin must contain it, so a typo cannot select another toolchain
-        if let Some(home) = environment::var(PIN_HOME).map(PathBuf::from) {
+        if let Some(home) = environment.var(PIN_HOME).map(PathBuf::from) {
             return pin
                 .rustc_in(&home)
                 .or_else(|| {
@@ -382,15 +393,16 @@ impl CompilerSource {
         }
 
         // consulting installed toolchains first would bypass rust-toolchain.toml
-        environment::var("RUSTC")
+        environment
+            .var("RUSTC")
             .map(PathBuf::from)
             .map_or_else(
-                || search_path("rustc"),
+                || environment.search_path("rustc"),
                 |path| {
                     if path.is_file() {
                         Some(path)
                     } else {
-                        search_path(&path)
+                        environment.search_path(&path)
                     }
                 },
             )
@@ -405,8 +417,8 @@ impl CompilerSource {
     }
 }
 
-fn find_driver(pin: &Pin) -> Result<PathBuf, ToolchainError> {
-    if let Some(driver) = environment::var(DRIVER).map(PathBuf::from) {
+fn find_driver(pin: &Pin, environment: &CargoEnvironment) -> Result<PathBuf, ToolchainError> {
+    if let Some(driver) = environment.var(DRIVER).map(PathBuf::from) {
         return if driver.is_file() {
             absolute(DRIVER_NAME, &driver)
         } else {
@@ -426,16 +438,10 @@ fn find_driver(pin: &Pin) -> Result<PathBuf, ToolchainError> {
         .with_file_name(&name);
     let driver = Some(sibling)
         .filter(|driver| driver.is_file())
-        .or_else(|| search_path(&name))
+        .or_else(|| environment.search_path(&name))
         .ok_or_else(|| ToolchainError::MissingDriver(pin.channel.clone()))?;
 
     absolute(DRIVER_NAME, &driver)
-}
-
-pub(super) fn search_path(tool: impl AsRef<Path>) -> Option<PathBuf> {
-    env::split_paths(&environment::var("PATH")?)
-        .map(|directory| directory.join(&tool))
-        .find(|candidate| candidate.is_file())
 }
 
 /// Cargo runs compilers from other directories, so no path may depend on the current one

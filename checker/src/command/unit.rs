@@ -1,8 +1,11 @@
 //! Cargo's compiler arguments, shared by the analysis and project wrappers
 
 use std::{
+    env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -12,6 +15,22 @@ use crate::{
     policy::{PackageName, Target, TargetKind},
     report::DriverRequest,
 };
+
+// the command must clear and check every private name, including those it sets after Cargo
+macro_rules! private_settings {
+    ($($shared:path),+; $($(#[$doc:meta])* $name:ident = $value:literal;)+) => {
+        $($(#[$doc])* pub const $name: &str = $value;)+
+        pub(super) const RESERVED: &[&str] = &[$($shared,)+ $($name,)+];
+    };
+}
+
+private_settings! {
+    crate::report::REQUEST_ENV, crate::machine::MACHINE_REQUEST_ENV, crate::report::EMIT_MARKERS_ENV;
+    /// Attribute namespace for marker expansion
+    MARKER_TOOL = "BLOODLUST_MARKER_TOOL";
+    /// Crate library path saved across exec, empty for absent or prefixed with `=` for present
+    DRIVER_LIB = "BLOODLUST_DRIVER_LIB";
+}
 
 /// How Cargo separates the selected targets from dependencies of host tools
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,6 +55,14 @@ impl Requests {
             Self::Many(requests) => requests,
         }
     }
+}
+
+/// A crate's environment can contain secrets and non-UTF-8 bytes
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompilerInputs {
+    pub(super) arguments: Vec<String>,
+    pub(super) environment: Vec<(OsString, [u8; 32])>,
 }
 
 /// Options that identify a Cargo compilation
@@ -155,11 +182,16 @@ impl UnitOptions {
             && !self.emit.iter().any(|kind| kind == "link")
     }
 
-    /// Saves the arguments of the selected invocation beside its report
+    /// Saves the selected invocation after restoring Cargo's library path
     pub fn record(&self, report: &Path) -> io::Result<()> {
-        let file = fs::File::create_new(report.with_extension("arguments.json"))?;
-        serde_json::to_writer(file, &self.arguments)?;
-        Ok(())
+        let inputs = CompilerInputs {
+            arguments: self.arguments.clone(),
+            environment: env::vars_os()
+                .map(|(name, value)| (name, *blake3::hash(value.as_bytes()).as_bytes()))
+                .collect(),
+        };
+        fs::File::create_new(report.with_extension("inputs.json"))?
+            .write_all(&serde_json::to_vec(&inputs)?)
     }
 
     /// Cargo omits the crate type when it checks the target as a test harness
@@ -167,10 +199,14 @@ impl UnitOptions {
         self.test && self.types.is_empty() && self.is_check()
     }
 
+    /// Crate name from the compiler arguments, independent of the package environment
+    pub(super) fn has_crate_name(&self, target: &Target) -> bool {
+        self.name.as_deref() == Some(&target.name.as_str().replace('-', "_"))
+    }
+
     /// Whether this unit has the reviewed package and Rust crate name
     pub fn named(&self, package: Option<&str>, reviewed: &PackageName, target: &Target) -> bool {
-        package == Some(reviewed.as_str())
-            && self.name.as_deref() == Some(&target.name.as_str().replace('-', "_"))
+        package == Some(reviewed.as_str()) && self.has_crate_name(target)
     }
 
     /// Whether any requested output matches the reviewed Cargo target

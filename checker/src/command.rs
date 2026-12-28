@@ -30,6 +30,7 @@ mod config;
 mod diagnostics;
 mod environment;
 mod executable;
+mod launcher;
 mod messages;
 mod obligations;
 mod output;
@@ -139,6 +140,9 @@ impl From<&CheckReport> for CheckStatus {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CommandError {
+    /// Cargo could not start the verified driver for this unit
+    #[error("cannot launch bloodlust-driver: {0}")]
+    Launcher(io::Error),
     /// Automatic checks cannot be configured or run
     #[error("automatic check: {0}")]
     Automatic(String),
@@ -261,6 +265,9 @@ pub enum CommandError {
 ///
 /// Fails when no judgment could be made. A `check` also records the failure in its result file
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, CommandError> {
+    if let Some(path) = launcher::path() {
+        return Err(CommandError::Launcher(launcher::exec(&path, args)));
+    }
     match arguments::parse(args) {
         Ok(Invocation::Enable(expect)) => automatic::enable(expect),
         Ok(Invocation::Disable) => automatic::disable(),
@@ -314,7 +321,7 @@ fn check(arguments: &CheckArguments) -> Result<CheckReport, CommandError> {
 fn judge(
     session: &Session<'_>,
     reviewed: &ExpectationFile,
-    outer: Option<&unit::UnitOptions>,
+    outer: Option<&automatic::OuterUnit>,
 ) -> Result<CheckReport, CommandError> {
     let unit = &session.plan.units[0];
     require_same(
@@ -410,10 +417,18 @@ impl<'a> Session<'a> {
     }
 
     fn open_for(selection: &'a Selection, compiler: Option<&Path>) -> Result<Self, CommandError> {
-        environment::reject_wrappers()?;
+        let environment = match compiler {
+            Some(_) => environment::CargoEnvironment::parent().map_err(|error| {
+                CommandError::Automatic(format!(
+                    "cannot read the parent Cargo environment from /proc: {error}. Run cargo bloodlust check directly"
+                ))
+            })?,
+            None => environment::CargoEnvironment::current(),
+        };
+        environment.reject_wrappers()?;
         let deadline = Deadline::after(selection.timeout);
-        let run = RunDirectory::create()?;
-        let toolchain = Toolchain::discover(&run, deadline, compiler)?;
+        let run = RunDirectory::create(&environment)?;
+        let toolchain = Toolchain::discover(&run, deadline, compiler, environment)?;
         let plan = BuildPlan::resolve(selection, &toolchain, &run, deadline)?;
 
         Ok(Self {
@@ -432,7 +447,7 @@ impl<'a> Session<'a> {
 
     fn analyze_for(
         &self,
-        outer: Option<&unit::UnitOptions>,
+        outer: Option<&automatic::OuterUnit>,
     ) -> Result<analysis::Analysis, AnalysisError> {
         if self.plan.units.is_empty() {
             return Ok(analysis::Analysis::default());

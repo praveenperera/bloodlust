@@ -5,8 +5,9 @@ pub(super) use dependencies::compare;
 mod project;
 
 use std::{
+    collections::BTreeMap,
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt::Display,
     fs::File,
     io::BufReader,
@@ -25,6 +26,7 @@ use super::{
     describe_target, judge, read_expectation, require_same,
     run_directory::RunDirectory,
     summary,
+    unit::UnitOptions,
 };
 use crate::{
     policy::{ExpectationFile, Profile, TargetKind},
@@ -56,13 +58,27 @@ impl Selection {
     }
 }
 
+/// Only the original compiler and the comparison of unit inputs use these values
+struct UnitEnvironment(BTreeMap<OsString, OsString>);
+
+impl UnitEnvironment {
+    fn get(&self, name: &str) -> Option<&OsStr> {
+        self.0.get(OsStr::new(name)).map(OsString::as_os_str)
+    }
+}
+
+pub(super) struct OuterUnit {
+    pub(super) options: UnitOptions,
+    environment: UnitEnvironment,
+}
+
 pub(super) fn wrap(compiler: PathBuf, args: Vec<OsString>) -> Result<CheckStatus, CommandError> {
     let mut original = Command::new(&compiler);
     original.args(&args);
-    let Some(package) = env::var_os("CARGO_PKG_NAME") else {
+    if env::var_os("CARGO_PKG_NAME").is_none() {
         return Err(settings(original.exec()));
-    };
-    match check(&mut original, &args, package.to_str()) {
+    }
+    match check(&mut original, &args) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => Err(settings(original.exec())),
         Err(error) => Ok(failure(&mut original, &error, None)),
@@ -116,19 +132,25 @@ fn diagnostic(message: &str) {
     eprintln!("{value}");
 }
 
-fn check(
-    original: &mut Command,
-    args: &[OsString],
-    package: Option<&str>,
-) -> Result<Option<CheckStatus>, CommandError> {
-    let options = super::unit::UnitOptions::parse(args).map_err(settings)?;
+fn check(original: &mut Command, args: &[OsString]) -> Result<Option<CheckStatus>, CommandError> {
+    let options = UnitOptions::parse(args).map_err(settings)?;
     if !options.is_check() {
         return Ok(None);
     }
     let (root, project) = Project::load().map_err(settings)?;
-    if !options.named(package, &project.package, &project.target) {
+    // a script can change CARGO_PKG_NAME. Only the compiler input can rule out a namesake
+    if !options.has_crate_name(&project.target) {
         return Ok(None);
     }
+    let outer = OuterUnit {
+        options,
+        environment: UnitEnvironment(env::vars_os().collect()),
+    };
+    let options = &outer.options;
+    let package = outer
+        .environment
+        .get("CARGO_PKG_NAME")
+        .and_then(OsStr::to_str);
     let source = options
         .source
         .as_deref()
@@ -137,7 +159,7 @@ fn check(
     // actual units. Resolve those again below in case the target moved
     if let Some(known) = &project.source
         && std::path::absolute(source).map_err(settings)? != *known
-        && env::var_os("CARGO_CRATE_NAME").is_none()
+        && outer.environment.get("CARGO_CRATE_NAME").is_none()
     {
         return Ok(None);
     }
@@ -170,6 +192,11 @@ fn check(
         // an example and a binary can share both their crate name and their crate type
         return Ok(None);
     }
+    if package != Some(project.package.as_str()) {
+        return Err(settings(
+            "CARGO_PKG_NAME differs from the reviewed package. Remove the conflicting rustc-env directive",
+        ));
+    }
     if !options.selects(package, &project.package, &project.target) {
         return Err(settings("unrecognized crate type for the reviewed target"));
     }
@@ -178,7 +205,7 @@ fn check(
     {
         return Err(settings("only the compiler host can be checked"));
     }
-    let report = match judge(&session, &reviewed, Some(&options)) {
+    let report = match judge(&session, &reviewed, Some(&outer)) {
         Ok(report) => report,
         Err(error) => return Ok(Some(failure(original, &error, Some(&session.run)))),
     };

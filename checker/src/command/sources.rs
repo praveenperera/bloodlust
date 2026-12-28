@@ -9,7 +9,6 @@ use std::{
 use cargo_metadata::{Metadata, Package, PackageId, TargetKind};
 
 use super::{
-    environment,
     process::{self, Deadline},
     run_directory::RunDirectory,
     toolchain::Toolchain,
@@ -44,9 +43,11 @@ impl Sources {
         run: &RunDirectory,
         deadline: Deadline,
     ) -> Self {
-        let registry = environment::var("CARGO_HOME")
+        let registry = toolchain
+            .environment
+            .var("CARGO_HOME")
             .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(environment::var("HOME")?).join(".cargo")))
+            .or_else(|| Some(PathBuf::from(toolchain.environment.var("HOME")?).join(".cargo")))
             .and_then(|home| home.join("registry/src").canonicalize().ok());
         let origins = metadata
             .packages
@@ -161,6 +162,11 @@ impl Sources {
 
     pub(super) fn supplies_runtime(&self, id: &PackageId) -> bool {
         self.runtime_inputs.contains(id) || !self.origins.contains_key(id)
+    }
+
+    // only a known package name can rule out the driver's runtime version check
+    pub(super) fn may_be_runtime(&self, id: &PackageId) -> bool {
+        self.names.get(id).is_none_or(|name| name == "bloodlust")
     }
 
     pub(super) fn reuse(&self, id: &PackageId) -> Reuse {

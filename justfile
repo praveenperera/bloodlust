@@ -347,6 +347,7 @@ _checker-matrix:
     sysroot=$({{ pin_env }} rustc +{{ pin_channel }} --print sysroot)
     bash checker/tests/automatic.sh "$out/debug" "$sysroot"
     bash checker/tests/automatic-regressions.sh "$out/debug" "$sysroot"
+    bash checker/tests/driver-start.sh "$out/debug" "$sysroot"
     if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
         echo "error: the matrix of consumers did not run completely" >&2
         exit 1

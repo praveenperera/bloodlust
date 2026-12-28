@@ -1,6 +1,14 @@
 //! Variables that the command reads, and those that would change what it analyzes
 
-use std::{env, ffi::OsString};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::parent_id},
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use thiserror::Error;
 
@@ -52,12 +60,115 @@ pub(super) fn var(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|value| !value.is_empty())
 }
 
-/// Only the project wrapper can check inherited flags against the outer compilation
-pub(super) fn reject_wrappers() -> Result<(), EnvironmentError> {
-    if let Some(name) = WRAPPERS.into_iter().find(|name| var(name).is_some()) {
-        return Err(EnvironmentError::WrapperConflict(name));
+/// Inputs to Cargo before it applies project configuration or runs any build script
+pub(super) struct CargoEnvironment {
+    values: BTreeMap<OsString, OsString>,
+    parent_exe: Option<PathBuf>,
+}
+
+impl CargoEnvironment {
+    pub(super) fn current() -> Self {
+        Self {
+            values: env::vars_os().collect(),
+            parent_exe: None,
+        }
     }
-    Ok(())
+
+    // Cargo starts its workspace wrapper directly. A unit can replace even CARGO and PATH
+    pub(super) fn parent() -> io::Result<Self> {
+        let parent = PathBuf::from(format!("/proc/{}", parent_id()));
+        let exe = parent.join("exe");
+        if fs::read_link(&exe)?.file_name() != Some(OsStr::new("cargo")) {
+            return Err(io::Error::other(
+                "the workspace wrapper must be a direct child of Cargo",
+            ));
+        }
+        let bytes = fs::read(parent.join("environ"))?;
+        let values = parse(&bytes)?;
+        Ok(Self {
+            values,
+            parent_exe: Some(exe),
+        })
+    }
+
+    pub(super) fn verify_parent(&self, cargo: &Path) -> io::Result<()> {
+        if let Some(exe) = &self.parent_exe {
+            let parent = fs::metadata(exe)?;
+            let expected = fs::metadata(cargo)?;
+            if (parent.dev(), parent.ino()) != (expected.dev(), expected.ino()) {
+                return Err(io::Error::other(
+                    "the wrapper's parent is not the Cargo of the verified toolchain",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&OsStr> {
+        self.values.get(OsStr::new(name)).map(OsString::as_os_str)
+    }
+
+    pub(super) fn var(&self, name: &str) -> Option<&OsStr> {
+        self.get(name).filter(|value| !value.is_empty())
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&OsString, &OsString)> {
+        self.values.iter()
+    }
+
+    pub(super) fn command(&self, path: &Path) -> Command {
+        let mut command = Command::new(path);
+        command.env_clear().envs(&self.values);
+        command
+    }
+
+    // command() starts from env_clear(), so get_envs includes the full child environment
+    pub(super) fn changes(&self, command: &Command) -> BTreeSet<OsString> {
+        let child: BTreeMap<_, _> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        self.values
+            .keys()
+            .map(OsString::as_os_str)
+            .chain(child.keys().copied())
+            .filter(|name| {
+                self.values.get(*name).map(OsString::as_os_str) != child.get(name).copied()
+            })
+            .map(OsStr::to_owned)
+            .collect()
+    }
+
+    pub(super) fn search_path(&self, tool: impl AsRef<Path>) -> Option<PathBuf> {
+        env::split_paths(self.var("PATH")?)
+            .map(|directory| directory.join(&tool))
+            .find(|candidate| candidate.is_file())
+    }
+
+    pub(super) fn reject_wrappers(&self) -> Result<(), EnvironmentError> {
+        if let Some(name) = WRAPPERS.into_iter().find(|name| self.var(name).is_some()) {
+            return Err(EnvironmentError::WrapperConflict(name));
+        }
+        Ok(())
+    }
+}
+
+fn parse(bytes: &[u8]) -> io::Result<BTreeMap<OsString, OsString>> {
+    let invalid = || io::Error::other("invalid or incomplete Cargo environment");
+    let mut values = BTreeMap::new();
+    for entry in bytes
+        .strip_suffix(&[0])
+        .ok_or_else(invalid)?
+        .split(|&b| b == 0)
+    {
+        let at = entry.iter().position(|&b| b == b'=').ok_or_else(invalid)?;
+        let name = OsStr::from_bytes(&entry[..at]);
+        let value = OsStr::from_bytes(&entry[at + 1..]);
+        if name.is_empty() || values.insert(name.to_owned(), value.to_owned()).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(values)
 }
 
 pub(super) fn reject_flags() -> Result<(), EnvironmentError> {
