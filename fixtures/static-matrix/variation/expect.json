@@ -3656,6 +3656,66 @@
           "kind": "deterministic"
         }
       ]
+    },
+    {
+      "path": "crate::cell_view",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::cast_load",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::fence",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::static_pointer",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::box_round_trip",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
     }
   ]
 }

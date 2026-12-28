@@ -74,7 +74,6 @@ pub(super) fn reviewed_paths() -> impl Iterator<Item = &'static str> {
         .chain(PASSES_ON)
         .map(|(name, _)| *name)
         .chain(STORAGE_REPORTS.iter().copied())
-        .chain(RAW_EXCHANGE.iter().copied())
         .chain(ERASED_STORAGE.iter().copied())
         .chain(STORAGE_ERRORS.iter().copied())
 }
@@ -104,9 +103,7 @@ const ADDRESS: &[Exposure] = &[Exposure::Address];
 const ORDER: &[Exposure] = &[Exposure::Order];
 const BYTES: &[Exposure] = &[Exposure::Bytes];
 const INTRINSIC: &[Exposure] = &[Exposure::Intrinsic];
-const SHARED: &[Exposure] = &[Exposure::Shared];
 const FAILURE: &[Exposure] = &[Exposure::Failure];
-const FIELD: &[Exposure] = &[Exposure::Field];
 
 /// A position in a sequence, or how many elements without a size are left, kept as an address
 const POSITION: &[Exposure] = &[Exposure::Address, Exposure::Order, Exposure::Bytes];
@@ -123,32 +120,6 @@ macro_rules! reviews {
 /// None of them compares two elements itself. They use the function of the caller for that, or a
 /// trait method, and both get their own review
 const KEEPS: &[(&str, &[Exposure])] = reviews! {
-    FIELD => {
-        // moves one field, or one element of the field, under its own type
-        "<alloc::collections::binary_heap::Hole as core::ops::drop::Drop>": drop;
-        "<alloc::collections::btree::map::BTreeMap as core::clone::Clone>::clone": clone_subtree;
-        "alloc::collections::btree::navigate::LazyLeafRange": init_front, init_back;
-        "alloc::collections::btree::node::InternalNode": new;
-        "alloc::collections::btree::node::NodeRef": into_key_val_mut_at;
-        "alloc::raw_vec::RawVec": into_box;
-        "alloc::rcs::rc::Rc": try_unwrap;
-        "alloc::vec::Vec": into_boxed_slice;
-        "<alloc::vec::Vec as core::iter::traits::collect::IntoIterator>": into_iter;
-        // access to the end pointer or the count of zero-size elements
-        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next, size_hint, fold;
-        "core::slice::iter::Iter": post_inc_start, pre_dec_end;
-        "<core::slice::iter::Iter as core::iter::traits::iterator::Iterator>": nth;
-        // the pointer stays in its field, including when put in a borrow guard
-        "core::cell::Cell": get, replace;
-        "core::cell::RefCell": try_borrow, try_borrow_mut;
-        // the atomic field has its own shared-storage finding except under unique access
-        "core::sync::atomic::Atomic": as_ptr, get_mut, load;
-        "hashbrown::raw::RawTable": into_allocation;
-        "core::mem::maybe_uninit::MaybeUninit": assume_init_drop;
-        "std::sync::once_lock::OnceLock": get_unchecked;
-        "std::sync::poison::rwlock::RwLockReadGuard": new;
-        "<std::sync::poison::mutex::MutexGuard as core::ops::deref::Deref>": deref;
-    }
     FAILURE => {
         // refusal goes to handle_error or handle_alloc_error, never to the caller
         "alloc::raw_vec::RawVecInner": with_capacity, with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
@@ -217,25 +188,11 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         // the compiler picks one of two ways to write the same value
         "<[] as core::slice::specialize::SpecFill>": spec_fill;
     }
-    // the caller owns the storage, so no other thread can reach an atomic in it
-    SHARED => {
-        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next;
-        "alloc::vec::Vec": pop, as_mut_slice;
-        "<alloc::vec::into_iter::IntoIter as core::ops::drop::Drop>": drop;
-        "<alloc::vec::Vec as core::ops::drop::Drop>": drop;
-        "core::cell::Cell": replace, swap;
-        "core::mem": replace, swap;
-        "core::sync::atomic::Atomic": get_mut;
-    }
     BYTES => {
         // elements move through storage that may be empty, and no byte is read as a number
         "core::ptr::swap_nonoverlapping": runtime;
         "core::slice::rotate": ptr_rotate, ptr_rotate_memmove;
         "core::slice::sort::stable::AlignedStorage": as_uninit_slice_mut;
-        // these build or give up an atomic that the caller owns. A shared one from a pointer is
-        // judged where it is read
-        "core::sync::atomic::Atomic":
-            from_mut, from_mut_slice, from_ptr, get_mut_slice, into_inner, new;
         // the storage of a collection holds only elements of its own type. It loses that type for
         // the allocator, whose implementation is judged where it is called
         "<alloc::boxed::Box as core::clone::Clone>": clone;
@@ -281,10 +238,6 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
 
 /// Functions that only move, compare or convert one pointer, or check a rule about it
 const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
-    FIELD => {
-        "core::cell::UnsafeCell": get;
-        "core::mem::maybe_uninit::MaybeUninit": as_mut_ptr;
-    }
     ADDRESS => {
         "core::num::nonzero::NonZero": new, new_unchecked;
         "core::ptr::const_ptr::_": addr, is_aligned, is_aligned_to;
@@ -316,16 +269,6 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
             byte_add, byte_sub, cast, with_metadata_of, wrapping_byte_add, wrapping_byte_sub;
         "core::ptr::non_null::NonNull": as_ptr, cast, new_unchecked;
     }
-    SHARED => {
-        // the library ships with this inlined into the next one
-        "core::cell::UnsafeCell": get;
-        "core::sync::atomic::Atomic": as_ptr;
-        // reading or dropping a whole value requires access to its storage
-        "core::ptr": read, read_unaligned, drop_in_place;
-        "core::ptr::const_ptr::_": read;
-        "core::ptr::mut_ptr::_": read, drop_in_place;
-        "core::ptr::non_null::NonNull": read;
-    }
     INTRINSIC => {
         "core::ptr::const_ptr::_":
             wrapping_add, wrapping_byte_add, wrapping_byte_sub, wrapping_offset, wrapping_sub;
@@ -333,9 +276,6 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
             wrapping_add, wrapping_byte_add, wrapping_byte_sub, wrapping_offset, wrapping_sub;
     }
 };
-
-/// Inlining can remove the raw borrow in replace, and the runtime swap works on bytes
-const RAW_EXCHANGE: &[&str] = &["core::ptr::replace", "core::ptr::swap_nonoverlapping"];
 
 /// Functions whose result says how much storage is left, apart from those with an error type
 const STORAGE_REPORTS: &[&str] = &[
@@ -405,6 +345,16 @@ impl<'tcx> RuleBook<'tcx> {
         let Some(key) = self.trusted_key(id) else {
             return Frame::Shows;
         };
+        // in these pinned libraries field pointers stay within typed storage or lead to a
+        // payload beside numeric counters. A valid plain access cannot read uninitialized padding
+        if exposure == Exposure::Field
+            && matches!(
+                self.tcx.crate_name(id.krate).as_str(),
+                "core" | "alloc" | "std" | "hashbrown" | "bloodlust"
+            )
+        {
+            return Frame::Keeps;
+        }
         // these end the process when unsafe code broke a rule, and have no other result
         let is_check = self.origin(id.krate) == Origin::Standard
             && key.ends_with("::precondition_check")
@@ -444,16 +394,6 @@ impl<'tcx> RuleBook<'tcx> {
             }
             _ => Exposures::default(),
         }
-    }
-
-    /// Returns the element type before a raw exchange loses its origin or type
-    pub(in crate::driver) fn exchanged(&self, instance: Instance<'tcx>) -> Option<Ty<'tcx>> {
-        let InstanceKind::Item(id) = instance.def else {
-            return None;
-        };
-        RAW_EXCHANGE
-            .contains(&self.trusted_key(id)?.as_str())
-            .then(|| instance.args.type_at(0))
     }
 
     /// Returns whether a call hands storage without its type to an allocator of a user

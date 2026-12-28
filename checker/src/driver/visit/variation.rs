@@ -8,13 +8,12 @@
 use std::collections::HashSet;
 
 use bloodlust_checker::graph::{Fact, Observation, Site, Unknown, UnknownDimension, UnknownReason};
-use bloodlust_checker::report::CallerOperation;
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{
-        AssertKind, BasicBlock, BinOp, Body, BorrowKind, CastKind, Const, ConstOperand, ConstValue,
-        Location, NonDivergingIntrinsic, Operand, Place, PlaceElem, Rvalue, SourceScope, Statement,
-        StatementKind, Terminator, TerminatorKind, UnOp,
+        AssertKind, BasicBlock, BinOp, Body, CastKind, Const, ConstOperand, ConstValue, Location,
+        Operand, Place, PlaceElem, Rvalue, SourceScope, Statement, StatementKind, Terminator,
+        TerminatorKind, UnOp,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::{PlaceContext, Visitor},
     },
@@ -22,49 +21,23 @@ use rustc_middle::{
 };
 use rustc_span::Span;
 
-use super::{
-    BodyVisit, Operation, Uses, printed, printed_path,
-    shapes::{AtomicStorage, Shape, is_atomic},
-};
+use super::{BodyVisit, Operation, Uses, printed, printed_path, shapes::Shape};
 use crate::driver::{
     rules::exposures::{Exposure, Exposures, Frame},
     walk::Walker,
 };
 
-/// Something that one statement shows, in the words of a report
-enum Shown<'tcx> {
-    Source(Exposure, String),
-    Raw(Access, Ty<'tcx>),
-}
-
-/// An operation that requires exclusive access if the storage holds an atomic
-enum Access {
-    Copy,
-    Borrow,
-    Exchange,
-}
-
-impl Access {
-    fn describe(&self, value: &str) -> String {
-        match self {
-            Self::Copy => format!("copy of {value}"),
-            Self::Borrow => format!("mutable reference to {value} from a raw pointer"),
-            Self::Exchange => format!("raw exchange of {value}"),
-        }
-    }
-}
-
 /// Collects what the operands of one statement or terminator show
 struct Operands<'b, 'a, 'tcx> {
     visit: &'b BodyVisit<'a, 'tcx>,
     body: &'b Body<'tcx>,
-    shown: Vec<Shown<'tcx>>,
+    shown: Vec<(Exposure, String)>,
     constants: Vec<ConstOperand<'tcx>>,
 }
 
 impl<'tcx> Operands<'_, '_, 'tcx> {
     fn show(&mut self, exposure: Exposure, operation: impl Into<String>) {
-        self.shown.push(Shown::Source(exposure, operation.into()));
+        self.shown.push((exposure, operation.into()));
     }
 
     fn shape(&self, ty: Ty<'tcx>) -> Shape<'tcx> {
@@ -100,11 +73,6 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
             | CastKind::Subtype
             | CastKind::PointerCoercion(..) => {}
         }
-    }
-
-    /// Judges a copy of storage behind a pointer, which can be shared with another thread
-    fn copied(&mut self, ty: Ty<'tcx>) {
-        self.shown.push(Shown::Raw(Access::Copy, ty));
     }
 
     /// Returns whether a number only ends in an assertion that the compiler added for the debug
@@ -214,14 +182,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         match value {
             Rvalue::Cast(kind, operand, target) => self.cast(kind, operand, *target),
             Rvalue::BinaryOp(op, operands) => self.binary(*op, &operands.0),
-            // a raw pointer does not prove ownership, even if the next operation takes &mut
-            Rvalue::Ref(_, BorrowKind::Mut { .. }, place)
-                if place.is_indirect() && self.body.local_decls[place.local].ty.is_raw_ptr() =>
-            {
-                let tcx = self.visit.walker.tcx;
-                let ty = place.ty(&self.body.local_decls, tcx).ty;
-                self.shown.push(Shown::Raw(Access::Borrow, ty));
-            }
             // a raw pointer can leave any enclosing field without another cast
             Rvalue::RawPtr(_, place) => {
                 let tcx = self.visit.walker.tcx;
@@ -231,10 +191,7 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
                         if self
                             .visit
                             .instantiate((owner, field))
-                            .is_none_or(|(owner, field)| {
-                                // Atomic has a single field, judged separately as shared storage
-                                !is_atomic(tcx, owner) && self.shape(owner) != self.shape(field)
-                            })
+                            .is_none_or(|(owner, field)| self.shape(owner) != self.shape(field))
                         {
                             self.show(
                                 Exposure::Field,
@@ -274,10 +231,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             let tcx = self.visit.walker.tcx;
             let owner = place.ty(&self.body.local_decls, tcx).ty;
             let owner = self.visit.instantiate(owner).unwrap_or(owner);
-            // a plain read of this storage finds what another thread left there
-            if is_atomic(tcx, owner) {
-                self.show(Exposure::Shared, "storage of an atomic");
-            }
             if let ty::Adt(adt, args) = *owner.kind()
                 && adt.is_union()
                 && !tcx.is_lang_item(adt.did(), LangItem::MaybeUninit)
@@ -295,45 +248,6 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             }
         }
         self.super_projection_elem(place, element, context, location);
-    }
-
-    fn visit_operand(&mut self, operand: &Operand<'tcx>, location: Location) {
-        // no atomic is `Copy`, so only unsafe code gets a second one out of the same storage
-        if let Operand::Copy(place) = operand
-            && place.is_indirect()
-        {
-            self.copied(place.ty(&self.body.local_decls, self.visit.walker.tcx).ty);
-        }
-        self.super_operand(operand, location);
-    }
-
-    fn visit_statement(&mut self, statement: &Statement<'tcx>, location: Location) {
-        if let StatementKind::Intrinsic(operation) = &statement.kind
-            && let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**operation
-            && let Some(ty) = copy
-                .src
-                .ty(&self.body.local_decls, self.visit.walker.tcx)
-                .builtin_deref(true)
-        {
-            self.copied(ty);
-        }
-        self.super_statement(statement, location);
-    }
-
-    fn visit_terminator(&mut self, terminator: &Terminator<'tcx>, location: Location) {
-        let tcx = self.visit.walker.tcx;
-        if let Some((id, args)) = match &terminator.kind {
-            TerminatorKind::Call { func, .. } => func.const_fn_def(),
-            _ => None,
-        } && let Some(intrinsic) = tcx.intrinsic(id)
-            && matches!(
-                intrinsic.name.as_str(),
-                "copy" | "copy_nonoverlapping" | "read_via_copy" | "typed_swap_nonoverlapping"
-            )
-        {
-            self.copied(args.type_at(0));
-        }
-        self.super_terminator(terminator, location);
     }
 
     fn visit_const_operand(&mut self, constant: &ConstOperand<'tcx>, _: Location) {
@@ -415,23 +329,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
 
     fn record_sources(
         &mut self,
-        shown: Vec<Shown<'tcx>>,
+        shown: Vec<(Exposure, String)>,
         constants: Vec<ConstOperand<'tcx>>,
         span: Span,
     ) {
-        for source in shown {
-            match source {
-                Shown::Source(exposure, operation) => {
-                    let site = self.walker.locate(span, Operation::Source(exposure));
-                    self.expose(exposure, operation, site);
-                }
-                Shown::Raw(access, ty) => {
-                    let site = self
-                        .walker
-                        .locate(span, Operation::Source(Exposure::Shared));
-                    self.raw_access(access, self.instantiate(ty), site);
-                }
-            }
+        for (exposure, operation) in shown {
+            let site = self.walker.locate(span, Operation::Source(exposure));
+            self.expose(exposure, operation, site);
         }
         for constant in constants {
             let raw = constant.const_;
@@ -458,35 +362,6 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     self.missing_source(UnknownReason::UnresolvedGeneric, operation, site);
                 }
             }
-        }
-    }
-
-    /// A caller supplies the layout of a parameter, but cannot hide an atomic in another field
-    fn raw_access(&mut self, access: Access, ty: Option<Ty<'tcx>>, site: Option<Site>) {
-        if self.keeps(Exposure::Shared) {
-            return;
-        }
-        let tcx = self.walker.tcx;
-        let caller = self.walker.caller(self.context);
-        let storage = ty.map(|ty| {
-            AtomicStorage::of(tcx, self.walker.env(self.context), ty, |field| {
-                caller.is_some_and(|(_, caller)| caller.supplies_storage(tcx, field))
-            })
-        });
-        match (storage, ty, caller) {
-            (Some(AtomicStorage::Plain), _, _) => {}
-            (Some(AtomicStorage::Present), _, _) => {
-                self.observe_source(Fact::MayVary, access.describe("an atomic"), site)
-            }
-            (Some(AtomicStorage::Caller), Some(ty), Some((root, caller))) => {
-                let operation = access.describe(&caller.display(tcx, ty));
-                self.walker.record(root, CallerOperation::Call(operation));
-            }
-            _ => self.missing_source(
-                UnknownReason::UnsupportedOperation,
-                access.describe("unresolved storage"),
-                site,
-            ),
         }
     }
 
@@ -577,9 +452,6 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             self.missing_source(UnknownReason::UnsupportedOperation, operation, site.clone());
         }
         let env = self.walker.env(self.context);
-        if let Some(ty) = self.walker.rules.exchanged(callee) {
-            self.raw_access(Access::Exchange, Some(ty), site.clone());
-        }
         if let Some(operation) = self.walker.rules.returns_failure(env, callee) {
             let caller = self.frames.first().copied().unwrap_or(self.instance);
             // a library function that reports the failure is judged in turn at its own call

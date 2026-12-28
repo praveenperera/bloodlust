@@ -37,7 +37,6 @@ pub struct Caller<'tcx> {
     pub env: TypingEnv<'tcx>,
     /// Distinct operations encountered in this context
     pub operations: BTreeSet<CallerOperation>,
-    deterministic: bool,
     required: HashSet<TraitRef<'tcx>>,
     display_args: GenericArgs<'tcx>,
     callback_params: HashMap<DefId, ty::GenericArg<'tcx>>,
@@ -45,7 +44,7 @@ pub struct Caller<'tcx> {
 
 impl<'tcx> Caller<'tcx> {
     /// Starts from explicit clauses and includes their supertraits
-    pub fn new(tcx: TyCtxt<'tcx>, root: DefId, path: RootPath, deterministic: bool) -> Self {
+    pub fn new(tcx: TyCtxt<'tcx>, root: DefId, path: RootPath) -> Self {
         let env = TypingEnv::post_analysis(tcx, root);
         let owners = [Some(root), tcx.generics_of(root).parent];
         let required = owners
@@ -73,17 +72,10 @@ impl<'tcx> Caller<'tcx> {
             path,
             env,
             operations: BTreeSet::new(),
-            deterministic,
             required,
             display_args,
             callback_params: HashMap::new(),
         }
-    }
-
-    /// Only the variation check depends on the concrete storage of a copied parameter
-    pub fn supplies_storage(&self, tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-        self.deterministic
-            && (matches!(ty.kind(), ty::Param(_)) || self.projection(tcx, ty).is_some())
     }
 
     /// A callback can have type parameters of its own. Give them distinct indices so

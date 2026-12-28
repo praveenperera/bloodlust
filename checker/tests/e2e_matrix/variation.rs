@@ -17,6 +17,35 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::cell_view", Area::Variation),
+    holds("crate::box_round_trip", Area::Variation),
+    breaks(
+        "crate::cast_load",
+        Area::Variation,
+        &[varies(
+            &["::load"],
+            "core::intrinsics::atomic_load",
+            (VARIATION, ".load(Ordering::Relaxed)"),
+        )],
+    ),
+    breaks(
+        "crate::fence",
+        Area::Variation,
+        &[varies(
+            &["::fence"],
+            "core::intrinsics::atomic_fence",
+            (VARIATION, "std::sync::atomic::fence(Ordering::SeqCst)"),
+        )],
+    ),
+    breaks(
+        "crate::static_pointer",
+        Area::Variation,
+        &[varies(
+            &[],
+            "mutable static `matrix_variation::COUNTER`",
+            (VARIATION, "COUNTER.as_ptr()"),
+        )],
+    ),
     holds("crate::text_buffer", Area::Variation),
     holds("crate::hex_number", Area::Variation),
     breaks(
@@ -64,41 +93,18 @@ pub const ROOTS: &[Root] = &[
     breaks(
         "crate::shared_text",
         Area::Variation,
-        &[
-            finding(
-                "BL201",
-                "opaque-dependency",
-                &["::from", "::allocate_for_slice"],
-                "alloc::rcs::rc::rc_inner_layout_for_value_layout",
-                (VARIATION, "value.into()"),
-            ),
-            finding(
-                "BL202",
-                "unsupported-operation (variation)",
-                &["::into"],
-                "raw pointer to a field of `alloc::rcs::rc::RcInner",
-                (VARIATION, "value.into()"),
-            ),
-        ],
-    ),
-    generic(
-        holds("crate::inspect<T>", Area::Variation),
-        &[Operation::Call("copy of T")],
-    ),
-    generic(
-        holds("crate::inspect_pair<T>", Area::Variation),
-        &[Operation::Call("copy of (u32, T)")],
-    ),
-    holds("crate::inspect_number", Area::Variation),
-    breaks(
-        "crate::inspect_atomic",
-        Area::Variation,
-        &[varies(
-            &["::inspect", "::read"],
-            "copy of an atomic",
-            (VARIATION, "std::mem::forget(unsafe { ptr::read(value) })"),
+        &[finding(
+            "BL201",
+            "opaque-dependency",
+            &["::from", "::allocate_for_slice"],
+            "alloc::rcs::rc::rc_inner_layout_for_value_layout",
+            (VARIATION, "value.into()"),
         )],
     ),
+    generic(holds("crate::inspect<T>", Area::Variation), &[]),
+    generic(holds("crate::inspect_pair<T>", Area::Variation), &[]),
+    holds("crate::inspect_number", Area::Variation),
+    holds("crate::inspect_atomic", Area::Variation),
     generic(
         breaks(
             "crate::inspect_unknown<T>",
@@ -115,42 +121,10 @@ pub const ROOTS: &[Root] = &[
     ),
     holds("crate::atomic_cell", Area::Variation),
     holds("crate::atomic_first", Area::Variation),
-    breaks(
-        "crate::atomic_reference",
-        Area::Variation,
-        &[varies(
-            &[],
-            "mutable reference to an atomic from a raw pointer",
-            (VARIATION, "unsafe { *(&mut *raw).get_mut() }"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_replace",
-        Area::Variation,
-        &[varies(
-            &[],
-            "raw exchange of an atomic",
-            (VARIATION, "unsafe { ptr::replace(raw, AtomicU32::new(0)) }"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_nonnull",
-        Area::Variation,
-        &[varies(
-            &["::replace"],
-            "raw exchange of an atomic",
-            (VARIATION, "unsafe { raw.replace(AtomicU32::new(0)) }"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_swap",
-        Area::Variation,
-        &[varies(
-            &[],
-            "raw exchange of an atomic",
-            (VARIATION, "unsafe { ptr::swap_nonoverlapping"),
-        )],
-    ),
+    holds("crate::atomic_reference", Area::Variation),
+    holds("crate::atomic_replace", Area::Variation),
+    holds("crate::atomic_nonnull", Area::Variation),
+    holds("crate::atomic_swap", Area::Variation),
     breaks(
         "crate::atomic_unknown",
         Area::Variation,
@@ -203,17 +177,7 @@ pub const ROOTS: &[Root] = &[
             (MEMORY, "&raw const node.count"),
         )],
     ),
-    breaks(
-        "crate::memory::field_library",
-        Area::Variation,
-        &[finding(
-            "BL202",
-            "unsupported-operation (variation)",
-            &["::as_ptr"],
-            "raw pointer to a field of `alloc::rcs::rc::RcInner",
-            (MEMORY, "Rc::as_ptr(value)"),
-        )],
-    ),
+    holds("crate::memory::field_library", Area::Variation),
     holds("crate::memory::constant_links", Area::Variation),
     holds("crate::memory::constant_safe", Area::Variation),
     breaks(
@@ -880,7 +844,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &[],
-                "storage of an atomic",
+                "core::intrinsics::atomic_xsub",
                 (VARIATION, "thread::current().id()"),
             ),
             finding(
@@ -977,56 +941,22 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::load"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "value.load(Ordering::Relaxed)"),
         )],
     ),
     holds("crate::atomic_owned", Area::Variation),
-    breaks(
-        "crate::atomic_pointer",
-        Area::Variation,
-        &[varies(
-            &["::as_ptr"],
-            "storage of an atomic",
-            (VARIATION, "unsafe { *value.as_ptr() }"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_pointer_item",
-        Area::Variation,
-        &[varies(
-            &["::map", "::as_ptr"],
-            "storage of an atomic",
-            (VARIATION, "value.map(AtomicU32::as_ptr).is_some()"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_view",
-        Area::Variation,
-        &[finding(
-            "BL202",
-            "unsupported-operation (variation)",
-            &["::cast"],
-            "`*const core::sync::atomic::Atomic<u32>` seen as `*const u32`",
-            (VARIATION, "std::ptr::from_ref(value).cast::<u32>()"),
-        )],
-    ),
-    breaks(
-        "crate::atomic_copy",
-        Area::Variation,
-        &[varies(
-            &["::read"],
-            "copy of an atomic",
-            (VARIATION, "ptr::read(value)"),
-        )],
-    ),
+    holds("crate::atomic_pointer", Area::Variation),
+    holds("crate::atomic_pointer_item", Area::Variation),
+    holds("crate::atomic_view", Area::Variation),
+    holds("crate::atomic_copy", Area::Variation),
     holds("crate::atomic_taken", Area::Variation),
     breaks(
         "crate::lock",
         Area::Variation,
         &[varies(
             &["::lock"],
-            "storage of an atomic",
+            "std::sys::sync::mutex::futex::Mutex::lock_contended",
             (VARIATION, "value.lock().map_or(0, |value| *value)"),
         )],
     ),
@@ -1035,7 +965,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::try_read"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "value.try_read().is_ok()"),
         )],
     ),
@@ -1044,7 +974,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::strong_count"],
-            "storage of an atomic",
+            "core::intrinsics::atomic_load",
             (VARIATION, "Arc::strong_count(value)"),
         )],
     ),
@@ -1054,7 +984,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::drop"],
-                "storage of an atomic",
+                "core::intrinsics::atomic_xsub",
                 (VARIATION, "drop(value);"),
             ),
             finding(
@@ -1072,7 +1002,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::upgrade"],
-                "storage of an atomic",
+                "core::intrinsics::atomic_load",
                 (VARIATION, "value.upgrade().is_some()"),
             ),
             finding(

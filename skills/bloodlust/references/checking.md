@@ -151,7 +151,7 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 `BL108` means that a `deterministic` contract reaches a listed source of variation, such as an address, hash order, an atomic or float arithmetic. `variation unknown` means that nobody reviewed the operation, which is no pass.
 
-An allocation failure can reach the caller as an I/O error, even for `read_to_end` on a byte slice. A raw field pointer can reach another field. The checker can report this as `BL202` even when you only read the first field. If text conversion or formatting gives `BL201` with `opaque-dependency`, check which library function has no visible body.
+An allocation failure can reach the caller as an I/O error, even for `read_to_end` on a byte slice. A raw field pointer in your code can reach another field. The checker can report this as `BL202` even when you only read the first field. If text conversion or formatting gives `BL201` with `opaque-dependency`, check which library function has no visible body.
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 

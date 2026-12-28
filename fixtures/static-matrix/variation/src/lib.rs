@@ -564,3 +564,38 @@ pub fn shared_text(value: &str) -> std::rc::Rc<str> {
 pub fn text_buffer(len: usize) -> Box<[MaybeUninit<u8>]> {
     Box::new_uninit_slice(len)
 }
+
+/// Takes a value through a cell without an atomic instruction
+#[contract(effects(), deterministic)]
+pub fn cell_view(value: &mut AtomicU32) -> u32 {
+    // SAFETY: Cell is transparent and the reference gives exclusive access
+    let cell = unsafe { &*ptr::from_mut(value).cast::<Cell<AtomicU32>>() };
+    cell.take().into_inner()
+}
+
+/// Uses an atomic instruction after recovering the original pointer
+#[contract(effects(), deterministic)]
+pub fn cast_load(value: &AtomicU32) -> u32 {
+    // SAFETY: the original reference supplies the required alignment and lifetime
+    unsafe { AtomicU32::from_ptr(value.as_ptr()) }.load(Ordering::Relaxed)
+}
+
+/// Orders memory accesses without loading an atomic
+#[contract(effects(), deterministic)]
+pub fn fence() {
+    std::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// Returns a pointer to a global atomic without an atomic instruction
+#[contract(effects(), deterministic)]
+pub fn static_pointer() -> *mut usize {
+    COUNTER.as_ptr()
+}
+
+/// Recovers ownership of an atomic after a round trip through a raw pointer
+#[contract(effects(), deterministic)]
+pub fn box_round_trip(value: Box<AtomicU32>) -> u32 {
+    let raw = Box::into_raw(value);
+    // SAFETY: the pointer came from this box and ownership transfers once
+    (*unsafe { Box::from_raw(raw) }).into_inner()
+}

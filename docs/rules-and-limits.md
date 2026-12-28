@@ -349,7 +349,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 
 | Operation | Result with `deterministic` |
 |---|---|
-| Integer arithmetic, slices, sorting, searching, parsing numbers, printing a `u64`, splitting text | Pass |
+| Integer arithmetic, slices, sorting, searching, parsing integers, printing a `u64`, splitting text | Pass |
 | `Vec`, `String`, `Box`, `VecDeque`, `BTreeMap`, `BTreeSet`, `BinaryHeap`, `Rc`, `Cell`, `RefCell` | Pass, also with their capacity and the counts of an `Rc` |
 | Steps, and a vector on [`Scratch`](scratch-memory.md) that ends the program when the buffer is full | Pass |
 | Comparing floats, their sign and bits, and casts between floats and integers | Pass |
@@ -357,12 +357,12 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Lookups, inserts and walks in `HashMap` and `HashSet`, whatever the hasher | `BL108` |
 | Turning a pointer into a number, printing or hashing it, asking for its alignment | `BL108` |
 | Comparing two addresses: `ptr::eq`, `Rc::ptr_eq`, comparing, sorting or searching raw pointers and function pointers | `BL108` |
-| Atomics, locks, a plain read of an atomic through `as_ptr`, a copy of a whole atomic through `ptr::read`, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
+| Atomic operations (including relaxed loads), fences, locks, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
 | A `static mut`, a static with a cell or an atomic, a thread-local value, the current thread, starting a thread | `BL108` |
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
 | Asking whether storage is left: `try_reserve`, `read_to_end` even on a byte slice (it can return `OutOfMemory`), `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
-| Detecting processor features, volatile reads | `BL108` |
-| Reading a value as other bytes when its type has padding, a pointer, an atomic or an open layout, and a union whose fields differ | `BL202` |
+| Detecting processor features, volatile reads and writes | `BL108` |
+| Reading a value as other bytes when its type has padding, a pointer or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |
 | An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |
 | Any `asm!` block, also a [`pure`](counts.md#assembly) one | `BL202` |
@@ -371,14 +371,14 @@ A pass means **no listed sources of variation**. It does not prove that two call
 Some of these decisions are not obvious.
 
 - **Capacity passes.** It is a number in the vector, and the same requests in the same build give the same number
-- **Shared access to an atomic fails.** Another thread can change the value. A read through `as_ptr`, a raw copy or an exchange such as `ptr::replace` fails too. The checker cannot prove that a mutable reference made from a raw pointer is unique. It accepts access through an existing mutable reference, as in `AtomicU32::get_mut`, and reviewed transfers of owned values such as `mem::replace`, `mem::swap`, `Cell::replace` and `Vec::pop`
+- **A plain read uses the input.** This includes a plain read of atomic storage through `as_ptr` or `ptr::read`. An unsynchronized write by another thread would cause undefined behavior. An atomic load still fails, even with relaxed ordering
 - **Float arithmetic fails without a `NaN` too.** Rust leaves the sign and payload of a new `NaN` open, and the types do not show whether an input creates one
 - **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first
 - **A `HashMap` fails with a fixed hasher too.** Its order also depends on what the table held before. Use a `BTreeMap`
-- **A generic contract leaves the operations of its parameters to the caller.** For example, a raw read of `T` lists `copy of T` under `through its caller`. Check a concrete caller. Copying a `u32` passes. Copying an `AtomicU32` fails
+- **A generic contract leaves the operations of its parameters to the caller.** Check a concrete caller for the calls and drops listed under `through its caller`
 - **Constants can hide casts.** The checker follows each stored pointer, including behind references. An address in a number, a union or a field with no known layout gives `BL202`. A call through a constant function pointer with a changed signature gives `BL201` for every contract. Lifetimes can differ and a safe function can have an unsafe pointer type
-- **A raw pointer to a field can reach its neighbors.** When the field and the enclosing storage have different contents, taking the pointer gives `BL202` even if you only read that field. This includes `Rc::as_ptr`. Use a reference, or read the field directly. Reviewed library operations that stay in the field can pass
+- **A raw pointer to a field can reach its neighbors.** Taking one gives `BL202` when the field and the enclosing storage have different contents. The checker assumes that field pointers in the pinned `core`, `alloc`, `std`, `hashbrown` and the verified Bloodlust runtime do not expose addresses or padding. For example, the header beside the value returned by `Rc::as_ptr` holds only counts
 - **A wide pointer has a second part.** The checker distinguishes a slice length from a method table or another address. Reading two addresses as a slice pointer gives `BL202`
 - **`is_null` passes.** No object has the address zero. A pointer that moved with wrapping arithmetic can reach it, so that move is unknown
 - **`Scratch` shows its fill level.** The padding in front of a block depends on the address of the buffer. That is why `try_push`, `used`, `remaining`, `peak` and scopes fail, although the bytes that you asked for are the same

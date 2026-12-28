@@ -53,7 +53,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 `deterministic` is newer than 0.3.3. It suits a cache key, a simulation step, a codec or generated output. A pass means "no listed sources of variation". Use those words, and never say that the checker proved the function deterministic.
 
-A raw copy can read an atomic. Check a concrete caller if you see `copy of T` under `through its caller`. Use an existing mutable reference for exclusive access. Making one from a raw pointer can fail the check.
+A plain read uses the input, even when it reads atomic storage through `as_ptr` or `ptr::read`. A conflicting unsynchronized write would cause undefined behavior. Atomic operations, including relaxed loads, and fences still fail.
 
 - Replace `HashMap` and `HashSet` with `BTreeMap`, `BTreeSet` or a sorted `Vec`. A fixed hasher does not help, because even a lookup fails
 - Pass in the time, a seed or a setting as an argument. A declared service such as `effects(clock)` still fails the clause

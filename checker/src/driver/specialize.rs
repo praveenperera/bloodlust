@@ -323,10 +323,9 @@ mod tests {
                 let plain_context = Context::Generic(root, None);
                 for reversed in [false, true] {
                     let mut walker = Walker::new(tcx, ExpansionLimits::DEFAULT);
-                    walker.callers.insert(
-                        root,
-                        Caller::new(tcx, root, plain.path.clone(), plain.contract.deterministic),
-                    );
+                    walker
+                        .callers
+                        .insert(root, Caller::new(tcx, root, plain.path.clone()));
                     let extra = tcx
                         .explicit_clauses_of(copy.def_id)
                         .instantiate_own_identity()
