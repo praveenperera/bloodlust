@@ -223,7 +223,7 @@ impl Obligations {
     }
 
     /// Returns whether no place can lose a value, which also holds without any owner
-    #[cfg_attr(verus_only, verus_spec(kept => ensures kept == self.keeps_all()))]
+    #[cfg_attr(verus_only, verus_spec(kept => ensures kept == self.keeps_all(), !kept ==> self.judged()))]
     pub const fn is_kept(&self) -> bool {
         self.findings.is_empty()
     }
