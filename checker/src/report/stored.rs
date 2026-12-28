@@ -206,7 +206,7 @@ fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> V
     findings
 }
 
-/// Lists the broken limits whose places are in the graph
+/// Lists the broken limits whose places are in the graph, given only the places they need
 fn placed_limits(places: LimitPlaces) -> impl Iterator<Item = PlacedFinding<PlacedLimit>> {
     [
         (PlacedLimit::CopyLimit {}, places.copies),
@@ -219,6 +219,12 @@ fn placed_limits(places: LimitPlaces) -> impl Iterator<Item = PlacedFinding<Plac
 impl From<RootReport> for Root {
     fn from(report: RootReport) -> Self {
         let limits = limit_findings(&report.path, report.declared, &report.bounds);
+        // without counts the places are only candidates, and no finding may claim them
+        let places = report
+            .limits
+            .clone()
+            .keep(report.bounds.findings(report.declared))
+            .expect("attached counts have the places they need");
 
         Self {
             checks: report.checks(),
@@ -243,7 +249,7 @@ impl From<RootReport> for Root {
                         ))
                     },
                 )
-                .chain(placed_limits(report.limits).map(StoredFinding::Placed))
+                .chain(placed_limits(places).map(StoredFinding::Placed))
                 .chain(limits.into_iter().map(StoredFinding::Limit))
                 .collect(),
             bounds: report.bounds,

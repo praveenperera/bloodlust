@@ -719,7 +719,8 @@ impl RootReport {
 
     /// Returns the places behind the findings of [`Self::bounds`]
     ///
-    /// Each finding about a copy limit or a new budget has them once the bounds are attached
+    /// Each finding about a copy limit or a new budget has them once the bounds are attached.
+    /// Before that they are only candidates, which a stored report leaves out
     pub const fn limit_places(&self) -> &LimitPlaces {
         &self.limits
     }

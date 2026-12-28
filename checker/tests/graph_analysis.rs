@@ -19,8 +19,8 @@ use bloodlust_checker::{
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
     quantities::{Count, Counts, Position, Quantities},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, MAX_WITNESSES, ReportError, RootReport,
-        Verdict, Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
+        RootReport, Verdict, Violation, Witness,
     },
     work::{Coverage, Work},
 };
@@ -503,6 +503,13 @@ fn check(graph: &Graph) -> Vec<RootReport> {
 /// Attaches counts in which each place copies once, and checks what the report keeps of the places
 fn counted(report: RootReport) -> RootReport {
     let places = report.limit_places().clone();
+    // without counts the places prove no finding, so the stored form leaves them out
+    let text = serde_json::to_string(&report).unwrap();
+    let stored = from_str::<RootReport>(&text).unwrap();
+    assert_eq!(stored.limit_places(), &LimitPlaces::default());
+    assert_eq!(stored.findings(), report.findings());
+    assert_eq!(stored.declared(), report.declared());
+    assert_eq!(stored.verdict(), Verdict::Fail);
     let copies = places
         .copies
         .as_ref()
