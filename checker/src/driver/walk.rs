@@ -11,7 +11,7 @@ use bloodlust_checker::{
     graph::{
         EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
         NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation,
-        UNREVIEWED_WAIT, Unknown, UnknownReason, Waiting,
+        UNREVIEWED_VARIATION, UNREVIEWED_WAIT, Unknown, UnknownReason, Variation, Waiting,
     },
     policy::RuleId,
     report::{Assumption, CallerOperation},
@@ -220,6 +220,9 @@ impl<'tcx> Walker<'tcx> {
         if items.iter().any(|item| item.contract.no_block) {
             self.assumptions.insert(Assumption::UnseenWaits);
         }
+        if items.iter().any(|item| item.contract.deterministic) {
+            self.assumptions.insert(Assumption::UnlistedVariation);
+        }
         for item in items {
             let entry = match item.form {
                 RootForm::Concrete => {
@@ -404,6 +407,7 @@ impl<'tcx> Walker<'tcx> {
                         may_allocate: rule.may_allocate,
                         may_exhaust: rule.may_exhaust,
                         waiting: rule.waiting(),
+                        variation: rule.variation,
                     });
                 }
                 Coverage::Invoke(callback) => {
@@ -865,6 +869,11 @@ pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
         Waiting::Unreviewed if hides_body => Some(Fact::Unknown(UNREVIEWED_WAIT)),
         Waiting::Never | Waiting::Unreviewed => None,
     };
+    let variation = match rule.variation {
+        Variation::Possible => Some(Fact::MayVary),
+        Variation::Unreviewed if hides_body => Some(Fact::Unknown(UNREVIEWED_VARIATION)),
+        Variation::Never | Variation::Unreviewed => None,
+    };
 
     rule.services
         .iter()
@@ -872,6 +881,7 @@ pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
         .chain(rule.may_allocate.then_some(Fact::MayAllocate))
         .chain(rule.may_exhaust.then_some(Fact::MayExhaust))
         .chain(waiting)
+        .chain(variation)
         .map(|fact| observe(fact, &rule.id))
         .collect()
 }

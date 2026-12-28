@@ -3,10 +3,10 @@ fails in: absorb
 
 --- a/checker/src/graph.rs
 +++ b/checker/src/graph.rs
-@@ -1105,5 +1105,5 @@
+@@ -1148,5 +1148,5 @@
  fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
      let effects = caller.effects.union(callee.effects);
 -    let may_allocate = caller.may_allocate || callee.may_allocate;
 +    let may_allocate = caller.may_allocate;
      let may_wait = caller.may_wait || callee.may_wait;
- 
+     let may_vary = caller.may_vary || callee.may_vary;

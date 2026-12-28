@@ -552,15 +552,17 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     Assembly::Opaque => {}
                 }
                 let site = self.walker.locate(span, Operation::Assembly);
-                self.observations.push(Observation {
-                    fact: Fact::Unknown(Unknown {
-                        reason: UnknownReason::InlineAssembly,
-                        dimension: assembly.hidden(),
-                    }),
-                    rule: None,
-                    operation: "inline assembly".to_owned(),
-                    site,
-                });
+                for &dimension in assembly.hidden() {
+                    self.observations.push(Observation {
+                        fact: Fact::Unknown(Unknown {
+                            reason: UnknownReason::InlineAssembly,
+                            dimension,
+                        }),
+                        rule: None,
+                        operation: "inline assembly".to_owned(),
+                        site: site.clone(),
+                    });
+                }
                 Ok(())
             }
             TerminatorKind::Assert { .. } | TerminatorKind::UnwindTerminate(_) => {

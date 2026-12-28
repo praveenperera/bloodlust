@@ -1,0 +1,12 @@
+property: exactness
+fails in: all
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -238,5 +238,5 @@
+             violations.insert(Self::PotentialWait {});
+         }
+-        if declared.deterministic && inferred.may_vary {
++        if inferred.may_vary {
+             violations.insert(Self::PotentialVariation {});
+         }

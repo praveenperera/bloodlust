@@ -7,7 +7,10 @@ use serde_json::Value;
 
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
-    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_WAIT, UnknownDimension},
+    graph::{
+        EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT,
+        UnknownDimension,
+    },
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     quantities::{Count, Movement, Position, Quantities},
     report::{
@@ -70,6 +73,17 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         writeln!(
             out,
             "no_block: not a time limit. Loops that spin, the allocator, page faults and the scheduler can still delay a call."
+        )?;
+    }
+    // the clause names its goal, so the line says what was in fact checked
+    if report
+        .roots()
+        .iter()
+        .any(|root| root.declared().deterministic)
+    {
+        writeln!(
+            out,
+            "deterministic: a pass means no listed sources of variation, for the same build and the same input. It does not prove equal results."
         )?;
     }
 
@@ -353,19 +367,34 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
             "use an operation that returns at once, such as `try_lock`, or move the call to the caller"
                 .to_owned(),
         ),
+        Violation::PotentialVariation {} => (
+            "can reach a listed source of variation, but declares `deterministic`".to_owned(),
+            "read the value in the caller and pass it in, or use an operation that shows only its inputs, such as `BTreeMap` in place of a hash table"
+                .to_owned(),
+        ),
         Violation::Unknown { unknown } => {
             let affected = match unknown.dimension {
                 UnknownDimension::Effects => "services",
                 UnknownDimension::Allocation => "allocation",
                 UnknownDimension::Waiting => "waiting",
-                UnknownDimension::All if root.declared().no_block => {
-                    "services, allocation and waiting"
+                UnknownDimension::Variation => "variation",
+                UnknownDimension::All => {
+                    let declared = root.declared();
+                    match (declared.no_block, declared.deterministic) {
+                        (false, false) => "services and allocation",
+                        (true, false) => "services, allocation and waiting",
+                        (false, true) => "services, allocation and variation",
+                        (true, true) => "services, allocation, waiting and variation",
+                    }
                 }
-                UnknownDimension::All => "services and allocation",
             };
 
             let advice = if unknown == UNREVIEWED_WAIT {
                 "nobody has reviewed whether this operation can wait. Move it out of the contract"
+            } else if unknown == UNREVIEWED_VARIATION {
+                "nobody has reviewed whether this operation is a source of variation. Move it out of the contract"
+            } else if unknown.dimension == UnknownDimension::Variation {
+                "the operation shows the bytes or the address of a value. Read the value through its own type, or move the operation out of the contract"
             } else if finding.witnesses().iter().any(|witness| {
                 witness
                     .operation

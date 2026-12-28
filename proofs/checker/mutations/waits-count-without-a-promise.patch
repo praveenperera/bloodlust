@@ -3,7 +3,7 @@ fails in: all
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -226,5 +226,5 @@
+@@ -235,5 +235,5 @@
              violations.insert(Self::PotentialAllocation {});
          }
 -        if declared.no_block && inferred.may_wait {

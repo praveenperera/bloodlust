@@ -10,8 +10,8 @@ mod expand;
 mod function;
 mod policy;
 
-/// Declares host services, heap and copy limits, step coverage and freedom from waits for a
-/// function
+/// Declares host services, heap and copy limits, step coverage, freedom from waits and freedom from
+/// listed sources of variation for a function
 ///
 /// ```text
 /// #[contract(effects(<service>, ...))]
@@ -20,6 +20,7 @@ mod policy;
 /// #[contract(effects(<service>, ...), no_copy)]
 /// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), no_block)]
+/// #[contract(effects(<service>, ...), deterministic)]
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>))]
 /// ```
 ///
@@ -50,13 +51,18 @@ mod policy;
 ///
 /// Plain `no_alloc` and heap limits add run-time guards. They need the `budget` feature of
 /// `bloodlust`, which is on by default. Without it they are a compile error.
-/// Use `cargo bloodlust check` for services, copies, `no_block` and `steps`. The `steps` clause requires
-/// every cycle to spend from a step budget supplied by the caller or a loan from that budget
+/// Use `cargo bloodlust check` for services, copies, `no_block`, `deterministic` and `steps`. The
+/// `steps` clause requires every cycle to spend from a step budget supplied by the caller or a loan from that budget
 ///
 /// `no_block` asks the checker to reject every path to a known operation that may wait for a lock,
 /// another thread, a timer or I/O, even when it rarely does. `Mutex::try_lock`, atomics and waking
 /// another thread pass. The clause promises no time limit. A loop that spins passes, and so does
 /// an allocation, whose allocator can take a lock of its own. Add `no_alloc` to exclude that
+///
+/// `deterministic` asks the checker to reject every path to a listed source of variation, such as a
+/// clock, a hash table, an address, an atomic, a mutable static or floating point arithmetic. It
+/// compares calls of the same build with the same input. A pass means that there are no listed
+/// sources of variation, and does not prove equal results
 ///
 /// # Panics
 ///
