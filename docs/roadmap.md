@@ -54,7 +54,7 @@ Published work is on crates.io. Entries marked 0.4 are built and wait for their 
 
 A limit keeps a program from getting worse. It does not make the program fast. In four trials on real applications, the one clear gain came from a time profile, not from the checker. A contract can protect such a gain afterwards.
 
-No trial has covered programs that use Bloodlust from the start. A comparison after 0.4 gives agents the same tasks and later changes with and without it. It counts the mistakes that got through and the unfinished tasks, and measures the time for each edit and the speed of the result. An optional prelude with fast default types needs a test of its own, against the standard types and against direct use of the same crates. It has no version until then.
+One small trial has covered programs that were written with Bloodlust from the start. Agents wrote the same program, which groups and sums a table, from different instructions, one agent for each. General advice on fast Rust made the largest difference. Bloodlust gave no clear gain in speed, and one task on a busy machine cannot settle the question. A larger comparison after 0.4 gives agents the same tasks and later changes with and without it. It counts the mistakes that got through and the unfinished tasks, and measures the time for each edit and the speed of the result. An optional prelude with fast default types needs a test of its own, against the standard types and against direct use of the same crates. It has no version until then.
 
 ## Results without a contract
 

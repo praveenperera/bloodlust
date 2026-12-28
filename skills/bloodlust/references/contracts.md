@@ -5,11 +5,15 @@
 Use one where a regression would hurt and is easy to miss in review.
 
 - A hot loop, a frame, or an audio callback that must not allocate
-- Parsing, pricing, or a decision that must depend on its arguments alone
+- Parsing, pricing, or a decision that must not read a clock, a file, or the environment
 - One function that is allowed to use a service, while the code around it isn't
 - A copy or a render step whose heap use must stay below a known bound
 
 Skip it for glue, setup code, and functions whose whole job is I/O. A few contracts at the top of important call trees cover the helpers below them. Every contract needs a reviewed line in the expectation file, so don't annotate everything.
+
+Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. A runtime guard costs a little on every call, so put it on the function that handles a batch and not on a tiny helper that runs for each item.
+
+A contract doesn't say that a function is deterministic, correct, or free of panics and blocking. Shared state, atomics, and locks are allowed under `effects()`. [Test](testing.md) those properties.
 
 ## Choose the clause
 
@@ -260,7 +264,7 @@ Find the operation at the end of the path, then change the code.
 | The clock | Take an `Instant`, a `Duration`, or a sample as an argument |
 | A file, a socket, or the environment | Load and parse it in the caller, and pass bytes or a config type |
 | `println!` or a logger | Return the value, and print it in the caller |
-| `Vec`, `String`, or `format!` under `no_alloc` | Write into a slice from the caller and return the length, or build the lists in a [`Scratch`](design.md#lists-without-the-heap). Do formatting outside |
+| `Vec`, `String`, or `format!` under `no_alloc` | Write into a slice from the caller and return the length, or build the lists in a [`Scratch`](performance.md#lists-without-the-heap). Do formatting outside |
 | A map or list that adds missing entries under `no_alloc` | Add them in the caller first. Pass a slice with one slot for each, and update it by index |
 | `Vec::with_capacity(0)` under `no_alloc` | Use `Vec::new()`. The checker doesn't track the number, so it reports a possible request |
 | `sort` under `no_alloc` | Use `sort_unstable`, because `sort` takes a buffer from the heap for long slices |
