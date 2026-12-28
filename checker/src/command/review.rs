@@ -8,7 +8,7 @@ use std::{
     fs,
 };
 
-use serde::{Deserialize, de::Error as _};
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use super::{
     CheckStatus, CommandError,
@@ -128,10 +128,15 @@ struct FirstRoot {
     path: RootPath,
     effects: ServiceSet,
     allocation: AllocationPolicy,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "copy_limit")]
     copies: Option<u64>,
     #[serde(default)]
     steps: bool,
+}
+
+/// Reads a field that is present, where null was never a limit
+fn copy_limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 impl Listed {

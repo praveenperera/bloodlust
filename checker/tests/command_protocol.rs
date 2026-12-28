@@ -2268,7 +2268,7 @@ fn review_brings_a_file_of_the_first_schema_up_to_date() {
 
 #[test]
 fn review_never_approves_without_a_readable_file_for_the_target() {
-    let cases: [Edit<Value>; 5] = [
+    let cases: [Edit<Value>; 6] = [
         (
             "package",
             |v| v["package"] = json!("other"),
@@ -2292,6 +2292,17 @@ fn review_never_approves_without_a_readable_file_for_the_target() {
                 v["roots"][0]["limit"] = json!(1);
             },
             "unknown field",
+        ),
+        (
+            "limit",
+            |v| {
+                v["schema"] = json!(1);
+                for root in v["roots"].as_array_mut().unwrap() {
+                    root.as_object_mut().unwrap().remove("clauses");
+                }
+                v["roots"][0]["copies"] = json!(null);
+            },
+            "invalid type: null, expected u64",
         ),
     ];
     for (name, edit, reason) in cases {
