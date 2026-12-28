@@ -13,7 +13,7 @@ pub(super) use bloodlust_checker::command::unit::UnitOptions;
 use bloodlust_checker::{
     command::unit::{DRIVER_LIB, Requests},
     policy::{CompilerCommit, InvalidValue},
-    report::{DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
+    report::{DriverRequest, DriverTask, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 use thiserror::Error;
 
@@ -180,9 +180,12 @@ impl Unit {
         let request = requests
             .find(|request| {
                 // Cargo marks only the package of the program, not the libraries that it needs
-                let is_requested = match &request.program_part {
-                    Some(part) => cargo.directory.as_ref() == Some(&part.directory),
-                    None => cargo.is_primary,
+                let is_requested = match &request.task {
+                    DriverTask::Check {
+                        program_part: Some(part),
+                        ..
+                    } => cargo.directory.as_ref() == Some(&part.directory),
+                    _ => cargo.is_primary,
                 };
                 is_requested
                     && cargo

@@ -1,0 +1,249 @@
+//! Compare the unannotated walk with the same bodies checked as contracts
+
+use bloodlust_checker::{
+    facts::{BodyFacts, FactsReport, GapReason, PlaceFact},
+    graph::UnknownReason,
+    policy::Service,
+    quantities::{Count, Quantities},
+    report::CheckScope,
+};
+
+use super::super::walk::Walker;
+use super::{
+    BuildIdentity, ExpansionLimits, FeatureSet, Source, TargetKind, Workspace, build_graph, marked,
+    request,
+};
+
+fn facts(text: &str, limits: ExpansionLimits) -> FactsReport {
+    let workspace = Workspace::new();
+    workspace.dependency(
+        "outside",
+        "outside",
+        r#"
+        pub fn apply(f: impl FnOnce()) { f(); }
+        pub fn clock() { std::time::Instant::now(); }
+    "#,
+    );
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text,
+        dependencies: &["outside"],
+        is_inlined: false,
+    };
+    workspace.compile(&source, |tcx| {
+        let request = request(TargetKind::Lib, workspace.0.join("report.json"));
+        let build = BuildIdentity {
+            run_id: request.run_id,
+            package: request.package,
+            target: request.target,
+            compiler_commit: "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25".parse().unwrap(),
+            host: request.host,
+            features: FeatureSet::default(),
+            profile: request.profile,
+        };
+        Walker::new(tcx, limits).facts(build).unwrap()
+    })
+}
+
+fn body<'a>(report: &'a FactsReport, name: &str) -> &'a BodyFacts {
+    report
+        .bodies()
+        .iter()
+        .find(|b| {
+            b.key.path.as_str() == name && b.key.closures.is_empty() && b.key.arguments.is_empty()
+        })
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+#[test]
+fn functions_closures_instances_and_gaps() {
+    let text = r#"
+        fn leaf(x: &[u8]) -> Vec<u8> { x.to_vec() }
+        fn middle() { leaf(b"bytes"); }
+        fn top() { middle(); }
+        fn apply(f: impl FnOnce()) { f() }
+        fn closure() { apply(|| outside::clock()); }
+        fn callback() { outside::apply(|| outside::clock()); }
+        fn unused() { let _f = || outside::clock(); }
+        fn recur(n: u8) { if n > 0 { recur(n-1); middle(); } }
+        async fn future() { middle(); }
+        trait Trait { fn default(&self) { middle(); } fn action(&self); }
+        impl Trait for u8 { fn action(&self) { middle(); } }
+        macro_rules! clock { () => { fn generated() { outside::clock(); } }; }
+        clock!();
+        unsafe fn raw() {}
+        fn open<T: Trait>(x: T) { x.action(); }
+        fn closed() { open(42u8); }
+    "#;
+    let report = facts(text, ExpansionLimits::DEFAULT);
+    let runs = |b: &BodyFacts| {
+        b.runs
+            .iter()
+            .map(|&i| &report.bodies()[i])
+            .collect::<Vec<_>>()
+    };
+    let top = body(&report, "crate::top");
+    assert_eq!(top.counts.allocations, Count::Finite { maximum: 1 });
+    assert_eq!(top.counts.copies, Count::Finite { maximum: 1 });
+    assert!(top.places.is_empty());
+    let middle = body(&report, "crate::middle");
+    let leaf = body(&report, "crate::leaf");
+    assert_eq!(runs(top), [middle]);
+    assert_eq!(runs(middle), [leaf]);
+    assert_eq!(
+        leaf.places
+            .iter()
+            .filter(|p| p.fact == PlaceFact::Copy {})
+            .count(),
+        1
+    );
+    let applied = runs(body(&report, "crate::closure"))[0];
+    assert_eq!(applied.key.path.as_str(), "crate::apply<impl#0>");
+    assert_eq!(applied.key.arguments.len(), 1);
+    let closure = runs(applied)[0];
+    assert_eq!(closure.key.closures, [0]);
+    assert!(closure.inferred.effects.contains(Service::Clock));
+    let callback = body(&report, "crate::callback");
+    assert!(callback.places.is_empty());
+    assert_eq!(runs(callback)[0].key.closures, [0]);
+    assert!(callback.inferred.effects.contains(Service::Clock));
+    let generated = body(&report, "crate::generated");
+    let clock = generated
+        .places
+        .iter()
+        .find(|p| {
+            p.fact
+                == PlaceFact::Service {
+                    service: Service::Clock,
+                }
+        })
+        .unwrap();
+    assert!(
+        clock
+            .through
+            .iter()
+            .any(|name| name.contains("outside::clock"))
+    );
+    assert_eq!(clock.source.as_ref().unwrap().line.get(), 14);
+    let recur = body(&report, "crate::recur");
+    assert!(runs(recur).contains(&recur));
+    assert!(matches!(
+        recur.counts.copies,
+        Count::Repeated {
+            recursive: true,
+            ..
+        }
+    ));
+    let open = body(&report, "crate::open<T>");
+    assert!(
+        matches!(&open.scope, CheckScope::Generic { through_caller } if !through_caller.is_empty())
+    );
+    let concrete = runs(body(&report, "crate::closed"))[0];
+    assert_eq!(concrete.key.arguments, ["u8"]);
+    assert_eq!(concrete.key.path, open.key.path);
+    assert!(matches!(concrete.scope, CheckScope::Concrete {}));
+    assert!(runs(concrete)[0].key.path.as_str().ends_with("::action"));
+    assert_eq!(concrete.counts.copies, Count::Finite { maximum: 1 });
+    assert!(
+        !body(&report, "crate::unused")
+            .inferred
+            .effects
+            .contains(Service::Clock)
+    );
+    for (name, reason) in [
+        ("future", GapReason::Async),
+        ("unused", GapReason::UnusedClosure),
+        ("default", GapReason::UnsupportedForm),
+        ("raw", GapReason::UnsupportedForm),
+    ] {
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|gap| gap.name.contains(name) && gap.reason == reason),
+            "{name}: {:?}",
+            report.gaps()
+        );
+    }
+    assert_eq!(report.gaps().len(), 4);
+}
+
+#[test]
+fn expansion_limits_leave_gaps() {
+    for limits in [
+        ExpansionLimits {
+            instances: 1,
+            edges: 100,
+        },
+        ExpansionLimits {
+            instances: 100,
+            edges: 1,
+        },
+    ] {
+        let report = facts("fn a() { b(); b(); } fn b() { outside::clock(); }", limits);
+        assert!(!report.gaps().is_empty());
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .all(|g| g.reason == GapReason::ExpansionCap)
+        );
+        assert!(report.bodies().iter().all(|b| {
+            b.inferred
+                .unknowns
+                .iter()
+                .any(|u| u.reason == UnknownReason::ExpansionCap)
+        }));
+    }
+}
+
+#[test]
+fn facts_equal_contracts_on_the_same_functions() {
+    let code = r#"
+        #[root] fn top() { middle() }
+        #[root] fn middle() { leaf() }
+        #[root] fn leaf() { let _ = b"abc".to_vec(); }
+        #[root] fn generic<T: FnOnce()>(f:T) { f() }
+        #[root] fn used() { generic(|| { std::time::Instant::now(); }); }
+        #[root] fn recurse(n:u8) { if n>0 { leaf(); recurse(n-1); } }
+    "#;
+    let report = facts(&code.replace("#[root]", ""), ExpansionLimits::DEFAULT);
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: &marked(code),
+        dependencies: &[],
+        is_inlined: false,
+    };
+    let checked = Workspace::new().compile(&source, |tcx| {
+        build_graph(tcx, ExpansionLimits::DEFAULT).unwrap()
+    });
+    let roots = checked
+        .input
+        .reports(&checked.graph, &checked.callers)
+        .unwrap();
+    assert_eq!(roots.len(), 6);
+    for root in roots {
+        let b = body(&report, root.path().as_str());
+        assert_eq!(root.inferred(), &b.inferred);
+        assert_eq!(root.scope(), &b.scope);
+        let Quantities::Checked { prefixes, .. } = root.bounds() else {
+            panic!()
+        };
+        for (checked, found) in [
+            (&prefixes.allocations, &b.counts.allocations),
+            (&prefixes.copies, &b.counts.copies),
+        ] {
+            match (checked, found) {
+                (Count::Repeated { recursive: a, .. }, Count::Repeated { recursive: b, .. }) => {
+                    assert_eq!(a, b)
+                }
+                (Count::Unknown { reason: a, .. }, Count::Unknown { reason: b, .. }) => {
+                    assert_eq!(a, b)
+                }
+                _ => assert_eq!(checked, found),
+            }
+        }
+    }
+}

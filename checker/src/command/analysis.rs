@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
-    report::{BuildIdentity, DriverReport, DriverRequest, REQUEST_ENV},
+    report::{BuildIdentity, DriverReport, DriverRequest, DriverTask, REQUEST_ENV},
 };
 
 /// Build that did not produce trustworthy evidence
@@ -187,9 +187,11 @@ pub(super) fn analyze(
             target: unit.target.clone(),
             host: toolchain.pin.host.clone(),
             profile: selection.profile,
-            must_finish: unit.must_finish.clone(),
-            can_receive_duty: unit.can_receive_duty,
-            program_part: None,
+            task: DriverTask::Check {
+                must_finish: unit.must_finish.clone(),
+                can_receive_duty: unit.can_receive_duty,
+                program_part: None,
+            },
         })
         .collect();
     let check = SourceBuild {
@@ -466,7 +468,9 @@ pub(super) fn read_report(
     features: FeatureSet,
     toolchain: &Toolchain,
 ) -> Result<DriverReport, AnalysisError> {
-    let must_finish = request.must_finish;
+    let DriverTask::Check { must_finish, .. } = request.task else {
+        unreachable!("check requested a contract report")
+    };
     let report_path = request.report_path;
     let content = match fs::read(&report_path) {
         Ok(content) => content,

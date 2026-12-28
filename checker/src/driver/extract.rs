@@ -693,6 +693,24 @@ impl Input {
         })
     }
 
+    pub(super) fn counts_for(
+        mut self,
+        graph: &Graph,
+        entries: impl Iterator<Item = NodeId>,
+    ) -> Result<Vec<bloodlust_checker::facts::BodyCounts>, DriverError> {
+        let solved = self.solve(graph)?;
+        Ok(entries
+            .map(|id| {
+                let source = solved.sources(&self, graph, id);
+                let counts = solved.analysis.summary(solved.entry(id)).prefixes;
+                bloodlust_checker::facts::BodyCounts {
+                    allocations: source.count(&counts.allocations),
+                    copies: source.count(&counts.copies),
+                }
+            })
+            .collect())
+    }
+
     pub(super) fn reports(
         mut self,
         graph: &Graph,

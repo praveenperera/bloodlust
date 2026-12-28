@@ -475,6 +475,8 @@ Existing wrappers and flags are handled by where they come from.
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
+The optional `facts` field selects a report of every local body. It defaults to `false`. A request with `facts` set to `true` cannot also ask for duty checks or a later program build.
+
 The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. For an automatic check without `--target`, the file wraps the single request in an `implicit` field. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 
 ```json

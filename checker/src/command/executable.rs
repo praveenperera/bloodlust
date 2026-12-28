@@ -30,7 +30,7 @@ use crate::{
         SourceCheck, TargetIdentity, TargetMismatch, UnitBuild, UnitRecord, UnitRequest,
     },
     policy::{Profile, ProfileName, TargetKind},
-    report::{DriverRequest, Obligations, ProgramPart, ReportSchema},
+    report::{DriverRequest, DriverTask, Obligations, ProgramPart, ReportSchema},
 };
 
 /// Bytes of the linked file and the records of everything in it
@@ -172,12 +172,14 @@ fn check_sources(
             host: toolchain.pin.host.clone(),
             // nobody reads this field here, and Cargo gets the real name below
             profile: Profile::Release,
-            must_finish: unit.must_finish.clone(),
-            can_receive_duty: unit.can_receive_duty,
-            program_part: Some(ProgramPart {
-                directory: unit.directory.clone(),
-                sources_path: run.path(&format!("sources-{index}.json")),
-            }),
+            task: DriverTask::Check {
+                must_finish: unit.must_finish.clone(),
+                can_receive_duty: unit.can_receive_duty,
+                program_part: Some(ProgramPart {
+                    directory: unit.directory.clone(),
+                    sources_path: run.path(&format!("sources-{index}.json")),
+                }),
+            },
         })
         .collect();
     let check = SourceBuild {

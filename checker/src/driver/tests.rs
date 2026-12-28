@@ -22,7 +22,7 @@ use bloodlust_checker::{
     policy::{AllocationPolicy, FeatureSet, Profile, Service, Target, TargetKind},
     report::{
         Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, DriverRequest,
-        GraphSize, ProgramPart,
+        DriverTask, GraphSize, ProgramPart,
     },
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -1813,9 +1813,11 @@ fn request(kind: TargetKind, report_path: PathBuf) -> DriverRequest {
         },
         host: "x86_64-unknown-linux-gnu".parse().unwrap(),
         profile: Profile::Dev,
-        must_finish: BTreeSet::new(),
-        can_receive_duty: false,
-        program_part: None,
+        task: DriverTask::Check {
+            must_finish: BTreeSet::new(),
+            can_receive_duty: false,
+            program_part: None,
+        },
     }
 }
 
@@ -1933,10 +1935,14 @@ fn a_library_of_a_program_is_found_by_its_directory() {
             ..CargoUnit::default()
         };
         let request = DriverRequest {
-            program_part: Some(ProgramPart {
-                directory: "/work/frame-demo".into(),
-                sources_path: "/run/sources.json".into(),
-            }),
+            task: DriverTask::Check {
+                must_finish: BTreeSet::new(),
+                can_receive_duty: false,
+                program_part: Some(ProgramPart {
+                    directory: "/work/frame-demo".into(),
+                    sources_path: "/run/sources.json".into(),
+                }),
+            },
             ..request(TargetKind::Lib, "/run/report.json".into())
         };
         let requests = Requests::One(Box::new(request));
@@ -3825,3 +3831,6 @@ fn duty_promoted_table_survives_inlining() {
         "{losses:#?}"
     );
 }
+
+#[path = "tests/facts.rs"]
+mod facts;

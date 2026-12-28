@@ -194,7 +194,7 @@ fn read_attributes(
             .ok_or_else(|| fail(MarkerProblem::NotAnItem))?
             .def_id;
         let path = root_path(tcx, def_id).map_err(|error| fail(error.into()))?;
-        let form = root_form(tcx, def_id, &contract);
+        let form = root_form(tcx, def_id, contract.allocation);
         // an executable has one body to measure or many, so the source check already refuses these
         if let Some(clause) = contract.executable_clause() {
             match form {
@@ -489,8 +489,12 @@ pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath,
     RootPath::try_from(segments.join("::"))
 }
 
-fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: &Contract) -> RootForm {
-    match unsupported_reason(tcx, def_id, contract) {
+pub(super) fn root_form(
+    tcx: TyCtxt<'_>,
+    def_id: LocalDefId,
+    allocation: AllocationPolicy,
+) -> RootForm {
+    match unsupported_reason(tcx, def_id, allocation) {
         Some(reason) => RootForm::Unsupported(reason),
         None if tcx.generics_of(def_id).requires_monomorphization(tcx) => RootForm::Generic,
         None => RootForm::Concrete,
@@ -500,7 +504,7 @@ fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: &Contract) -> RootFo
 fn unsupported_reason(
     tcx: TyCtxt<'_>,
     def_id: LocalDefId,
-    contract: &Contract,
+    allocation: AllocationPolicy,
 ) -> Option<&'static str> {
     match tcx.def_kind(def_id) {
         DefKind::AssocFn if tcx.trait_of_assoc(def_id.to_def_id()).is_some() => {
@@ -517,7 +521,7 @@ fn unsupported_reason(
     }
     if tcx.constness(def_id) != Constness::NotConst
         && matches!(
-            contract.allocation,
+            allocation,
             AllocationPolicy::None | AllocationPolicy::Limited(_)
         )
     {

@@ -59,8 +59,8 @@ use bloodlust_checker::{
     graph::{self, Graph, GraphError, NodeBody, NodeId},
     policy::{CompilerCommit, DuplicateFeature, FeatureName, FeatureSet, InvalidValue, RootPath},
     report::{
-        Assumption, BuildIdentity, CallerOperation, DriverReport, DriverRequest, EMIT_MARKERS_ENV,
-        GraphSize, REQUEST_ENV, ReportError, RootReport,
+        Assumption, BuildIdentity, CallerOperation, DriverReport, DriverRequest, DriverTask,
+        EMIT_MARKERS_ENV, GraphSize, REQUEST_ENV, ReportError, RootReport,
     },
 };
 use rustc_driver::{Callbacks, Compilation, compiler_entrypoint};
@@ -116,6 +116,8 @@ enum DriverError {
     Entries(#[from] entries::EntryError),
     #[error(transparent)]
     Marker(#[from] MarkerFailure),
+    #[error("the driver built invalid facts")]
+    Facts(#[from] bloodlust_checker::facts::FactsError),
     #[error("the driver built an invalid graph")]
     Graph(#[from] GraphError),
     #[error("invalid compiler control flow")]
@@ -290,7 +292,6 @@ impl Callbacks for TargetCallbacks {
 impl SelectedUnit {
     fn report(&self, tcx: TyCtxt<'_>) -> Result<(), DriverError> {
         self.compiler.require_linked(tcx.sess.cfg_version)?;
-        let analysis = build_graph(tcx, ExpansionLimits::DEFAULT)?;
         let build = BuildIdentity {
             run_id: self.request.run_id.clone(),
             package: self.request.package.clone(),
@@ -300,7 +301,18 @@ impl SelectedUnit {
             features: observed_features(tcx)?,
             profile: self.request.profile,
         };
-        if let Some(part) = &self.request.program_part {
+        let DriverTask::Check {
+            must_finish,
+            can_receive_duty,
+            program_part,
+        } = &self.request.task
+        else {
+            standard::verify(tcx)?;
+            let report = Walker::new(tcx, ExpansionLimits::DEFAULT).facts(build)?;
+            return write_new(&self.request.report_path, &report);
+        };
+        let analysis = build_graph(tcx, ExpansionLimits::DEFAULT)?;
+        if let Some(part) = program_part {
             write_new(&part.sources_path, &entries::source_files(tcx))?;
         }
         let report = DriverReport::new(
@@ -308,11 +320,7 @@ impl SelectedUnit {
             analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
-            duties::check(
-                tcx,
-                &self.request.must_finish,
-                self.request.can_receive_duty,
-            )?,
+            duties::check(tcx, must_finish, *can_receive_duty)?,
         )?;
 
         write_new(&self.request.report_path, &report)

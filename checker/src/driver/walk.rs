@@ -1,5 +1,7 @@
 //! Expands every instance that a root can reach into one node of the graph
 
+#[path = "facts.rs"]
+mod facts;
 #[path = "handed.rs"]
 mod handed;
 #[path = "specialize.rs"]

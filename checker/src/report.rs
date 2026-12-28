@@ -1200,13 +1200,24 @@ pub struct DriverRequest {
     pub host: HostTriple,
     /// Selected profile
     pub profile: Profile,
-    /// Types of the standard library that the manifest wants to have finished
-    pub must_finish: BTreeSet<MustFinish>,
-    /// Whether a dependency can create a `Duty` and hand it to code of the package, which then need
-    /// not name one
-    pub can_receive_duty: bool,
-    /// Set when the crate is checked as a part of a program that is built later
-    pub program_part: Option<ProgramPart>,
+    /// What to compute for this unit
+    pub task: DriverTask,
+}
+
+/// Analysis selected for a single compiler invocation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverTask {
+    /// Report every body without judging contracts
+    Facts,
+    /// Judge the contracts and obligations selected for this unit
+    Check {
+        /// Types of the standard library that the manifest wants to have finished
+        must_finish: BTreeSet<MustFinish>,
+        /// A dependency can create a duty and hand it to code of this package
+        can_receive_duty: bool,
+        /// Sources to compare with a later build of the program
+        program_part: Option<ProgramPart>,
+    },
 }
 
 /// Crate whose check has to be compared with the later build of a program
@@ -1232,6 +1243,9 @@ pub enum RequestError {
     /// The request has another version
     #[error("request schema {0} is not supported, expected {REPORT_SCHEMA}")]
     Schema(u32),
+    /// Requests for facts cannot also select contract checks
+    #[error("a facts request includes options for a contract check")]
+    MixedTask,
     /// The report path depends on the working directory of the driver
     #[error("report path `{}` is not absolute", .0.display())]
     RelativeReportPath(PathBuf),
@@ -1241,6 +1255,8 @@ pub enum RequestError {
 #[serde(deny_unknown_fields)]
 struct DriverRequestWire {
     schema: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    facts: bool,
     run_id: RunId,
     report_path: PathBuf,
     package: PackageName,
@@ -1257,7 +1273,16 @@ struct DriverRequestWire {
 
 impl From<DriverRequest> for DriverRequestWire {
     fn from(request: DriverRequest) -> Self {
+        let (facts, must_finish, can_receive_duty, program_part) = match request.task {
+            DriverTask::Facts => (true, BTreeSet::new(), false, None),
+            DriverTask::Check {
+                must_finish,
+                can_receive_duty,
+                program_part,
+            } => (false, must_finish, can_receive_duty, program_part),
+        };
         Self {
+            facts,
             schema: REPORT_SCHEMA,
             run_id: request.run_id,
             report_path: request.report_path,
@@ -1265,9 +1290,9 @@ impl From<DriverRequest> for DriverRequestWire {
             target: request.target,
             host: request.host,
             profile: request.profile,
-            must_finish: request.must_finish,
-            can_receive_duty: request.can_receive_duty,
-            program_part: request.program_part,
+            must_finish,
+            can_receive_duty,
+            program_part,
         }
     }
 }
@@ -1290,9 +1315,21 @@ impl TryFrom<DriverRequestWire> for DriverRequest {
             target: wire.target,
             host: wire.host,
             profile: wire.profile,
-            must_finish: wire.must_finish,
-            can_receive_duty: wire.can_receive_duty,
-            program_part: wire.program_part,
+            task: if wire.facts {
+                if !wire.must_finish.is_empty()
+                    || wire.can_receive_duty
+                    || wire.program_part.is_some()
+                {
+                    return Err(RequestError::MixedTask);
+                }
+                DriverTask::Facts
+            } else {
+                DriverTask::Check {
+                    must_finish: wire.must_finish,
+                    can_receive_duty: wire.can_receive_duty,
+                    program_part: wire.program_part,
+                }
+            },
         })
     }
 }
@@ -1748,6 +1785,19 @@ mod tests {
         });
         let parsed: DriverRequest = from_value(request.clone()).unwrap();
         assert_eq!(to_value(&parsed).unwrap(), request);
+
+        let mut facts = request.clone();
+        facts["facts"] = json!(true);
+        let parsed: DriverRequest = from_value(facts.clone()).unwrap();
+        assert_eq!(parsed.task, super::DriverTask::Facts);
+        assert_eq!(to_value(parsed).unwrap(), facts);
+        facts["can_receive_duty"] = json!(true);
+        assert!(
+            from_value::<DriverRequest>(facts)
+                .unwrap_err()
+                .to_string()
+                .contains("facts request")
+        );
 
         let mut relative = request;
         relative["report_path"] = json!("report.json");
