@@ -23,6 +23,8 @@ pub enum Clause {
     Deterministic,
     /// `budget(stack = ...)`
     Stack,
+    /// `no_panic`
+    NoPanic,
 }
 
 /// Kind of evidence behind a result, which never stands in for another kind
@@ -138,12 +140,16 @@ impl RootReport {
         if declared.deterministic {
             checks.push(graph(Clause::Deterministic));
         }
+        let executable = |clause| Check {
+            clause,
+            evidence: Basis::Executable,
+            outcome: Outcome::NotRun,
+        };
         if declared.stack.is_some() {
-            checks.push(Check {
-                clause: Clause::Stack,
-                evidence: Basis::Executable,
-                outcome: Outcome::NotRun,
-            });
+            checks.push(executable(Clause::Stack));
+        }
+        if declared.no_panic {
+            checks.push(executable(Clause::NoPanic));
         }
 
         checks

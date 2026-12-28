@@ -94,6 +94,9 @@ pub enum DiagnosticCode {
     /// The bound of a function in the executable is larger than its stack limit
     #[serde(rename = "BL109")]
     StackLimit,
+    /// A function in the executable can start a panic
+    #[serde(rename = "BL110")]
+    PotentialPanic,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -123,6 +126,7 @@ impl DiagnosticCode {
             Self::PotentialWait => "BL107",
             Self::PotentialVariation => "BL108",
             Self::StackLimit => "BL109",
+            Self::PotentialPanic => "BL110",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",

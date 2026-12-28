@@ -137,6 +137,8 @@ pub struct Policy {
     pub deterministic: bool,
     /// Maximum bytes of stack, which only the checker reads
     pub stack: Option<u64>,
+    /// Forbid every path to the start of a panic
+    pub no_panic: bool,
 }
 
 /// Limits inside of one `budget(...)`, at least one of them present
@@ -153,6 +155,7 @@ impl Parse for Policy {
         let mut steps = false;
         let mut no_block = false;
         let mut deterministic = false;
+        let mut no_panic = false;
         let mut budget_seen = false;
         let mut copies = None;
         let mut stack = None;
@@ -189,6 +192,13 @@ impl Parse for Policy {
                     ));
                 }
                 "no_block" => no_block = true,
+                "no_panic" if no_panic => {
+                    return Err(Error::new(
+                        clause.span(),
+                        "duplicate `no_panic`, keep one clause",
+                    ));
+                }
+                "no_panic" => no_panic = true,
                 "deterministic" if deterministic => {
                     return Err(Error::new(
                         clause.span(),
@@ -220,7 +230,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `steps` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `no_panic`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -244,6 +254,7 @@ impl Parse for Policy {
             no_block,
             deterministic,
             stack,
+            no_panic,
         })
     }
 }
@@ -538,6 +549,8 @@ mod tests {
             ("effects(), steps, steps", "duplicate `steps`"),
             ("effects(), no_block, no_block", "duplicate `no_block`"),
             ("effects(), no_block()", "expected `,`"),
+            ("effects(), no_panic, no_panic", "duplicate `no_panic`"),
+            ("effects(), no_panic(true)", "expected `,`"),
             (
                 "effects(), deterministic, deterministic",
                 "duplicate `deterministic`",

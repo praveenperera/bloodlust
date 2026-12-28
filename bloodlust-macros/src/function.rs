@@ -51,9 +51,13 @@ pub struct Function<'a> {
 
 impl Function<'_> {
     /// Requires that every call runs the same body, as far as the signature shows it
-    pub fn require_one_body(&self) -> Result<()> {
-        const GENERIC: &str = "a stack limit needs a function with one body, and each type gets its own. \
-             Move the limit to a function that calls this one with concrete types";
+    ///
+    /// `clause` starts the message
+    pub fn require_one_body(&self, clause: &str) -> Result<()> {
+        let generic = format!(
+            "{clause} needs a function with one body, and each type gets its own. \
+             Move it to a function that calls this one with concrete types"
+        );
 
         let generics = &self.signature.generics;
         let parameter = generics
@@ -61,7 +65,7 @@ impl Function<'_> {
             .iter()
             .find(|parameter| !matches!(parameter, GenericParam::Lifetime(_)));
         if let Some(parameter) = parameter {
-            return Err(Error::new_spanned(parameter, GENERIC));
+            return Err(Error::new_spanned(parameter, generic));
         }
         // in an argument it is a type parameter without a name
         let argument = self.signature.inputs.iter().find_map(|input| match input {
@@ -69,7 +73,7 @@ impl Function<'_> {
             FnArg::Receiver(_) => None,
         });
 
-        argument.map_or(Ok(()), |span| Err(Error::new(span, GENERIC)))
+        argument.map_or(Ok(()), |span| Err(Error::new(span, generic)))
     }
 
     /// Rebuilds the function around new statements, with a note that it has its contract

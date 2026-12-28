@@ -21,3 +21,5 @@ deterministic, no_block, no_copy, steps, effects() => #[bloodlust_check::v2(sche
 effects(), budget(stack = 512) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(stack = 512))]
 effects(), budget(stack = 0, bytes = 8, copies = 1), no_block, steps => #[bloodlust_check::v2(schema = 2, effects(), alloc = "limited", bytes = 8, clauses(copies = 1, steps, no_block, stack = 0))]
 budget(stack = 64), deterministic, effects() => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(deterministic, stack = 64))]
+effects(), no_panic => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(no_panic))]
+no_panic, budget(stack = 64), no_block, effects(), no_alloc(static) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses(no_block, stack = 64, no_panic))]

@@ -679,8 +679,8 @@ fn malformed_markers_are_protocol_failures() {
             "expected `=`",
         ),
         (
-            r#"schema = 2, effects(), alloc = "none", clauses(no_panic)"#,
-            "unknown clause `no_panic`",
+            r#"schema = 2, effects(), alloc = "none", clauses(no_unwind)"#,
+            "unknown clause `no_unwind`",
         ),
         (
             r#"schema = 2, effects(), alloc = "none", clauses(stack)"#,
@@ -689,6 +689,10 @@ fn malformed_markers_are_protocol_failures() {
         (
             r#"schema = 2, effects(), alloc = "none", clauses(stack = 1, stack = 1)"#,
             "field `stack` is repeated",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(no_panic, no_panic)"#,
+            "field `no_panic` is repeated",
         ),
         (
             r#"schema = 1, effects(), alloc = "none", clauses()"#,
@@ -732,7 +736,7 @@ fn malformed_markers_are_protocol_failures() {
 }
 
 #[test]
-fn stack_limits_need_functions_with_one_body() {
+fn clauses_about_an_executable_need_functions_with_one_body() {
     let limited = "#[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = \"unlimited\", clauses(stack = 64))]";
     let refused = [
         ("LIMIT fn draw<T>(_: T) {}", "not a generic function"),
@@ -751,11 +755,14 @@ fn stack_limits_need_functions_with_one_body() {
         ("LIMIT async fn draw() {}", "not async function"),
     ];
     for (text, expected) in refused {
-        let error = try_analyze(&text.replace("LIMIT", limited))
-            .err()
-            .unwrap_or_else(|| panic!("{text} is accepted"));
-        assert!(error.contains("invalid contract marker at "), "{error}");
-        assert!(error.contains(expected), "{text}: {error}");
+        for clause in ["stack = 64", "no_panic"] {
+            let marked = limited.replace("stack = 64", clause);
+            let error = try_analyze(&text.replace("LIMIT", &marked))
+                .err()
+                .unwrap_or_else(|| panic!("{text} is accepted"));
+            assert!(error.contains("invalid contract marker at "), "{error}");
+            assert!(error.contains(expected), "{text}: {error}");
+        }
     }
 
     let checked = analyze(

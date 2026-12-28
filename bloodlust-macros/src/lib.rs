@@ -10,8 +10,8 @@ mod expand;
 mod function;
 mod policy;
 
-/// Declares host services, heap, copy and stack limits, step coverage, freedom from waits and freedom
-/// from listed sources of variation for a function
+/// Declares host services, heap, copy and stack limits, step coverage, and freedom from waits, from
+/// panics and from listed sources of variation for a function
 ///
 /// ```text
 /// #[contract(effects(<service>, ...))]
@@ -21,6 +21,7 @@ mod policy;
 /// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), no_block)]
 /// #[contract(effects(<service>, ...), deterministic)]
+/// #[contract(effects(<service>, ...), no_panic)]
 /// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>, stack = <u64>))]
 /// ```
 ///
@@ -68,6 +69,11 @@ mod policy;
 /// calls. Only `cargo bloodlust build` can judge it, because the limit is about the machine code of
 /// one finished executable. `cargo bloodlust check` lists it as not run. The function needs one
 /// body, so it cannot be generic, and it gets no run-time guard for the stack
+///
+/// `no_panic` says that no call can start or resume a panic, not even one that it would catch. It is
+/// also about one finished executable, so `cargo bloodlust build` judges it and the same rule for
+/// generic functions applies. The guard of `no_alloc` and of a heap budget can panic itself, so
+/// combine `no_panic` with `no_alloc(static)`
 ///
 /// # Panics
 ///

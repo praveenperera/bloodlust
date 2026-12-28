@@ -1948,6 +1948,7 @@ mod tests {
                 no_block: false,
                 deterministic: false,
                 stack: None,
+                no_panic: false,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },
