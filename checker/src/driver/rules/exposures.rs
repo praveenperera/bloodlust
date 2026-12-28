@@ -20,6 +20,8 @@ pub(in crate::driver) enum Exposure {
     Order,
     /// The storage of a value under another type
     Bytes,
+    /// A pointer that can leave its field without a change of type
+    Field,
     /// The bits of a new floating point number
     Float,
     /// Memory that a call before this one, or another thread, can change
@@ -33,10 +35,11 @@ pub(in crate::driver) enum Exposure {
 }
 
 impl Exposure {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Address,
         Self::Order,
         Self::Bytes,
+        Self::Field,
         Self::Float,
         Self::Shared,
         Self::Failure,
@@ -47,7 +50,7 @@ impl Exposure {
 
 /// Set of exposures that somebody accounts for
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(in crate::driver) struct Exposures(u8);
+pub(in crate::driver) struct Exposures(u16);
 
 impl Exposures {
     pub(in crate::driver) const fn contains(self, exposure: Exposure) -> bool {
@@ -71,6 +74,7 @@ pub(super) fn reviewed_paths() -> impl Iterator<Item = &'static str> {
         .chain(PASSES_ON)
         .map(|(name, _)| *name)
         .chain(STORAGE_REPORTS.iter().copied())
+        .chain([IO_ERROR_FROM])
         .chain(ERASED_STORAGE.iter().copied())
         .chain(STORAGE_ERRORS.iter().copied())
 }
@@ -100,7 +104,7 @@ const ADDRESS: &[Exposure] = &[Exposure::Address];
 const ORDER: &[Exposure] = &[Exposure::Order];
 const BYTES: &[Exposure] = &[Exposure::Bytes];
 const INTRINSIC: &[Exposure] = &[Exposure::Intrinsic];
-const SHARED: &[Exposure] = &[Exposure::Shared];
+const FAILURE: &[Exposure] = &[Exposure::Failure];
 
 /// A position in a sequence, or how many elements without a size are left, kept as an address
 const POSITION: &[Exposure] = &[Exposure::Address, Exposure::Order, Exposure::Bytes];
@@ -117,6 +121,21 @@ macro_rules! reviews {
 /// None of them compares two elements itself. They use the function of the caller for that, or a
 /// trait method, and both get their own review
 const KEEPS: &[(&str, &[Exposure])] = reviews! {
+    FAILURE => {
+        // refusal goes to handle_error or handle_alloc_error, never to the caller
+        "alloc::raw_vec::RawVecInner": with_capacity, with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
+        "alloc::raw_vec::RawVecInner::reserve": do_reserve_and_handle;
+        "alloc::boxed::Box": new_uninit_in, clone_from_ref_in;
+        "alloc::vec::in_place_collect": from_iter_in_place;
+        "alloc::rcs::rc::Rc":
+            allocate_for_layout, allocate_for_ptr_in, allocate_for_slice, allocate_for_slice_in;
+        "alloc::rcs::rc::UniqueRcUninit": new;
+        // the closure maps AllocError to TryReserveError, which the caller still sees
+        "alloc::raw_vec::RawVecInner": finish_grow;
+        // only updates the cursor and peak, whose queries have their own findings
+        "bloodlust::scratch::Scratch": reset, retreat, return_from_ancestors;
+        "<bloodlust::scratch::Scratch as core::ops::drop::Drop>": drop;
+    }
     // both ends are in one sequence, so their distance is a number of elements
     POSITION => {
         "<core::slice::iter::Iter as core::iter::traits::double_ended::DoubleEndedIterator>":
@@ -153,6 +172,10 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
     }
     // a sort, a search and the edges of a tree compare places in one object
     ORDER => {
+        // the iterator compares its current position with the start of its own buffer
+        "<alloc::vec::Vec as alloc::vec::spec_from_iter::SpecFromIter>": from_iter;
+        // swapping a cell with itself has no effect
+        "core::cell::Cell": swap;
         "core::slice::sort::shared::smallsort":
             bidirectional_merge, insert_tail, insertion_sort_shift_left, small_sort_network;
         "core::slice::sort::stable::merge::MergeState": merge_down, merge_up;
@@ -172,27 +195,16 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         // the compiler picks one of two ways to write the same value
         "<[] as core::slice::specialize::SpecFill>": spec_fill;
     }
-    // the caller owns the storage, so no other thread can reach an atomic in it
-    SHARED => {
-        "<alloc::vec::into_iter::IntoIter as core::iter::traits::iterator::Iterator>": next;
-        "alloc::vec::Vec": pop;
-        "core::mem": replace, swap;
-        "core::sync::atomic::Atomic": get_mut;
-    }
     BYTES => {
         // elements move through storage that may be empty, and no byte is read as a number
         "core::ptr::swap_nonoverlapping": runtime;
         "core::slice::rotate": ptr_rotate, ptr_rotate_memmove;
         "core::slice::sort::stable::AlignedStorage": as_uninit_slice_mut;
-        // these build or give up an atomic that the caller owns. A shared one from a pointer is
-        // judged where it is read
-        "core::sync::atomic::Atomic":
-            from_mut, from_mut_slice, from_ptr, get_mut_slice, into_inner, new;
         // the storage of a collection holds only elements of its own type. It loses that type for
         // the allocator, whose implementation is judged where it is called
         "<alloc::boxed::Box as core::clone::Clone>": clone;
         "<alloc::boxed::Box as core::ops::drop::Drop>": drop;
-        "alloc::boxed::Box": assume_init, new, try_new_uninit_in;
+        "alloc::boxed::Box": assume_init, new, new_uninit, try_new_uninit_in;
         "alloc::collections::vec_deque::VecDeque":
             buffer_range, buffer_read, copy, copy_nonoverlapping, ptr;
         "alloc::raw_vec::RawVec": from_nonnull_in, from_raw_parts_in;
@@ -219,6 +231,8 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         "core::ptr::const_ptr::_": is_null;
     }
     ADDRESS => {
+        // only used to reject partial overlap of the two cells
+        "core::cell::Cell::swap": is_nonoverlapping;
         // a type identifier is a hash in the shape of two pointers
         "core::intrinsics::reflection": type_id_eq;
         // no object has the address zero, and a `Weak` without a value has a fixed one
@@ -248,6 +262,7 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         "core::ub_checks::maybe_is_nonoverlapping": runtime;
     }
     ORDER => {
+        "core::ptr": eq;
         "<core::ptr::non_null::NonNull as core::cmp::PartialEq>": eq;
         "core::cmp::PartialEq": ne;
         "core::ptr::const_ptr::_::offset_from_unsigned": runtime_ptr_ge;
@@ -263,16 +278,6 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         "core::ptr::mut_ptr::_":
             byte_add, byte_sub, cast, with_metadata_of, wrapping_byte_add, wrapping_byte_sub;
         "core::ptr::non_null::NonNull": as_ptr, cast, new_unchecked;
-    }
-    SHARED => {
-        // the library ships with this inlined into the next one
-        "core::cell::UnsafeCell": get;
-        "core::sync::atomic::Atomic": as_ptr;
-        // a copy of a whole value, which can hold an atomic
-        "core::ptr": read, read_unaligned;
-        "core::ptr::const_ptr::_": read;
-        "core::ptr::mut_ptr::_": read;
-        "core::ptr::non_null::NonNull": read;
     }
     INTRINSIC => {
         "core::ptr::const_ptr::_":
@@ -290,13 +295,14 @@ const STORAGE_REPORTS: &[&str] = &[
     "core::alloc::global::GlobalAlloc::alloc",
     "core::alloc::global::GlobalAlloc::alloc_zeroed",
     "core::alloc::global::GlobalAlloc::realloc",
-    // an I/O error can stand for the failure
-    "<core::io::error::Error as core::convert::From>::from",
     "bloodlust::scratch::Scratch::used",
     "bloodlust::scratch::Scratch::remaining",
     "bloodlust::scratch::Scratch::peak",
     "<bloodlust::scratch::Scratch as core::fmt::Debug>::fmt",
 ];
+
+// the key omits the source type, so only an input storage error counts
+const IO_ERROR_FROM: &str = "<core::io::error::Error as core::convert::From>::from";
 
 /// Methods of every integer that ask whether the compiler knows a number, to pick one of two ways
 /// to the same result
@@ -350,6 +356,16 @@ impl<'tcx> RuleBook<'tcx> {
         let Some(key) = self.trusted_key(id) else {
             return Frame::Shows;
         };
+        // in these pinned libraries field pointers stay within typed storage or lead to a
+        // payload beside numeric counters. A valid plain access cannot read uninitialized padding
+        if exposure == Exposure::Field
+            && matches!(
+                self.tcx.crate_name(id.krate).as_str(),
+                "core" | "alloc" | "std" | "hashbrown" | "bloodlust"
+            )
+        {
+            return Frame::Keeps;
+        }
         // these end the process when unsafe code broke a rule, and have no other result
         let is_check = self.origin(id.krate) == Origin::Standard
             && key.ends_with("::precondition_check")
@@ -404,14 +420,6 @@ impl<'tcx> RuleBook<'tcx> {
                 .is_some_and(|method| ERASED_STORAGE.contains(&method.as_str()))
     }
 
-    /// Returns whether an instance is an ordinary function of a reviewed library
-    pub(in crate::driver) fn is_trusted_item(&self, instance: Instance<'tcx>) -> bool {
-        match instance.def {
-            InstanceKind::Item(id) => self.origin(id.krate) != Origin::Other,
-            _ => false,
-        }
-    }
-
     /// Returns whether an instance belongs to the hash table of the standard library
     pub(in crate::driver) fn is_table(&self, instance: Instance<'tcx>) -> bool {
         let krate = instance.def_id().krate;
@@ -440,9 +448,10 @@ impl<'tcx> RuleBook<'tcx> {
             || method.is_some_and(|method| STORAGE_REPORTS.contains(&method.as_str()));
         let signature = tcx.fn_sig(id).instantiate(tcx, instance.args);
         let signature = tcx.try_normalize_erasing_regions(env, signature);
-        let has_error = signature.is_ok_and(|signature| {
+        let has_error = signature.map_or(key == IO_ERROR_FROM, |signature| {
             let signature = tcx.instantiate_bound_regions_with_erased(signature);
             self.names_error(signature.output())
+                || (key == IO_ERROR_FROM && self.names_error(signature.inputs()[0]))
         });
 
         (reports || has_error).then(|| format!("storage that is left, from `{key}`"))

@@ -405,11 +405,11 @@ fn total_by_name(entries: &[Entry]) -> BTreeMap<&str, u64> {
 }
 ```
 
-A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The list is this table.
+A pass means **no listed sources of variation**. It does not prove that two calls have equal results. The table assumes the checker can follow each call. Some library functions ship without a body the checker can read. For example, converting Unicode text to uppercase, printing an `i128` or formatting a slice with `Debug` can give `BL201` (`opaque-dependency`).
 
 | Operation | Result with `deterministic` |
 |---|---|
-| Integers, slices, sorting, searching, parsing and printing integers, text | Pass |
+| Integer arithmetic, slices, sorting, searching, parsing integers, printing a `u64`, splitting text | Pass |
 | `Vec`, `String`, `Box`, `VecDeque`, `BTreeMap`, `BTreeSet`, `BinaryHeap`, `Rc`, `Cell`, `RefCell` | Pass, also with their capacity and the counts of an `Rc` |
 | Steps, and a vector on [`Scratch`](scratch-memory.md) that ends the program when the buffer is full | Pass |
 | Comparing floats, their sign and bits, and casts between floats and integers | Pass |
@@ -417,12 +417,12 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Lookups, inserts and walks in `HashMap` and `HashSet`, whatever the hasher | `BL108` |
 | Turning a pointer into a number, printing or hashing it, asking for its alignment | `BL108` |
 | Comparing two addresses: `ptr::eq`, `Rc::ptr_eq`, comparing, sorting or searching raw pointers and function pointers | `BL108` |
-| Atomics, locks, a plain read of an atomic through `as_ptr`, a copy of a whole atomic through `ptr::read`, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
+| Atomic operations (including relaxed loads), fences, locks, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
 | A `static mut`, a static with a cell or an atomic, a thread-local value, the current thread, starting a thread | `BL108` |
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
-| Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
-| Detecting processor features, volatile reads | `BL108` |
-| Reading a value as other bytes when its type has padding, a pointer, an atomic or an open layout, and a union whose fields differ | `BL202` |
+| Asking whether storage is left: `try_reserve`, `read_to_end` even on a byte slice (it can return `OutOfMemory`), `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
+| Detecting processor features, volatile reads and writes | `BL108` |
+| Reading a value as other bytes when its type has padding, a pointer or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |
 | An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |
 | Any `asm!` block, also a [`pure`](counts.md#assembly) one | `BL202` |
@@ -431,12 +431,15 @@ A pass means **no listed sources of variation**. It does not prove that two call
 Some of these decisions are not obvious.
 
 - **Capacity passes.** It is a number in the vector, and the same requests in the same build give the same number
-- **Every atomic operation fails.** Another thread can change the value between two calls, and the type does not say whether one exists. Reading through `&mut`, as `AtomicU32::get_mut` does, passes. A plain read through `as_ptr`, a cast or a copy with `ptr::read` is no way around it. For the same reason, library functions that copy a value out of storage fail when it holds an atomic, except `mem::replace`, `mem::swap`, `Vec::pop` and `vec::IntoIter::next`
+- **A plain read uses the input.** This includes a plain read of atomic storage through `as_ptr` or `ptr::read`. An unsynchronized write by another thread would cause undefined behavior. An atomic load still fails, even with relaxed ordering
 - **Float arithmetic fails without a `NaN` too.** Rust leaves the sign and payload of a new `NaN` open, and the types do not show whether an input creates one
 - **Address comparisons inside slice iterators and sorts pass.** They compare two places in the same slice, so the result is a position. Each of these library functions has its own review, and your callbacks and element comparisons are judged separately
 - **`Rc` counts pass and `Arc` counts fail.** Only the current thread can change the first
 - **A `HashMap` fails with a fixed hasher too.** Its order also depends on what the table held before. Use a `BTreeMap`
-- **A generic contract leaves the operations of its parameters to the caller.** They appear under `through its caller`. Check a concrete caller
+- **A generic contract leaves the operations of its parameters to the caller.** Check a concrete caller for the calls and drops listed under `through its caller`
+- **Constants can hide casts.** The checker follows each stored pointer, including behind references. It uses the active variant of an enum. For a pointer into a table, it checks the whole allocation against the element type. For a trait object, it uses the method table to find the concrete type and check the data. If it cannot match the table to the trait, it gives `BL202`. Compiler type identifiers are fixed for a build. An address in a number, a union or a field with no known layout gives `BL202`. A call through a constant function pointer with a changed signature gives `BL201` for every contract. Lifetimes can differ and a safe function can have an unsafe pointer type
+- **A raw pointer to a field can reach its neighbors.** A pointer made with `&raw const n.count` can reach other fields of `n`. The checker gives `BL202` when the field and the enclosing storage have different contents. If you first take a reference, as in `&n.count as *const usize`, the checker assumes that the pointer stays inside `count`. Rust has not settled this rule. By default, Miri rejects a read of the next field through a pointer made from `&n.count`. The checker assumes that field pointers in the pinned `core`, `alloc`, `std`, `hashbrown` and the verified Bloodlust runtime do not expose addresses or padding. For example, the header beside the value returned by `Rc::as_ptr` holds only counts
+- **A wide pointer has a second part.** The checker distinguishes a slice length from a method table or another address. Reading two addresses as a slice pointer gives `BL202`
 - **`is_null` passes.** No object has the address zero. A pointer that moved with wrapping arithmetic can reach it, so that move is unknown
 - **`Scratch` shows its fill level.** The padding in front of a block depends on the address of the buffer. That is why `try_push`, `used`, `remaining`, `peak` and scopes fail, although the bytes that you asked for are the same
 
@@ -484,7 +487,7 @@ These use no service and no heap storage, so they can appear in every contract.
 |---|---|
 | `support::time-arithmetic` | Adds, subtracts and compares two supplied `Instant` or `SystemTime` values |
 | `support::borrow-descriptor` | Borrow the descriptor of a file, directory, socket or pipe |
-| `support::buffer-data` | Search for a byte and move buffered data after a read or flush. The reader and writer are followed |
+| `support::buffer-data` | Search for a byte, move buffered data, compute the layout of an `Rc` or update a string after `retain` or `drain`. The checker follows the reader, writer and predicate |
 | `support::process-data` | Inspect command arguments and exit results, clear stored environment changes, advance argument and environment snapshots |
 | `support::path-data` | Inspect path components, prefixes, file names and cached metadata. Move existing path storage, set directory fields and iterate borrowed paths |
 | `support::socket-data` | Encode or inspect a Unix socket address, fill and parse existing ancillary buffers |

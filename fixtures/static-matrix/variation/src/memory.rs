@@ -245,3 +245,247 @@ impl Debug for Place<'_> {
 pub fn address_debug(value: &u32) -> String {
     format!("{:?}", Place(value))
 }
+
+/// Keeps the length while changing the element type
+#[contract(effects(), deterministic)]
+pub fn wide_length(bytes: &[u8]) -> usize {
+    (ptr::from_ref(bytes) as *const [i8]).len()
+}
+
+/// Reads two addresses as an address and a length
+#[contract(effects(), deterministic)]
+pub fn wide_length_from_address(byte: &u8) -> usize {
+    let p = ptr::from_ref(byte);
+    // SAFETY: both words are initialized and a raw slice pointer permits any length
+    let wide: *const [u8] = unsafe { transmute([p, p]) };
+    wide.len()
+}
+
+/// Reads a length through a cast of the storage
+#[contract(effects(), deterministic)]
+pub fn wide_cast(byte: &u8) -> usize {
+    let p = ptr::from_ref(byte);
+    let pair = [p, p];
+    // SAFETY: both words are aligned and initialized, and no slice is formed
+    unsafe { (&raw const pair).cast::<*const [u8]>().read() }.len()
+}
+
+union Wide {
+    pair: [*const u8; 2],
+    slice: *const [u8],
+}
+
+/// Changes the view through a union
+#[contract(effects(), deterministic)]
+pub fn wide_union(byte: &u8) -> usize {
+    let view = Wide { pair: [byte, byte] };
+    // SAFETY: both words are initialized, and no slice is formed
+    unsafe { view.slice }.len()
+}
+
+static ITEM: u32 = 9;
+static LINK: &u32 = &ITEM;
+const DISGUISED: *const usize = (&raw const LINK).cast();
+
+/// Reads a fixed value through two links
+#[contract(effects(), deterministic)]
+pub fn constant_links() -> u32 {
+    const LINKS: &[&u32] = &[LINK, &ITEM];
+    *LINKS[0]
+}
+
+/// Hides a pointer cast in a constant
+#[contract(effects(), deterministic)]
+pub fn constant_cast() -> usize {
+    // SAFETY: LINK occupies one initialized word with the alignment of usize
+    unsafe { DISGUISED.read() }
+}
+
+/// Keeps the address in storage with no declared pointer
+#[contract(effects(), deterministic)]
+pub fn constant_bytes() -> usize {
+    // SAFETY: the destination can hold any bit pattern
+    const WORD: MaybeUninit<usize> = unsafe { transmute(&ITEM) };
+    // SAFETY: the address fills the word
+    unsafe { WORD.assume_init() }
+}
+
+fn read_word(word: *const usize) -> usize {
+    // SAFETY: callers supply a pointer to one initialized word
+    unsafe { word.read() }
+}
+
+type ReadLink = fn(*const *const u32) -> usize;
+// SAFETY: both arguments are thin pointers and the result type is unchanged
+const CHANGED: ReadLink = unsafe { transmute::<fn(*const usize) -> usize, ReadLink>(read_word) };
+
+/// Calls an address reader through another signature
+#[contract(effects(), deterministic)]
+pub fn constant_call(value: &u32) -> usize {
+    let link = ptr::from_ref(value);
+    CHANGED(&raw const link)
+}
+
+/// Needs a known target even without the variation clause
+#[contract(effects())]
+pub fn constant_field(value: &u32) -> usize {
+    const TABLE: (u32, ReadLink) = (1, CHANGED);
+    let link = ptr::from_ref(value);
+    (TABLE.1)(&raw const link)
+}
+
+/// Widens safety and instantiates a lifetime without changing the argument
+#[contract(effects(), deterministic)]
+pub fn constant_safe(value: &u32) -> u32 {
+    fn load(value: &u32) -> u32 {
+        *value
+    }
+    const LOAD: unsafe fn(&u32) -> u32 = load;
+    // SAFETY: the target is a safe function
+    unsafe { LOAD(value) }
+}
+
+/// Neighbors with the same size and different contents
+#[repr(C)]
+pub struct Node<'a> {
+    count: usize,
+    next: &'a u32,
+}
+
+/// Keeps a typed reference to one field
+#[contract(effects(), deterministic)]
+pub fn field_value(node: &Node<'_>) -> usize {
+    node.count
+}
+
+/// Moves within an array whose elements all hold numbers
+#[contract(effects(), deterministic)]
+pub fn field_numbers(pair: &[usize; 2]) -> usize {
+    // SAFETY: the second element is initialized and in the array
+    unsafe { pair.as_ptr().add(1).read() }
+}
+
+/// Moves a raw pointer out of its field without a cast
+#[contract(effects(), deterministic)]
+pub fn neighbor(node: &Node<'_>) -> usize {
+    let start = ptr::from_ref(node);
+    // SAFETY: both fields are initialized words of the same size and alignment
+    unsafe { (&raw const (*start).count).add(1).read() }
+}
+
+/// Passes the field pointer through NonNull
+#[contract(effects(), deterministic)]
+pub fn neighbor_nonnull(node: &Node<'_>) -> usize {
+    let start = ptr::from_ref(node);
+    // SAFETY: both initialized fields belong to the same live node
+    unsafe {
+        let field = NonNull::new_unchecked((&raw const (*start).count).cast_mut());
+        field.byte_add(size_of::<usize>()).read()
+    }
+}
+
+/// Returns a pointer that can move to another field
+#[contract(effects(), deterministic)]
+pub fn field_escape(node: &Node<'_>) -> *const usize {
+    &raw const node.count
+}
+
+/// The library returns a pointer into a block that also contains the counts
+#[contract(effects(), deterministic)]
+pub fn field_library(value: &Rc<u32>) -> *const u32 {
+    Rc::as_ptr(value)
+}
+
+/// Compares compiler type identifiers
+#[contract(effects(), deterministic)]
+pub fn type_id<T: 'static>() -> bool {
+    std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>()
+}
+
+static WORDS: [&str; 3] = ["low", "middle", "high"];
+
+/// Reads an interior element and a suffix from the same allocation
+#[contract(effects(), deterministic)]
+pub fn table_views() -> usize {
+    const MIDDLE: &&str = &WORDS[1];
+    const TAIL: &[&str] = WORDS.split_at(1).1;
+    MIDDLE.len() + TAIL[1].len()
+}
+
+/// Reads a pointer niche inside a tagged result
+#[contract(effects(), deterministic)]
+pub fn enum_table(index: usize) -> Option<&'static str> {
+    static TABLE: [Result<Option<&str>, u32>; 3] = [Ok(Some("text")), Ok(None), Err(7)];
+    TABLE[index].ok().flatten()
+}
+
+/// The active variant hides an address in a word
+#[contract(effects(), deterministic)]
+pub fn enum_address() -> Result<MaybeUninit<usize>, &'static str> {
+    // SAFETY: the destination can hold any bit pattern
+    const HIDDEN: Result<MaybeUninit<usize>, &str> =
+        Ok(unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) });
+    HIDDEN
+}
+
+/// A slice with a header in the same allocation
+pub struct Tail {
+    head: u32,
+    body: [u8],
+}
+
+/// Reads the tail after a bounds check
+#[contract(effects(), deterministic)]
+pub fn read_tail(t: &Tail, i: usize) -> u8 {
+    t.body[i]
+}
+
+/// Writes the tail after a bounds check
+#[contract(effects(), deterministic)]
+pub fn write_tail(t: &mut Tail, i: usize) {
+    t.body[i] = 1;
+}
+
+/// An explicit raw pointer can leave the header
+#[contract(effects(), deterministic)]
+pub fn tail_header(t: &Tail) -> *const u32 {
+    &raw const t.head
+}
+
+/// A non-null pointer retains the type of its target
+#[contract(effects(), deterministic)]
+pub fn non_null_item() -> u32 {
+    const POINTER: NonNull<u32> = NonNull::from_ref(&ITEM);
+    // SAFETY: the pointer refers to an immutable static
+    unsafe { *POINTER.as_ptr() }
+}
+
+/// A non-null pointer can still hide a change of type
+#[contract(effects(), deterministic)]
+pub fn non_null_address() -> NonNull<usize> {
+    const HIDDEN: NonNull<usize> = NonNull::from_ref(&LINK).cast();
+    HIDDEN
+}
+
+/// The method table gives the concrete type of a reference
+#[contract(effects(), deterministic)]
+pub fn object_size() -> usize {
+    const OBJECT: &dyn Debug = &LINK;
+    size_of_val(OBJECT)
+}
+
+/// The two objects use different layouts and different method tables
+#[contract(effects(), deterministic)]
+pub fn object_table(i: usize) -> usize {
+    static TABLE: [&(dyn Debug + Sync); 2] = [&ITEM, &WORDS];
+    size_of_val(TABLE[i])
+}
+
+/// The second method table leads to a word that hides an address
+#[contract(effects(), deterministic)]
+pub fn object_address(i: usize) -> usize {
+    // SAFETY: the destination can hold any bit pattern
+    const WORD: MaybeUninit<usize> = unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) };
+    const OBJECTS: &[&dyn Debug] = &[&LINK, &WORD];
+    size_of_val(OBJECTS[i])
+}

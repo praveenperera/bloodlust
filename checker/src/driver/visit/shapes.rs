@@ -6,7 +6,6 @@
 use rustc_abi::{BackendRepr, Primitive, Scalar};
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypingEnv};
-use rustc_span::sym;
 
 /// Nesting at which a type is only compared with itself
 const MAX_DEPTH: usize = 16;
@@ -18,8 +17,8 @@ pub(super) enum Shape<'tcx> {
     Data,
     /// No storage, as behind an erased pointer
     Nothing,
-    /// The address of storage with these contents, and maybe a length
-    Pointer(Box<Self>),
+    /// The contents behind an address and the type of its metadata (unit, length or vtable)
+    Pointer(Box<Self>, Ty<'tcx>),
     /// The address of a function
     Function,
     /// Contents that only the type itself describes
@@ -42,17 +41,6 @@ impl<'tcx> Shape<'tcx> {
     }
 }
 
-/// Returns whether a type is an atomic of the standard library
-pub(super) fn is_atomic<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    ty.ty_adt_def()
-        .is_some_and(|adt| tcx.is_diagnostic_item(sym::Atomic, adt.did()))
-}
-
-/// Returns whether the storage of a value holds an atomic, outside of what it points to
-pub(super) fn holds_atomic<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
-    !ty.is_freeze(tcx, env) && Shapes { tcx, env }.holds_atomic(ty, 0)
-}
-
 struct Shapes<'tcx> {
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -66,7 +54,12 @@ impl<'tcx> Shapes<'tcx> {
         }
         match *ty.kind() {
             ty::Ref(_, pointee, _) | ty::RawPtr(pointee, _) => {
-                Shape::Pointer(Box::new(self.of(pointee, depth + 1)))
+                let metadata = if pointee.is_sized(self.tcx, self.env) {
+                    self.tcx.types.unit
+                } else {
+                    ty.pointee_metadata_ty_or_projection(self.tcx)
+                };
+                Shape::Pointer(Box::new(self.of(pointee, depth + 1)), metadata)
             }
             ty::FnPtr(..) => Shape::Function,
             ty::Tuple(fields) if fields.is_empty() => Shape::Nothing,
@@ -84,12 +77,14 @@ impl<'tcx> Shapes<'tcx> {
                 ty::Adt(adt, args) if self.tcx.is_lang_item(adt.did(), LangItem::MaybeUninit) => {
                     args.type_at(0)
                 }
-                // another thread can change it, so it is never the same as a plain number
-                _ if is_atomic(self.tcx, ty) => return ty,
-                ty::Adt(adt, args) if adt.is_struct() => match self.only_field(ty, adt, args) {
-                    Some(field) => field,
-                    None => return ty,
-                },
+                ty::Adt(adt, args)
+                    if adt.is_struct() || (adt.is_enum() && adt.variants().len() == 1) =>
+                {
+                    match self.only_field(ty, adt, args) {
+                        Some(field) => field,
+                        None => return ty,
+                    }
+                }
                 _ => return ty,
             };
         }
@@ -133,30 +128,9 @@ impl<'tcx> Shapes<'tcx> {
         layout.is_sized().then(|| layout.size.bytes())
     }
 
-    fn holds_atomic(&self, ty: Ty<'tcx>, depth: usize) -> bool {
-        if depth == MAX_DEPTH || is_atomic(self.tcx, ty) {
-            return true;
-        }
-        let within = |ty| self.holds_atomic(ty, depth + 1);
-        match *ty.kind() {
-            ty::Adt(adt, args) => adt
-                .all_fields()
-                .any(|field| self.field(field, args).is_none_or(within)),
-            ty::Array(element, _) | ty::Slice(element) | ty::Pat(element, _) => within(element),
-            ty::Tuple(fields) => fields.iter().any(within),
-            ty::Closure(_, args) => args.as_closure().upvar_tys().iter().any(within),
-            // the caller picks this type, and its concrete calls are judged on their own
-            ty::Param(_) | ty::Alias(..) => false,
-            _ => !ty.is_freeze(self.tcx, self.env),
-        }
-    }
-
     fn is_data(&self, ty: Ty<'tcx>, depth: usize) -> bool {
         if ty.is_str() {
             return true;
-        }
-        if is_atomic(self.tcx, ty) {
-            return false;
         }
         let Ok(layout) = self.tcx.layout_of(self.env.as_query_input(ty)) else {
             return false;
@@ -173,11 +147,7 @@ impl<'tcx> Shapes<'tcx> {
                 }
             )
         };
-        // an enum without other bytes than its tag or niche is such a scalar too. One around an
-        // atomic has the same layout
-        let is_plain = !ty.is_enum() || ty.is_freeze(self.tcx, self.env);
-        if is_plain
-            && let BackendRepr::Scalar(scalar) = layout.backend_repr
+        if let BackendRepr::Scalar(scalar) = layout.backend_repr
             && is_number(scalar)
             && scalar.size(&self.tcx) == layout.size
         {

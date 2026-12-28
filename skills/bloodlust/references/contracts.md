@@ -59,6 +59,8 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 `deterministic` is newer than 0.3.3. It suits a cache key, a simulation step, a codec or generated output. A pass means "no listed sources of variation". Use those words, and never say that the checker proved the function deterministic.
 
+A plain read uses the input, even when it reads atomic storage through `as_ptr` or `ptr::read`. A conflicting unsynchronized write would cause undefined behavior. Atomic operations, including relaxed loads, and fences still fail.
+
 - Replace `HashMap` and `HashSet` with `BTreeMap`, `BTreeSet` or a sorted `Vec`. A fixed hasher does not help, because even a lookup fails
 - Pass in the time, a seed or a setting as an argument. A declared service such as `effects(clock)` still fails the clause
 - Use integers or fixed point. Float arithmetic fails, while comparisons and `to_bits` pass

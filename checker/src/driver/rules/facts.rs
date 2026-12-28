@@ -314,9 +314,13 @@ pub(super) fn variation(id: &str, operation: &str, services: ServiceSet) -> Vari
         // some use the address of their input to pick a word at a time, which changes the speed
         // and not the result
         "support::text-scan" => Variation::Never,
-        "support::buffer-data" if operation == "core::slice::memchr::memrchr_aligned" => {
-            Variation::Never
-        }
+        "support::buffer-data" => match operation {
+            "core::slice::memchr::memrchr_aligned"
+            | "alloc::rcs::rc::rc_inner_layout_for_value_layout"
+            | "<alloc::string::String::retain::SetLenOnDrop as core::ops::drop::Drop>::drop"
+            | "<alloc::string::Drain as core::ops::drop::Drop>::drop" => Variation::Never,
+            _ => Variation::Unreviewed,
+        },
         // a path is plain text, and these never ask the system about it
         "support::path-data" | "alloc::path-copy" if operation.starts_with("std::path::") => {
             Variation::Never

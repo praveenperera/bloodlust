@@ -409,3 +409,272 @@ pub fn volatile(value: &u32) -> u32 {
 pub fn all_clauses(left: u32, right: u32) -> Option<u32> {
     left.checked_mul(right)?.checked_div(3)
 }
+
+/// Appends bytes or ends the process when the vector cannot grow
+#[contract(effects(), deterministic)]
+pub fn write_bytes(to: &mut Vec<u8>, bytes: &[u8]) -> std::io::Result<usize> {
+    std::io::Write::write(to, bytes)
+}
+
+/// Reports a refused reservation as an I/O error
+#[contract(effects(), deterministic)]
+pub fn read_bytes(mut bytes: &[u8], to: &mut Vec<u8>) -> std::io::Result<usize> {
+    std::io::Read::read_to_end(&mut bytes, to)
+}
+
+/// Reads from a cursor with the same failure mode
+#[contract(effects(), deterministic)]
+pub fn read_cursor(
+    from: &mut std::io::Cursor<Vec<u8>>,
+    to: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    std::io::Read::read_to_end(from, to)
+}
+
+/// Leaves the reader to dispatch at run time
+#[contract(effects(), deterministic)]
+pub fn read_unknown(from: &mut dyn std::io::Read, to: &mut Vec<u8>) -> std::io::Result<usize> {
+    from.read_to_end(to)
+}
+
+/// Takes an owned atomic through its container
+#[contract(effects(), deterministic)]
+pub fn atomic_cell(value: &Cell<AtomicU32>) -> u32 {
+    value.replace(AtomicU32::new(0)).into_inner()
+}
+
+/// Keeps unique access through a mutable slice of an owned vector
+#[contract(effects(), deterministic)]
+pub fn atomic_first(values: &mut Vec<AtomicU32>) -> u32 {
+    *values.as_mut_slice()[0].get_mut()
+}
+
+/// Reads through a unique reference made from a raw pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_reference(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::from_ref(&value).cast_mut();
+    // SAFETY: only this call accesses the local atomic
+    unsafe { *(&mut *raw).get_mut() }
+}
+
+/// Takes an atomic through a raw pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_replace(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::from_ref(&value).cast_mut();
+    // SAFETY: only this call accesses the local atomic
+    unsafe { ptr::replace(raw, AtomicU32::new(0)) }.into_inner()
+}
+
+/// Takes an atomic through NonNull
+#[contract(effects(), deterministic)]
+pub fn atomic_nonnull(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let raw = ptr::NonNull::from(&value);
+    // SAFETY: only this call accesses the local atomic
+    unsafe { raw.replace(AtomicU32::new(0)) }.into_inner()
+}
+
+/// Swaps two atomics before reading one
+#[contract(effects(), deterministic)]
+pub fn atomic_swap(n: u32) -> u32 {
+    let value = AtomicU32::new(n);
+    let mut other = AtomicU32::new(0);
+    // SAFETY: the two local values are distinct and only this call accesses them
+    unsafe { ptr::swap_nonoverlapping(ptr::from_ref(&value).cast_mut(), &mut other, 1) };
+    other.into_inner()
+}
+
+/// Leaves the operation on the atomic to a function pointer
+#[contract(effects(), deterministic)]
+pub fn atomic_unknown(value: &AtomicU32, take: fn(&AtomicU32) -> u32) -> u32 {
+    take(value)
+}
+
+/// Reads through a pointer without dropping a second copy of the value
+#[contract(effects(), deterministic)]
+pub fn inspect<T>(value: &T) {
+    // SAFETY: the reference supplies a live, aligned value and the duplicate is never used
+    std::mem::forget(unsafe { ptr::read(value) });
+}
+
+/// Copies a value whose storage is known at the call
+#[contract(effects(), deterministic)]
+pub fn inspect_number(value: &u32) {
+    inspect(value);
+}
+
+/// Copies a value that another thread could change
+#[contract(effects(), deterministic)]
+pub fn inspect_atomic(value: &AtomicU32) {
+    inspect(value);
+}
+
+/// Reads a pair with a field supplied by the caller
+#[contract(effects(), deterministic)]
+pub fn inspect_pair<T>(value: &(u32, T)) {
+    inspect(value);
+}
+
+/// Leaves the source of a copy unresolved
+#[contract(effects(), deterministic)]
+pub fn inspect_unknown<T>(value: &T, read: fn(&T)) {
+    read(value);
+}
+
+/// Formats a number with a reviewed formatter
+#[contract(effects(), deterministic)]
+pub fn hex_number(value: u64) -> String {
+    format!("{value:#018x}")
+}
+
+/// Prints a pointer instead of its value
+#[contract(effects(), deterministic)]
+pub fn pointer_text(value: &u64) -> String {
+    format!("{value:p}")
+}
+
+/// Uses the formatter for wide integers
+#[contract(effects(), deterministic)]
+pub fn wide_text(value: i128) -> String {
+    value.to_string()
+}
+
+/// Uses the debug list formatter
+#[contract(effects(), deterministic)]
+pub fn list_text(values: &[Option<u32>]) -> String {
+    format!("{values:?}")
+}
+
+/// Converts text with Unicode case rules
+#[contract(effects(), deterministic)]
+pub fn uppercase(value: &str) -> String {
+    value.to_uppercase()
+}
+
+/// Copies text into a reference counted allocation
+#[contract(effects(), deterministic)]
+pub fn shared_text(value: &str) -> std::rc::Rc<str> {
+    value.into()
+}
+
+/// Allocates a buffer without returning a storage error
+#[contract(effects(), deterministic)]
+pub fn text_buffer(len: usize) -> Box<[MaybeUninit<u8>]> {
+    Box::new_uninit_slice(len)
+}
+
+/// Takes a value through a cell without an atomic instruction
+#[contract(effects(), deterministic)]
+pub fn cell_view(value: &mut AtomicU32) -> u32 {
+    // SAFETY: Cell is transparent and the reference gives exclusive access
+    let cell = unsafe { &*ptr::from_mut(value).cast::<Cell<AtomicU32>>() };
+    cell.take().into_inner()
+}
+
+/// Uses an atomic instruction after recovering the original pointer
+#[contract(effects(), deterministic)]
+pub fn cast_load(value: &AtomicU32) -> u32 {
+    // SAFETY: the original reference supplies the required alignment and lifetime
+    unsafe { AtomicU32::from_ptr(value.as_ptr()) }.load(Ordering::Relaxed)
+}
+
+/// Orders memory accesses without loading an atomic
+#[contract(effects(), deterministic)]
+pub fn fence() {
+    std::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// Returns a pointer to a global atomic without an atomic instruction
+#[contract(effects(), deterministic)]
+pub fn static_pointer() -> *mut usize {
+    COUNTER.as_ptr()
+}
+
+/// Recovers ownership of an atomic after a round trip through a raw pointer
+#[contract(effects(), deterministic)]
+pub fn box_round_trip(value: Box<AtomicU32>) -> u32 {
+    let raw = Box::into_raw(value);
+    // SAFETY: the pointer came from this box and ownership transfers once
+    (*unsafe { Box::from_raw(raw) }).into_inner()
+}
+
+/// Reports a short input with a fixed error message
+#[contract(effects(), deterministic)]
+pub fn exact(mut src: &[u8], dst: &mut [u8]) -> std::io::Result<()> {
+    std::io::Read::read_exact(&mut src, dst)
+}
+
+/// Reports a short output with a fixed error message
+#[contract(effects(), deterministic)]
+pub fn write_slice(mut dst: &mut [u8], src: &[u8]) -> std::io::Result<()> {
+    std::io::Write::write_all(&mut dst, src)
+}
+
+/// The iterator remembers whether it has advanced inside its own buffer
+#[contract(effects(), deterministic)]
+pub fn sorted_entries(items: Vec<(u32, u32)>) -> BTreeMap<u32, u32> {
+    items.into_iter().collect()
+}
+
+/// Exchanges the contents even when the two cells are the same
+#[contract(effects(), deterministic)]
+pub fn swap_cells(a: &Cell<u32>, b: &Cell<u32>) {
+    a.swap(b);
+}
+
+/// Clones the value if another owner still needs it
+#[contract(effects(), deterministic)]
+pub fn update_shared(value: &mut std::rc::Rc<u32>) {
+    *std::rc::Rc::make_mut(value) = 5;
+}
+
+/// Moves a box into shared storage
+#[contract(effects(), deterministic)]
+pub fn share_box(value: Box<u32>) -> std::rc::Rc<u32> {
+    value.into()
+}
+
+/// Moves a vector into shared storage
+#[contract(effects(), deterministic)]
+pub fn share_vec(value: Vec<u32>) -> std::rc::Rc<[u32]> {
+    value.into()
+}
+
+/// Allocates the empty string and its counts
+#[contract(effects(), deterministic)]
+pub fn empty_text() -> std::rc::Rc<String> {
+    std::rc::Rc::default()
+}
+
+/// Removes spaces and then drains the string
+#[contract(effects(), deterministic)]
+pub fn edit_text(text: &mut String) -> usize {
+    text.retain(|c| c != ' ');
+    text.drain(..).count()
+}
+
+/// The predicate can still consult a clock
+#[contract(effects(clock), deterministic)]
+pub fn timed_text(text: &mut String, deadline: Instant) {
+    text.retain(|_| Instant::now() < deadline);
+}
+
+/// An error kind alone says nothing about storage
+#[contract(effects(), deterministic)]
+pub fn invalid_data() -> std::io::Error {
+    std::io::ErrorKind::InvalidData.into()
+}
+
+/// The conversion reports a storage failure even when the caller supplied it
+#[contract(effects(), deterministic)]
+pub fn reserve_error(error: std::collections::TryReserveError) -> std::io::Error {
+    std::io::Error::from(error)
+}
+
+/// A predicate supplied as a pointer can run unreviewed code
+#[contract(effects(), deterministic)]
+pub fn filter_text(text: &mut String, keep: fn(char) -> bool) {
+    text.retain(keep);
+}
