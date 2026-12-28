@@ -337,7 +337,7 @@ A result lists the boundaries that it relied on.
 | `process-termination` | What happens after `std::process::exit` or an abort is outside the check |
 | `allocator-internals` | The checker does not look inside the global allocator or `System`. It assumes that they use no service, that every request ends, and that they copy nothing except the contents of a block they resize. If your program installs its own `GlobalAlloc`, review that code yourself |
 | `meter-instrumentation` | The entry and exit of a budget were reviewed instead of analyzed |
-| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. With `nostack`, it also assumes that the block copies no buffer inside memory of its own. See [what a pure block covers](counts.md#assembly) |
+| `pure-assembly` | The compiler can rely on `asm!` with `options(pure, nomem)` or `options(pure, readonly)` to have no side effects and to return. The checker relies on the same promise. With `nostack`, it also assumes that the block copies or moves no buffer inside memory of its own. See [what a pure block covers](counts.md#assembly) |
 
 These hold for every result.
 

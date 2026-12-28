@@ -64,9 +64,9 @@ The checker counts operations in the compiler representation. It cannot recogniz
 
 ### Assembly
 
-An `asm!` block with `options(pure, nomem)` or `options(pure, readonly)` adds no heap request or relocation. Its author promises the compiler that the block has no side effects and writes to no memory that other code can see, so it cannot change the allocator or a live buffer. The checker relies on this promise without reading the block, and the result lists it as `pure-assembly`.
+An `asm!` block with `options(pure, nomem)` or `options(pure, readonly)` adds no heap request. Its author promises the compiler that the block has no side effects and writes to no memory that other code can see, so it cannot change the allocator or a buffer outside of the block. The checker relies on this promise without reading the block, and the result lists it as `pure-assembly`.
 
-The block can still use its own stack space and copy a buffer there. Add `nostack` to rule that out, as in `options(pure, nomem, nostack)`. The block then adds no copy. Without `nostack`, the count of copies is unknown.
+The block can still use its own stack space and copy a buffer there or shift its contents. Add `nostack` to rule that out, as in `options(pure, nomem, nostack)`. The block then adds no copy or relocation. Without `nostack`, both counts are unknown.
 
 Two things stay open even with `nostack`. The block must return, but it can contain a loop of any length. A contract with `steps` therefore gives an unknown. The block can also produce an address, so a call through a function pointer that assembly wrote has an unknown target. Any other block, for example one with only `nomem`, makes every count unknown.
 

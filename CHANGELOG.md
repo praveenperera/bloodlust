@@ -6,7 +6,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 Known counts for more code, and clearer JSON results.
 
-- An `asm!` block that promises `pure` with `nomem` or `readonly` no longer makes the counts of requests and relocations unknown. If it also promises `nostack`, the count of copies stays known too. It still gives no answer for `steps`. See [assembly](docs/counts.md#assembly)
+- An `asm!` block that promises `pure` with `nomem` or `readonly` no longer makes the count of requests unknown. If it also promises `nostack`, the counts of copies and relocations stay known too. It still gives no answer for `steps`. See [assembly](docs/counts.md#assembly)
 - `Vec::resize` and `vec![x; n]` with plain values such as numbers have a known copy count: [a fill makes no buffer copy](docs/counts.md#copies-and-relocations). With elements that own a buffer, each clone still counts
 - The [result file reference](docs/cli.md#result-file) explains `bound_findings`, where `BL104`, `BL105` and `BL106` appear
 - Reports use rules version 9
