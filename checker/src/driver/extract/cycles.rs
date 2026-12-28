@@ -13,17 +13,20 @@ use bloodlust_checker::{
 
 use super::{Sources, edges};
 
-/// A recursive descent is itself a place. In a frame, iteratively walk the free
-/// transfers and keep each loop head once, even for several continue statements
-fn sites(region: &Region) -> Vec<BlockId> {
+/// A block can be the head of a loop and also end in a call. Each needs its own charge
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Loop,
+    Call,
+}
+
+/// In each frame, iteratively walk the free transfers and keep each loop head once,
+/// even for several continue statements
+fn loop_heads(region: &Region) -> Vec<BlockId> {
     let mut local = HashMap::<_, Vec<_>>::new();
     let mut result = Vec::new();
-    for edge in &region.transfers {
-        if edge.descend {
-            result.push(edge.from);
-        } else {
-            local.entry(edge.from).or_default().push(edge.to);
-        }
+    for edge in region.transfers.iter().filter(|edge| !edge.descend) {
+        local.entry(edge.from).or_default().push(edge.to);
     }
     let mut starts: Vec<_> = local.keys().copied().collect();
     starts.sort_by_key(|id| (id.function.index(), id.index));
@@ -56,11 +59,32 @@ fn sites(region: &Region) -> Vec<BlockId> {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
-    Source(PlaceId),
+    Source(Kind, PlaceId),
     Block(NodeId, usize),
 }
 
 impl Sources<'_> {
+    /// Loop heads and recursive calls that the source contains
+    fn cycle_sources(&self, region: &Region) -> Vec<(Kind, BlockId)> {
+        let calls = region
+            .transfers
+            .iter()
+            .filter(|edge| edge.descend && !self.enters_guard(edge.from, edge.to.function))
+            .map(|edge| (Kind::Call, edge.from));
+        let loops = loop_heads(region).into_iter().map(|at| (Kind::Loop, at));
+        calls.chain(loops).collect()
+    }
+
+    /// True for the call that connects a function to its own guarded region
+    fn enters_guard(&self, at: BlockId, target: NodeId) -> bool {
+        at.function != target
+            && self.origins[at.function.index()] == self.origins[target.index()]
+            && self
+                .program
+                .block(at)
+                .is_some_and(|block| block.site.is_none())
+    }
+
     fn cycle_site(&self, at: BlockId) -> Option<PlaceId> {
         self.cycle_sites
             .get(&BlockId {
@@ -75,8 +99,7 @@ impl Sources<'_> {
         let to = self.origins[target.index()];
         let site = self.cycle_site(at);
         let location = self.program.block(at)?.site.as_ref();
-        // synthetic guard frames have no call in the source graph
-        if from == to && at.function != target && location.is_none() {
+        if self.enters_guard(at, target) {
             return None;
         }
         let edge = edges(self.original, from)
@@ -130,18 +153,18 @@ impl Sources<'_> {
         let mut suffix = HashMap::new();
         let mut pending = VecDeque::new();
         let mut seen = HashSet::new();
-        for at in regions.iter().flat_map(|r| sites(r)) {
+        for (kind, at) in regions.iter().flat_map(|r| self.cycle_sources(r)) {
             if local(at.function) || seen.insert(at.function) {
-                pending.push_back((at, at));
+                pending.push_back((kind, at, at));
             }
         }
         // stop each reverse path at the last local call, sharing its external tail
-        while let Some((at, end)) = pending.pop_front() {
+        while let Some((kind, at, end)) = pending.pop_front() {
             if !local(at.function) && at.function != entry {
                 for &caller in incoming.get(&at.function).into_iter().flatten() {
                     if local(caller.function) || seen.insert(caller.function) {
                         suffix.insert(caller, at);
-                        pending.push_back((caller, end));
+                        pending.push_back((Kind::Call, caller, end));
                     }
                 }
                 continue;
@@ -158,7 +181,7 @@ impl Sources<'_> {
             let place = steps.len();
             let mut key = self
                 .cycle_site(at)
-                .map(Place::Source)
+                .map(|site| Place::Source(kind, site))
                 .unwrap_or(Place::Block(self.origins[at.function.index()], at.index));
             let mut current = at;
             while current != end {
@@ -167,7 +190,7 @@ impl Sources<'_> {
                     if current == at
                         && let Some(site) = site
                     {
-                        key = Place::Source(site);
+                        key = Place::Source(kind, site);
                     }
                     steps.push(step);
                 }

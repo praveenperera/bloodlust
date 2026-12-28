@@ -274,6 +274,7 @@ fn a_longer_normal_path_wins_only_at_the_same_place() {
 #[test]
 fn unmetered_cycles_name_the_local_loops_and_calls() {
     let workspace = Workspace::new();
+    workspace.runtime(&["budget"]);
     workspace.dependency(
         "library",
         "library",
@@ -307,10 +308,35 @@ macro_rules! twice { () => { library::spin(1); library::spin(2); } }
 #[steps] fn expanded() {
     twice!();
 }
+#[steps] fn call_at_head(n: usize) {
+    loop {
+        library::spin(n);
+        if n == 3 { break; }
+    }
+}
+#[steps] fn recursion_at_head(n: usize) {
+    if n == 0 { return; }
+    let less = n - 1;
+    loop {
+        recursion_at_head(less);
+        if n == 3 { break; }
+    }
+}
+#[steps] fn recursion_never_returns(n: usize) {
+    loop {
+        recursion_never_returns(n);
+        if n == 3 { break; }
+    }
+}
+fn guarded(n: usize) {
+    let _guard = bloodlust::__private::enter_budget(bloodlust::Limits::requests(4), "guarded");
+    if n > 0 { guarded(n - 1); }
+}
+#[steps] fn guarded_recursion(n: usize) { guarded(n); }
 "#
     .replace("#[steps]", &marker("steps"));
-    let roots = reports(analyze_with(&workspace, &text, &["library"]));
-    assert_eq!(roots.len(), 6);
+    let roots = reports(analyze_with(&workspace, &text, &["library", "bloodlust"]));
+    assert_eq!(roots.len(), 10);
     for root in &roots {
         let json = serde_json::to_value(root).unwrap();
         let stored: RootReport = serde_json::from_value(json.clone()).unwrap();
@@ -362,6 +388,11 @@ macro_rules! twice { () => { library::spin(1); library::spin(2); } }
             "recurse" => vec![(11, 17, "sample::recurse"), (12, 17, "sample::recurse")],
             "nested" => vec![(15, 11, "sample::nested"), (16, 15, "sample::nested")],
             "expanded" => vec![(24, 5, "library::spin"); 2],
+            "call_at_head" => vec![(28, 9, "library::spin"), (28, 9, "sample::call_at_head")],
+            "recursion_at_head" => vec![(36, 9, "sample::recursion_at_head"); 2],
+            // the call never comes back, so the loop around it cannot repeat
+            "recursion_never_returns" => vec![(42, 9, "sample::recursion_never_returns")],
+            "guarded_recursion" => vec![(48, 16, "sample::guarded")],
             _ => unreachable!(),
         };
         assert_eq!(actual, expected, "{}", name(root));

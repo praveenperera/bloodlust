@@ -383,7 +383,7 @@ For a contract that requests source checks, the verdict is `pass` only when ever
 
 The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
 
-For `unmetered-cycle`, `sources` counts local loop heads, recursive calls and calls into a dependency that can skip a charge. The finding repeats the `sources`, `omitted` and `witnesses` in `bounds.steps.coverage.places`. Each witness ends at the function and position of a loop head or recursive call. `bounds.steps.coverage.cycles` keeps one closed path per region. Nested loops can share a region. If coverage is unknown, `cycles` still lists the known paths. The finding then reports the gap.
+For `unmetered-cycle`, `sources` counts local loop heads, recursive calls and calls into a dependency that can skip a charge. A call at the head of a loop can share its position with the loop, and both count. The finding repeats the `sources`, `omitted` and `witnesses` in `bounds.steps.coverage.places`. Each witness ends at the function and position of a loop head or recursive call. `bounds.steps.coverage.cycles` keeps one closed path per region. Nested loops can share a region. If coverage is unknown, `cycles` still lists the known paths. The finding then reports the gap.
 
 Findings about gaps in counts or step coverage have `paths` that repeat positions from `bounds`. These are examples without a count. Check again after a fix.
 
@@ -520,7 +520,7 @@ result: fail, 1 of 3 contracts violated, 0 could not be decided
 
 Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
 
-Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. For the same finding at the same place, the checker prefers a path without cleanup or paths through functions marked `#[cold]`, even if the direct path is longer. A reviewed operation can itself be cold. If all paths use cleanup or cold calls, it shows a shortest one. An ordinary error branch without either marker can still appear.
+Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. For the same finding at the same place, the checker prefers a path without cleanup or paths through functions marked `#[cold]`, even if the direct path is longer. A reviewed operation can itself be cold. If all paths use cleanup or cold calls, it shows a shortest one. An ordinary error branch without either marker can still appear. This preference does not apply to an unmetered cycle (`BL105`), which shows a shortest path.
 
 When a helper crate does the work, the next line names the operation. If the place or the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
 
