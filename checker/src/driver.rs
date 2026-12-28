@@ -169,8 +169,7 @@ fn run() -> Result<ExitCode, DriverError> {
     let selected = if let Some(request) = request {
         // SAFETY: the compiler starts later, so this process still has only its first thread
         unsafe {
-            env::set_var(EMIT_MARKERS_ENV, "1");
-            env::set_var("BLOODLUST_MARKER_TOOL", marker::namespace(&request.run_id));
+            marker::request(request.run_id.as_str());
         }
         Some(SelectedUnit {
             request: *request,

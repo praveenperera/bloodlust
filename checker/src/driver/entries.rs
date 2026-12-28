@@ -1,6 +1,6 @@
-//! Keeps requested functions in an ordinary executable and records how it was built
+//! Keeps functions with a stack limit in an ordinary executable and records how it was built
 //!
-//! The driver adds one static to the crate that owns the functions. Its value is a table of
+//! The driver adds one static to the crate that owns the functions. Its value leads to a table of
 //! function pointers that only the compiler can write, because the paths of private functions are
 //! not visible from the crate root. The linker has to keep the table, so it also has to keep a body
 //! of every function in it, even when each call was inlined. Names, linkage and inlining of the
@@ -16,19 +16,17 @@ use std::{
 use bloodlust_checker::{
     command::unit::UnitOptions,
     machine::{
-        BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
+        BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate, MACHINE_MARKERS,
         MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
     },
-    policy::{CompilerCommit, RootPath, TargetKind},
+    policy::{CompilerCommit, ExpectedRoot, TargetKind},
+    report::EMIT_MARKERS_ENV,
 };
 use rustc_abi::{Align, Size};
 use rustc_ast::ast::{self, Mutability};
 use rustc_codegen_ssa::back::link::linker_and_flavor;
 use rustc_driver::{Callbacks, Compilation};
-use rustc_hir::{
-    def::DefKind,
-    def_id::{DefId, LOCAL_CRATE, LocalDefId},
-};
+use rustc_hir::def_id::{CrateNum, DefId, LOCAL_CRATE};
 use rustc_interface::{
     DEFAULT_QUERY_PROVIDERS,
     interface::{Compiler, Config},
@@ -36,13 +34,10 @@ use rustc_interface::{
 use rustc_middle::{
     middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir::interpret::{
-        Allocation, CTFE_ALLOC_SALT, CtfeProvenance, EvalStaticInitializerRawResult, Pointer,
-        Scalar, alloc_range,
+        AllocId, Allocation, CTFE_ALLOC_SALT, CtfeProvenance, EvalStaticInitializerRawResult,
+        Pointer, Scalar, alloc_range,
     },
-    ty::{
-        Instance, TyCtxt,
-        print::{with_crate_prefix, with_no_trimmed_paths, with_no_visible_paths},
-    },
+    ty::{Instance, TyCtxt},
 };
 use rustc_parse::{
     lexer::StripTokens,
@@ -58,7 +53,9 @@ use rustc_structures::CrateType;
 use thiserror::Error;
 
 use super::{
-    DriverError, compile, replace, standard, utf8_env,
+    DriverError, compile,
+    marker::{self, MarkedItem},
+    observed_features, replace, standard, utf8_env,
     wrapper::{Invocation, WrappedCompiler, WrapperError},
 };
 
@@ -68,8 +65,10 @@ const TABLE: &str = "__BLOODLUST_ENTRIES";
 /// The only target whose machine code the reader knows
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
-/// Words in front of the function pointers: the magic number, the build digest and the count
-const HEADER_WORDS: usize = 6;
+/// Words of the static: the magic number, the build digest, the count and the pointer to the table
+///
+/// It has to be declared before the contracts of the crate are known
+const WORDS: usize = 7;
 
 // rustc's query providers are function pointers, and each driver process compiles one crate
 static SELECTED: OnceLock<Selected> = OnceLock::new();
@@ -88,22 +87,18 @@ pub enum EntryError {
     Request(#[source] io::Error),
     #[error("the machine request is invalid")]
     Parse(#[source] serde_json::Error),
-    #[error("entries need the target {TRIPLE}, this build is for {0}")]
+    #[error("a stack limit needs the target {TRIPLE}, this build is for {0}")]
     Target(String),
-    #[error("`{0}` adds code that the shipped program does not have")]
+    #[error(
+        "cannot judge a stack limit with `{0}`, which adds code that the shipped program does not have"
+    )]
     Instrumented(&'static str),
-    #[error("`-C linker-plugin-lto` leaves code generation to the linker")]
+    #[error(
+        "cannot judge a stack limit with `-C linker-plugin-lto`, which leaves code generation to the linker. `lto` in the profile works"
+    )]
     LinkerPlugin,
     #[error("the crate is no library or executable with a file on disk")]
     Output,
-    #[error("no function `{0}` in this crate")]
-    Missing(RootPath),
-    #[error("`{0}` names more than one function")]
-    Ambiguous(RootPath),
-    #[error(
-        "`{0}` is generic, so it has no single body. Name a function that calls it with concrete types"
-    )]
-    Generic(RootPath),
     #[error("cannot write the record or read the executable `{path}`")]
     File { path: PathBuf, source: io::Error },
 }
@@ -131,11 +126,14 @@ fn run(request: &MachineRequest, path: &str) -> Result<ExitCode, DriverError> {
     }
 
     let package = utf8_env("CARGO_PKG_NAME")?;
-    let selected = request
-        .units
-        .iter()
-        .find(|unit| options.selects(package.as_deref(), &unit.package, &unit.target));
+    let directory = utf8_env("CARGO_MANIFEST_DIR")?.map(PathBuf::from);
+    let selected = request.units.iter().find(|unit| {
+        directory.as_deref() == Some(&*unit.directory)
+            && options.selects(package.as_deref(), &unit.package, &unit.target)
+    });
     if let Some(unit) = selected {
+        // SAFETY: the compiler starts later, so this process still has only its first thread
+        unsafe { marker::request(MACHINE_MARKERS) };
         SELECTED
             .set(Selected {
                 unit: unit.clone(),
@@ -143,6 +141,9 @@ fn run(request: &MachineRequest, path: &str) -> Result<ExitCode, DriverError> {
                 compiler: WrappedCompiler::query(&invocation.rustc)?.commit,
             })
             .expect("one crate per process");
+    } else {
+        // SAFETY: rustc has not started any threads yet
+        unsafe { env::remove_var(EMIT_MARKERS_ENV) };
     }
     let mut callbacks = Keep {
         request: path.to_owned(),
@@ -221,6 +222,7 @@ impl Callbacks for Keep {
                 .insert(Symbol::intern(&request));
         }));
         config.override_queries = Some(|_, providers| {
+            marker::provide(providers);
             providers.queries.codegen_fn_attrs = |tcx, id| {
                 let mut attributes = (DEFAULT_QUERY_PROVIDERS.queries.codegen_fn_attrs)(tcx, id);
                 if is_table(tcx, id.to_def_id()) {
@@ -244,12 +246,9 @@ impl Callbacks for Keep {
         compiler: &Compiler,
         krate: &mut ast::Crate,
     ) -> Compilation {
-        if let Some(selected) = SELECTED.get()
-            && !selected.unit.entries.is_empty()
-        {
-            let words = HEADER_WORDS + selected.unit.entries.len();
+        if SELECTED.get().is_some() {
             // the value is replaced before anything reads it
-            let source = format!("static {TABLE}: [usize; {words}] = [0; {words}];");
+            let source = format!("static {TABLE}: [usize; {WORDS}] = [0; {WORDS}];");
             let item = new_parser_from_source_str(
                 &compiler.sess.psess,
                 FileName::Custom("bloodlust entries".to_owned()),
@@ -312,10 +311,6 @@ fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, Driver
     if is_executable && !matches!(session.opts.cg.linker_plugin_lto, LinkerPluginLto::Disabled) {
         return Err(EntryError::LinkerPlugin.into());
     }
-    for name in &selected.unit.entries {
-        resolve(tcx, name)?;
-    }
-
     let executable = match (selected.unit.target.kind, tcx.crate_types()) {
         (TargetKind::Lib, types) if types.contains(&CrateType::Rlib) => None,
         (TargetKind::Bin, [CrateType::Executable]) => {
@@ -331,7 +326,7 @@ fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, Driver
 
     Ok(Built {
         record: &selected.record,
-        unit: unit_build(tcx, selected),
+        unit: unit_build(tcx, selected, &marker::discover(tcx)?)?,
         executable,
     })
 }
@@ -346,73 +341,82 @@ fn is_table(tcx: TyCtxt<'_>, id: DefId) -> bool {
             .is_some_and(|name| name.as_str() == TABLE)
 }
 
-/// Finds the function that a path names, whatever its visibility
-fn resolve(tcx: TyCtxt<'_>, name: &RootPath) -> Result<LocalDefId, EntryError> {
-    let path = |id: LocalDefId| {
-        with_no_trimmed_paths!(with_no_visible_paths!(with_crate_prefix!(
-            tcx.def_path_str(id)
-        )))
-    };
-    let mut found = tcx.hir_crate_items(()).definitions().filter(|&id| {
-        matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn) && path(id) == name.as_str()
-    });
-    let id = found
-        .next()
-        .ok_or_else(|| EntryError::Missing(name.clone()))?;
-    if found.next().is_some() {
-        return Err(EntryError::Ambiguous(name.clone()));
-    }
-    if tcx.generics_of(id).requires_monomorphization(tcx) {
-        return Err(EntryError::Generic(name.clone()));
-    }
-
-    Ok(id)
-}
-
 /// Builds the value of the added static
 fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
-    let selected = SELECTED.get().expect("the table exists only with entries");
-    let entries = &selected.unit.entries;
+    let selected = SELECTED.get().expect("only a selected crate has the table");
+    // the compiler can ask for the value first, but `prepare` still reports the same error and
+    // stops before any code is generated
+    let contracts = marker::discover(tcx).unwrap_or_default();
+    let digest = unit_build(tcx, selected, &contracts).map(|unit| unit.digest());
+    let limited = contracts
+        .iter()
+        .filter(|item| item.contract.stack.is_some())
+        .map(|item| {
+            let instance = Instance::mono(tcx, item.def_id.to_def_id());
+            tcx.reserve_and_set_fn_alloc(instance, CTFE_ALLOC_SALT)
+        })
+        .collect::<Vec<_>>();
+
     let mut bytes = ENTRY_TABLE_MAGIC.to_vec();
-    bytes.extend(unit_build(tcx, selected).digest().bytes());
-    bytes.extend((entries.len() as u64).to_le_bytes());
-    let pointers = bytes.len();
-    bytes.resize(8 * (HEADER_WORDS + entries.len()), 0);
-
-    let mut table = Allocation::from_bytes(bytes, Align::EIGHT, Mutability::Mut, ());
-    for (index, name) in entries.iter().enumerate() {
-        // `prepare` reports the error, and it runs before any code is generated
-        let Ok(id) = resolve(tcx, name) else { continue };
-        let instance = Instance::mono(tcx, id.to_def_id());
-        let function = tcx.reserve_and_set_fn_alloc(instance, CTFE_ALLOC_SALT);
-        let pointer = Pointer::new(CtfeProvenance::from(function), Size::ZERO);
-        let slot = alloc_range(
-            Size::from_bytes(pointers + 8 * index),
-            Size::from_bytes(8u64),
-        );
-        table
-            .write_scalar(&tcx, slot, Scalar::from_pointer(pointer, &tcx))
-            .expect("the slot is inside the table");
+    if let Ok(digest) = digest {
+        bytes.extend(digest.bytes());
     }
-    table.mutability = Mutability::Not;
+    bytes.extend((limited.len() as u64).to_le_bytes());
+    let pointer = bytes.len();
+    bytes.resize(8 * WORDS, 0);
+    let mut header = Allocation::from_bytes(bytes, Align::EIGHT, Mutability::Mut, ());
+    if !limited.is_empty() {
+        let zeros = vec![0; 8 * limited.len()];
+        let mut functions = Allocation::from_bytes(zeros, Align::EIGHT, Mutability::Mut, ());
+        for (index, function) in limited.into_iter().enumerate() {
+            point(tcx, &mut functions, 8 * index, function);
+        }
+        functions.mutability = Mutability::Not;
+        let functions = tcx.reserve_and_set_memory_alloc(tcx.mk_const_alloc(functions));
+        point(tcx, &mut header, pointer, functions);
+    }
+    header.mutability = Mutability::Not;
 
-    Ok(tcx.mk_const_alloc(table))
+    Ok(tcx.mk_const_alloc(header))
+}
+
+/// Writes the address of `target` into the eight bytes at `offset`
+fn point(tcx: TyCtxt<'_>, table: &mut Allocation, offset: usize, target: AllocId) {
+    let pointer = Pointer::new(CtfeProvenance::from(target), Size::ZERO);
+    let slot = alloc_range(Size::from_bytes(offset), Size::from_bytes(8u64));
+
+    table
+        .write_scalar(&tcx, slot, Scalar::from_pointer(pointer, &tcx))
+        .expect("the slot is inside the table");
 }
 
 /// Describes this compilation for the table and for the record
-fn unit_build(tcx: TyCtxt<'_>, selected: &Selected) -> UnitBuild {
+fn unit_build(
+    tcx: TyCtxt<'_>,
+    selected: &Selected,
+    contracts: &[MarkedItem],
+) -> Result<UnitBuild, DriverError> {
     let UnitRequest {
-        package,
-        target,
-        entries,
+        package, target, ..
     } = selected.unit.clone();
+    let library = (target.kind == TargetKind::Lib).then(|| crate_id(tcx, LOCAL_CRATE));
+    let contracts = contracts.iter().map(|item| ExpectedRoot {
+        path: item.path.clone(),
+        contract: item.contract,
+    });
 
-    UnitBuild {
+    Ok(UnitBuild {
         package,
         target,
+        features: observed_features(tcx)?,
+        library,
         inputs: inputs(tcx, selected),
-        entries,
-    }
+        contracts: contracts.collect(),
+    })
+}
+
+fn crate_id(tcx: TyCtxt<'_>, krate: CrateNum) -> String {
+    format!("{:016x}", tcx.stable_crate_id(krate).as_u64())
 }
 
 fn inputs(tcx: TyCtxt<'_>, selected: &Selected) -> BuildInputs {
@@ -438,6 +442,7 @@ fn inputs(tcx: TyCtxt<'_>, selected: &Selected) -> BuildInputs {
         .iter()
         .map(|&krate| LinkedCrate {
             name: tcx.crate_name(krate).to_string(),
+            id: crate_id(tcx, krate),
             hash: tcx.crate_hash(krate).to_string(),
         })
         .collect::<Vec<_>>();

@@ -1,9 +1,10 @@
 //! Contract markers, from attribute tokens to validated roots
 
-use std::sync::OnceLock;
+use std::{env, sync::OnceLock};
 
-use bloodlust_checker::policy::{
-    AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath, RunId,
+use bloodlust_checker::{
+    policy::{AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath},
+    report::EMIT_MARKERS_ENV,
 };
 use rustc_abi::ExternAbi;
 use rustc_ast::{
@@ -19,6 +20,7 @@ use rustc_middle::ty::{
     GenericParamDefKind, TyCtxt,
     print::{with_no_trimmed_paths, with_no_visible_paths},
 };
+use rustc_middle::util::Providers;
 use rustc_span::{Ident, Symbol};
 use thiserror::Error;
 
@@ -26,8 +28,21 @@ use thiserror::Error;
 static TOOL: OnceLock<String> = OnceLock::new();
 
 /// Chooses a private attribute namespace so user macros keep their original resolution
-pub fn namespace(run: &RunId) -> &'static str {
-    TOOL.get_or_init(|| format!("bloodlust_check_{}", run.as_str().replace('-', "_")))
+pub fn namespace(name: &str) -> &'static str {
+    TOOL.get_or_init(|| format!("bloodlust_check_{}", name.replace('-', "_")))
+}
+
+/// Asks `#[contract]` for markers in the crate that this process compiles
+///
+/// # Safety
+///
+/// No other thread may read or write the environment at the same time
+pub unsafe fn request(name: &str) {
+    // SAFETY: the caller guarantees that no other thread uses the environment
+    unsafe {
+        env::set_var(EMIT_MARKERS_ENV, "1");
+        env::set_var("BLOODLUST_MARKER_TOOL", namespace(name));
+    }
 }
 
 fn tool() -> &'static str {
@@ -36,16 +51,19 @@ fn tool() -> &'static str {
 
 /// Adds the marker namespace to rustc's attribute tools only for the selected crate
 pub fn register(config: &mut Config) {
+    config.override_queries = Some(|_, providers| provide(providers));
+}
+
+/// Does the same as [`register`] for a caller that overrides other queries as well
+pub fn provide(providers: &mut Providers) {
     // preserve the crate's own registrations without enabling features or changing its AST
-    config.override_queries = Some(|_, providers| {
-        providers.queries.registered_attr_tools = |tcx, ()| {
-            let mut tools = (DEFAULT_QUERY_PROVIDERS.queries.registered_attr_tools)(tcx, ());
-            if !tools.iter().any(|ident| ident.name.as_str() == tool()) {
-                tools.insert(Ident::with_dummy_span(Symbol::intern(tool())));
-            }
-            tools
-        };
-    });
+    providers.queries.registered_attr_tools = |tcx, ()| {
+        let mut tools = (DEFAULT_QUERY_PROVIDERS.queries.registered_attr_tools)(tcx, ());
+        if !tools.iter().any(|ident| ident.name.as_str() == tool()) {
+            tools.insert(Ident::with_dummy_span(Symbol::intern(tool())));
+        }
+        tools
+    };
 }
 
 /// Marker that cannot be read as exactly one contract

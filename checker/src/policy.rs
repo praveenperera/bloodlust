@@ -929,7 +929,8 @@ impl From<FeatureSet> for Vec<FeatureName> {
 }
 
 /// Root and policy that a reviewer accepted
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ExpectedRootWire", into = "ExpectedRootWire")]
 pub struct ExpectedRoot {
     /// Path of the root
     pub path: RootPath,
@@ -1066,7 +1067,7 @@ struct ExpectationWire {
     package: PackageName,
     target: Target,
     features: FeatureSet,
-    roots: Vec<ExpectedRootWire>,
+    roots: Vec<ExpectedRoot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1078,32 +1079,50 @@ struct ExpectedRootWire {
     clauses: Vec<ClauseWire>,
 }
 
+impl From<ExpectedRoot> for ExpectedRootWire {
+    fn from(ExpectedRoot { path, contract }: ExpectedRoot) -> Self {
+        let ContractWire {
+            effects,
+            allocation,
+            clauses,
+        } = contract.into();
+
+        Self {
+            path,
+            effects,
+            allocation,
+            clauses,
+        }
+    }
+}
+
+impl TryFrom<ExpectedRootWire> for ExpectedRoot {
+    type Error = ExpectationError;
+
+    fn try_from(root: ExpectedRootWire) -> Result<Self, Self::Error> {
+        let contract = Contract::try_from(ContractWire {
+            effects: root.effects,
+            allocation: root.allocation,
+            clauses: root.clauses,
+        });
+        match contract {
+            Ok(contract) => Ok(Self {
+                path: root.path,
+                contract,
+            }),
+            Err(clause) => Err(ExpectationError::DuplicateClause(root.path, clause)),
+        }
+    }
+}
+
 impl From<ExpectationFile> for ExpectationWire {
     fn from(file: ExpectationFile) -> Self {
-        let roots = file
-            .roots
-            .into_iter()
-            .map(|ExpectedRoot { path, contract }| {
-                let ContractWire {
-                    effects,
-                    allocation,
-                    clauses,
-                } = contract.into();
-                ExpectedRootWire {
-                    path,
-                    effects,
-                    allocation,
-                    clauses,
-                }
-            })
-            .collect();
-
         Self {
             schema: ExpectationSchema,
             package: file.package,
             target: file.target,
             features: file.features,
-            roots,
+            roots: file.roots,
         }
     }
 }
@@ -1112,26 +1131,7 @@ impl TryFrom<ExpectationWire> for ExpectationFile {
     type Error = ExpectationError;
 
     fn try_from(wire: ExpectationWire) -> Result<Self, Self::Error> {
-        let roots = wire
-            .roots
-            .into_iter()
-            .map(|root| {
-                let contract = Contract::try_from(ContractWire {
-                    effects: root.effects,
-                    allocation: root.allocation,
-                    clauses: root.clauses,
-                });
-                match contract {
-                    Ok(contract) => Ok(ExpectedRoot {
-                        path: root.path,
-                        contract,
-                    }),
-                    Err(clause) => Err(ExpectationError::DuplicateClause(root.path, clause)),
-                }
-            })
-            .collect::<Result<_, _>>()?;
-
-        Self::new(wire.package, wire.target, wire.features, roots)
+        Self::new(wire.package, wire.target, wire.features, wire.roots)
     }
 }
 

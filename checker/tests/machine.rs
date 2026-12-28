@@ -22,7 +22,7 @@ use bloodlust_checker::machine::{
 };
 use object::{Object, ObjectSection};
 
-use crate::harness::{Built, Workspace, clean, source, toolchain};
+use crate::harness::{Built, Workspace, clean, mark, source, toolchain};
 
 #[path = "machine/harness.rs"]
 mod harness;
@@ -51,16 +51,12 @@ fn instruction(name: &str) -> Expected {
 /// Builds the controls and requires the expected answer about each
 fn judge(file: &str, controls: Vec<(&str, Expected)>, flags: &[&[&str]]) {
     let workspace = Workspace::new(file);
-    let entries = controls
-        .iter()
-        .map(|(name, _)| format!("crate::{name}"))
-        .collect::<Vec<_>>();
-    let entries = entries.iter().map(String::as_str).collect::<Vec<_>>();
     let source = source(&format!("{file}.rs"));
 
-    let built = workspace.compile("optimized", &source, &entries, &["-Copt-level=2"]);
+    let built = workspace.compile("optimized", &source, &["-Copt-level=2"]);
     let compared = built.compare();
     let stacks = built.stacks();
+    assert_eq!(stacks.len(), controls.len());
     for (name, expected) in &controls {
         let stack = &stacks[*name].stack;
         match expected {
@@ -91,10 +87,10 @@ fn judge(file: &str, controls: Vec<(&str, Expected)>, flags: &[&[&str]]) {
     }
     thread::scope(|scope| {
         for (index, flags) in flags.iter().enumerate() {
-            let (workspace, source, entries) = (&workspace, &source, &entries);
+            let (workspace, source) = (&workspace, &source);
             scope.spawn(move || {
                 workspace
-                    .compile(&format!("other-{index}"), source, entries, flags)
+                    .compile(&format!("other-{index}"), source, flags)
                     .compare()
             });
         }
@@ -138,6 +134,10 @@ fn unusual_machine_code() {
     judge(
         "assembly",
         vec![
+            ("call_16", Exact(16)),
+            ("call_64", Exact(64)),
+            ("call_256", Exact(256)),
+            ("call_1024", Exact(1024)),
             ("call_4096", Exact(4096)),
             ("call_fixed_frame", Exact(4088)),
             ("call_variable_frame", Unknown(GapReason::StackPointer)),
@@ -208,8 +208,6 @@ const SEEDS: u64 = 4;
 #[test]
 fn generated_functions() {
     let workspace = Workspace::new("generated");
-    let entries = programs::entries();
-    let entries = entries.iter().map(String::as_str).collect::<Vec<_>>();
     let next = AtomicU64::new(0);
     let bounded = FLAGS.map(|_| AtomicUsize::new(0));
     let joined = AtomicUsize::new(0);
@@ -226,7 +224,7 @@ fn generated_functions() {
                     let name = format!("seed-{seed}-{kind}");
                     let path = workspace.path(&format!("{name}.rs"));
                     fs::write(&path, programs::program(seed, number)).unwrap();
-                    let built = workspace.compile(&name, &path, &entries, FLAGS[kind]);
+                    let built = workspace.compile(&name, &path, FLAGS[kind]);
                     let (joins, functions) = built
                         .compare()
                         .into_keys()
@@ -250,29 +248,9 @@ fn generated_functions() {
     assert!(joined >= joins / 2, "{joined} of {joins}");
 }
 
-const APP: [&str; 2] = ["crate::private::header", "crate::private::Mixer::mix"];
-const ENGINE: [&str; 3] = ["crate::end", "crate::leaf", "crate::Unused::never"];
-
-/// Builds the two crates with Cargo
+/// Builds the two crates with Cargo in a directory, whose path is an input that Cargo adds
 fn cargo(name: &str, profile: &str, flags: &str) -> (Workspace, Built) {
     let workspace = Workspace::new(name);
-    let built = cargo_in(&workspace, "cargo", profile, flags, &ENGINE);
-
-    (workspace, built)
-}
-
-/// Builds them in a directory, whose path is an input that Cargo adds
-fn cargo_in(
-    workspace: &Workspace,
-    request: &str,
-    profile: &str,
-    flags: &str,
-    engine: &[&str],
-) -> Built {
-    let target = workspace.path("target");
-    if target.exists() {
-        fs::remove_dir_all(target).unwrap();
-    }
     for file in [
         "Cargo.toml",
         "src/main.rs",
@@ -281,10 +259,10 @@ fn cargo_in(
     ] {
         let path = workspace.path(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(source("workspace").join(file), path).unwrap();
+        mark(&source("workspace").join(file), &path);
     }
-    let units: [(&str, &str, &[&str]); 2] = [("app", "bin", &APP), ("engine", "lib", engine)];
-    let (path, request) = workspace.request(request, &units);
+    let units = [("app", "bin", ""), ("engine", "lib", "engine")];
+    let (path, request) = workspace.request("cargo", &units);
     let output = clean(&mut Command::new(toolchain().join("bin/cargo")))
         .args(["build", "--quiet", "--offline", "--profile", profile])
         .args(["--target", "x86_64-unknown-linux-gnu"])
@@ -304,11 +282,13 @@ fn cargo_in(
         .join(directory)
         .join("app");
 
-    Built {
+    let built = Built {
         bytes: fs::read(&program).unwrap(),
         records: request.read_records().unwrap(),
         program,
-    }
+    };
+
+    (workspace, built)
 }
 
 #[test]
@@ -346,8 +326,8 @@ fn profiles_and_linkers() {
                     .collect::<BTreeMap<_, _>>();
                 assert_eq!(bounds.len(), 5, "{profile} {flags}");
                 assert_eq!(bounds["leaf"], (leaf, 1), "{profile} {flags}");
-                assert_eq!(bounds["private::Mixer::mix"], (mix, 2), "{profile} {flags}");
-                assert!(bounds.contains_key("Unused::never"), "{profile} {flags}");
+                assert_eq!(bounds["private::{impl#0 private::Mixer}::mix"], (mix, 2), "{profile} {flags}");
+                assert!(bounds.contains_key("{impl#0 Unused}::never"), "{profile} {flags}");
             });
         }
     });
@@ -380,7 +360,7 @@ fn forge(built: &Built, change: impl FnOnce(&mut Vec<u8>)) -> Built {
 
 #[test]
 fn records_and_executables_of_different_builds() {
-    let (workspace, built) = cargo("evidence", "release", "");
+    let (_workspace, built) = cargo("evidence", "release", "");
     let (_other_workspace, other) = cargo("evidence", "release", "-Ctarget-cpu=x86-64-v2");
     let open = |bytes: &[u8], records: &[UnitRecord]| Artifact::open(bytes, records).map(|_| ());
     let [app, engine] = built.records.as_slice() else {
@@ -420,7 +400,7 @@ fn records_and_executables_of_different_builds() {
         Err(EvidenceError::Missing { package })
     );
     let mut fewer = engine.clone();
-    fewer.build.entries.pop();
+    fewer.build.contracts.pop();
     let package = engine.build.package.clone();
     assert_eq!(
         open(&built.bytes, &[app.clone(), fewer]),
@@ -435,16 +415,27 @@ fn records_and_executables_of_different_builds() {
         Err(EvidenceError::Executables(2))
     );
     // only the order of the names is different, which would give each function another name
-    let [end, leaf, never] = ENGINE;
-    let order = [leaf, end, never];
-    let reordered = cargo_in(&workspace, "reordered", "release", "", &order);
+    let mut swapped = engine.clone();
+    swapped.build.contracts.swap(0, 1);
     let package = engine.build.package.clone();
-    assert_eq!(engine.build.inputs, reordered.records[1].build.inputs);
-    assert_eq!(open(&reordered.bytes, &reordered.records), Ok(()));
-    let stale = [reordered.records[0].clone(), engine.clone()];
     assert_eq!(
-        open(&reordered.bytes, &stale),
+        open(&built.bytes, &[app.clone(), swapped]),
         Err(EvidenceError::Missing { package })
+    );
+    let mut raised = engine.clone();
+    raised.build.contracts[0].contract.stack = Some(1 << 20);
+    let package = engine.build.package.clone();
+    assert_eq!(
+        open(&built.bytes, &[app.clone(), raised]),
+        Err(EvidenceError::Missing { package })
+    );
+    // a record cannot say that its library is not in the file while the table is there
+    let mut elsewhere = engine.clone();
+    elsewhere.build.library = Some("0000000000000000".to_owned());
+    let digest = engine.build.digest();
+    assert_eq!(
+        open(&built.bytes, &[app.clone(), elsewhere]),
+        Err(EvidenceError::Unrecorded(digest))
     );
     let mut renamed = engine.clone();
     renamed.build.package = app.build.package.clone();
@@ -484,7 +475,7 @@ fn damaged_sections() {
     let record = sizes.start + position + 8;
     assert_eq!(built.bytes[record], 0, "the red zone is not in the record");
     let larger = forge(&built, |bytes| bytes[record] = 127);
-    let StackBound::Unknown(gap) = bound(&larger, "private::Mixer::mix") else {
+    let StackBound::Unknown(gap) = bound(&larger, "private::{impl#0 private::Mixer}::mix") else {
         panic!("a record that contradicts the code was ignored");
     };
     let bytes = 72;
@@ -518,54 +509,69 @@ fn damaged_sections() {
 }
 
 #[test]
-fn refused_requests() {
+fn refused_builds() {
     let workspace = Workspace::new("refused");
     let path = workspace.path("app.rs");
     let text = "
-        fn known() {}
-        fn generic<T>(_: T) {}
-        fn twice() { { fn inner() {} } { fn inner() {} } }
-        static VALUE: u8 = 0;
-        fn main() { known(); generic(VALUE); twice(); }";
-    fs::write(&path, text).unwrap();
-    let cases: [(&str, &[&str], &str); 7] = [
+        #[entry] fn known() {}
+        fn twice() { { #[entry] fn inner() {} } { #[entry] fn inner() {} } }
+        fn main() { known(); twice(); }";
+    let cases: [(&str, &[&str], &str); 5] = [
         (
-            "crate::unknown",
+            "#[entry] fn generic<T>(_: T) {}",
             &[],
-            "no function `crate::unknown` in this crate",
+            "not a generic function",
         ),
         (
-            "crate::VALUE",
+            "#[entry] static VALUE: u8 = 0;",
             &[],
-            "no function `crate::VALUE` in this crate",
+            "not item that is not a function",
         ),
-        ("crate::generic", &[], "`crate::generic` is generic"),
-        ("crate::twice::inner", &[], "names more than one function"),
         (
-            "crate::known",
+            "",
             &["-Cinstrument-coverage"],
-            "-C instrument-coverage",
+            "with `-C instrument-coverage`",
         ),
-        (
-            "crate::known",
-            &["-Cprofile-generate"],
-            "-C profile-generate",
-        ),
-        (
-            "crate::known",
-            &["-Clinker-plugin-lto"],
-            "leaves code generation to the linker",
-        ),
+        ("", &["-Cprofile-generate"], "with `-C profile-generate`"),
+        ("", &["-Clinker-plugin-lto"], "with `-C linker-plugin-lto`"),
     ];
-    for (index, (entry, flags, message)) in cases.into_iter().enumerate() {
+    for (index, (item, flags, message)) in cases.into_iter().enumerate() {
         let name = format!("case-{index}");
-        let (output, request) = workspace.run(&name, &path, &[entry], flags);
+        fs::write(&path, format!("{text} {item}")).unwrap();
+        let (output, request) = workspace.run(&name, &path, flags);
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!output.status.success(), "{entry} {flags:?}");
-        assert!(stderr.contains(message), "{entry} {flags:?}: {stderr}");
-        assert!(request.read_records().is_err(), "{entry} {flags:?}");
+        assert!(!output.status.success(), "{item} {flags:?}");
+        assert!(stderr.contains(message), "{item} {flags:?}: {stderr}");
+        assert!(request.read_records().is_err(), "{item} {flags:?}");
+        assert!(!workspace.path(&name).exists(), "{item} {flags:?}");
     }
-    let (output, request) = workspace.run("known", &path, &["crate::known"], &[]);
+    fs::write(&path, text).unwrap();
+    let built = workspace.compile("known", &path, &[]);
+    let names = built.stacks().into_keys().collect::<Vec<_>>();
+    assert_eq!(names, ["known", "twice::inner", "twice::inner#1"]);
+}
+
+/// The added static must not change what the compiler says about a strict crate
+#[test]
+fn strict_crates() {
+    let workspace = Workspace::new("strict");
+    let path = workspace.path("app.rs");
+    let text = "//! A crate that refuses every warning
+        #![deny(warnings, missing_docs, unused, unreachable_pub, clippy::all)]
+        #![forbid(unsafe_code)]
+        fn main() {}";
+    fs::write(&path, text).unwrap();
+    let (output, request) = workspace.run("strict", &path, &[]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(request.read_records().unwrap()[0].build.entries.len(), 1);
+    assert_eq!(output.stderr, b"");
+    // a crate without limits still has a table, which shows that it is in the file
+    let records = request.read_records().unwrap();
+    let bytes = fs::read(workspace.path("strict")).unwrap();
+    assert_eq!(records[0].build.contracts, []);
+    assert!(
+        Artifact::open(&bytes, &records)
+            .unwrap()
+            .stacks()
+            .is_empty()
+    );
 }

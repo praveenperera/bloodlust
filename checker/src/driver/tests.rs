@@ -81,7 +81,7 @@ where
             ..
         } = &self.unit
         {
-            marker::namespace(&request.run_id);
+            marker::namespace(request.run_id.as_str());
             marker::register(config);
         }
     }

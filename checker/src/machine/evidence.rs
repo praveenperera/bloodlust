@@ -12,8 +12,11 @@ use super::{
 };
 use crate::policy::{PackageName, RootPath, Target};
 
-/// Bytes of the magic number, the build digest and the number of entries
+/// Bytes of the magic number, the build digest and the number of entries, before the pointer
 const HEADER: u64 = 48;
+
+/// Bytes of one table
+const TABLE: u64 = HEADER + 8;
 
 /// Executable whose entries are identified, together with the build that made it
 #[derive(Debug)]
@@ -28,6 +31,7 @@ struct Entry {
     package: PackageName,
     target: Target,
     name: RootPath,
+    limit: u64,
     address: u64,
 }
 
@@ -40,6 +44,8 @@ pub struct EntryStack {
     pub target: Target,
     /// Function in that crate
     pub entry: RootPath,
+    /// Bytes that its contract allows
+    pub limit: u64,
     /// Executable that the bound is about
     pub executable: FileDigest,
     /// Bound, or the reason why there is none
@@ -74,7 +80,7 @@ pub enum EvidenceError {
     /// Table without a record, which another build of the crate left behind
     #[error("the executable has entries of build {0}, which no record describes")]
     Unrecorded(BuildDigest),
-    /// Record whose table is not in the executable
+    /// Linked crate whose table is not in the executable
     #[error("the executable has no entries of `{package}` from the recorded build")]
     Missing {
         /// Package of the crate
@@ -90,13 +96,15 @@ struct Table {
 
 impl<'data> Artifact<'data> {
     /// Checks that all records describe this executable and finds the entries
+    ///
+    /// A library that is not part of the executable has no entries, see [`UnitBuild::is_part_of`]
     pub fn open(bytes: &'data [u8], records: &[UnitRecord]) -> Result<Self, EvidenceError> {
-        let recorded = records
+        let linked = records
             .iter()
-            .filter_map(|record| record.executable)
+            .filter_map(|record| Some((&record.build, record.executable?)))
             .collect::<Vec<_>>();
-        let &[recorded] = recorded.as_slice() else {
-            return Err(EvidenceError::Executables(recorded.len()));
+        let &[(main, recorded)] = linked.as_slice() else {
+            return Err(EvidenceError::Executables(linked.len()));
         };
         let executable = FileDigest::of(bytes);
         if executable != recorded {
@@ -116,22 +124,22 @@ impl<'data> Artifact<'data> {
         let mut tables = tables(&image)?;
         let mut entries = Vec::new();
         let builds = records.iter().map(|record| &record.build);
-        for build in builds.filter(|build| !build.entries.is_empty()) {
+        for build in builds.filter(|build| build.is_part_of(main)) {
             let digest = build.digest();
+            let limits = build.limits().collect::<Vec<_>>();
             let position = tables
                 .iter()
-                .position(|table| {
-                    table.build == digest && table.addresses.len() == build.entries.len()
-                })
+                .position(|table| table.build == digest && table.addresses.len() == limits.len())
                 .ok_or_else(|| EvidenceError::Missing {
                     package: build.package.clone(),
                 })?;
             let table = tables.swap_remove(position);
-            let named = build.entries.iter().zip(table.addresses);
-            entries.extend(named.map(|(name, address)| Entry {
+            let named = limits.into_iter().zip(table.addresses);
+            entries.extend(named.map(|((name, limit), address)| Entry {
                 package: build.package.clone(),
                 target: build.target.clone(),
                 name: name.clone(),
+                limit,
                 address,
             }));
         }
@@ -156,6 +164,7 @@ impl<'data> Artifact<'data> {
                     package: entry.package.clone(),
                     target: entry.target.clone(),
                     entry: entry.name.clone(),
+                    limit: entry.limit,
                     executable: self.executable,
                     stack,
                     code,
@@ -173,39 +182,53 @@ fn tables(image: &Image<'_>) -> Result<Vec<Table>, EvidenceError> {
     let mut tables = Vec::new();
     let mut start = section.start;
     while start < section.end {
-        let damaged = || EvidenceError::Table(start);
-        let header = image.initial(start, HEADER as usize).ok_or_else(damaged)?;
-        let (magic, rest) = header.split_first_chunk::<8>().ok_or_else(damaged)?;
-        let (build, count) = rest.split_first_chunk::<32>().ok_or_else(damaged)?;
-        let count = u64::from_le_bytes(count.try_into().map_err(|_| damaged())?);
-        let pointers = start + HEADER;
-        if *magic != ENTRY_TABLE_MAGIC || count > (section.end - start) / 8 {
-            return Err(damaged());
-        }
-        let end = pointers + 8 * count;
-        if end > section.end {
-            return Err(damaged());
-        }
-        let addresses = (pointers..end)
-            .step_by(8)
-            .map(|slot| {
-                let value = match image.initial_word(slot) {
-                    Some(Word::Address(address)) => image.addresses([address]),
-                    Some(Word::Number(number)) => Value::number(number),
-                    Some(Word::Import(_) | Word::Unknown) | None => Value::Opaque,
-                };
-                match image.places(&value) {
-                    Some(&[address]) => Ok(address),
-                    _ => Err(EvidenceError::Table(slot)),
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        tables.push(Table {
-            build: BuildDigest::from_table(*build),
-            addresses,
-        });
-        start = end;
+        let table = table(image, start, section.end).ok_or(EvidenceError::Table(start))?;
+        tables.push(table);
+        start += TABLE;
     }
 
     Ok(tables)
+}
+
+fn table(image: &Image<'_>, start: u64, end: u64) -> Option<Table> {
+    if end - start < TABLE {
+        return None;
+    }
+    let header = image.initial(start, HEADER as usize)?;
+    let (magic, rest) = header.split_first_chunk::<8>()?;
+    let (build, count) = rest.split_first_chunk::<32>()?;
+    let count = u64::from_le_bytes(count.try_into().ok()?);
+    if *magic != ENTRY_TABLE_MAGIC {
+        return None;
+    }
+    let addresses = if count == 0 {
+        Vec::new()
+    } else {
+        let pointers = pointer(image, start + HEADER)?;
+        // the whole list has to be in the file, so a damaged count cannot ask for more memory
+        let size = count.checked_mul(8)?;
+        image.initial(pointers, usize::try_from(size).ok()?)?;
+        (pointers..pointers + size)
+            .step_by(8)
+            .map(|slot| pointer(image, slot))
+            .collect::<Option<_>>()?
+    };
+
+    Some(Table {
+        build: BuildDigest::from_table(*build),
+        addresses,
+    })
+}
+
+/// Reads a word that has to be one address in this file
+fn pointer(image: &Image<'_>, slot: u64) -> Option<u64> {
+    let value = match image.initial_word(slot)? {
+        Word::Address(address) => image.addresses([address]),
+        Word::Number(number) => Value::number(number),
+        Word::Import(_) | Word::Unknown => return None,
+    };
+    match image.places(&value) {
+        Some(&[address]) => Some(address),
+        _ => None,
+    }
 }

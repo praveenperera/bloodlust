@@ -9,16 +9,23 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::policy::{CompilerCommit, PackageName, RootPath, Target};
+use crate::policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target};
 
 /// Environment variable with the path of a [`MachineRequest`]
 pub const MACHINE_REQUEST_ENV: &str = "BLOODLUST_MACHINE_REQUEST";
 
-/// Section with one table per crate that has requested entries
+/// Name of the attribute namespace for contracts in a machine build
+///
+/// It is the same in every build, so that the same sources give the same executable
+pub const MACHINE_MARKERS: &str = "build";
+
+/// Section with one table per selected crate
 pub const ENTRY_SECTION: &str = "bloodlust_entries";
 
-/// First eight bytes of a table, followed by the [`BuildDigest`], the number of entries and one
-/// function pointer per entry
+/// First eight bytes of a table, followed by the [`BuildDigest`], the number of entries and a pointer
+/// to that many function pointers
+///
+/// The driver has to choose the size of the table before it knows the contracts of the crate
 pub const ENTRY_TABLE_MAGIC: [u8; 8] = *b"BLDLENT1";
 
 /// SHA-256 of an executable
@@ -97,17 +104,17 @@ fn parse_hash(text: &str) -> Option<Hash> {
     Some(hash)
 }
 
-/// Functions to keep in one executable, for every compiler process of the build
+/// Crates whose stack limits need an executable, for every compiler process of the build
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineRequest {
     /// Existing directory for the [`UnitRecord`] of each selected crate
     pub records: PathBuf,
-    /// The executable and the libraries of the same build with requested entries
+    /// The executable and the libraries of the same build that the project owns
     pub units: Vec<UnitRequest>,
 }
 
-/// Functions to keep in one crate
+/// Crate whose functions with a stack limit stay in the executable
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitRequest {
@@ -115,8 +122,8 @@ pub struct UnitRequest {
     pub package: PackageName,
     /// Library or executable of that package
     pub target: Target,
-    /// Requested functions, which can be none for the executable
-    pub entries: Vec<RootPath>,
+    /// Directory of its manifest, because a foreign package can have the same name
+    pub directory: PathBuf,
 }
 
 impl MachineRequest {
@@ -157,7 +164,7 @@ pub struct UnitRecord {
     pub executable: Option<FileDigest>,
 }
 
-/// Identity of one compilation, and the names of the functions in its entry table
+/// Identity of one compilation, and the contracts that give its entry table a meaning
 ///
 /// The table has no names, only [`UnitBuild::digest`] and addresses. Every fact that gives an
 /// address its meaning belongs here
@@ -168,10 +175,15 @@ pub struct UnitBuild {
     pub package: PackageName,
     /// Library or executable of that package
     pub target: Target,
+    /// Features that the compiler was given
+    pub features: FeatureSet,
+    /// [`LinkedCrate::id`] of a library, absent for an executable
+    pub library: Option<String>,
     /// Compiler, options, sources and dependencies
     pub inputs: BuildInputs,
-    /// Entries in the order of their slots
-    pub entries: Vec<RootPath>,
+    /// Every contract in the crate, where those with a stack limit have the slots of the table in
+    /// this order
+    pub contracts: Vec<ExpectedRoot>,
 }
 
 impl UnitBuild {
@@ -179,6 +191,27 @@ impl UnitBuild {
     pub fn digest(&self) -> BuildDigest {
         let text = serde_json::to_vec(self).expect("a struct of strings, numbers and lists");
         BuildDigest(Sha256::digest(text).into())
+    }
+
+    /// Lists the functions with a stack limit, in the order of their slots
+    pub fn limits(&self) -> impl Iterator<Item = (&RootPath, u64)> {
+        self.contracts
+            .iter()
+            .filter_map(|root| Some((&root.path, root.contract.stack?)))
+    }
+
+    /// Whether the compiler loaded this library for the executable, or it is that executable
+    ///
+    /// Cargo also builds libraries that no source file mentions, and those are not linked
+    pub fn is_part_of(&self, executable: &Self) -> bool {
+        match &self.library {
+            Some(id) => executable
+                .inputs
+                .crates
+                .iter()
+                .any(|linked| linked.id == *id),
+            None => self == executable,
+        }
     }
 }
 
@@ -229,6 +262,8 @@ pub struct BuildInputs {
 pub struct LinkedCrate {
     /// Crate name
     pub name: String,
+    /// Number that no other crate of the same build has, whatever its name
+    pub id: String,
     /// Strict version hash, which covers its sources, options and own dependencies
     pub hash: String,
 }
