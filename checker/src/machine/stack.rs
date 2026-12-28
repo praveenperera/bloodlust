@@ -22,6 +22,16 @@ const MAX_CALLS: usize = 128;
 /// Most blocks that are followed in one function, counting each round of a loop
 const MAX_BLOCKS: usize = 100_000;
 
+/// Call that determines the reported stack bound
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StackEntry {
+    /// The body of the function
+    Direct,
+    /// The adapter that supplies the hidden caller location
+    FunctionPointer,
+}
+
 /// Bytes that one function can use below the stack pointer at its entry
 ///
 /// The return address of the entry itself belongs to the caller and does not count
@@ -62,6 +72,17 @@ pub enum Judgment {
 }
 
 impl StackBound {
+    /// An unknown on either path precludes a bound. Prefer the direct entry on a tie
+    pub(super) fn combine(self, adapter: Self) -> (StackEntry, Self) {
+        match (&self, &adapter) {
+            (Self::Unknown(_), _) => (StackEntry::Direct, self),
+            (Self::Within { bytes, .. }, Self::Within { bytes: other, .. }) if bytes >= other => {
+                (StackEntry::Direct, self)
+            }
+            _ => (StackEntry::FunctionPointer, adapter),
+        }
+    }
+
     /// Compares the bound with a limit in bytes
     pub fn judge(&self, limit: u64) -> Judgment {
         match self {
@@ -254,5 +275,31 @@ impl Explorer<'_, '_> {
             };
             start = call.callee;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gap, GapReason, StackBound, StackEntry};
+
+    #[test]
+    fn either_entry_can_prevent_a_bound() {
+        let known = StackBound::Within {
+            bytes: 0,
+            path: vec![],
+        };
+        let unknown = StackBound::Unknown(Gap {
+            address: 16,
+            path: vec!["reader".into()],
+            reason: GapReason::IndirectCall,
+        });
+        assert_eq!(
+            known.clone().combine(unknown.clone()),
+            (StackEntry::FunctionPointer, unknown.clone())
+        );
+        assert_eq!(
+            unknown.clone().combine(known),
+            (StackEntry::Direct, unknown)
+        );
     }
 }

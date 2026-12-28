@@ -10,6 +10,7 @@
 //! by these addresses and not by a name in the file, which a program can choose or remove
 
 use std::{
+    collections::BTreeSet,
     env, fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -41,7 +42,7 @@ use rustc_middle::{
         AllocId, Allocation, CTFE_ALLOC_SALT, CtfeProvenance, EvalStaticInitializerRawResult,
         Pointer, Scalar, alloc_range,
     },
-    ty::{Instance, TyCtxt, print::with_no_visible_paths},
+    ty::{Instance, TyCtxt, TypingEnv, print::with_no_visible_paths},
 };
 use rustc_parse::{
     lexer::StripTokens,
@@ -100,6 +101,8 @@ pub enum EntryError {
     Parse(#[source] serde_json::Error),
     #[error("the standard library does not start a panic in the reviewed functions")]
     PanicStart,
+    #[error("cannot resolve the function pointer adapter of `{0}`")]
+    Adapter(String),
     #[error("a contract about the executable needs the target {TRIPLE}, this build is for {0}")]
     Target(String),
     #[error(
@@ -339,7 +342,7 @@ fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, Driver
 
     Ok(Built {
         record: &selected.record,
-        unit: unit_build(tcx, selected, &marker::discover(tcx)?)?,
+        unit: unit_build(tcx, selected, &marker::discover(tcx)?)?.0,
         executable,
     })
 }
@@ -360,18 +363,16 @@ fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
     // the compiler can ask for the value first, but `prepare` still reports the same error and
     // stops before any code is generated
     let contracts = marker::discover(tcx).unwrap_or_default();
-    let digest = unit_build(tcx, selected, &contracts).map(|unit| unit.digest());
-    let entries = contracts
-        .iter()
-        .filter(|item| item.contract.executable_clause().is_some())
-        .map(|item| item.def_id.to_def_id());
-    let functions = entries
-        .chain(panic_starts(tcx, &selected.unit).unwrap_or_default())
-        .map(|id| tcx.reserve_and_set_fn_alloc(Instance::mono(tcx, id), CTFE_ALLOC_SALT))
+    let build = unit_build(tcx, selected, &contracts);
+    let digest = build.as_ref().ok().map(|(unit, _)| unit.digest());
+    let functions = build
+        .into_iter()
+        .flat_map(|(_, entries)| entries)
+        .map(|instance| tcx.reserve_and_set_fn_alloc(instance, CTFE_ALLOC_SALT))
         .collect::<Vec<_>>();
 
     let mut bytes = ENTRY_TABLE_MAGIC.to_vec();
-    if let Ok(digest) = digest {
+    if let Some(digest) = digest {
         bytes.extend(digest.bytes());
     }
     bytes.extend((functions.len() as u64).to_le_bytes());
@@ -440,33 +441,59 @@ fn point(tcx: TyCtxt<'_>, table: &mut Allocation, offset: usize, target: AllocId
 }
 
 /// Describes this compilation for the table and for the record
-fn unit_build(
-    tcx: TyCtxt<'_>,
+fn unit_build<'tcx>(
+    tcx: TyCtxt<'tcx>,
     selected: &Selected,
     contracts: &[MarkedItem],
-) -> Result<UnitBuild, DriverError> {
+) -> Result<(UnitBuild, Vec<Instance<'tcx>>), DriverError> {
     let UnitRequest {
         package, target, ..
     } = selected.unit.clone();
     let library = (target.kind == TargetKind::Lib).then(|| crate_id(tcx, LOCAL_CRATE));
+    let mut entries = Vec::new();
+    let mut stack_adapters = BTreeSet::new();
+    for item in contracts
+        .iter()
+        .filter(|item| item.contract.executable_clause().is_some())
+    {
+        let id = item.def_id.to_def_id();
+        let direct = Instance::mono(tcx, id);
+        entries.push(direct);
+        // the adapter supplies a location and calls the same body. Only the stack
+        // check needs a second entry, since the adapter adds no panic of its own
+        if item.contract.stack.is_some() && direct.def.requires_caller_location(tcx) {
+            let adapter = Instance::resolve_for_fn_ptr(
+                tcx,
+                TypingEnv::fully_monomorphized(),
+                id,
+                direct.args,
+            )
+            .ok_or_else(|| EntryError::Adapter(item.path.to_string()))?;
+            stack_adapters.insert(item.path.clone());
+            entries.push(adapter);
+        }
+    }
     let contracts = contracts.iter().map(|item| ExpectedRoot {
         path: item.path.clone(),
         contract: item.contract.clone(),
     });
     let panic_starts = panic_starts(tcx, &selected.unit)?;
+    entries.extend(panic_starts.iter().map(|&id| Instance::mono(tcx, id)));
 
-    Ok(UnitBuild {
+    let build = UnitBuild {
         package,
         target,
         features: observed_features(tcx)?,
         library,
         inputs: inputs(tcx, selected),
         contracts: contracts.collect(),
+        stack_adapters,
         panic_starts: panic_starts
             .into_iter()
             .map(|id| defined_at(tcx, id))
             .collect(),
-    })
+    };
+    Ok((build, entries))
 }
 
 fn crate_id(tcx: TyCtxt<'_>, krate: CrateNum) -> String {

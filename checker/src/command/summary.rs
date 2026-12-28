@@ -16,8 +16,8 @@ use crate::{
     },
     machine::{
         BuildReport, ExecutableReport, ExecutableVerdict, Frame, Gap, GapReason, Judgment,
-        PanicAnswer, PanicJudgment, PanicSite, RootPanic, RootStack, StackBound, TargetAnswers,
-        TargetIdentity, TargetMismatch, UnitBuild,
+        PanicAnswer, PanicJudgment, PanicSite, RootPanic, RootStack, StackBound, StackEntry,
+        TargetAnswers, TargetIdentity, TargetMismatch, UnitBuild,
     },
     policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract, RootPath},
     quantities::{Count, Movement, Position, Quantities},
@@ -254,6 +254,12 @@ fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Re
                     "  {code} the bound of {bytes} bytes exceeds the limit of {limit}"
                 )?;
             }
+            if root.via() == StackEntry::FunctionPointer {
+                writeln!(
+                    out,
+                    "  the larger bound is for a call through a function pointer"
+                )?;
+            }
             for Frame { function, bytes } in calls {
                 writeln!(out, "    {bytes:>6} {function}")?;
             }
@@ -265,6 +271,9 @@ fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Re
                 "  {code} no bound for the limit of {limit} bytes: {}",
                 gap.reason
             )?;
+            if root.via() == StackEntry::FunctionPointer {
+                writeln!(out, "  a call through a function pointer has no bound")?;
+            }
             for function in &gap.path {
                 writeln!(out, "    {function}")?;
             }

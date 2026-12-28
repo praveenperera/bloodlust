@@ -509,6 +509,8 @@ The driver refuses functions without a single body, coverage and profiling build
 
 ### Follow the code
 
+For a stack limit on a function that tracks its caller, the next slot after the function holds its function pointer adapter. An untracked trait method with a tracked implementation uses the same adapter. The record names the functions with this second slot. The reader follows both entries, keeps the larger bound and reports an unknown if either has no bound. The adapter supplies a caller location and adds no panic path of its own.
+
 The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame, addresses in the file and small sets of numbers. The loader decides where the file is in memory, so an address in it counts as a number only when the file has a fixed place. Otherwise the distance between two addresses is known, but no comparison of an address with a number. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
 
 The bound is the largest distance from the stack pointer on entry down to any byte that is used or reserved. It includes return addresses, alignment, and the 128 bytes that a function can use below its stack pointer. The function's own return address does not count.

@@ -265,6 +265,103 @@ fn limits_that_hold(profile: Profile) -> Vec<Control> {
 }
 
 #[test]
+fn tracked_stack_limits_include_the_pointer_and_object_adapter() {
+    let consumer = Consumer::new("stack-adapter");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let method = "crate::{impl#0 <u64 as Reader>}::read";
+    let mut source = String::new();
+    // the seventh argument is the hidden location. The adapter needs space to pass it
+    for (name, limit, attribute, condition) in [
+        ("callback", 48, "", ", ensures(|r| r == a)"),
+        ("exact", 80, "", ", ensures(|r| r == a)"),
+        ("tracked", 48, "#[track_caller]", ""),
+        ("plain", 48, "", ""),
+    ] {
+        source.push_str(&format!(
+            r#"
+            #[contract(effects(), budget(stack = {limit}){condition})]
+            {attribute} #[inline(never)]
+            fn {name}(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {{
+                black_box(&mut [b, c, d, e, f]); a
+            }}
+        "#
+        ));
+        let mut clauses = vec![json!({"kind":"stack","limit":limit})];
+        if !condition.is_empty() {
+            clauses.push(json!({"kind":"ensures","text":"| r | r == a"}));
+        }
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":clauses
+        }));
+    }
+    roots.push(json!({
+        "path":method, "effects":[], "allocation":{"kind":"unlimited"},
+        "clauses":[{"kind":"stack","limit":48}]
+    }));
+    source.push_str(
+        r#"
+        trait Reader { fn read(&self, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64; }
+        impl Reader for u64 {
+            #[contract(effects(), budget(stack = 48))]
+            #[track_caller] #[inline(never)]
+            fn read(&self, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+                black_box(&mut [b, c, d, e, f]); *self
+            }
+        }
+        fn main() {
+            type F = fn(u64, u64, u64, u64, u64, u64) -> u64;
+            for f in [callback as F, exact, tracked, plain] {
+                assert_eq!(black_box(f)(1, 2, 3, 4, 5, 6), 1);
+            }
+            let reader: &dyn Reader = black_box(&1u64);
+            assert_eq!(black_box(reader).read(1, 2, 3, 4, 5), 1);
+    "#,
+    );
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+    let built = Request::agent(Profile::Release, "result.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    assert_eq!(run_program(&built.program), "sum 84\n");
+    let report = built.report();
+    let adapters = report
+        .targets()
+        .iter()
+        .flat_map(|target| &target.build.stack_adapters)
+        .map(|path| path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        adapters,
+        ["crate::callback", "crate::exact", "crate::tracked", method]
+    );
+    for (path, judgment, expected) in [
+        ("crate::callback", Judgment::Exceeded, 80),
+        ("crate::exact", Judgment::Pass, 80),
+        ("crate::tracked", Judgment::Exceeded, 80),
+        ("crate::plain", Judgment::Pass, 48),
+        (method, Judgment::Exceeded, 64),
+    ] {
+        let (outcome, bound) = built.root("packet-agent", path);
+        assert_eq!(outcome, judgment, "{path} {bound:?}");
+        assert!(
+            matches!(bound, StackBound::Within { bytes, .. } if bytes == expected),
+            "{path} {bound:?}"
+        );
+    }
+    let (status, verified) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, built.status);
+    for text in [&built.stderr, &verified] {
+        assert_eq!(
+            text.matches("through a function pointer").count(),
+            4,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn conditions_and_stack_limits_keep_their_own_evidence() {
     let consumer = Consumer::new("stack-conditions");
     let mut inventory: Value =

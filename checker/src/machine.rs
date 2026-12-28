@@ -30,5 +30,5 @@ pub use self::{
         BuildReport, ExecutableReport, ExecutableVerdict, PanicJudgment, RootPanic, RootStack,
         TargetAnswers, TargetIdentity, TargetMismatch, VerifyError,
     },
-    stack::{Frame, Judgment, StackBound},
+    stack::{Frame, Judgment, StackBound, StackEntry},
 };

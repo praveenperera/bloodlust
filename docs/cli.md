@@ -391,7 +391,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `inventory-mismatch` | `schema`, `targets` with `package`, `target` and `mismatches` | 2 |
 | `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
-`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, `stacks` with a result for each limit, and `panics` with one for each `no_panic`. The bound is only here and never in the expectation file, because it changes with the compiler and the code.
+`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, `stacks` with a result for each limit, and `panics` with one for each `no_panic`. The bound is only here and never in the expectation file, because it changes with the compiler and the code. Each stack result gives the entry that determined the bound or gap in `via`, either `direct` or `function-pointer`.
 
 ```json
 {

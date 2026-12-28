@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, UnitBuild, UnitRecord,
+    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, StackEntry, UnitBuild,
+    UnitRecord,
 };
 use crate::{
     policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
@@ -106,6 +107,7 @@ pub struct TargetAnswers {
 pub struct RootStack {
     path: RootPath,
     limit: u64,
+    via: StackEntry,
     bound: StackBound,
 }
 
@@ -172,6 +174,7 @@ impl ExecutableReport {
                         .map(|stack| RootStack {
                             path: stack.entry.clone(),
                             limit: stack.limit,
+                            via: stack.via,
                             bound: stack.stack.clone(),
                         })
                         .collect(),
@@ -259,6 +262,11 @@ impl ExecutableReport {
 }
 
 impl RootStack {
+    /// Returns the call that determines the bound or the gap
+    pub const fn via(&self) -> StackEntry {
+        self.via
+    }
+
     /// Returns the path of the function in its crate
     pub const fn path(&self) -> &RootPath {
         &self.path
@@ -378,6 +386,7 @@ impl TryFrom<ExecutableWire> for ExecutableReport {
 struct RootStackWire {
     path: RootPath,
     limit: u64,
+    via: StackEntry,
     outcome: Judgment,
     code: Option<DiagnosticCode>,
     bound: StackBound,
@@ -390,6 +399,7 @@ impl From<RootStack> for RootStackWire {
             code: root.code(),
             path: root.path,
             limit: root.limit,
+            via: root.via,
             bound: root.bound,
         }
     }
@@ -402,6 +412,7 @@ impl TryFrom<RootStackWire> for RootStack {
         let root = Self {
             path: wire.path,
             limit: wire.limit,
+            via: wire.via,
             bound: wire.bound,
         };
         if (root.outcome(), root.code()) != (wire.outcome, wire.code) {
