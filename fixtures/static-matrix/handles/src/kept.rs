@@ -81,3 +81,9 @@ pub fn started_in_generic() {
     }
     start_for(&Join)
 }
+
+pub fn borrowed_thread(h: JoinHandle<u8>) -> thread::Result<u8> {
+    use std::os::unix::thread::JoinHandleExt;
+    let _ = h.as_pthread_t();
+    std::convert::identity(h).join()
+}

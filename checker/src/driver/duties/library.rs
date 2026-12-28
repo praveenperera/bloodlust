@@ -5,6 +5,9 @@
 //! is unknown until its source was read and it is listed here
 
 use bloodlust_checker::graph::duty::Escape;
+use rustc_hir::def::DefKind;
+use rustc_middle::ty::{Ty, TyCtxt};
+use rustc_span::def_id::DefId;
 
 /// What a reviewed operation does with the values it receives
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +16,8 @@ pub enum Summary {
     Keeps,
     /// A bitwise copy does not say which copy owns the value
     CopiesStorage,
+    /// The library can dismantle one of its own types without invoking its drop glue
+    Unreviewed,
     /// It gives them away without an end
     Escapes(Escape),
     /// It can make a collection forget what is inside, through a reference to the collection
@@ -26,11 +31,30 @@ pub enum Summary {
 }
 
 /// Returns the review of a definition of the standard library
-pub fn summary(key: &str) -> Option<Summary> {
+pub fn summary<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    id: DefId,
+    key: &str,
+    is_seed: impl Fn(Ty<'tcx>) -> bool,
+) -> Option<Summary> {
     SUMMARIES
         .iter()
         .find(|(path, _)| *path == key)
         .map(|(_, summary)| *summary)
+        .or_else(|| takes_seed(tcx, id, is_seed).then_some(Summary::Unreviewed))
+}
+
+/// A generic move of `T` cannot take a handle apart. Check the declaration before substitution
+fn takes_seed<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, is_seed: impl Fn(Ty<'tcx>) -> bool) -> bool {
+    matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+        && tcx
+            .fn_sig(id)
+            .skip_binder()
+            .skip_binder()
+            .inputs()
+            .iter()
+            .copied()
+            .any(is_seed)
 }
 
 /// Definition paths with their review, grouped by what they do
@@ -45,6 +69,10 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     ("std::panic::catch_unwind", Summary::Catches),
     ("std::panicking::catch_unwind", Summary::Catches),
     ("std::thread::join_handle::JoinHandle::join", Summary::Joins),
+    (
+        "<std::thread::join_handle::JoinHandle as std::os::unix::thread::JoinHandleExt>::into_pthread_t",
+        Summary::Escapes(Escape::RawOwnership),
+    ),
     (
         "std::thread::scoped::ScopedJoinHandle::join",
         Summary::Joins,
@@ -212,6 +240,11 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     // the destructor of a box frees only the storage, after the content has ended
     ("core::intrinsics::align_of_val", Summary::Keeps),
     ("core::intrinsics::size_of_val", Summary::Keeps),
+    // a flush error still owns the writer, and success takes it apart
+    (
+        "alloc::io::buffered::bufwriter::BufWriter::into_inner",
+        Summary::Keeps,
+    ),
     // the caller gets the file and the bytes that were not written, so nothing is hidden
     (
         "alloc::io::buffered::bufwriter::BufWriter::into_parts",
@@ -235,4 +268,40 @@ pub fn unbound_paths(tcx: rustc_middle::ty::TyCtxt<'_>) -> Vec<&'static str> {
         .map(|(path, _)| *path)
         .filter(|path| !keys.contains(*path))
         .collect()
+}
+
+/// Checks the complete set of consumers, including the private one behind the Unix conversion
+#[cfg(test)]
+pub fn check_consumers(tcx: TyCtxt<'_>) {
+    use std::collections::BTreeSet;
+
+    use bloodlust_checker::policy::MustFinish;
+
+    use super::super::rules::{RuleBook, definitions};
+
+    let book = RuleBook::new(tcx);
+    let std = tcx
+        .crates(())
+        .iter()
+        .copied()
+        .find(|k| tcx.crate_name(*k).as_str() == "std")
+        .unwrap();
+    let seeds = MustFinish::ALL.map(|name| super::find_export(tcx, std, name.path()).unwrap());
+    let seed = |ty: Ty<'_>| {
+        ty.ty_adt_def()
+            .is_some_and(|adt| seeds.contains(&adt.did()))
+    };
+    let consumers = definitions(&book)
+        .filter(|(id, _)| takes_seed(tcx, *id, seed))
+        .map(|(id, key)| {
+            let review = summary(tcx, id, &key, seed);
+            assert_eq!(
+                review == Some(Summary::Unreviewed),
+                key.contains(" as std::sys::IntoInner>"),
+                "{key}"
+            );
+            key
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(consumers.len(), 5, "{consumers:#?}");
 }

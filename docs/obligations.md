@@ -259,8 +259,10 @@ Two types of the standard library can be followed in the same way. Ask for them 
 must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
 ```
 
-- A `JoinHandle` that is dropped leaves its thread running, and nobody sees its panic. Call `join`
+- A `JoinHandle` that is dropped leaves its thread running, and nobody sees its panic. Call `join`. Giving the thread away with `into_pthread_t` loses the handle (`BL103`). Use `as_pthread_t` to borrow its ID
 - A `BufWriter` that is dropped hides the error of its last write. Use `linear::finish_writer`. The error of `into_inner` still owns the writer, so it has to be taken apart as well
+
+A standard library function that takes one of these types by value needs a review if it can take the value apart. Without one, the result is unknown. Generic moves still follow the value.
 
 Any other name or key is an error. If the crate has no function that holds such a value, the result says `NOT JUDGED` instead of `pass`.
 

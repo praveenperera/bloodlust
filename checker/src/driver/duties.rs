@@ -1285,8 +1285,16 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             // the runtime itself was reviewed instead of analyzed
             return Applied::Visit(Trust::Reviewed);
         }
-        match summary(&key) {
+        match summary(self.walk.tcx, id, &key, |ty| self.walk.types.is_seed(ty)) {
             None => Applied::Visit(trust),
+            Some(Summary::Unreviewed) => {
+                self.lose(
+                    LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                    key,
+                    point.clone(),
+                );
+                Applied::Visit(Trust::Checked)
+            }
             Some(Summary::Keeps) => Applied::Visit(Trust::Reviewed),
             Some(Summary::CopiesStorage) => {
                 if trust == Trust::Checked

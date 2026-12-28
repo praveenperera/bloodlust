@@ -546,6 +546,7 @@ fn every_rule_names_a_definition_of_the_pinned_library() {
     let unbound = Workspace::new().compile(&source, |tcx| {
         let mut paths = rules::unbound_paths(tcx);
         paths.extend(duties::library::unbound_paths(tcx));
+        duties::library::check_consumers(tcx);
         paths
     });
 
