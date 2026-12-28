@@ -498,11 +498,21 @@ The driver creates `report_path` only after analysis, and fails when it already 
 
 For automatic checks the wrapper compares the ordered arguments in the driver’s `report.inputs.json` with its own. It ignores message formatting, output locations and artifact suffixes, including Cargo's build directory in the trim-paths mapping. It checks extern names and follows their artifact paths through Cargo 1.101 fingerprint records. The comparison covers profiles, compiler, flags, configuration, compile kind, local inputs, features and dependency edges. Unknown fields stop the check.
 
-The driver records the selected unit's environment names and hashes of the value bytes after it restores the library path. The wrapper compares both sets, including variables the selected unit never reads. This detects a configuration that only the outer Cargo sees. The only exceptions are changes the command makes to the nested Cargo environment and four settings Cargo supplies per build (`OUT_DIR`, `CARGO_MAKEFLAGS`, `CARGO_PRIMARY_PACKAGE` and `LD_LIBRARY_PATH`). Every `env-dep` that rustc records for the selected crate must match the outer value exactly, including these exceptions.
+#### Limits of automatic environment checks
 
-For each pair of dependency compilations the wrapper compares all `env-dep` records in both directions. A missing record, a read of an unset variable and a read of an empty value are distinct. Missing dep-info stops the check. A build script or procedural macro can read a variable without declaring that input. If the selected unit's script overrides that variable or the variable is exempt, the comparison cannot detect the undeclared read.
+The driver records the selected unit's environment names and hashes of the value bytes after it restores the library path. The wrapper compares both sets, including variables the selected unit never reads. This can detect settings that only the outer Cargo sees. The wrapper skips changes the command makes to the nested Cargo environment and four settings Cargo supplies per build (`OUT_DIR`, `CARGO_MAKEFLAGS`, `CARGO_PRIMARY_PACKAGE` and `LD_LIBRARY_PATH`).
 
-Cargo gives each build script a private output directory. For a differing `-L native=` argument or a dependency's recorded path, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares saved output and replaces only the script's own output directory in native link search and `rustc-env` directives. Other output must match byte for byte.
+The wrapper also skips a name if the selected package's own build script sets it with `rustc-env` in both builds. It checks the saved script output for each build. A name set in only one build gets the usual comparison. Every `env-dep` that rustc records for the selected crate must match the outer value exactly, even for these exceptions.
+
+For each pair of dependency compilations the wrapper compares all `env-dep` records in both directions. A missing record, a read of an unset variable and a read of an empty value are distinct. Missing dep-info stops the check.
+
+A build script or procedural macro can read a variable without declaring that input. A setting that affects this read in only one build can go undetected in three cases.
+
+- The wrapper skips the variable because the command or Cargo changes it per build.
+- The selected package's own script overrides the variable in both builds.
+- Cargo sets the variable on the selected unit. For example, Cargo sets `CARGO_BIN_NAME` for a binary. The binary can see the same name in both builds while a dependency's script sees a value from `--config` in only one.
+
+Cargo gives each build script a private output directory. For a differing `-L native=` argument or a dependency's recorded path, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares the saved output. It allows the script's own output directory to move in native link search paths and dependency `rustc-env` values. For the selected package it compares the `rustc-env` names in order and checks the values the crate reads separately. Other output must match byte for byte.
 
 ### Driver report, schema 4
 
