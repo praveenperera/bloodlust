@@ -26,3 +26,15 @@ pub fn clears<T>(all: &mut Vec<T>) {
 pub fn calls<T, F: FnOnce(T)>(t: T, end: F) {
     end(t)
 }
+
+pub fn makes_for<S: Takes<Up>>(sink: &S) {
+    sink.take(up())
+}
+
+pub fn stores_code<S: Takes<Up>>(sink: &S) {
+    struct Table<S>(S);
+    impl<S: Takes<Up>> Table<S> {
+        const START: fn(&S) = make_for::<S>;
+    }
+    (Table::<S>::START)(sink)
+}

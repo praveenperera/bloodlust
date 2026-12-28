@@ -25,6 +25,7 @@ members = [
     "static-matrix/helper",
     "static-matrix/maps",
     "static-matrix/incomplete",
+    "static-matrix/received",
     "static-matrix/rust-101",
     "static-matrix/support",
     "static-matrix/variation",

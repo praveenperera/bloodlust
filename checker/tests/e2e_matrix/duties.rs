@@ -30,6 +30,18 @@ const HANDLES: Selection = Selection {
     features: "",
     expect: "static-matrix/handles/expect.json",
 };
+const RECEIVED: Selection = Selection {
+    package: "matrix-received",
+    target: Target::Lib,
+    features: "",
+    expect: "static-matrix/received/expect.json",
+};
+/// Program of the same package without a loss
+const RECEIVER: Selection = Selection {
+    target: Target::Bin,
+    expect: "static-matrix/received/expect-program.json",
+    ..RECEIVED
+};
 
 /// What the name of a module in the fixtures promises about each of its functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +112,8 @@ fn fate(finding: &Value) -> Fate {
     fate
 }
 
-/// Checks both fixtures, the second with the two types that only a manifest asks for
+/// Checks every fixture. Only a manifest asks for the two types in `handles`, and nothing in `received`
+/// names the value that a dependency hands over
 pub fn every_way(profile: Profile) -> Vec<Control> {
     [
         (DUTIES, "duties", "bloodlust::linear::Duty", &Fate::ALL[..]),
@@ -109,6 +122,12 @@ pub fn every_way(profile: Profile) -> Vec<Control> {
             "handles",
             "std::thread::JoinHandle, std::io::BufWriter",
             &Fate::COMMON[..],
+        ),
+        (
+            RECEIVED,
+            "received",
+            "bloodlust::linear::Duty",
+            &[Fate::Dropped, Fate::Kept][..],
         ),
     ]
     .into_iter()
@@ -121,7 +140,27 @@ pub fn every_way(profile: Profile) -> Vec<Control> {
             &check_fixture(selection, profile),
         )
     })
+    .chain([no_result_without_a_loss(profile)])
     .collect()
+}
+
+/// A crate that never names such a value did not ask for the check, so only a finding is shown
+fn no_result_without_a_loss(profile: Profile) -> Control {
+    let checked = check_fixture(RECEIVER, profile);
+    assert_eq!(checked.status, Some(2), "{}", checked.stderr);
+    assert!(
+        checked
+            .stderr
+            .contains("  reviewed: bloodlust::linear::Duty\n  found:    nothing\n"),
+        "{}",
+        checked.stderr
+    );
+
+    Control {
+        profile,
+        area: Area::Duties,
+        name: "received::no_result_without_a_loss".to_owned(),
+    }
 }
 
 fn controls(

@@ -71,3 +71,13 @@ pub fn plain_file(mut f: File) -> io::Result<()> {
 pub fn stdout() {
     println!("x")
 }
+
+pub fn started_in_generic() {
+    struct Join;
+    impl Takes<JoinHandle<()>> for Join {
+        fn take(&self, value: JoinHandle<()>) {
+            value.join().unwrap()
+        }
+    }
+    start_for(&Join)
+}

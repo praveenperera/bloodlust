@@ -2,7 +2,10 @@
 
 use bloodlust_checker::report::ObligationOutcome;
 
-use super::{EXPECT, Edit, INVENTORY, Setup, Value, Verdict, from_str, fs, json, review};
+use super::{
+    CHECKER_VERSION, EXPECT, Edit, INVENTORY, PACKAGE_ID, Setup, Value, Verdict, from_str, fs,
+    json, review,
+};
 
 const DUTY: &str = "bloodlust::linear::Duty";
 const HANDLE: &str = "std::thread::JoinHandle";
@@ -366,4 +369,82 @@ fn inventory_and_review_keep_the_request() {
     assert_eq!(file["must_finish"], json!([DUTY]));
     setup.expect = file;
     setup.check().complete(0);
+}
+
+#[test]
+fn the_driver_learns_which_crates_can_receive_a_value() {
+    let received = |name: &str, dependencies: &[(&str, &str)]| {
+        let mut setup = Setup::new(name);
+        let mut consumer = PACKAGE_ID.to_owned();
+        for (package, kind) in dependencies {
+            let kind = (*kind != "normal").then_some(*kind);
+            consumer = setup.dependency(&consumer, package, CHECKER_VERSION, package, kind);
+        }
+        setup.on_compile = format!(
+            "cp \"$BLOODLUST_DRIVER_REQUEST\" \"$ROOT/request\"\n{}",
+            setup.on_compile
+        );
+        setup.check().complete(0);
+        let request = fs::read_to_string(setup.path("request")).unwrap();
+        from_str::<Value>(&request).unwrap()["can_receive_duty"].clone()
+    };
+
+    // each package depends on the one before it
+    let no = Value::Null;
+    assert_eq!(received("receive-nothing", &[]), no);
+    assert_eq!(received("receive-direct", &[("bloodlust", "normal")]), no);
+    assert_eq!(received("receive-other", &[("serde", "normal")]), no);
+    let user = [("jobs", "normal"), ("bloodlust", "normal")];
+    assert_eq!(received("receive-user", &user), true);
+    let hidden = [
+        ("app", "normal"),
+        ("jobs", "normal"),
+        ("bloodlust", "normal"),
+    ];
+    assert_eq!(received("receive-hidden", &hidden), true);
+    // a build script never shares a value with the crate
+    let build = [("jobs", "build"), ("bloodlust", "normal")];
+    assert_eq!(received("receive-build", &build), no);
+}
+
+#[test]
+fn a_report_sorts_the_findings_and_keeps_all_of_them() {
+    let at = |line: u32, function: &str| {
+        let mut finding = lost("BL103", json!("dropped"));
+        finding["site"]["line"] = json!(line);
+        finding["function"] = json!(function);
+        finding
+    };
+    // the second and the last one are equal in everything
+    let findings = [
+        at(30, "crate::c"),
+        at(10, "crate::b"),
+        at(20, "crate::a"),
+        at(10, "crate::a"),
+        at(10, "crate::b"),
+    ];
+    let outcome = watching("duty-order", &findings).check();
+    let report = outcome.complete(1);
+    let found = report
+        .obligations()
+        .unwrap()
+        .findings()
+        .iter()
+        .map(|lost| {
+            (
+                lost.site.as_ref().unwrap().line.get(),
+                lost.function.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (10, "crate::a"),
+            (10, "crate::b"),
+            (10, "crate::b"),
+            (20, "crate::a"),
+            (30, "crate::c"),
+        ]
+    );
 }

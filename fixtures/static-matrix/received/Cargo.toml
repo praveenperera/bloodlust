@@ -1,0 +1,11 @@
+[package]
+name = "matrix-received"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+matrix-helper = { path = "../helper" }
+
+[lints]
+workspace = true

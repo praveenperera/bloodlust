@@ -110,3 +110,8 @@ pub fn volatile(p: *mut Up) {
 pub fn arc_from(b: Box<Up>) -> Arc<Up> {
     Arc::from(b)
 }
+
+pub fn object_for_dependency() {
+    // the library could call any object there, also one of its own
+    matrix_helper::give_object(&End)
+}

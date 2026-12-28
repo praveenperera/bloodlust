@@ -105,3 +105,40 @@ pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
         }
     }
 }
+
+/// Receives values that somebody else creates
+pub trait Takes<T> {
+    fn take(&self, value: T);
+}
+pub trait TakesAny {
+    fn take_any<T>(&self, value: T) {}
+}
+pub trait Run {
+    fn run(&self);
+}
+/// Creates the value itself, and only the caller knows who receives it
+pub fn give<S: Takes<Token>>(sink: &S) {
+    sink.take(Token::start())
+}
+pub fn give_any<S: TakesAny>(sink: &S) {
+    sink.take_any(Token::start())
+}
+pub fn give_object(sink: &dyn Takes<Token>) {
+    sink.take(Token::start())
+}
+struct Giver<S>(S);
+impl<S: Takes<Token>> Run for Giver<S> {
+    fn run(&self) {
+        give(&self.0)
+    }
+}
+pub fn object<S: Takes<Token> + 'static>(sink: S) -> Box<dyn Run> {
+    Box::new(Giver(sink))
+}
+/// Ends the values of this crate
+pub struct Ends;
+impl Takes<Token> for Ends {
+    fn take(&self, value: Token) {
+        value.end()
+    }
+}

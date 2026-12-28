@@ -83,3 +83,11 @@ pub fn line(f: File) -> io::Result<()> {
     let mut w = LineWriter::new(f);
     w.write_all(b"x")
 }
+
+pub fn started_in_generic() {
+    struct Null;
+    impl<T> Takes<T> for Null {
+        fn take(&self, value: T) {}
+    }
+    start_for(&Null)
+}

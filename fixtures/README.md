@@ -23,8 +23,9 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `static-matrix/variation` | Contracts with `deterministic` on sources of variation in calls, statements, callbacks and a dependency, next to about 170 ordinary operations that pass, some of them from `arrayvec` and `either` |
 | `static-matrix/waiting`, `static-matrix/engine` | Contracts with `no_block` on operations that wait, on ordinary code that does not, and a dependency that waits in a helper and a destructor |
 | `static-matrix/maps`, `static-matrix/hashbrown` | Map and set growth, seeding, recoverable allocation failure, user destructors and a dependency with the same name as a system library |
-| `static-matrix/duties`, `static-matrix/helper` | About 280 small functions around a `Duty`. The module of each one says whether the value is dropped, given away, out of sight or kept. `everyday` has ordinary correct programs, `refused` the correct ones that the check cannot prove, and the helper is a library that hides what it does |
+| `static-matrix/duties`, `static-matrix/helper` | About 350 small functions around a `Duty`. The module of each one says whether the value is dropped, given away, out of sight or kept. `everyday` has ordinary correct programs, `refused` the correct ones that the check cannot prove, and the helper is a library that hides what it does |
 | `static-matrix/handles` | The same for `JoinHandle` and `BufWriter`, which the manifest asks for |
+| `static-matrix/received` | A crate that never names a `Duty`. The helper creates them and hands them to its code |
 | `static-matrix/rust-101` | Hash map and set lookups, calls through trait objects, foreign calling conventions, optimization attributes and library operations in Rust 1.101 |
 
 Each `expect.json` is the reviewed inventory of one target. [`checker/tests/e2e_matrix/controls.rs`](../checker/tests/e2e_matrix/controls.rs) states which contracts must fail, with which code and through which calls.
@@ -40,6 +41,6 @@ RUSTUP_HOME="$BLOODLUST_PIN_HOME" RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.
 
 A new contract needs a row in its `expect.json`, a control in `controls.rs` and a higher count in `checker/tests/e2e_matrix.rs`. The matrix fails when one of them is missing.
 
-The functions in `duties` and `handles` have no contracts. A new one needs the right module and a higher count, see [`duties.rs`](../checker/tests/e2e_matrix/duties.rs).
+The functions in `duties`, `handles` and `received` have no contracts. A new one needs the right module and a higher count, see [`duties.rs`](../checker/tests/e2e_matrix/duties.rs).
 
 [`counts`](counts/src/main.rs) runs the allocation controls with the meter and records logical copies and buffer moves. The checker tests compare the observations with both [upper bounds](../docs/counts.md) in dev and release.

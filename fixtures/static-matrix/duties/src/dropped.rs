@@ -850,3 +850,271 @@ pub fn generic_thread() {
     }
     generic(up())
 }
+
+// the type arguments choose the code that receives the value, and no type of the call shows it
+
+pub fn object_of_trait() {
+    discard!(Chosen);
+    let sink: &dyn Takes<Up> = &Chosen;
+    sink.take(up())
+}
+
+pub fn object_of_subtrait() {
+    discard!(Chosen);
+    impl Takes2 for Chosen {}
+    let sink: &dyn Takes2 = &Chosen;
+    sink.take(up())
+}
+
+pub fn object_behind_rc() {
+    discard!(Chosen);
+    impl Takes2 for Chosen {}
+    let sink: Rc<dyn Takes2> = Rc::new(Chosen);
+    sink.take(up())
+}
+
+pub fn object_from_generic() {
+    discard!(Chosen);
+    impl Takes2 for Chosen {}
+    fn erase<S: Takes2 + 'static>(sink: S) -> Arc<dyn Takes2> {
+        Arc::new(sink)
+    }
+    erase(Chosen).take(up())
+}
+
+pub fn object_upcast() {
+    discard!(Chosen);
+    impl Takes2 for Chosen {}
+    let sink: Box<dyn Takes2> = Box::new(Chosen);
+    let sink: Box<dyn Takes<Up>> = sink;
+    sink.take(up())
+}
+
+pub fn object_with_destructor() {
+    discard!(Chosen);
+    let object: Box<dyn Any> = Box::new(Last(Chosen));
+}
+
+pub fn object_of_closure() {
+    discard!(Chosen);
+    let later: Box<dyn FnOnce()> = Box::new(move || make_for(&Chosen));
+    later()
+}
+
+pub fn made_in_generic() {
+    discard!(Chosen);
+    make_for(&Chosen)
+}
+
+pub fn made_for_library() {
+    discard!(Chosen);
+    Some(Chosen).map(make_for_own::<Chosen>);
+}
+
+pub fn made_in_two_steps() {
+    discard!(Chosen);
+    fn start<R: Run>(job: &R) {
+        job.run()
+    }
+    start(&Job(Chosen))
+}
+
+pub fn made_in_nested_closure() {
+    discard!(Chosen);
+    fn start<S: Takes<Up>>(sink: S) -> impl Fn() {
+        move || make_for(&sink)
+    }
+    start(Chosen)()
+}
+
+pub fn made_in_destructor() {
+    discard!(Chosen);
+    let jobs = vec![Last(Chosen)];
+}
+
+pub fn made_in_field_destructor() {
+    discard!(Chosen);
+    struct Jobs {
+        all: Vec<Last<Chosen>>,
+    }
+    let jobs = Jobs { all: Vec::new() };
+}
+
+pub fn made_for_associated_type() {
+    discard!(Chosen);
+    trait Pick {
+        type Sink: Takes<Up> + Default;
+    }
+    struct Picked;
+    impl Pick for Picked {
+        type Sink = Chosen;
+    }
+    fn start<P: Pick>() {
+        P::Sink::default().take(up())
+    }
+    start::<Picked>()
+}
+
+pub fn made_while_collecting() {
+    discard!(Chosen);
+    struct Bag;
+    impl<S: Takes<Up>> FromIterator<S> for Bag {
+        fn from_iter<I: IntoIterator<Item = S>>(all: I) -> Self {
+            all.into_iter().for_each(make_for_own);
+            Bag
+        }
+    }
+    let bag = [Chosen].into_iter().collect::<Bag>();
+}
+
+pub fn made_while_printing() {
+    discard!(Chosen);
+    impl<S: Takes<Up>> std::fmt::Display for Shown<S> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            make_for(&self.0);
+            Ok(())
+        }
+    }
+    struct Shown<S>(S);
+    let text = Shown(Chosen).to_string();
+}
+
+pub fn made_while_iterating() {
+    discard!(Chosen);
+    struct Steps<S>(S);
+    impl<S: Takes<Up>> Iterator for Steps<S> {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> {
+            make_for(&self.0);
+            None
+        }
+    }
+    let count = Steps(Chosen).count();
+}
+
+pub fn made_by_constant() {
+    discard!(Chosen);
+    struct Table<S>(S);
+    impl<S: Takes<Up>> Table<S> {
+        const START: fn(&S) = make_for::<S>;
+    }
+    (Table::<Chosen>::START)(&Chosen)
+}
+
+pub fn made_by_constant_object() {
+    discard!(Chosen);
+    struct Table<S>(S);
+    impl<S: Takes<Up> + Default + 'static> Table<S> {
+        const START: &'static dyn Run = &Idle::<S>(PhantomData);
+    }
+    struct Idle<S>(PhantomData<S>);
+    impl<S: Takes<Up> + Default> Run for Idle<S> {
+        fn run(&self) {
+            make_for(&S::default())
+        }
+    }
+    Table::<Chosen>::START.run()
+}
+
+pub fn made_by_inline_constant() {
+    discard!(Chosen);
+    fn start<S: Takes<Up>>(sink: &S) {
+        (const { make_for::<S> as fn(&S) })(sink)
+    }
+    start(&Chosen)
+}
+
+pub fn made_by_pointer() {
+    discard!(Chosen);
+    fn pointer<S: Takes<Up>>() -> fn(&S) {
+        make_for::<S>
+    }
+    pointer()(&Chosen)
+}
+
+pub fn made_in_future() {
+    discard!(Chosen);
+    matrix_helper::block_on(async { make_for(&Chosen) })
+}
+
+pub fn made_in_generic_future() {
+    discard!(Chosen);
+    async fn start<S: Takes<Up>>(sink: S) {
+        make_for(&sink)
+    }
+    matrix_helper::block_on(start(Chosen))
+}
+
+pub fn made_in_boxed_future() {
+    discard!(Chosen);
+    fn start<S: Takes<Up> + 'static>(sink: S) -> Pin<Box<dyn Future<Output = ()>>> {
+        Box::pin(async move { make_for(&sink) })
+    }
+    matrix_helper::block_on(start(Chosen))
+}
+
+pub fn made_by_captured_destructor() {
+    discard!(Chosen);
+    let last = Last(Chosen);
+    let future = async move { drop(last) };
+}
+
+pub fn made_by_kept_destructor() {
+    discard!(Chosen);
+    matrix_helper::block_on(async {
+        let last = Last(Chosen);
+        std::future::ready(()).await;
+    })
+}
+
+pub fn made_on_a_thread() {
+    discard!(Chosen);
+    thread::spawn(|| make_for(&Chosen)).join().unwrap()
+}
+
+pub fn made_for_a_caught_panic() {
+    discard!(Chosen);
+    catch_unwind(|| make_for(&Chosen));
+}
+
+pub fn made_by_dependency() {
+    discard!(Chosen);
+    matrix_helper::give(&Chosen)
+}
+
+pub fn made_by_dependency_object() {
+    discard!(Chosen);
+    matrix_helper::object(Chosen).run()
+}
+
+pub fn made_for_type_parameter() {
+    trait Anything {
+        fn take<T>(&self, value: T) {}
+    }
+    struct Null;
+    impl Anything for Null {}
+    fn start<S: Anything>(sink: &S) {
+        sink.take(up())
+    }
+    start(&Null)
+}
+
+pub fn made_for_const_argument() {
+    struct Slot<const N: usize>;
+    impl Takes<Up> for Slot<0> {
+        fn take(&self, u: Up) {}
+    }
+    fn start<const N: usize>()
+    where
+        Slot<N>: Takes<Up>,
+    {
+        Slot::<N>.take(up())
+    }
+    start::<0>()
+}
+
+pub fn made_by_dependency_default() {
+    struct Null;
+    impl matrix_helper::TakesAny for Null {}
+    matrix_helper::give_any(&Null)
+}

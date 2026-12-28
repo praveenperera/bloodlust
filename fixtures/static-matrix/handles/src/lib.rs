@@ -31,3 +31,12 @@ use std::{
 pub struct Pool {
     threads: Vec<JoinHandle<()>>,
 }
+
+trait Takes<T> {
+    fn take(&self, value: T);
+}
+
+/// Starts the thread itself, and only the caller knows who receives it
+fn start_for<S: Takes<JoinHandle<()>>>(sink: &S) {
+    sink.take(thread::spawn(|| {}))
+}

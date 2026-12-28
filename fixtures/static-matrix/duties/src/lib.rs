@@ -12,6 +12,35 @@
     clippy::all
 )]
 
+/// Defines a sink that loses every value
+macro_rules! discard {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Default)]
+        struct $name;
+        impl<T> matrix_helper::Takes<T> for $name {
+            fn take(&self, value: T) {}
+        }
+    };
+}
+
+/// Defines a sink that ends the values of this crate and of the helper
+macro_rules! finish {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Default)]
+        struct $name;
+        impl Takes<Up> for $name {
+            fn take(&self, value: Up) {
+                value.abort()
+            }
+        }
+        impl Takes<matrix_helper::Token> for $name {
+            fn take(&self, value: matrix_helper::Token) {
+                value.end()
+            }
+        }
+    };
+}
+
 pub mod dropped;
 pub mod escaped;
 pub mod everyday;
@@ -21,12 +50,15 @@ pub mod refused;
 pub mod unsure;
 
 use bl::linear::{Duty, Queue, Unfinished, drain, try_drain};
+use matrix_helper::{Run, Takes};
 use std::{
     any::Any,
     cell::{Cell, OnceCell, RefCell},
     collections::*,
+    marker::PhantomData,
     mem::{self, ManuallyDrop, MaybeUninit},
     panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     ptr,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, mpsc},
@@ -71,6 +103,37 @@ struct Good;
 impl Sink for Good {
     fn take(&self, u: Up) {
         u.abort()
+    }
+}
+
+finish!(End);
+
+/// Hides in its name what it takes
+trait Takes2: Takes<Up> {}
+
+/// Creates the value itself, and only the caller knows who receives it
+fn make_for<S: Takes<Up>>(sink: &S) {
+    sink.take(up())
+}
+
+fn make_for_own<S: Takes<Up>>(sink: S) {
+    make_for(&sink)
+}
+
+struct Job<S>(S);
+
+impl<S: Takes<Up>> Run for Job<S> {
+    fn run(&self) {
+        make_for(&self.0)
+    }
+}
+
+/// Creates its value at the very end
+struct Last<S: Takes<Up>>(S);
+
+impl<S: Takes<Up>> Drop for Last<S> {
+    fn drop(&mut self) {
+        make_for(&self.0)
     }
 }
 
