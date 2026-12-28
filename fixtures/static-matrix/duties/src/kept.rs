@@ -551,3 +551,52 @@ pub fn future_in_itself() {
     }
     matrix_helper::block_on(count(3))
 }
+
+pub fn same_representation(value: Up) {
+    // SAFETY: the input and output types are identical
+    let value = unsafe { mem::transmute::<Up, Up>(value) };
+    value.abort()
+}
+
+pub fn empty_constant() -> Option<Up> {
+    const NONE: Option<Up> = None;
+    NONE
+}
+
+pub fn mixed_constant() -> (&'static str, Option<Up>) {
+    const START: (&str, Option<Up>) = ("example", Some(made()));
+    START
+}
+
+pub async fn finished_in_helper() {
+    fn complete() {
+        Duty::new().fulfil()
+    }
+    complete();
+    std::future::pending::<()>().await;
+}
+
+pub fn collect_bytes(v: Vec<u8>) -> Vec<Up> {
+    fn open(_: u8) -> Up {
+        up()
+    }
+    v.into_iter().map(open).collect()
+}
+
+pub fn collect_ids(v: Vec<u32>) -> Vec<Up> {
+    v.into_iter().map(|_| up()).collect()
+}
+
+pub fn collect_names(v: Vec<String>) -> Vec<Up> {
+    fn open(name: String) -> Up {
+        Up {
+            rows: name.into_bytes(),
+            duty: Duty::new(),
+        }
+    }
+    v.into_iter().map(open).collect()
+}
+
+pub fn collect_aligned(v: Vec<(usize, usize, usize, usize)>) -> Vec<Up> {
+    v.into_iter().map(|_| up()).collect()
+}

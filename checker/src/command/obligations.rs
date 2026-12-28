@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     graph::duty::{Escape, LossReason},
-    policy::Watch,
+    policy::{Followed, MustFinish, Watch},
     report::{LostValue, ObligationOutcome, Obligations},
 };
 
@@ -43,11 +43,11 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
             format!("can drop a collection with an unfinished value ({operation})"),
             "a collection drops what is left in it, also after a loop took everything out. Empty a vector with `bloodlust::linear::drain`, or keep the values in a `bloodlust::linear::Queue`",
         ),
-        LossReason::Dropped if operation.contains("BufWriter") => (
+        LossReason::Dropped if lost.subject == Followed::Library(MustFinish::BufWriter) => (
             format!("can drop a writer and hide the error of its last write ({operation})"),
             "end it with `bloodlust::linear::finish_writer`, or handle the error of `into_inner` with `into_parts`",
         ),
-        LossReason::Dropped if operation.contains("JoinHandle") => (
+        LossReason::Dropped if lost.subject == Followed::Library(MustFinish::JoinHandle) => (
             format!("can drop the handle of a thread that nobody joined ({operation})"),
             "call `join` on every path, or return the handle to the caller",
         ),
@@ -68,7 +68,7 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
                     "a shared value can live forever. Give it one owner, such as a scoped thread or a `bloodlust::linear::Queue`"
                 }
                 Escape::Static => {
-                    "a static is never dropped. Create the value in the function that finishes it"
+                    "a static or a pointer in a constant can keep the value forever. Create it in the function that finishes it"
                 }
             },
         ),
@@ -77,7 +77,14 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
                 "hands an unfinished value to code that cannot be followed, because of `{}` ({operation})",
                 wire_name(&reason)
             ),
-            "finish the value first, or replace the operation with a direct call that can be followed",
+            match reason {
+                crate::graph::UnknownReason::Coroutine => {
+                    "create and finish the value in a function that is not async, even if you finish it before the first `await`"
+                }
+                _ => {
+                    "finish the value first, or replace the operation with a direct call that can be followed"
+                }
+            },
         ),
     };
 
@@ -116,7 +123,7 @@ pub(super) fn write(out: &mut String, result: &Obligations) -> fmt::Result {
         let operations = open.operations.iter().cloned().collect::<Vec<_>>();
         writeln!(
             out,
-            "  note: {} is generic and leaves this to its caller: {}. Nothing in this crate uses it with such a value",
+            "  note: {} is generic and leaves this to its caller: {}. The checker found no use with such a value in this crate",
             open.function,
             operations.join(", ")
         )?;

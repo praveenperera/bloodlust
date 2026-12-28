@@ -24,6 +24,7 @@ fn obligations(watch: &[&str], findings: &[Value]) -> Value {
 
 fn lost(code: &str, reason: Value) -> Value {
     json!({
+        "subject": DUTY,
         "code": code,
         "reason": reason,
         "function": "crate::send",
@@ -268,7 +269,12 @@ fn run_time_conditions_leave_the_verdict_to_the_crate_wide_check() {
 
 #[test]
 fn contradictions_in_a_report_are_refused() {
-    let cases: [Edit<Value>; 5] = [
+    let cases: [Edit<Value>; 6] = [
+        (
+            "duty-subject",
+            |v| v["obligations"]["findings"][0]["subject"] = json!(HANDLE),
+            "invalid",
+        ),
         (
             "duty-outcome",
             |v| v["obligations"]["outcome"] = json!("pass"),

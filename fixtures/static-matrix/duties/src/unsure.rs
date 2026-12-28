@@ -115,3 +115,30 @@ pub fn object_for_dependency() {
     // the library could call any object there, also one of its own
     matrix_helper::give_object(&End)
 }
+
+pub fn copy_duty(duty: &Duty) -> Duty {
+    // SAFETY: both types are Duty, whose only field is a shared reference
+    unsafe { mem::transmute_copy(duty) }
+}
+
+pub fn transmute_copy(u: &Up) -> [mem::MaybeUninit<u8>; mem::size_of::<Up>()] {
+    // SAFETY: the destination has the same size and admits uninitialized padding
+    unsafe { mem::transmute_copy(u) }
+}
+
+pub fn copy_nonoverlapping(p: &mut Up) {
+    let u = up();
+    // SAFETY: the exclusive reference and the local value are disjoint
+    unsafe { ptr::copy_nonoverlapping(&u, p, 1) };
+    u.abort()
+}
+
+pub fn read_duty(duty: &Duty) -> Duty {
+    // SAFETY: the reference is valid and Duty contains only a shared reference
+    unsafe { ptr::read(duty) }
+}
+
+pub async fn finished_before_await() {
+    Duty::new().fulfil();
+    std::future::pending::<()>().await;
+}

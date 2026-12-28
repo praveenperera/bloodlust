@@ -143,7 +143,7 @@ fn main() {
 | A `Vec`, and ending one can fail | `try_drain(uploads, Upload::finish)` | It stops at the first error and returns the values it has not seen in an `Unfinished` |
 | An `Option` field | `let Self { upload, .. } = self;`, then `if let Some(upload) = upload` | The field is gone for the compiler too. After `self.upload.take()` on a value you own, only you know that it is empty. On a borrowed `&mut Option`, `take` is fine |
 | An array | `[Upload::open(), Upload::open()]` | `map` on an array and `array::from_fn` keep the finished part in a guard that could drop it |
-| A `Vec` in some order | Sort the keys first, or use `swap` | `sort` and its relatives move the values through raw memory (`BL103`, `BL201`) |
+| A `Vec` in some order | Sort the keys first, or use `swap` | Sorting moves the values through raw memory. `sort_by_key` gives `BL103` and `BL202`. `sort_unstable_by_key` gives `BL202` |
 | A type whose `Drop` ends the value | A method that takes `self` | Rust drops the fields after your `drop`, and the checker does not know that they are empty |
 | Worker threads | `linear::Queue` with `thread::scope` | A standard channel drops what nobody received. A queue returns it to its owner |
 | A `BufWriter` | `linear::finish_writer(writer)?` | It reports the write error. After `into_inner()?`, dropping the error writes the buffer a second time |
@@ -212,12 +212,17 @@ A pass means that no function of the crate has a normal path that drops an open 
 
 | Operation | Use instead |
 |---|---|
-| `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` | Move the value itself |
+| `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` to a different type | Move the value itself |
+| `transmute_copy`, `ptr::copy_nonoverlapping`, `ptr::replace` or a raw pointer read of the value | Move it. The checker cannot follow ownership through the raw access (`BL202`) |
+| A raw read, copy or write through storage such as `MaybeUninit<Upload>` or `ManuallyDrop<Upload>` | Keep the owned type. Raw access can copy or overwrite an open value even when the storage has no destructor (`BL201` or `BL202`) |
+| A write through a raw pointer to a field of a union that can store a value | Use an enum. All fields of a union share storage. Even writing a number or an assembly output can overwrite the value (`BL202`) |
+| An unreviewed unsafe standard library function or intrinsic with a type argument that can store the value | Use a safe operation. The checker treats `transmute` separately. It checks the owner itself, but can miss a change to storage such as `MaybeUninit<Upload>`. Use `swap_with_slice` on two slices. A raw `ptr::swap_nonoverlapping` gives `BL202`, even through a function pointer or a dependency |
 | `Rc::new`, `Arc::new` | One owner, for example a `Queue` between scoped threads. A cycle would keep the value forever |
 | `Box<dyn Trait>` around a value or around a closure that holds one | A generic parameter or an enum |
 | `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
+| A constant that keeps a value behind a reference or pointer | Return the owned value or finish it in the initializer. A short borrow there is fine. Returning another value in a second field does not release the first one |
 | A `static` or thread-local value that can hold one | A value in the function that ends it |
-| A future that holds one | End the value before the `await`. A caller can drop a future at any time (`BL202`) |
+| A future that holds one | Create and finish the value in a function that is not async. An `async fn` or async block that holds it gets `BL202`, even if it ends the value before the first `await` |
 
 ### Generic functions
 
@@ -246,7 +251,9 @@ fn main() {
 }
 ```
 
-The same holds for trait objects, destructors, constants and functions of a dependency. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
+The same holds for trait objects, destructors, constants and functions of a dependency. When code reads a generic constant, the checker follows its initializer with the types known at that use. For a dependency, the checker follows generic constants and constants whose type names a value that must be finished. Check the dependency itself to find what it does with duties of its own.
+
+In each initializer the checker follows, every conversion to a function pointer counts, even in a branch that the compiler does not select. Only for a standard library constant can the checker use the result to narrow the choice. It checks calls and drops in trait defaults and inline `const` blocks too, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls, drops, raw writes and `transmute` operations that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 
@@ -257,14 +264,18 @@ Two types of the standard library can be followed in the same way. Ask for them 
 must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
 ```
 
-- A `JoinHandle` that is dropped leaves its thread running, and nobody sees its panic. Call `join`
+- A `JoinHandle` that is dropped leaves its thread running, and nobody sees its panic. Call `join`. Giving the thread away with `into_pthread_t` loses the handle (`BL103`). Use `as_pthread_t` to borrow its ID
 - A `BufWriter` that is dropped hides the error of its last write. Use `linear::finish_writer`. The error of `into_inner` still owns the writer, so it has to be taken apart as well
+
+A standard library function that takes one of these types by value needs a review if it can take the value apart. Without one, the result is unknown. Generic moves still follow the value.
 
 Any other name or key is an error. If the crate has no function that holds such a value, the result says `NOT JUDGED` instead of `pass`.
 
 ### Notice when the check disappears
 
 An [expectation file](cli.md#expectation-file) lists the followed types in `must_finish`. A build that follows others gives `BL304`, for example after the last duty or the line in the manifest was removed. A crate with this list needs no contract.
+
+The list uses `bloodlust::linear::Duty` once for all runtime versions. The checker follows each definition once, even if another version exports the same type. A version that it cannot verify gives `BL201` if the crate can hold or receive its duty. Each finding in the result file names the type under `subject`. An unknown names the type whose check could not finish. A gap that affects several checks can appear for each type.
 
 [`cargo bloodlust build`](cli.md#build) runs the same check for the crates of a program with stack limits and reports a lost value there too.
 
@@ -273,6 +284,9 @@ An [expectation file](cli.md#expectation-file) lists the followed types in `must
 By the check:
 
 - A process exit and an endless loop
+- The initializer of a generic constant used only in a pattern, such as a match arm or a range bound. The compiler has already replaced the constant with its value
+- A function named only by `sym` in `global_asm!`. The check follows function symbols in `asm!` inside a function
+- A raw read, copy or write uses the type at that operation. A cast or `transmute` of a pointer or reference can hide the value behind bytes or a struct with the same layout that does not contain the value. A separate pointer or reference to one union field can also hide the other fields. The checker trusts the type of a reference made from a cast pointer. It can miss a loss through assignment, `mem::replace` or `mem::swap` on that reference
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
 - What a dependency does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost

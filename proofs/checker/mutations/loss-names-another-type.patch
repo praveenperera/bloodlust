@@ -1,0 +1,11 @@
+property: lost values
+fails in: explain
+
+--- a/checker/src/graph/duty.rs
++++ b/checker/src/graph/duty.rs
+@@ -979,4 +979,4 @@
+         let finding = LostValue {
+-            subject,
++            subject: Followed::Duty,
+             reason: loss.reason,
+             function: function.label.clone(),

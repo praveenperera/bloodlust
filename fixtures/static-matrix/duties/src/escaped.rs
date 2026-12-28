@@ -70,27 +70,20 @@ pub fn set_len(v: &mut Vec<Up>) {
     unsafe { v.set_len(0) }
 }
 
-pub fn non_null() {
+pub fn non_null_from_leak() {
     let _ = ptr::NonNull::from(Box::leak(Box::new(up())));
+}
+
+pub fn non_null() {
+    let _ = Box::into_non_null(Box::new(up()));
 }
 
 pub fn raw_parts(v: Vec<Up>) {
     let _ = v.into_raw_parts();
 }
 
-pub fn transmute_copy(u: Up) {
-    let c: [u8; mem::size_of::<Up>()] = unsafe { mem::transmute_copy(&u) };
-    mem::forget(u)
-}
-
-pub fn resume(u: Up) {
+pub fn resume() {
     std::panic::resume_unwind(Box::new(up()))
-}
-
-pub fn copy_nonoverlapping(p: *mut Up) {
-    let u = up();
-    unsafe { ptr::copy_nonoverlapping(&u, p, 1) };
-    mem::forget(u)
 }
 
 pub fn hidden_static() {
@@ -132,4 +125,42 @@ pub fn once_static() {
 
 pub fn thread_local_static() {
     thread_local! { static LOCAL: RefCell<Option<Up>> = const { RefCell::new(None) }; }
+}
+
+pub fn transmute_with_spare() {
+    #[repr(C)]
+    struct Open(Option<Duty>, Duty);
+    #[repr(C)]
+    struct Hidden(Option<Duty>, ManuallyDrop<Duty>);
+    let open = Open(None, Duty::new());
+    // SAFETY: ManuallyDrop preserves the layout and validity of the second field
+    let Hidden(spare, _) = unsafe { mem::transmute::<Open, Hidden>(open) };
+    if let Some(duty) = spare {
+        duty.fulfil()
+    }
+}
+
+pub fn erase_tail() -> Box<Pair<dyn Any>> {
+    Box::new(Pair(None, up()))
+}
+
+struct Pair<T: ?Sized>(Option<Up>, T);
+
+pub fn mixed_constant() -> &'static Up {
+    const START: (&Up, Option<Up>) = (&made(), None);
+    let (example, current) = START;
+    if let Some(upload) = current {
+        upload.abort()
+    }
+    example
+}
+
+pub fn mixed_pointer() -> (*const (), Option<Up>) {
+    const START: (*const (), Option<Up>) = (&made() as *const Up as *const (), None);
+    START
+}
+
+pub fn mixed_object() {
+    // check the initializer alone, without a second drop at a use of START
+    const START: (&dyn Any, Up) = (&made(), made());
 }

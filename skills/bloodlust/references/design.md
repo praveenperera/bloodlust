@@ -237,7 +237,7 @@ fn main() {
 - If a failed finish can be tried again, return `Unfinished { value, error }`
 - End a `Vec` with `drain` or `try_drain`, not with a `for` loop. Take an `Option` field out with `let Self { upload, .. } = self;`, not with `take()`. Build arrays element by element and sort keys instead of the values. End a value in a method that takes `self`, not in `Drop`
 - Hand values to scoped threads with `linear::Queue`, then `drain` its `into_rest()`. A channel or a spawned closure can drop them
-- Avoid `Rc`, `Arc`, `Box<dyn Trait>`, statics and futures around such a value
+- Avoid `Rc`, `Arc`, `Box<dyn Trait>`, statics and futures around such a value. In async code, call a function that is not async to create and finish the value. Finishing it before the first `await` in an `async fn` still gives `BL202`
 - End a `BufWriter` with `linear::finish_writer`
 
 ## Lists without the heap

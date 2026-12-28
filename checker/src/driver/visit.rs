@@ -43,7 +43,7 @@ use rustc_middle::{
 use rustc_span::{Span, Spanned};
 
 use self::constants::Constants;
-pub(super) use self::constants::StoredCode;
+pub(super) use self::constants::{StoredCode, can_hold_code};
 use super::{
     assembly::Assembly,
     caller::Context,

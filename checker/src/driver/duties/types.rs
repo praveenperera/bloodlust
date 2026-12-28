@@ -6,6 +6,7 @@ use std::{
 };
 
 use rustc_attr_ir::lang_items::LangItem;
+use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::{CrateNum, DefId};
 
@@ -22,6 +23,10 @@ pub enum View {
     Hands,
     /// Whether the end of the value ends such a value as well
     Holds,
+    /// Whether raw access can copy or overwrite such a value
+    ///
+    /// This includes every type selected by `Holds`, even inside another type
+    Storage,
 }
 
 /// Returns the types that a future captured or keeps while it waits
@@ -55,8 +60,8 @@ const MAX_PARTS: usize = 2_000;
 /// Answers about types, remembered for the whole crate
 pub struct Types<'tcx> {
     tcx: TyCtxt<'tcx>,
-    /// Types whose own destructor is the loss
-    seeds: Vec<DefId>,
+    /// Type whose own destructor is the loss
+    seed: DefId,
     /// Crates of the reviewed standard library
     libraries: HashSet<CrateNum>,
     answers: HashMap<(Context, Ty<'tcx>, View), bool>,
@@ -65,10 +70,10 @@ pub struct Types<'tcx> {
 }
 
 impl<'tcx> Types<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, seeds: Vec<DefId>, rules: &RuleBook<'tcx>) -> Self {
+    pub fn new(tcx: TyCtxt<'tcx>, seed: DefId, rules: &RuleBook<'tcx>) -> Self {
         Self {
             tcx,
-            seeds,
+            seed,
             libraries: tcx
                 .crates(())
                 .iter()
@@ -84,7 +89,7 @@ impl<'tcx> Types<'tcx> {
     ///
     /// The types are known since the crate was type-checked, and a function can only hold a value that
     /// one of its expressions or patterns has
-    pub fn occur(self) -> bool {
+    pub fn occur(&self) -> bool {
         let tcx = self.tcx;
         let known = RefCell::new(HashMap::new());
         tcx.hir_body_owners()
@@ -109,8 +114,7 @@ impl<'tcx> Types<'tcx> {
 
     /// Returns whether dropping the type itself is the loss
     pub fn is_seed(&self, ty: Ty<'tcx>) -> bool {
-        ty.ty_adt_def()
-            .is_some_and(|adt| self.seeds.contains(&adt.did()))
+        ty.ty_adt_def().is_some_and(|adt| self.seed == adt.did())
     }
 
     /// Answers a question about one type
@@ -153,7 +157,17 @@ impl<'tcx> Types<'tcx> {
         {
             return true;
         }
-        if !tcx.def_kind(id).is_fn_like() || tcx.is_closure_like(id) {
+        let kind = tcx.def_kind(id);
+        if matches!(
+            kind,
+            DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+        ) {
+            let ty = tcx.type_of(id).instantiate(tcx, instance.args);
+            return tcx
+                .try_normalize_erasing_regions(env, ty)
+                .map_or(true, |ty| self.ask(context, env, ty, View::Names));
+        }
+        if !kind.is_fn_like() || tcx.is_closure_like(id) {
             return false;
         }
         let signature = tcx.fn_sig(id).instantiate(tcx, instance.args);
@@ -233,9 +247,11 @@ impl<'tcx> Inspection<'_, 'tcx> {
             ty::Ref(_, target, mutability) => match self.view {
                 View::Names => self.visit(target, false),
                 View::Hands => self.visit(target, is_shared || mutability.is_not()),
-                View::Holds => false,
+                View::Holds | View::Storage => false,
             },
-            ty::RawPtr(target, _) => self.view != View::Holds && self.visit(target, is_shared),
+            ty::RawPtr(target, _) => {
+                matches!(self.view, View::Names | View::Hands) && self.visit(target, is_shared)
+            }
             ty::FnDef(id, args) => {
                 self.view == View::Names
                     && (args.skip_binder().types().any(|ty| self.visit(ty, false)) || {
@@ -309,7 +325,7 @@ impl<'tcx> Inspection<'_, 'tcx> {
         is_shared: bool,
     ) -> bool {
         let tcx = self.types.tcx;
-        if self.types.seeds.contains(&adt.did()) {
+        if self.types.seed == adt.did() {
             return !is_shared;
         }
         if self.view != View::Names && adt.is_phantom_data() {
@@ -320,13 +336,16 @@ impl<'tcx> Inspection<'_, 'tcx> {
         }
         // a mutable borrow of the content is possible from here on
         let is_shared = is_shared && !tcx.is_lang_item(adt.did(), LangItem::UnsafeCell);
-        // storage behind a raw pointer only shows in the arguments
-        if args.types().any(|arg| self.visit(arg, is_shared)) {
-            return true;
-        }
-        // the parts of a closed library type, such as the buffer behind `Stdout`, end inside it
-        if args.types().next().is_none() && self.types.libraries.contains(&adt.did().krate) {
-            return false;
+        // without a destructor only fields count as storage. NonNull<T> names T but stores a pointer
+        if self.view != View::Storage || ty.needs_drop(tcx, self.env) {
+            // storage behind a raw pointer only shows in the arguments
+            if args.types().any(|arg| self.visit(arg, is_shared)) {
+                return true;
+            }
+            // the parts of a closed library type, such as the buffer behind `Stdout`, end inside it
+            if args.types().next().is_none() && self.types.libraries.contains(&adt.did().krate) {
+                return false;
+            }
         }
         adt.all_fields()
             .any(|field| self.normalized(field.ty(tcx, args), is_shared))

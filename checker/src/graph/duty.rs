@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
 use super::{GraphError, NodeId, Owner, PlaceId, Site, SourceLocation, UnknownReason};
-use crate::report::{DiagnosticCode, LostValue};
+use crate::{
+    policy::Followed,
+    report::{DiagnosticCode, LostValue},
+};
 
 #[cfg(verus_only)]
 pub mod proof;
@@ -908,11 +911,13 @@ impl Custody {
     ///
     /// The list is empty exactly when no way from a function of the crate leads to a loss. A place
     /// that several uses of a generic function share is listed once for each kind of loss, with a
-    /// shortest way
+    /// shortest way. Each type has its own graph so one loss cannot hide a loss of another type
     #[cfg_attr(verus_only, verus_spec(findings =>
         requires self.is_whole(),
-        ensures findings@.len() == 0 <==> !proof::can_lose(self.all_bodies(), self.all_roots()),))]
-    pub fn findings(&self) -> Vec<LostValue> {
+        ensures
+            findings@.len() == 0 <==> !proof::can_lose(self.all_bodies(), self.all_roots()),
+            forall|i: int| 0 <= i < findings@.len() ==> (#[trigger] findings@[i]).subject == subject,))]
+    pub fn findings(&self, subject: Followed) -> Vec<LostValue> {
         let places = places(&self.bodies, &self.roots);
         let mut findings = Vec::<LostValue>::new();
         let mut known = Known {
@@ -928,11 +933,12 @@ impl Custody {
             known.points_into(findings@.len() as int),
             unknown.points_into(findings@.len() as int),
             findings@.len() == 0 <==> iter.index() == 0,
+            forall|i: int| 0 <= i < findings@.len() ==> (#[trigger] findings@[i]).subject == subject,
         ))]
         for place in &places {
             #[cfg(verus_only)]
             proof! { assert(*place == places@[iter.index() as int]); }
-            let (id, finding) = self.explain(place);
+            let (id, finding) = self.explain(place, subject);
             let earlier = match finding.reason.certainty() {
                 Certainty::Known => &mut known,
                 Certainty::Unknown => &mut unknown,
@@ -943,10 +949,11 @@ impl Custody {
         findings
     }
 
-    #[cfg_attr(verus_only, verus_spec(requires
+    #[cfg_attr(verus_only, verus_spec(result => requires
         self.is_whole(),
-        proof::is_place(self.bodies@, self.roots@, *place),))]
-    fn explain(&self, place: &Place) -> (Option<PlaceId>, LostValue) {
+        proof::is_place(self.bodies@, self.roots@, *place),
+        ensures result.1.subject == subject,))]
+    fn explain(&self, place: &Place, subject: Followed) -> (Option<PlaceId>, LostValue) {
         #[cfg(verus_only)]
         proof! { proof::lemma_place_inside(self.bodies@, self.roots@, *place); }
         let last = place.chain.len() - 1;
@@ -970,6 +977,7 @@ impl Custody {
         };
 
         let finding = LostValue {
+            subject,
             reason: loss.reason,
             function: function.label.clone(),
             site: super::location(site.as_ref()),
@@ -988,8 +996,11 @@ impl Custody {
 impl Known {
     /// Adds a finding, or keeps the one with the shorter way when the place has one already
     #[cfg_attr(verus_only, verus_spec(
-        requires old(self).points_into(old(findings)@.len() as int),
+        requires
+            old(self).points_into(old(findings)@.len() as int),
+            forall|i: int| 0 <= i < old(findings)@.len() ==> (#[trigger] old(findings)@[i]).subject == finding.subject,
         ensures
+            forall|i: int| 0 <= i < final(findings)@.len() ==> (#[trigger] final(findings)@[i]).subject == finding.subject,
             final(self).points_into(final(findings)@.len() as int),
             final(findings)@.len() >= old(findings)@.len(),
             final(findings)@.len() > 0,))]

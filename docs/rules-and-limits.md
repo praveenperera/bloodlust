@@ -154,7 +154,9 @@ For a generic function, `effects()` says the function uses no service of its own
 
 For example, if `Alarm: Clock`, a function with `C: Alarm` can use `Clock::tick` through the caller. The same rule applies to a chain of associated types. Each step must come from a bound on the previous type.
 
-The function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
+A function without type or const parameters can return a function pointer or a trait object without running its code. Lifetime parameters do not count. The checker judges the call where it runs.
+
+A generic function remains responsible for the code it gives to the caller. A value lent to the caller counts as dropped when the caller can replace it. In `iter.for_each(|_| read_clock())`, the caller chooses `for_each`. The checker still checks `read_clock`. It checks the implementations available through bounds on method and trait arguments, and the destructors of arguments passed by value and callback results. It also checks functions and trait objects created by coercion in a generic body or helper, even when stored for later. This can report work that the caller never runs.
 
 The checker follows bounds on associated types too. In `out.extend(bytes.iter().map(f))`, the caller can run `f` through the iterator returned by `into_iter`. An unbounded chain of associated types gives `handed-over`. The checker can follow several implementations when a library function [chooses its code by element type](#library-code-chosen-by-element-type).
 
@@ -519,7 +521,7 @@ The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how t
 | A value that a dependency creates and hands to a type or closure of the crate | Judged like a value of the crate, also when the crate never names a duty |
 | A trait object that a dependency calls with a duty of its own | `BL201`. The dependency could call other objects there |
 | A closure or function that takes the value | Judged where the crate creates it, also when it becomes a `fn` pointer or `dyn Fn` |
-| Library code that moves the value through raw memory and has no review | `BL201`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
+| Library code that moves the value through raw memory and has no review | `BL201` or `BL202`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
 | Foreign functions, inline assembly, a future that holds the value | `BL201` or `BL202` |
 
 The check looks at types and paths, not at values. A drop of an empty `Option<Upload>` or an empty `Vec<Upload>` is a finding too, because only the program knows that it is empty. [Keep several of them](obligations.md#keep-several-of-them) shows the forms without such a drop.

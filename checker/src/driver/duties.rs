@@ -15,22 +15,26 @@ pub(super) mod library;
 #[path = "duties/types.rs"]
 mod types;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+};
 
 use bloodlust_checker::{
     graph::{
         MAX_INSTANCES, NodeId, Owner, Site, SourceLocation, UnknownReason,
         duty::{Custody, CustodyBuilder, Escape, Loss, LossReason, Passage, Transfer},
     },
-    policy::{MustFinish, Watch},
+    policy::{Followed, MustFinish, Watch},
     report::{LostValue, Obligations, OpenObligation},
 };
 use rustc_hir::def::{DefKind, Res};
 use rustc_middle::{
     mir::{
-        AggregateKind, Body, CastKind, Const, ConstOperand, Local, Location, Operand, Place,
-        ProjectionElem, Rvalue, SourceScope, Statement, StatementKind, Terminator, TerminatorKind,
-        visit::Visitor,
+        AggregateKind, Body, CastKind, Const, ConstOperand, ConstValue, Local, Location,
+        NonDivergingIntrinsic, Operand, Place, ProjectionElem, Promoted, Rvalue, SourceScope,
+        Statement, StatementKind, Terminator, TerminatorKind, UnevaluatedConst, WithRetag,
+        interpret::GlobalId, visit::Visitor,
     },
     ty::{
         self, GenericArgs, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TypeFoldable,
@@ -43,14 +47,14 @@ use rustc_span::{
 };
 
 use self::{
-    library::{Summary, summary},
+    library::{Review, Summary, summary},
     types::{Types, View},
 };
 use super::{
     DriverError,
     caller::{Context, inherited},
     marker,
-    visit::{StoredCode, instantiate},
+    visit::{StoredCode, can_hold_code, instantiate},
     walk::{BodyGap, Callee, ExpansionLimits, Operation, Walker, label, printed, printed_path},
 };
 
@@ -66,19 +70,28 @@ pub fn check(
     can_receive_duty: bool,
 ) -> Result<Option<Obligations>, DriverError> {
     let walker = Walker::new(tcx, ExpansionLimits::DEFAULT);
-    let runtime = tcx
+    let mut judged = Judged::default();
+    let mut follow_duty = false;
+    let mut seen = HashSet::new();
+    // each definition gets a separate walk. A shorter route to another type must not hide a loss
+    for duty in tcx
         .crates(())
         .iter()
-        .find_map(|&krate| find_duty(&walker, krate));
-    let is_named = runtime
-        .as_ref()
-        .is_some_and(|duty| Types::new(tcx, vec![duty.id], &walker.rules).occur());
-    let runtime = runtime.filter(|duty| is_named || (can_receive_duty && duty.is_reviewed));
-    if runtime.is_none() && must_finish.is_empty() {
-        return Ok(None);
+        .filter_map(|&krate| find_duty(&walker, krate))
+        .filter(|duty| seen.insert(duty.id))
+    {
+        let types = Types::new(tcx, duty.id, &walker.rules);
+        let named = types.occur();
+        if !named && !can_receive_duty {
+            continue;
+        }
+        let mut walk = DutyWalk::new(tcx, types);
+        if !duty.is_reviewed {
+            walk.refuse_runtime(duty.id)?;
+        }
+        follow_duty |= walk.run(Followed::Duty, named, &mut judged)?;
     }
-    let is_received = runtime.is_some() && !is_named;
-    let library = must_finish.iter().map(|name| {
+    for &name in must_finish {
         let id = tcx
             .crates(())
             .iter()
@@ -86,54 +99,43 @@ pub fn check(
             .filter(|krate| walker.rules.is_standard(krate.as_def_id()))
             .find_map(|&krate| find_export(tcx, krate, name.path()))
             .ok_or(DriverError::MissingType(name.path()))?;
-        Ok(id)
-    });
-    let seeds = library
-        .collect::<Result<Vec<_>, DriverError>>()?
-        .into_iter()
-        .chain(runtime.as_ref().map(|duty| duty.id))
-        .collect();
-    let is_reviewed = runtime.is_none_or(|duty| duty.is_reviewed);
+        let types = Types::new(tcx, id, &walker.rules);
+        DutyWalk::new(tcx, types).run(Followed::Library(name), true, &mut judged)?;
+    }
 
-    let types = Types::new(tcx, seeds, &walker.rules);
-    let walk = DutyWalk {
-        tcx,
-        walker,
-        types,
-        builder: CustodyBuilder::default(),
-        nodes: HashMap::new(),
-        queue: VecDeque::new(),
-        open: HashMap::new(),
-        used: HashSet::new(),
-        closed: HashSet::new(),
-        refusals: HashMap::new(),
-        functions: 0,
-        owners: HashSet::new(),
+    let Some(watch) = Watch::new(follow_duty, must_finish.clone()) else {
+        return Ok(None);
     };
-
-    let judged = walk.run(is_reviewed)?;
-    let watch = Watch::new(
-        is_named || (is_received && !judged.findings.is_empty()),
-        must_finish.clone(),
-    );
-
-    Ok(watch.map(|watch| {
-        Obligations::new(
-            watch,
-            judged.functions,
-            judged.owners,
-            judged.findings,
-            judged.open,
-        )
-    }))
+    let open = judged
+        .open
+        .into_iter()
+        .filter(|(id, _)| !judged.used.contains(id))
+        .map(|(id, operations)| OpenObligation {
+            function: printed_path(tcx, id),
+            operations,
+        })
+        .collect::<BTreeSet<_>>();
+    let functions = tcx
+        .mir_keys(())
+        .iter()
+        .filter(|id| !matches!(tcx.def_kind(**id), DefKind::Ctor(..)))
+        .count();
+    Ok(Some(Obligations::new(
+        watch,
+        functions as u64,
+        judged.owners.len() as u64,
+        judged.findings,
+        open.into_iter().collect(),
+    )?))
 }
 
-/// What the search says about the crate
+/// The union of the searches counts each function once, even if it holds several types
+#[derive(Default)]
 struct Judged {
-    functions: u64,
-    owners: u64,
+    owners: HashSet<DefId>,
     findings: Vec<LostValue>,
-    open: Vec<OpenObligation>,
+    open: HashMap<DefId, BTreeSet<String>>,
+    used: HashSet<DefId>,
 }
 
 /// The type behind `bloodlust::linear::Duty`
@@ -149,9 +151,19 @@ fn find_duty(walker: &Walker<'_>, krate: CrateNum) -> Option<DutyType> {
     if tcx.crate_name(krate).as_str() != "bloodlust" {
         return None;
     }
-    let id = find_export(tcx, krate, "bloodlust::linear::Duty")?;
+    let export = find_export(tcx, krate, "bloodlust::linear::Duty")?;
+    let id = if tcx.def_kind(export) == DefKind::TyAlias {
+        tcx.type_of(export)
+            .skip_binder()
+            .ty_adt_def()
+            .map_or(export, |adt| adt.did())
+    } else {
+        export
+    };
     // a generic destructor could be a different one for each argument
-    let has_one_destructor = tcx.adt_destructor(id).is_some() && tcx.generics_of(id).is_empty();
+    let has_one_destructor = tcx.def_kind(id) == DefKind::Struct
+        && tcx.adt_destructor(id).is_some()
+        && tcx.generics_of(id).is_empty();
 
     Some(DutyType {
         id,
@@ -162,19 +174,27 @@ fn find_duty(walker: &Walker<'_>, krate: CrateNum) -> Option<DutyType> {
 
 /// Follows a public path from the root of a crate, including reexports
 fn find_export(tcx: TyCtxt<'_>, krate: CrateNum, path: &str) -> Option<DefId> {
-    path.split("::")
+    let (modules, name) = path.rsplit_once("::")?;
+    let parent = modules
+        .split("::")
         .skip(1)
-        .try_fold(krate.as_def_id(), |module, name| {
+        .try_fold(krate.as_def_id(), |module, part| {
             tcx.module_children(module)
                 .iter()
                 .find_map(|child| match child.res {
-                    Res::Def(DefKind::Mod | DefKind::Struct, id)
-                        if child.ident.name.as_str() == name =>
-                    {
-                        Some(id)
-                    }
+                    Res::Def(DefKind::Mod, id) if child.ident.name.as_str() == part => Some(id),
                     _ => None,
                 })
+        })?;
+    tcx.module_children(parent)
+        .iter()
+        .find_map(|child| match child.res {
+            Res::Def(DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias, id)
+                if child.ident.name.as_str() == name =>
+            {
+                Some(id)
+            }
+            _ => None,
         })
 }
 
@@ -197,6 +217,19 @@ struct Visit<'tcx> {
     trust: Trust,
 }
 
+/// Each promoted initializer has its own locals, scopes and result
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Main,
+    Promoted(Promoted),
+}
+
+/// Only a reviewed library constant can narrow the set of function pointers
+enum Pointers {
+    AllCasts,
+    Stored(ConstValue),
+}
+
 struct DutyWalk<'tcx> {
     tcx: TyCtxt<'tcx>,
     walker: Walker<'tcx>,
@@ -212,16 +245,34 @@ struct DutyWalk<'tcx> {
     closed: HashSet<DefId>,
     /// What the failed start of a thread does to each closure
     refusals: HashMap<(Context, Ty<'tcx>), NodeId>,
-    functions: u64,
     /// Functions that hold a value, also when that depends on a type argument
     owners: HashSet<DefId>,
 }
 
 impl<'tcx> DutyWalk<'tcx> {
-    fn run(mut self, is_reviewed: bool) -> Result<Judged, DriverError> {
-        if !is_reviewed {
-            self.refuse_runtime()?;
+    fn new(tcx: TyCtxt<'tcx>, types: Types<'tcx>) -> Self {
+        Self {
+            tcx,
+            walker: Walker::new(tcx, ExpansionLimits::DEFAULT),
+            types,
+            builder: CustodyBuilder::default(),
+            nodes: HashMap::new(),
+            queue: VecDeque::new(),
+            open: HashMap::new(),
+            used: HashSet::new(),
+            closed: HashSet::new(),
+            refusals: HashMap::new(),
+            owners: HashSet::new(),
         }
+    }
+
+    /// A search requested only by a dependency contributes nothing unless it finds a loss or gap
+    fn run(
+        mut self,
+        subject: Followed,
+        requested: bool,
+        judged: &mut Judged,
+    ) -> Result<bool, DriverError> {
         for id in self.tcx.mir_keys(()) {
             self.add_root(*id)?;
         }
@@ -233,34 +284,31 @@ impl<'tcx> DutyWalk<'tcx> {
         }
 
         let custody: Custody = self.builder.finish()?;
-        let used = self.used;
-        let open = self
-            .open
-            .into_iter()
-            .filter(|(id, _)| !used.contains(id))
-            .map(|(id, operations)| OpenObligation {
-                function: printed_path(self.tcx, id),
-                operations,
-            })
-            .collect::<BTreeSet<_>>();
-
-        Ok(Judged {
-            functions: self.functions,
-            owners: self.owners.len() as u64,
-            findings: custody.findings(),
-            open: open.into_iter().collect(),
-        })
+        let findings = custody.findings(subject);
+        if !requested && findings.is_empty() {
+            return Ok(false);
+        }
+        judged.owners.extend(self.owners);
+        judged.findings.extend(findings);
+        judged.used.extend(self.used);
+        for (id, operations) in self.open {
+            judged.open.entry(id).or_default().extend(operations);
+        }
+        Ok(true)
     }
 
     /// A changed runtime can have any destructor, so nothing about its duty is known
-    fn refuse_runtime(&mut self) -> Result<(), DriverError> {
+    fn refuse_runtime(&mut self, id: DefId) -> Result<(), DriverError> {
         let node = self
             .builder
             .intern("the runtime library".to_owned(), Owner::Local);
         self.builder.add_root(node);
         let loss = Loss {
             reason: LossReason::Unknown(UnknownReason::OpaqueDependency),
-            operation: "an unreviewed build of the bloodlust library".to_owned(),
+            operation: format!(
+                "an unreviewed build of the bloodlust library ({:016x})",
+                self.tcx.stable_crate_id(id.krate).as_u64()
+            ),
             site: None,
             origin: None,
         };
@@ -273,11 +321,10 @@ impl<'tcx> DutyWalk<'tcx> {
         let tcx = self.tcx;
         let def_id = id.to_def_id();
         let kind = tcx.def_kind(def_id);
-        // a constructor only stores its arguments, and everything else with a body can do more
-        if matches!(kind, DefKind::Ctor(..)) {
+        // constructors only store their inputs, and literal constants have no body
+        if matches!(kind, DefKind::Ctor(..)) || tcx.is_trivial_const(id) {
             return Ok(());
         }
-        self.functions += 1;
 
         let owner = tcx.typeck_root_def_id(def_id);
         let is_open = tcx.generics_of(owner).requires_monomorphization(tcx);
@@ -344,23 +391,57 @@ impl<'tcx> DutyWalk<'tcx> {
     fn is_root(&self, instance: Instance<'tcx>) -> bool {
         matches!(instance.def, InstanceKind::Item(id) if self.closed.contains(&id))
     }
+
+    /// Constants have evaluation MIR even when there is no optimized body in the metadata
+    fn code(
+        &self,
+        context: Context,
+        instance: Instance<'tcx>,
+    ) -> Result<Cow<'tcx, Body<'tcx>>, BodyGap<'tcx>> {
+        if let InstanceKind::Item(id) = instance.def
+            && matches!(
+                self.tcx.def_kind(id),
+                DefKind::Const | DefKind::AssocConst | DefKind::AnonConst | DefKind::Static { .. }
+            )
+        {
+            return Ok(Cow::Borrowed(self.tcx.mir_for_ctfe(id)));
+        }
+        self.walker.code(context, instance)
+    }
 }
 
 /// Visit of one body
 struct BodyWalk<'a, 'tcx> {
     walk: &'a mut DutyWalk<'tcx>,
     visit: Visit<'tcx>,
+    pointers: Pointers,
     transfers: Vec<Transfer>,
     losses: Vec<Loss>,
     /// A scope can belong to blocks that unwind and to others, and only the others lose anything
     scopes: HashMap<(SourceScope, bool), Frame>,
 }
 
+/// The definition containing the call can differ from the owner of the optimized body
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Caller {
+    owner: DefId,
+    trust: Trust,
+}
+
+impl Caller {
+    fn checked(self) -> Self {
+        Self {
+            trust: Trust::Checked,
+            ..self
+        }
+    }
+}
+
 /// What the calls that were inlined into a scope say about it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Frame {
     /// The code counts, with raw memory judged like this
-    Visited(Trust),
+    Visited(Caller),
     /// A summary stands in for the code
     Replaced,
 }
@@ -378,6 +459,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         Self {
             walk,
             visit,
+            pointers: Pointers::AllCasts,
             transfers: Vec::new(),
             losses: Vec::new(),
             scopes: HashMap::new(),
@@ -396,14 +478,10 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             }
         }
         let code = match self.visit.instance.def {
-            // the query about available code leaves out constants, and a contract refuses each future
-            InstanceKind::Item(id) if id.is_local() || tcx.is_coroutine(id) => Ok(
-                std::borrow::Cow::Borrowed(tcx.instance_mir(self.visit.instance.def)),
-            ),
-            _ => self
-                .walk
-                .walker
-                .code(self.visit.context, self.visit.instance),
+            InstanceKind::Item(id) if tcx.is_coroutine(id) => {
+                Ok(Cow::Borrowed(tcx.instance_mir(self.visit.instance.def)))
+            }
+            _ => self.walk.code(self.visit.context, self.visit.instance),
         };
         let Ok(body) = code else {
             // callers only hand over instances with a body
@@ -423,31 +501,144 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return;
         };
         self.hidden_owner(id, &body);
-        self.body(&body);
+        self.promotions(self.visit.instance, self.visit.trust, Passage::Same);
+        self.inspect(&body, Part::Main);
+    }
+
+    /// Each initializer contributes to the same path as the item that contains it
+    fn inspect(&mut self, body: &Body<'tcx>, part: Part) {
+        self.pointers = self.initializer_pointers(part, body.return_ty());
+        if let Pointers::Stored(result) = self.pointers {
+            let ty = body.return_ty();
+            let raw = Const::Unevaluated(
+                UnevaluatedConst {
+                    promoted: body.source.promoted,
+                    ..UnevaluatedConst::from_instance(self.visit.instance)
+                },
+                ty,
+            );
+            self.follow_stored_code(
+                Some(Const::Val(result, ty)),
+                raw,
+                self.caller(),
+                Passage::Same,
+                body.span,
+            );
+        }
+        self.body(body);
+    }
+
+    /// The library selects an implementation of Vec::from_iter in an inline constant
+    ///
+    /// Asking rustc for an arbitrary initializer can issue a hard error in unused code
+    fn initializer_pointers(&self, part: Part, ty: Ty<'tcx>) -> Pointers {
+        let tcx = self.walk.tcx;
+        let instance = self.visit.instance;
+        let InstanceKind::Item(id) = instance.def else {
+            return Pointers::AllCasts;
+        };
+        let env = self.walk.walker.env(self.visit.context);
+        if !matches!(
+            tcx.def_kind(id),
+            DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+        ) || !self.walk.walker.rules.is_standard(id)
+            || instance.args.has_non_region_param()
+            || !can_hold_code(tcx, env, ty)
+        {
+            return Pointers::AllCasts;
+        }
+        let promoted = match part {
+            Part::Main => None,
+            Part::Promoted(index) => Some(index),
+        };
+        match tcx.const_eval_global_id(env, GlobalId { instance, promoted }, tcx.def_span(id)) {
+            Ok(result) => Pointers::Stored(result),
+            Err(_) => Pointers::AllCasts,
+        }
+    }
+
+    /// Optimization can remove the last operand that mentioned a promotion
+    fn promotions(&mut self, instance: Instance<'tcx>, trust: Trust, passage: Passage) {
+        let InstanceKind::Item(id) = instance.def else {
+            return;
+        };
+        let tcx = self.walk.tcx;
+        if tcx.is_trivial_const(id) {
+            return;
+        }
+        let visit = Visit {
+            context: self.visit.context,
+            instance,
+            trust,
+        };
+        for (index, body) in tcx.promoted_mir(id).iter_enumerated() {
+            let mut part = BodyWalk::new(self.walk, visit);
+            part.inspect(body, Part::Promoted(index));
+            // a pointer can be called later even if it was produced during cleanup
+            if passage == Passage::Cleanup {
+                for transfer in &mut part.transfers {
+                    if transfer.passage == Passage::Same {
+                        transfer.passage = Passage::Cleanup;
+                    }
+                }
+            } else {
+                self.losses.extend(part.losses);
+            }
+            self.transfers.extend(part.transfers);
+        }
     }
 
     /// A constant or static can keep a value behind a type that does not mention it
     fn hidden_owner(&mut self, id: DefId, body: &Body<'tcx>) {
         let tcx = self.walk.tcx;
+        // AnonConst includes inline const blocks on the pinned compiler
         if !matches!(
             tcx.def_kind(id),
             DefKind::Static { .. } | DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
         ) {
             return;
         }
-        let ty = tcx.type_of(id).instantiate_identity().skip_norm_wip();
-        let is_hidden = !self.asks(ty, View::Hands)
-            && body
-                .local_decls
-                .iter()
-                .any(|local| self.asks(local.ty, View::Holds));
-        if is_hidden {
+        // only an extended temporary survives initialization. Normal moves and calls in the
+        // initializer are judged by the same walk as in a function
+        let mut loss = None;
+        'blocks: for (block, data) in body.basic_blocks.iter_enumerated() {
+            if data.is_cleanup {
+                continue;
+            }
+            for (statement_index, statement) in data.statements.iter().enumerate() {
+                let StatementKind::Assign(assignment) = &statement.kind else {
+                    continue;
+                };
+                let place = match &assignment.1 {
+                    Rvalue::Ref(_, _, place)
+                    | Rvalue::RawPtr(_, place)
+                    | Rvalue::Reborrow(_, _, place) => place,
+                    _ => continue,
+                };
+                let ty = self.instantiate(body.local_decls[place.local].ty);
+                if ty.is_some_and(|ty| !self.asks_directly(ty, View::Holds)) {
+                    continue;
+                }
+                let borrowed = Location {
+                    block,
+                    statement_index,
+                };
+                if storage_survives(body, place.local, borrowed) {
+                    if ty.is_some() {
+                        loss = Some(LossReason::Escaped(Escape::Static));
+                        break 'blocks;
+                    }
+                    loss = Some(LossReason::Unknown(UnknownReason::UnsupportedOperation));
+                }
+            }
+        }
+        if let Some(reason) = loss {
             let site = self
                 .walk
                 .walker
                 .locate(tcx.def_span(id), Operation::ThreadLocal(id));
             self.lose(
-                LossReason::Escaped(Escape::Static),
+                reason,
                 format!("constant {}", printed_path(tcx, id)),
                 Point {
                     site,
@@ -458,7 +649,38 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         }
     }
 
+    fn caller(&self) -> Caller {
+        Caller {
+            owner: self.visit.instance.def_id(),
+            trust: self.visit.trust,
+        }
+    }
+
     fn body(&mut self, body: &Body<'tcx>) {
+        let mut required = HashSet::new();
+        // rustc records unevaluated operands before promotion and keeps this list even when
+        // the read disappears. The initializer can lose an owner even if it returns an integer
+        if let Some(constants) = &body.required_consts {
+            for constant in constants {
+                required.insert(constant.const_);
+                self.initializer(constant);
+            }
+        } else if let InstanceKind::Item(id) = self.visit.instance.def {
+            // generated shims have no source initializers of their own
+            let site = self
+                .walk
+                .walker
+                .locate(body.span, Operation::Constant(body.return_ty()));
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                format!("missing constants of {}", printed_path(self.walk.tcx, id)),
+                Point {
+                    site,
+                    origin: None,
+                    passage: Passage::Same,
+                },
+            );
+        }
         if self.visit.instance.def_id().is_local()
             && body
                 .local_decls
@@ -475,32 +697,63 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             };
             for statement in &data.statements {
                 let span = statement.source_info.span;
-                let Frame::Visited(trust) = self.frame(body, statement.source_info.scope, passage)
+                let Frame::Visited(caller) = self.frame(body, statement.source_info.scope, passage)
                 else {
                     continue;
                 };
                 self.constants(
+                    &mut required,
                     ConstantOperands::of_statement(statement),
-                    trust,
+                    caller,
                     passage,
                     span,
                 );
-                if let StatementKind::Assign(assignment) = &statement.kind {
-                    self.assign(body, assignment.0, &assignment.1, trust, passage, span);
+                match &statement.kind {
+                    StatementKind::Assign(assignment) => {
+                        self.assign(body, assignment.0, &assignment.1, caller, passage, span);
+                    }
+                    StatementKind::Intrinsic(intrinsic) => match &**intrinsic {
+                        NonDivergingIntrinsic::CopyNonOverlapping(copy) => {
+                            // MIR gives both pointers the same element type
+                            let src = copy.src.ty(&body.local_decls, self.walk.tcx);
+                            if caller.trust == Trust::Checked && src.builtin_deref(true)
+                                .is_none_or(|ty| self.asks(ty, View::Storage))
+                            {
+                                let point = self.point(body, span, passage, Operation::Constant(src), copy.src.place());
+                                self.lose(LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                                    "copy_nonoverlapping".to_owned(), point);
+                            }
+                        }
+                        NonDivergingIntrinsic::Assume(_) => {}
+                    },
+                    // tags do not move fields. Storage markers matter only to constant borrows
+                    StatementKind::SetDiscriminant { .. }
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    // compiler bookkeeping and diagnostics have no run-time ownership effect
+                    | StatementKind::FakeRead(_)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType(..)
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop
+                    | StatementKind::BackwardIncompatibleDropHint { .. } => {}
                 }
             }
             let terminator = data.terminator();
-            if let Frame::Visited(trust) = self.frame(body, terminator.source_info.scope, passage) {
+            if let Frame::Visited(caller) = self.frame(body, terminator.source_info.scope, passage)
+            {
                 self.constants(
+                    &mut required,
                     ConstantOperands::of_terminator(terminator),
-                    trust,
+                    caller,
                     passage,
                     terminator.source_info.span,
                 );
                 self.terminator(
                     body,
                     &terminator.kind,
-                    trust,
+                    caller,
                     passage,
                     terminator.source_info.span,
                 );
@@ -527,11 +780,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         let data = &body.source_scopes[scope];
         let outer = match data.inlined_parent_scope.or(data.parent_scope) {
             Some(parent) => self.frame(body, parent, passage),
-            None => Frame::Visited(self.visit.trust),
+            None => Frame::Visited(self.caller()),
         };
         let frame = match (outer, data.inlined) {
-            (Frame::Visited(trust), Some((callee, span))) => {
-                self.inlined(callee, span, trust, passage)
+            (Frame::Visited(caller), Some((callee, span))) => {
+                self.inlined(callee, span, caller, passage)
             }
             _ => outer,
         };
@@ -543,11 +796,24 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         &mut self,
         callee: Instance<'tcx>,
         span: Span,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
     ) -> Frame {
         let Some(callee) = self.instantiate(callee) else {
-            return Frame::Visited(trust);
+            let site = self.walk.walker.locate(span, Operation::Inlined(callee));
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnresolvedGeneric),
+                label(callee),
+                Point {
+                    site,
+                    origin: None,
+                    passage,
+                },
+            );
+            return Frame::Visited(Caller {
+                owner: callee.def_id(),
+                ..caller
+            });
         };
         let point = Point {
             site: self.walk.walker.locate(span, Operation::Inlined(callee)),
@@ -555,8 +821,27 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             passage,
         };
         let inputs = self.inputs(callee);
-        match self.apply(callee, &inputs, trust, &point) {
-            Applied::Visit(trust) => Frame::Visited(trust),
+        match self.apply(callee, &inputs, caller, &point) {
+            Applied::Visit(trust) => {
+                let tcx = self.walk.tcx;
+                // constructors have evaluation MIR only and never have promotions
+                if let InstanceKind::Item(id) = callee.def
+                    && !tcx.is_constructor(id)
+                    && !tcx.is_mir_available(id)
+                {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::OpaqueDependency),
+                        label(callee),
+                        point,
+                    );
+                } else {
+                    self.promotions(callee, trust, passage);
+                }
+                Frame::Visited(Caller {
+                    owner: callee.def_id(),
+                    trust,
+                })
+            }
             Applied::Done => Frame::Replaced,
         }
     }
@@ -583,18 +868,33 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         body: &Body<'tcx>,
         place: Place<'tcx>,
         value: &Rvalue<'tcx>,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
         span: Span,
     ) {
         let tcx = self.walk.tcx;
         match value {
             Rvalue::Cast(CastKind::PointerCoercion(coercion, _), operand, target) => {
-                self.coerce(body, *coercion, operand, *target, trust, passage, span);
+                self.coerce(body, *coercion, operand, *target, caller, passage, span);
             }
-            Rvalue::Cast(CastKind::Transmute, operand, target) if trust == Trust::Checked => {
+            Rvalue::Cast(CastKind::Transmute, operand, target)
+                if caller.trust == Trust::Checked =>
+            {
                 let source = operand.ty(&body.local_decls, tcx);
-                if self.asks(source, View::Holds) && !self.asks(*target, View::Holds) {
+                // a different field can keep the target's destructor alive
+                let loses_owner = match self.instantiate((source, *target)) {
+                    Some((from, to)) if from == to => false,
+                    Some((from, _)) => {
+                        if let Context::Generic(root, _) = self.visit.context
+                            && depends_on_caller(from)
+                        {
+                            self.leave_open(root, format!("transmute of {}", printed(from)));
+                        }
+                        self.asks_directly(from, View::Holds)
+                    }
+                    None => self.asks(source, View::Holds),
+                };
+                if loses_owner {
                     let point = self.point(
                         body,
                         span,
@@ -605,9 +905,9 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     self.escape(Escape::RawOwnership, "transmute".to_owned(), point);
                 }
             }
-            Rvalue::Aggregate(kind, operands) if trust == Trust::Checked => {
+            Rvalue::Aggregate(kind, operands) if caller.trust == Trust::Checked => {
                 let AggregateKind::Adt(id, ..) = **kind else {
-                    return self.store(body, place, trust, passage, span);
+                    return self.store(body, place, caller.trust, passage, span);
                 };
                 let adt = tcx.adt_def(id);
                 if adt.is_union() || adt.is_manually_drop() {
@@ -626,9 +926,35 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     }
                 }
             }
-            _ => {}
+            // reviewed moves, ordinary assignments and borrows keep the owner visible
+            Rvalue::Aggregate(..)
+            | Rvalue::Use(..)
+            | Rvalue::Repeat(..)
+            | Rvalue::Ref(..)
+            | Rvalue::RawPtr(..)
+            | Rvalue::Reborrow(..)
+            | Rvalue::ThreadLocalRef(..)
+            | Rvalue::CopyForDeref(..)
+            | Rvalue::WrapUnsafeBinder(..)
+            | Rvalue::BinaryOp(..)
+            | Rvalue::UnaryOp(..)
+            | Rvalue::Discriminant(_)
+            | Rvalue::Cast(
+                CastKind::Transmute
+                | CastKind::PointerExposeProvenance
+                | CastKind::PointerWithExposedProvenance
+                | CastKind::IntToInt
+                | CastKind::FloatToInt
+                | CastKind::FloatToFloat
+                | CastKind::IntToFloat
+                | CastKind::PtrToPtr
+                | CastKind::FnPtrToPtr
+                | CastKind::BoxDerefTransmute
+                | CastKind::Subtype,
+                ..,
+            ) => {}
         }
-        self.store(body, place, trust, passage, span);
+        self.store(body, place, caller.trust, passage, span);
     }
 
     /// A write through a raw pointer moves the value to memory that no destructor watches
@@ -644,18 +970,45 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if trust == Trust::Reviewed {
             return;
         }
-        let is_raw = place.iter_projections().any(|(base, element)| {
-            element == ProjectionElem::Deref
-                && base.ty(&body.local_decls, tcx).ty.is_raw_ptr()
-                && !is_box_pointer(body, base.local)
-        });
-        let ty = place.ty(&body.local_decls, tcx).ty;
-        if is_raw && self.asks(ty, View::Holds) {
-            let point = self.point(body, span, passage, Operation::Constant(ty), None);
-            self.escape(
-                Escape::RawOwnership,
-                "write through a raw pointer".to_owned(),
+        let Some(target) = raw_target(tcx, body, place) else {
+            return;
+        };
+        let (RawTarget::Value(ty) | RawTarget::Union(ty)) = target;
+        let storage = self.instantiate(ty);
+        if let Some(storage) = storage
+            && !self.asks_directly(storage, View::Storage)
+        {
+            if let Context::Generic(root, _) = self.visit.context
+                && depends_on_caller(storage)
+            {
+                self.leave_open(
+                    root,
+                    format!("write through a raw pointer to {}", printed(storage)),
+                );
+            }
+            return;
+        }
+        let point = self.point(body, span, passage, Operation::Constant(ty), None);
+        match target {
+            RawTarget::Value(_) => self.raw_write(storage, "write through a raw pointer", &point),
+            // an overlapping field can be overwritten even when the new value is just a number
+            RawTarget::Union(_) => self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                "write through a raw pointer to a union".to_owned(),
                 point,
+            ),
+        }
+    }
+
+    /// An owner escapes on a move. A write of storage alone can overwrite a live owner
+    fn raw_write(&mut self, ty: Option<Ty<'tcx>>, operation: &str, point: &Point) {
+        if ty.is_some_and(|ty| self.asks_directly(ty, View::Holds)) {
+            self.escape(Escape::RawOwnership, operation.to_owned(), point.clone());
+        } else if ty.is_none_or(|ty| self.asks_directly(ty, View::Storage)) {
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                operation.to_owned(),
+                point.clone(),
             );
         }
     }
@@ -668,7 +1021,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         coercion: PointerCoercion,
         operand: &Operand<'tcx>,
         target: Ty<'tcx>,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
         span: Span,
     ) {
@@ -680,27 +1033,20 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             Operation::Call(source),
             operand.place(),
         );
-        // the code can run at any later time
-        let later = Point {
-            passage: Passage::Thread,
-            ..point.clone()
-        };
-        let context = self.visit.context;
         match coercion {
             PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_) => {
-                match self.instantiate(source) {
-                    Some(source) => {
-                        let callee = self.walk.walker.reified(context, source);
-                        self.call(callee, &[], Trust::Checked, &later);
-                    }
-                    None => self.lose(
-                        LossReason::Unknown(UnknownReason::HandedOver),
-                        format!("function pointer to {}", printed(source)),
-                        point,
-                    ),
+                // a library selection only exposes the stored pointer
+                if !matches!(self.pointers, Pointers::AllCasts) {
+                    return;
                 }
+                self.function_pointer(source, caller, point);
             }
             PointerCoercion::Unsize => {
+                let context = self.visit.context;
+                let later = Point {
+                    passage: Passage::Thread,
+                    ..point.clone()
+                };
                 let (Some(from), Some(to)) = (self.instantiate(source), self.instantiate(target))
                 else {
                     return self.lose(
@@ -712,11 +1058,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 // only a lifetime changes
                 if from == to {
                     return;
-                }
-                let is_erased =
-                    self.asks_directly(from, View::Holds) && !self.asks_directly(to, View::Holds);
-                if is_erased && trust == Trust::Checked {
-                    self.escape(Escape::TypeErasure, printed(to), point.clone());
                 }
                 let env = self.walk.walker.env(context);
                 let Some(Coercion {
@@ -734,6 +1075,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 let ty::Dynamic(predicates, _) = *object.kind() else {
                     return;
                 };
+                // only the changed tail is erased, regardless of what its siblings own
+                let is_erased = !is_lent && self.asks_directly(value, View::Holds);
+                if is_erased && caller.trust == Trust::Checked {
+                    self.escape(Escape::TypeErasure, printed(to), point.clone());
+                }
                 // an object of another object has the methods that were judged when that was created
                 if value.is_trait() {
                     return;
@@ -742,13 +1088,13 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 // the end of a value inside was judged above, and nobody can end what is only lent
                 if !is_erased && !is_lent {
                     let callee = self.walk.walker.resolve_glue(context, value);
-                    self.call(callee, &[value], Trust::Checked, &later);
+                    self.call(callee, &[value], caller.checked(), &later);
                 }
                 if let Some(principal) = predicates.principal() {
                     let tcx = self.walk.tcx;
                     let implemented = principal.with_self_ty(tcx, value);
                     let implemented = tcx.instantiate_bound_regions_with_erased(implemented);
-                    self.object_methods(implemented, &later);
+                    self.object_methods(implemented, caller, &later);
                 }
             }
             PointerCoercion::UnsafeFnPointer
@@ -757,8 +1103,27 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         }
     }
 
+    /// A pointer or assembly symbol can invoke the function later, outside the caller's review
+    fn function_pointer(&mut self, source: Ty<'tcx>, caller: Caller, point: Point) {
+        match self.instantiate(source) {
+            Some(source) => {
+                let callee = self.walk.walker.reified(self.visit.context, source);
+                let later = Point {
+                    passage: Passage::Thread,
+                    ..point
+                };
+                self.call(callee, &[], caller.checked(), &later);
+            }
+            None => self.lose(
+                LossReason::Unknown(UnknownReason::HandedOver),
+                format!("function pointer to {}", printed(source)),
+                point,
+            ),
+        }
+    }
+
     /// Judges every method that an object offers, also the ones of supertraits
-    fn object_methods(&mut self, implemented: TraitRef<'tcx>, point: &Point) {
+    fn object_methods(&mut self, implemented: TraitRef<'tcx>, caller: Caller, point: &Point) {
         let tcx = self.walk.tcx;
         let context = self.visit.context;
         let env = self.walk.walker.env(context);
@@ -781,20 +1146,65 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     continue;
                 }
                 let callee = self.walk.walker.resolve(context, method, args);
-                self.call(callee, &[reference.self_ty()], Trust::Checked, point);
+                self.call(callee, &[reference.self_ty()], caller.checked(), point);
             }
         }
     }
 
+    /// Visits an initializer with the same substitutions as its use, including trait defaults
+    fn initializer(&mut self, constant: &ConstOperand<'tcx>) {
+        let (id, args) = match constant.const_ {
+            Const::Unevaluated(value, _) if value.promoted.is_none() => {
+                (value.def, self.instantiate(value.args))
+            }
+            Const::Ty(_, value) => {
+                let ty::ConstKind::Alias(_, alias) = value.kind() else {
+                    return;
+                };
+                match alias.kind {
+                    ty::AliasConstKind::Projection { def_id }
+                    | ty::AliasConstKind::InherentImpl { def_id }
+                    | ty::AliasConstKind::Free { def_id }
+                    | ty::AliasConstKind::Anon { def_id } => (def_id, self.instantiate(alias.args)),
+                    // Self is not a substitution for the parameters of the impl
+                    ty::AliasConstKind::InherentSelf { def_id } => (def_id, None),
+                }
+            }
+            // the enclosing item schedules all its promotions, even without a surviving operand
+            Const::Unevaluated(..) | Const::Val(..) => return,
+        };
+        let point = Point {
+            site: self
+                .walk
+                .walker
+                .locate(constant.span, Operation::Constant(constant.const_.ty())),
+            origin: None,
+            passage: Passage::Same,
+        };
+        let callee = match args {
+            Some(args) => self.walk.walker.resolve(self.visit.context, id, args),
+            None => Callee::Unresolved(
+                UnknownReason::UnresolvedGeneric,
+                printed_path(self.walk.tcx, id),
+            ),
+        };
+        self.call(callee, &[], self.caller(), &point);
+    }
+
     fn constants(
         &mut self,
+        required: &mut HashSet<Const<'tcx>>,
         found: Vec<ConstOperand<'tcx>>,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
         span: Span,
     ) {
         for constant in found {
-            self.stored_code(&constant, trust, passage, span);
+            // later passes can add an operand or change only its span during inlining
+            if constant.const_.is_required_const() && required.insert(constant.const_) {
+                self.initializer(&constant);
+            }
+            self.stored_code(&constant, caller, passage, span);
             self.foreign_static(&constant, passage, span);
         }
     }
@@ -804,16 +1214,26 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     fn stored_code(
         &mut self,
         constant: &ConstOperand<'tcx>,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
         span: Span,
     ) {
         let raw = constant.const_;
+        if matches!(raw, Const::Unevaluated(value, _) if value.promoted.is_some()) {
+            return;
+        }
         // a function item is judged where it is called or turned into a pointer
         if raw.ty().is_primitive() || matches!(raw.ty().kind(), ty::FnDef(..)) {
             return;
         }
+        // a named constant contributes its initializer, even when the operand disappears
+        if !matches!(raw, Const::Val(..)) && !raw.has_non_region_param() {
+            return;
+        }
         let value = self.instantiate(raw);
+        if !matches!(raw, Const::Val(..)) && !value.has_non_region_param() {
+            return;
+        }
         let selects = match value {
             // the type of a table of callbacks can hide what the callbacks do
             Some(Const::Unevaluated(value, _)) => {
@@ -828,38 +1248,42 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if !selects && !self.asks(raw.ty(), View::Names) {
             return;
         }
+        self.follow_stored_code(value, raw, caller, passage, span);
+    }
+
+    /// The review of a library operation covers the code that its constants select
+    fn follow_stored_code(
+        &mut self,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+        caller: Caller,
+        passage: Passage,
+        span: Span,
+    ) {
         let point = Point {
             site: self.walk.walker.locate(span, Operation::Constant(raw.ty())),
             origin: None,
             passage,
         };
-        // a review of a library operation includes the helpers that the library selects itself
-        let trust = match raw {
-            Const::Unevaluated(value, _) if self.walk.walker.rules.is_standard(value.def) => trust,
-            _ => Trust::Checked,
+        let caller = match raw {
+            Const::Unevaluated(value, _) if self.walk.walker.rules.is_standard(value.def) => caller,
+            _ => caller.checked(),
         };
         // the code can run at any later time
         let later = Point {
             passage: Passage::Thread,
             ..point.clone()
         };
-        if let Some(Const::Unevaluated(value, _)) = value
-            && !value.args.has_non_region_param()
-            // a constant of a trait stands for the one of its implementation
-            && let env = self.walk.walker.env(self.visit.context)
-            && let Ok(Some(used)) =
-                Instance::try_resolve(self.walk.tcx, env, value.def, value.args)
-        {
-            self.walk.mark_used(used.def_id());
-        }
-        let code = self
-            .walk
-            .walker
-            .stored_code(self.visit.context, value, raw, span);
-        for code in code {
+        let walker = &self.walk.walker;
+        let targets = if matches!(value, Some(Const::Val(..))) {
+            walker.stored_code(self.visit.context, value, raw, span)
+        } else {
+            walker.unevaluated_code(self.visit.context, value, raw)
+        };
+        for code in targets {
             match code {
                 StoredCode::Function(instance) | StoredCode::Destructor(instance) => {
-                    self.enter(self.visit.context, instance, &[], trust, &later);
+                    self.enter(self.visit.context, instance, &[], caller, &later);
                 }
                 StoredCode::Missing(operation) => match self.visit.context {
                     // the compiler has no value before the caller chose the types
@@ -951,7 +1375,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         &mut self,
         body: &Body<'tcx>,
         kind: &TerminatorKind<'tcx>,
-        trust: Trust,
+        caller: Caller,
         passage: Passage,
         span: Span,
     ) {
@@ -959,17 +1383,17 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         match kind {
             TerminatorKind::Call { func, args, .. } | TerminatorKind::TailCall { func, args, .. } => {
                 if let TerminatorKind::Call { destination, .. } = kind {
-                    self.store(body, *destination, trust, passage, span);
+                    self.store(body, *destination, caller.trust, passage, span);
                 }
                 let ty = func.ty(&body.local_decls, tcx);
                 if matches!(func, Operand::Constant(_)) && ty.is_fn_ptr() {
                     // the constant already led to the function behind it
                     return;
                 }
-                let trust = if is_chosen_by_caller(tcx, ty) {
-                    Trust::Checked
+                let caller = if is_chosen_by_caller(tcx, ty) {
+                    caller.checked()
                 } else {
-                    trust
+                    caller
                 };
                 let inputs = args
                     .iter()
@@ -985,14 +1409,14 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     Some(ty) => self.walk.walker.resolve_type(self.visit.context, ty),
                     None => Callee::Unresolved(UnknownReason::UnresolvedGeneric, printed(ty)),
                 };
-                self.call(callee, &inputs, trust, &point);
+                self.call(callee, &inputs, caller, &point);
             }
             TerminatorKind::Drop { place, .. } => {
                 let ty = place.ty(&body.local_decls, tcx).ty;
-                let trust = if matches!(ty.kind(), ty::Param(_) | ty::Alias(..)) {
-                    Trust::Checked
+                let caller = if matches!(ty.kind(), ty::Param(_) | ty::Alias(..)) {
+                    caller.checked()
                 } else {
-                    trust
+                    caller
                 };
                 let point = self.point(body, span, passage, Operation::Drop(ty), Some(*place));
                 let callee = match self.instantiate(ty) {
@@ -1003,12 +1427,22 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     ),
                 };
                 let inputs = self.instantiate(ty).into_iter().collect::<Vec<_>>();
-                self.call(callee, &inputs, trust, &point);
+                self.call(callee, &inputs, caller, &point);
             }
             TerminatorKind::InlineAsm { operands, .. } => {
                 use rustc_middle::mir::InlineAsmOperand;
 
                 for operand in operands {
+                    if let InlineAsmOperand::SymFn { value } = operand {
+                        let source = value.const_.ty();
+                        let point = self.point(body, span, passage, Operation::Call(source), None);
+                        self.function_pointer(source, caller, point);
+                    }
+                    if let InlineAsmOperand::Out { place: Some(place), .. }
+                    | InlineAsmOperand::InOut { out_place: Some(place), .. } = operand
+                    {
+                        self.store(body, *place, caller.trust, passage, span);
+                    }
                     if let InlineAsmOperand::In { value, .. }
                     | InlineAsmOperand::InOut {
                         in_value: value, ..
@@ -1042,7 +1476,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     }
 
     /// Hands values to a callee, or records why it cannot be followed
-    fn call(&mut self, callee: Callee<'tcx>, inputs: &[Ty<'tcx>], trust: Trust, point: &Point) {
+    fn call(&mut self, callee: Callee<'tcx>, inputs: &[Ty<'tcx>], caller: Caller, point: &Point) {
         match callee {
             Callee::Alternatives(targets) => {
                 for target in targets {
@@ -1050,11 +1484,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                         .walk
                         .walker
                         .branch(self.visit.context, target.assumptions);
-                    self.enter(context, target.instance, inputs, trust, point);
+                    self.enter(context, target.instance, inputs, caller, point);
                 }
             }
             Callee::Known(instance) => {
-                self.enter(self.visit.context, instance, inputs, trust, point);
+                self.enter(self.visit.context, instance, inputs, caller, point);
             }
             Callee::Nothing => {}
             Callee::CallerMethod {
@@ -1108,17 +1542,28 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         self.walk.open.entry(root).or_default().insert(operation);
     }
 
-    /// Whether a caller could supply a value that must be finished and that the callee then has
-    ///
-    /// A type parameter owns nothing itself, so the search does not follow such a call
-    fn supplies_value(&self, instance: Instance<'tcx>, inputs: &[Ty<'tcx>]) -> bool {
-        instance
-            .args
-            .types()
-            .any(|ty| ty.has_non_region_param())
+    /// Whether a call can act on a value whose type only the caller knows
+    fn depends_on_arguments(&self, instance: Instance<'tcx>, inputs: &[Ty<'tcx>]) -> bool {
+        if !instance.args.types().any(|ty| ty.has_non_region_param()) {
+            return false;
+        }
+        let rules = &self.walk.walker.rules;
+        let id = instance.def_id();
+        if !rules.is_standard(id) {
             // code outside of the library can also create the value itself
-            && (!self.walk.walker.rules.is_standard(instance.def_id())
-                || inputs.iter().any(|ty| depends_on_caller(*ty)))
+            return true;
+        }
+        match library::review(&rules.definition_key(id)) {
+            // the storage stays in place, but a callback of the caller can do anything
+            Some(Review::Address) => inputs
+                .iter()
+                .any(|ty| matches!(ty.kind(), ty::Param(_) | ty::Alias(..))),
+            // a forwarded read can copy storage even through a shared reference
+            Some(Review::Forward) => true,
+            Some(Review::Owner | Review::Internal) | None => {
+                inputs.iter().any(|ty| depends_on_caller(*ty))
+            }
+        }
     }
 
     fn enter(
@@ -1126,9 +1571,14 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         context: Context,
         instance: Instance<'tcx>,
         inputs: &[Ty<'tcx>],
-        trust: Trust,
+        caller: Caller,
         point: &Point,
     ) {
+        if let InstanceKind::Item(id) = instance.def
+            && self.walk.tcx.is_trivial_const(id)
+        {
+            return;
+        }
         if let InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) = instance.def
             && self.walk.types.is_seed(ty)
         {
@@ -1146,7 +1596,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             &declared
         };
         if let Context::Generic(root, _) = context
-            && self.supplies_value(instance, inputs)
+            && self.depends_on_arguments(instance, inputs)
         {
             let label = label(instance);
             let operation = match instance.def {
@@ -1155,7 +1605,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             };
             self.leave_open(root, operation);
         }
-        let trust = match self.apply(instance, inputs, trust, point) {
+        let trust = match self.apply(instance, inputs, caller, point) {
             Applied::Visit(trust) => trust,
             Applied::Done => return,
         };
@@ -1169,19 +1619,21 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if self.walk.is_root(instance) || !self.walk.types.concerns(context, env, instance) {
             return;
         }
-        if let Err(gap) = self.walk.walker.code(context, instance) {
+        if let Err(gap) = self.walk.code(context, instance) {
             match gap {
                 // a contract refuses every future, and here only one with a value inside
                 BodyGap::Missing(UnknownReason::Coroutine) if !self.hands(inputs) => {
                     match instance.def {
                         InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => {
-                            self.end_future(context, ty, trust, point);
+                            self.end_future(context, ty, caller, point);
                         }
                         _ => self.transfer(context, instance, trust, point),
                     }
                 }
                 BodyGap::Inert => {}
-                BodyGap::Selects(callee) => self.call(callee, inputs, trust, point),
+                BodyGap::Selects(callee) => {
+                    self.call(callee, inputs, Caller { trust, ..caller }, point)
+                }
                 BodyGap::Missing(reason) => {
                     // unread code can receive a value, or create one and hand it to the crate's code
                     let is_hidden = match reason {
@@ -1202,7 +1654,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     }
 
     /// Drops everything that a future can hold at one of its stops
-    fn end_future(&mut self, context: Context, future: Ty<'tcx>, trust: Trust, point: &Point) {
+    fn end_future(&mut self, context: Context, future: Ty<'tcx>, caller: Caller, point: &Point) {
         let env = self.walk.walker.env(context);
         for part in types::held_by_future(self.walk.tcx, future) {
             let part = self
@@ -1211,7 +1663,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 .try_normalize_erasing_regions(env, part)
                 .unwrap_or_else(|_| part.skip_norm_wip());
             let callee = self.walk.walker.resolve_glue(context, part);
-            self.call(callee, &[part], trust, point);
+            self.call(callee, &[part], caller, point);
         }
     }
 
@@ -1248,10 +1700,15 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         &mut self,
         instance: Instance<'tcx>,
         inputs: &[Ty<'tcx>],
-        trust: Trust,
+        caller: Caller,
         point: &Point,
     ) -> Applied {
-        let (InstanceKind::Item(id) | InstanceKind::Intrinsic(id)) = instance.def else {
+        let trust = caller.trust;
+        // a reification shim for a track_caller function has no caller of its own
+        let (InstanceKind::Item(id)
+        | InstanceKind::Intrinsic(id)
+        | InstanceKind::Shim(ShimKind::Reify(id, _))) = instance.def
+        else {
             // glue and shims continue the operation that needs them
             return Applied::Visit(trust);
         };
@@ -1263,9 +1720,59 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             // the runtime itself was reviewed instead of analyzed
             return Applied::Visit(Trust::Reviewed);
         }
-        match summary(&key) {
+        let mut review = summary(self.walk.tcx, id, &key, |ty| self.walk.types.is_seed(ty));
+        if matches!(review, None | Some(Summary::CopiesStorage))
+            && trust == Trust::Checked
+            && !rules.is_standard(caller.owner)
+            && library::needs_review(self.walk.tcx, id, &key)
+        {
+            // an unsafe operation can copy the storage even through a shared reference
+            if let Context::Generic(root, _) = self.visit.context
+                && instance.args.types().any(|ty| ty.has_non_region_param())
+            {
+                self.leave_open(root, format!("call of {}", label(instance)));
+            }
+            if review.is_none()
+                && instance
+                    .args
+                    .types()
+                    .any(|ty| self.asks_directly(ty, View::Storage))
+            {
+                review = Some(Summary::Unreviewed);
+            }
+        }
+        match review {
             None => Applied::Visit(trust),
+            Some(Summary::Unreviewed) => {
+                self.lose(
+                    LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                    key,
+                    point.clone(),
+                );
+                Applied::Visit(Trust::Checked)
+            }
             Some(Summary::Keeps) => Applied::Visit(Trust::Reviewed),
+            Some(Summary::CopiesStorage) => {
+                if trust == Trust::Checked
+                    && instance
+                        .args
+                        .types()
+                        .any(|ty| self.asks_directly(ty, View::Storage))
+                {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                        key,
+                        point.clone(),
+                    );
+                }
+                Applied::Done
+            }
+            Some(Summary::WritesStorage) => {
+                if trust == Trust::Checked {
+                    self.raw_write(instance.args.types().next(), &key, point);
+                }
+                Applied::Done
+            }
             Some(Summary::Joins) => Applied::Done,
             Some(Summary::Escapes(escape)) => {
                 if trust == Trust::Checked
@@ -1281,17 +1788,22 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 }
                 Applied::Done
             }
-            Some(Summary::Catches) => {
-                self.invoke(instance, point);
-                Applied::Done
-            }
-            Some(Summary::Spawns) => {
-                self.refuse_start(&key, supplied_closure(instance), point);
-                let started = Point {
-                    passage: Passage::Thread,
-                    ..point.clone()
+            Some(action @ (Summary::Catches | Summary::Spawns)) => {
+                // the two catch_unwind definitions reverse their type parameters
+                let Some(&closure) = inputs.last() else {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::HandedOver),
+                        key,
+                        point.clone(),
+                    );
+                    return Applied::Done;
                 };
-                self.invoke(instance, &started);
+                let mut started = point.clone();
+                if action == Summary::Spawns {
+                    self.refuse_start(&key, closure, point);
+                    started.passage = Passage::Thread;
+                }
+                self.invoke(closure, &started);
                 Applied::Done
             }
         }
@@ -1310,7 +1822,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     origin: None,
                     passage: Passage::Same,
                 };
-                refusal.call(callee, &[closure], Trust::Checked, &inside);
+                refusal.call(callee, &[closure], refusal.caller().checked(), &inside);
                 let (transfers, losses) = (refusal.transfers, refusal.losses);
                 let node = self.walk.builder.intern(
                     format!("{key}, when the thread cannot start"),
@@ -1332,10 +1844,9 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         });
     }
 
-    /// Runs the closure that an operation takes as its first type argument
-    fn invoke(&mut self, instance: Instance<'tcx>, point: &Point) {
+    /// Runs the closure supplied as a value
+    fn invoke(&mut self, closure: Ty<'tcx>, point: &Point) {
         let tcx = self.walk.tcx;
-        let closure = supplied_closure(instance);
         let method = tcx
             .lang_items()
             .fn_once_trait()
@@ -1350,7 +1861,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             .walk
             .walker
             .resolve(self.visit.context, method.def_id, args);
-        self.call(callee, &[closure], Trust::Checked, point);
+        self.call(callee, &[closure], self.caller().checked(), point);
     }
 
     fn hands(&mut self, inputs: &[Ty<'tcx>]) -> bool {
@@ -1424,21 +1935,37 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     }
 }
 
+/// Whether a normal return can still point into this allocation
+fn storage_survives(body: &Body<'_>, local: Local, borrowed: Location) -> bool {
+    let mut pending = vec![borrowed];
+    let mut seen = HashSet::new();
+    while let Some(location) = pending.pop() {
+        let block = &body.basic_blocks[location.block];
+        if block.is_cleanup || !seen.insert(location) {
+            continue;
+        }
+        // a new StorageLive starts a different allocation, even in a loop
+        if block.statements[location.statement_index..].iter().any(|s| {
+            matches!(s.kind, StatementKind::StorageDead(id) | StatementKind::StorageLive(id) if id == local)
+        }) {
+            continue;
+        }
+        let end = block.terminator();
+        if matches!(end.kind, TerminatorKind::Return) {
+            return true;
+        }
+        pending.extend(end.successors().map(|block| Location {
+            block,
+            statement_index: 0,
+        }));
+    }
+    false
+}
+
 /// Whether a body still has to be visited after its review was applied
 enum Applied {
     Visit(Trust),
     Done,
-}
-
-/// Returns the closure of an operation that takes it as its first type argument
-///
-/// Lifetimes come first in the list of arguments, so its position there varies
-fn supplied_closure(instance: Instance<'_>) -> Ty<'_> {
-    instance
-        .args
-        .types()
-        .next()
-        .expect("every operation of this kind takes a closure")
 }
 
 /// Change of the type behind one pointer, such as `Local` to `dyn Trait` in `Arc<Local>`
@@ -1546,21 +2073,96 @@ impl<'tcx> Visitor<'tcx> for ConstantOperands<'tcx> {
     }
 }
 
-/// The compiler reaches the content of a box through a raw pointer of its own
-fn is_box_pointer(body: &Body<'_>, pointer: Local) -> bool {
-    let mut assignments = body
-        .basic_blocks
+/// A union shares storage across all its fields
+enum RawTarget<'tcx> {
+    Value(Ty<'tcx>),
+    Union(Ty<'tcx>),
+}
+
+/// The outermost union between the last dereference and the destination shares the written bytes
+fn raw_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    place: Place<'tcx>,
+) -> Option<RawTarget<'tcx>> {
+    if !place.is_indirect() {
+        return None;
+    }
+    let mut union = None;
+    for (base, element) in place.iter_projections().rev() {
+        if element == ProjectionElem::Deref {
+            if !through_raw_pointer(body, base.local) {
+                return None;
+            }
+            return Some(match union {
+                Some(ty) => RawTarget::Union(ty),
+                None => RawTarget::Value(place.ty(&body.local_decls, tcx).ty),
+            });
+        }
+        if matches!(element, ProjectionElem::Field(..)) {
+            let parent = base.ty(&body.local_decls, tcx).ty;
+            if parent.ty_adt_def().is_some_and(|adt| adt.is_union()) {
+                union = Some(parent);
+            }
+        }
+    }
+    None
+}
+
+/// Each box adds a compiler pointer and can split one place across two temporaries
+fn through_raw_pointer(body: &Body<'_>, pointer: Local) -> bool {
+    if !body.local_decls[pointer].ty.is_raw_ptr() {
+        return false;
+    }
+    let mut pending = vec![pointer];
+    let mut seen = HashSet::new();
+    // after dereference separation only the first projection can be a dereference
+    while let Some(pointer) = pending.pop() {
+        if !seen.insert(pointer) {
+            continue;
+        }
+        let mut sources = assignments(body, pointer).peekable();
+        if (1..=body.arg_count).contains(&pointer.as_usize()) || sources.peek().is_none() {
+            return true;
+        }
+        for source in sources {
+            let Rvalue::Cast(CastKind::BoxDerefTransmute, Operand::Copy(field), _) = source else {
+                return true;
+            };
+            if field.is_indirect() {
+                if body.local_decls[field.local].ty.is_raw_ptr() {
+                    pending.push(field.local);
+                }
+                continue;
+            }
+            for value in assignments(body, field.local) {
+                if let Rvalue::CopyForDeref(place)
+                | Rvalue::Use(Operand::Copy(place), WithRetag::No) = value
+                    && place.is_indirect()
+                    && body.local_decls[place.local].ty.is_raw_ptr()
+                {
+                    pending.push(place.local);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Optimization can duplicate the block that assigns a compiler temporary
+fn assignments<'a, 'tcx>(
+    body: &'a Body<'tcx>,
+    local: Local,
+) -> impl Iterator<Item = &'a Rvalue<'tcx>> {
+    body.basic_blocks
         .iter()
         .flat_map(|data| &data.statements)
-        .filter_map(|statement| match &statement.kind {
-            StatementKind::Assign(assignment) if assignment.0.as_local() == Some(pointer) => {
+        .filter_map(move |statement| match &statement.kind {
+            StatementKind::Assign(assignment) if assignment.0.as_local() == Some(local) => {
                 Some(&assignment.1)
             }
             _ => None,
         })
-        .peekable();
-    assignments.peek().is_some()
-        && assignments.all(|value| matches!(value, Rvalue::Cast(CastKind::BoxDerefTransmute, ..)))
 }
 
 /// Finds where a value entered a function, following moves from local to local

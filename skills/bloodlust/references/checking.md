@@ -159,7 +159,11 @@ An allocation failure can reach the caller as an I/O error, even for `read_to_en
 
 After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
 
-The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid.
+The check follows generic constants with the types known at the call, even when the caller ignores the result. In a dependency, it follows generic constants and constants whose type names a value that must be finished. In each initializer it follows, every conversion to a function pointer counts, even in a branch that the compiler does not select. Only standard library constants can narrow the choice to the stored functions. It misses an initializer used only in a pattern. An initializer can borrow a value briefly. If a pointer keeps the value alive after initialization, return the owned value instead.
+
+Use a move to transfer ownership. A raw read, `ptr::replace`, `transmute_copy` or `copy_nonoverlapping` of the value gives `BL202`. An unreviewed unsafe standard library call or intrinsic gives `BL202` if a type argument can store the value. For `transmute`, the check covers the owner itself, but can miss a change to storage such as `MaybeUninit<Upload>`. Use `swap_with_slice` instead of `ptr::swap_nonoverlapping`. Raw access can also copy or overwrite an owner inside `MaybeUninit` or `ManuallyDrop`. A raw write to any field of a union can overwrite the owner. A separate pointer to one field can hide the other fields. The checker uses the type at the access and trusts references made from cast pointers.
+
+The manifest can ask for the same check of threads and buffered writers, with `must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]` under `[package.metadata.bloodlust]`. Only these two names are valid. Use `as_pthread_t` to borrow a thread ID and keep the handle for `join`. The check refuses `into_pthread_t`.
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. After 0.3.3, `BL104` and `BL106` name every call in your code that leads to a copy or a new budget, also when a dependency does the work. The number of places is not the number of copies, because a loop or a helper can run one place several times. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. It does not list everything, so check again after a fix. For a loop in a dependency it shows the dependency, not your call. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
@@ -231,7 +235,7 @@ help: restore the contracts, or review the change and update the expectation fil
 result: not judged, the contracts differ from the expectation file
 ```
 
-`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed.
+`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed. One `bloodlust::linear::Duty` entry covers all versions. A re-export of the same definition does not add a second finding. Check the `subject` of each finding. For an unreviewed version, check which dependency brings it in.
 
 ## Stack limits
 

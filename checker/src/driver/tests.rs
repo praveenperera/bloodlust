@@ -546,6 +546,8 @@ fn every_rule_names_a_definition_of_the_pinned_library() {
     let unbound = Workspace::new().compile(&source, |tcx| {
         let mut paths = rules::unbound_paths(tcx);
         paths.extend(duties::library::unbound_paths(tcx));
+        duties::library::check_consumers(tcx);
+        duties::library::check_unsafe_calls(tcx);
         paths
     });
 
@@ -1179,6 +1181,68 @@ fn dependency_bodies_are_walked_without_inline_hints() {
     assert_eq!(draw.services(), [Service::Fs]);
     assert!(draw.has_node("lighting::settings"), "{}", draw.dump());
     checked.root("crate::calm").assert(&[], false, &[]);
+}
+
+#[test]
+fn duty_unsafe_calls_use_the_inlined_caller() {
+    use bloodlust_checker::{graph::duty::LossReason, policy::MustFinish};
+
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: r#"
+            #![feature(core_intrinsics, slice_index_methods, thread_local_internals)]
+            use std::{mem::MaybeUninit, thread::JoinHandle, slice::SliceIndex};
+            type Slot = MaybeUninit<JoinHandle<()>>;
+            pub fn opaque(x: Slot) -> Slot { std::hint::black_box(x) }
+            pub fn safe_first(xs: &[Slot]) -> Option<&Slot> { xs.first() }
+            pub unsafe fn safe_key() -> std::thread::LocalKey<Slot> {
+                unsafe { std::thread::LocalKey::new(|_| std::ptr::null()) }
+            }
+            pub unsafe fn safe_address(x: &'static std::thread::local_impl::EagerStorage<Slot>) -> *const Slot {
+                unsafe { x.get() }
+            }
+            pub unsafe fn trait_call(p: *const [Slot]) -> *const Slot {
+                unsafe { SliceIndex::get_unchecked(0usize, p) }
+            }
+            pub unsafe fn intrinsic(p: *const Slot) -> Slot {
+                unsafe { std::intrinsics::volatile_load(p) }
+            }
+            pub fn callback(x: Option<*mut Slot>, b: *mut Slot) {
+                x.map(|a| unsafe { std::ptr::swap_nonoverlapping(a, b, 1) });
+            }
+        "#,
+        dependencies: &[],
+        is_inlined: true,
+    };
+    let result = Workspace::new().compile(&source, |tcx| {
+        duties::check(tcx, &BTreeSet::from([MustFinish::JoinHandle]), false)
+            .unwrap()
+            .unwrap()
+    });
+    let losses = result.findings();
+    assert!(
+        !losses.iter().any(|loss| loss.function.contains("::safe")),
+        "{losses:#?}"
+    );
+    // an inlined library wrapper still reaches the same opaque intrinsic
+    assert!(
+        losses.iter().any(|loss| loss.function.ends_with("::opaque")
+            && loss.reason == LossReason::Unknown(UnknownReason::UnmodeledIntrinsic)),
+        "{losses:#?}"
+    );
+    for (name, operation) in [
+        ("trait_call", "get_unchecked"),
+        ("intrinsic", "volatile_load"),
+        ("callback", "swap_nonoverlapping"),
+    ] {
+        assert!(
+            losses.iter().any(|loss| loss.function.contains(name)
+                && loss.operation.ends_with(operation)
+                && loss.reason == LossReason::Unknown(UnknownReason::UnsupportedOperation)),
+            "{losses:#?}"
+        );
+    }
 }
 
 #[test]
@@ -3728,4 +3792,36 @@ fn an_open_specialization_can_change_an_associated_constant_or_type() {
             .root(&format!("crate::{name}_byte"))
             .assert(&[Service::Clock], false, &[]);
     }
+}
+
+#[test]
+fn duty_promoted_table_survives_inlining() {
+    use bloodlust_checker::{graph::duty::LossReason, policy::MustFinish};
+
+    let workspace = Workspace::new();
+    let source = Source {
+        name: "sample",
+        package: "sample",
+        text: r#"
+            use std::thread::JoinHandle;
+            fn lose<T>() { drop(None::<T>); }
+            #[inline(always)]
+            fn callbacks<T>() -> &'static [fn(); 1] { &[lose::<T> as fn()] }
+            pub fn expose() -> &'static [fn(); 1] { callbacks::<JoinHandle<()>>() }
+        "#,
+        dependencies: &[],
+        is_inlined: true,
+    };
+    let result = workspace.compile(&source, |tcx| {
+        duties::check(tcx, &BTreeSet::from([MustFinish::JoinHandle]), false)
+            .unwrap()
+            .unwrap()
+    });
+    let losses = result.findings();
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.function.contains("::lose::<") && loss.reason == LossReason::Dropped),
+        "{losses:#?}"
+    );
 }

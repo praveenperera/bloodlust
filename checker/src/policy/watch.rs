@@ -82,6 +82,43 @@ impl From<MustFinish> for String {
     }
 }
 
+/// The public type a single ownership search follows
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+#[cfg_attr(
+    verus_only,
+    verus_verify,
+    verifier::external_derive(Serialize),
+    verifier::external_derive(Deserialize)
+)]
+pub enum Followed {
+    /// All runtime versions share a public name
+    Duty,
+    /// A type requested in the manifest
+    Library(MustFinish),
+}
+
+impl TryFrom<String> for Followed {
+    type Error = InvalidValue;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path == DUTY {
+            Ok(Self::Duty)
+        } else {
+            MustFinish::try_from(path).map(Self::Library)
+        }
+    }
+}
+
+impl From<Followed> for String {
+    fn from(value: Followed) -> Self {
+        match value {
+            Followed::Duty => DUTY.to_owned(),
+            Followed::Library(name) => name.into(),
+        }
+    }
+}
+
 /// Values that the check of a crate follows, which are never none
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
@@ -97,6 +134,14 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// Returns whether a finding belongs to this inventory
+    pub fn contains(&self, subject: Followed) -> bool {
+        match subject {
+            Followed::Duty => self.duty,
+            Followed::Library(name) => self.must_finish.contains(&name),
+        }
+    }
+
     /// Returns `None` when there is nothing to follow
     pub fn new(duty: bool, must_finish: BTreeSet<MustFinish>) -> Option<Self> {
         (duty || !must_finish.is_empty()).then_some(Self { duty, must_finish })

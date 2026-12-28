@@ -139,19 +139,27 @@ impl<'tcx> Walker<'tcx> {
             }
             // no pointer provenance. The interface checks methods and drops separately
             Some(ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_))) => Vec::new(),
-            None => {
-                let ty = value.unwrap_or(raw).ty();
-                if let Some(value) = value
-                    && let Some(targets) = self.constant_returns(context, value)
-                {
-                    return targets.into_iter().map(StoredCode::Function).collect();
-                }
-                if can_hold_code(tcx, env, ty) {
-                    vec![StoredCode::Missing(format!("constant {raw} of type {ty}"))]
-                } else {
-                    Vec::new()
-                }
-            }
+            None => self.unevaluated_code(context, value, raw),
+        }
+    }
+
+    /// Follows possible sources without asking the compiler for a value
+    pub(in crate::driver) fn unevaluated_code(
+        &self,
+        context: Context,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+    ) -> Vec<StoredCode<'tcx>> {
+        let ty = value.unwrap_or(raw).ty();
+        if let Some(value) = value
+            && let Some(targets) = self.constant_returns(context, value)
+        {
+            return targets.into_iter().map(StoredCode::Function).collect();
+        }
+        if can_hold_code(self.tcx, self.env(context), ty) {
+            vec![StoredCode::Missing(format!("constant {raw} of type {ty}"))]
+        } else {
+            Vec::new()
         }
     }
 
@@ -256,7 +264,11 @@ impl<'tcx> Walker<'tcx> {
 }
 
 /// A value of unknown contents may contain a pointer even in a nested field
-fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+pub(in crate::driver) fn can_hold_code<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    ty: Ty<'tcx>,
+) -> bool {
     let mut pending = vec![ty];
     let mut seen = HashSet::new();
     while let Some(ty) = pending.pop() {
