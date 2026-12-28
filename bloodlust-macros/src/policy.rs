@@ -121,6 +121,12 @@ pub struct AllocationClause {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicMode {
+    Always,
+    IfValid,
+}
+
 /// A complete contract
 #[derive(Debug)]
 pub struct Policy {
@@ -140,7 +146,7 @@ pub struct Policy {
     /// Maximum bytes of stack, which only the checker reads
     pub stack: Option<u64>,
     /// Forbid every path to the start of a panic
-    pub no_panic: bool,
+    pub no_panic: Option<PanicMode>,
 }
 
 /// Limits inside of one `budget(...)`, at least one of them present
@@ -158,7 +164,8 @@ impl Parse for Policy {
         let mut steps = false;
         let mut no_block = false;
         let mut deterministic = false;
-        let mut no_panic = false;
+        let mut no_panic = None;
+        let mut conditional = None;
         let mut budget_seen = false;
         let mut copies = None;
         let mut stack = None;
@@ -210,13 +217,25 @@ impl Parse for Policy {
                     ));
                 }
                 "no_block" => no_block = true,
-                "no_panic" if no_panic => {
+                "no_panic" if no_panic.is_some() => {
                     return Err(Error::new(
                         clause.span(),
                         "duplicate `no_panic`, keep one clause",
                     ));
                 }
-                "no_panic" => no_panic = true,
+                "no_panic" if input.peek(Paren) => {
+                    let args = arguments(input, &clause, "`no_panic(if_valid)`")?;
+                    let mode = Ident::parse_any(&args)?;
+                    if mode != "if_valid" || !args.is_empty() {
+                        return Err(Error::new(
+                            mode.span(),
+                            "write `no_panic` or `no_panic(if_valid)`",
+                        ));
+                    }
+                    conditional = Some(mode.span());
+                    no_panic = Some(PanicMode::IfValid);
+                }
+                "no_panic" => no_panic = Some(PanicMode::Always),
                 "deterministic" if deterministic => {
                     return Err(Error::new(
                         clause.span(),
@@ -257,6 +276,14 @@ impl Parse for Policy {
             Ok(())
         })?;
 
+        if let Some(span) = conditional
+            && conditions.requires.is_none()
+        {
+            return Err(Error::new(
+                span,
+                "`no_panic(if_valid)` needs `requires(...)` in this contract",
+            ));
+        }
         if services.is_none()
             && (conditions.is_empty()
                 || allocation.is_some()
@@ -264,7 +291,7 @@ impl Parse for Policy {
                 || steps
                 || no_block
                 || deterministic
-                || no_panic
+                || no_panic.is_some()
                 || stack.is_some())
         {
             return Err(Error::new(
@@ -586,7 +613,15 @@ mod tests {
             ("effects(), no_block, no_block", "duplicate `no_block`"),
             ("effects(), no_block()", "expected `,`"),
             ("effects(), no_panic, no_panic", "duplicate `no_panic`"),
-            ("effects(), no_panic(true)", "expected `,`"),
+            ("effects(), no_panic(true)", "write `no_panic`"),
+            (
+                "effects(), no_panic, no_panic(if_valid)",
+                "duplicate `no_panic`",
+            ),
+            (
+                "effects(), no_panic(if_valid), ensures(|_| true)",
+                "needs `requires(...)",
+            ),
             (
                 "effects(), deterministic, deterministic",
                 "duplicate `deterministic`",

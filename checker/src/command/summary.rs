@@ -495,7 +495,7 @@ impl Unjudged {
     pub(super) fn add(&mut self, report: &DriverReport) {
         for contract in report.roots().iter().map(RootReport::declared) {
             self.stack += usize::from(contract.stack.is_some());
-            self.no_panic += usize::from(contract.no_panic);
+            self.no_panic += usize::from(contract.no_panic.is_some());
         }
     }
 
@@ -728,10 +728,11 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             if limit == 1 { "byte" } else { "bytes" }
         )?;
     }
-    if root.declared().no_panic {
+    if let Some(mode) = root.declared().no_panic {
         writeln!(
             out,
-            "  no_panic: was not judged. `cargo bloodlust build` judges it in the finished executable"
+            "  {}: was not judged. `cargo bloodlust build` judges it in the finished executable",
+            mode.name()
         )?;
     }
 

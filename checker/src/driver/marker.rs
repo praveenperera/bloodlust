@@ -3,7 +3,9 @@
 use std::{env, sync::OnceLock};
 
 use bloodlust_checker::{
-    policy::{AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, RootPath},
+    policy::{
+        AllocationPolicy, Contract, InvalidValue, MarkerError, MarkerRecord, PanicMode, RootPath,
+    },
     report::EMIT_MARKERS_ENV,
 };
 use rustc_abi::ExternAbi;
@@ -21,7 +23,7 @@ use rustc_middle::ty::{
     print::{with_no_trimmed_paths, with_no_visible_paths},
 };
 use rustc_middle::util::Providers;
-use rustc_span::{Ident, Symbol};
+use rustc_span::{Ident, Symbol, SyntaxContext};
 use thiserror::Error;
 
 // rustc's query provider is a function pointer, and each driver process checks one crate
@@ -109,6 +111,8 @@ enum MarkerProblem {
 
 /// Item that carries a valid contract
 pub struct MarkedItem {
+    /// Links the input witness only to the contract expansion that made it
+    pub expansion: SyntaxContext,
     /// The annotated item
     pub def_id: LocalDefId,
     /// Path from the crate root, independent of any alias of the crate
@@ -172,6 +176,10 @@ fn read_attributes(
             .join("::");
         match name.as_str() {
             "v2" => {}
+            "witness" if matches!(tcx.hir_node(hir_id), Node::Item(item) if matches!(tcx.def_kind(item.owner_id.def_id), DefKind::Const)) =>
+            {
+                continue;
+            }
             _ => return Err(fail(MarkerProblem::UnknownAttribute(name))),
         }
         if found.is_some() {
@@ -197,6 +205,7 @@ fn read_attributes(
             }
         }
         found = Some(MarkedItem {
+            expansion: item.span.ctxt(),
             def_id,
             path,
             contract,
@@ -208,7 +217,7 @@ fn read_attributes(
 }
 
 /// Returns the item of an attribute in the tool namespace
-fn tool_attribute(attribute: &Attribute) -> Option<&AttrItem> {
+pub(super) fn tool_attribute(attribute: &Attribute) -> Option<&AttrItem> {
     let Attribute::Tool(item) = attribute else {
         return None;
     };
@@ -257,7 +266,7 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         no_block: clauses.no_block.is_some(),
         deterministic: clauses.deterministic.is_some(),
         stack: clauses.stack,
-        no_panic: clauses.no_panic.is_some(),
+        no_panic: clauses.no_panic,
     };
 
     Ok(Contract::try_from(record)?)
@@ -273,7 +282,7 @@ struct Clauses {
     no_block: Option<()>,
     deterministic: Option<()>,
     stack: Option<u64>,
-    no_panic: Option<()>,
+    no_panic: Option<PanicMode>,
 }
 
 fn set<T>(slot: &mut Option<T>, value: T) -> bool {
@@ -341,7 +350,8 @@ impl<'a> Tokens<'a> {
                 "no_block" => set(&mut clauses.no_block, ()),
                 "deterministic" => set(&mut clauses.deterministic, ()),
                 "stack" => set(&mut clauses.stack, list.assigned(Tokens::integer)?),
-                "no_panic" => set(&mut clauses.no_panic, ()),
+                "no_panic" => set(&mut clauses.no_panic, PanicMode::Always),
+                "no_panic_if_valid" => set(&mut clauses.no_panic, PanicMode::IfValid),
                 "requires" => set(&mut clauses.requires, list.assigned(Tokens::string)?),
                 "ensures" => set(&mut clauses.ensures, list.assigned(Tokens::string)?),
                 _ => return Err(MarkerProblem::UnknownClause(clause)),

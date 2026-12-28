@@ -197,6 +197,10 @@ fn run_program(program: &Path) -> String {
 }
 
 fn check_agent(consumer: &Consumer, profile: Profile) -> String {
+    check_agent_status(consumer, profile, 0)
+}
+
+fn check_agent_status(consumer: &Consumer, profile: Profile, status: i32) -> String {
     let checked = consumer
         .command()
         .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
@@ -211,7 +215,7 @@ fn check_agent(consumer: &Consumer, profile: Profile) -> String {
         .output()
         .unwrap();
     let stderr = String::from_utf8(checked.stderr).unwrap();
-    assert_eq!(checked.status.code(), Some(0), "{stderr}");
+    assert_eq!(checked.status.code(), Some(status), "{stderr}");
     stderr
 }
 
@@ -1257,4 +1261,89 @@ fn libraries_of_another_release(profile: Profile) -> Vec<Control> {
         control(profile, "unused member with another release"),
         control(profile, "library with another release"),
     ]
+}
+
+#[test]
+fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
+    let consumer = Consumer::new("if-valid");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let mut source = String::new();
+    let cases = [
+        ("outer", "n: u8", "n > 0", "inner(0)", "ready"),
+        ("inner", "n: u8", "n > 0", "n", "ready"),
+        ("narrow", "n: u8", "n == 93", "n", "ready"),
+        ("math", "n: u8", "n + 1 > 1", "n", "ready"),
+        ("signed", "n: i8", "n == - 7", "n as u8", "ready"),
+        (
+            "slice",
+            "xs: &[u8], flag: bool",
+            "flag && xs.len() == 11",
+            "xs.len() as u8",
+            "ready",
+        ),
+        ("wide", "n: u8", "u32::from(n) > 89", "n", "ready"),
+        ("empty", "n: u8", "n > 9 && n < 3", "n", "no-witness"),
+        ("overflow", "n: u8", "n + 1 == 0", "n", "no-witness"),
+        (
+            "again",
+            "n: u8",
+            "n > 0",
+            "if n == 1 { again(0) } else { n }",
+            "reentry",
+        ),
+        (
+            "indirect",
+            "n: u8",
+            "n > 0",
+            "black_box(indirect as fn(u8) -> u8)(0)",
+            "reentry",
+        ),
+        ("post", "n: u8", "n > 0", "n", "ready"),
+    ];
+    for (name, args, pre, body, _) in cases {
+        let mut clauses = vec![
+            json!({"kind":"no-panic-if-valid"}),
+            json!({"kind":"requires","text":pre}),
+        ];
+        let post = if name == "post" {
+            clauses.push(json!({"kind":"ensures","text":"| r | r < 2"}));
+            ", ensures(|r| r < 2)"
+        } else {
+            ""
+        };
+        source.push_str(&format!(
+            "#[contract(effects(), no_panic(if_valid), requires({pre}){post})]\nfn {name}({args}) -> u8 {{ {body} }}\n"
+        ));
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":clauses
+        }));
+    }
+    source.push_str("fn main() {\n    assert_eq!(narrow(93), 93);\n");
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+    let summary = check_agent_status(&consumer, Profile::Release, 1);
+    assert!(summary.contains("UNKNOWN crate::indirect\n"), "{summary}");
+    assert!(
+        summary.contains("pass (source only) crate::inner\n"),
+        "{summary}"
+    );
+    let built = Request::agent(Profile::Release, "result.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let guards = &built.result["report"]["targets"][0]["build"]["input_guards"];
+    for (name, _, _, _, expected) in cases {
+        assert_eq!(
+            guards[format!("crate::{name}")]["kind"],
+            expected,
+            "{name} {guards}"
+        );
+    }
+    assert_eq!(guards["crate::narrow"]["witness"], "(n = 93)");
+    assert_eq!(guards["crate::signed"]["witness"], "(n = -7)");
+    assert_eq!(
+        guards["crate::slice"]["witness"],
+        "(flag = true, xs.len() = 11)"
+    );
 }

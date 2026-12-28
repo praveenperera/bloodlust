@@ -17,8 +17,8 @@ use bloodlust_checker::{
         UnknownReason, Variation, Waiting, analyze,
     },
     policy::{
-        AllocationLimits, AllocationPolicy, Conditions, Contract, Predicates, RuleId, Service,
-        ServiceSet,
+        AllocationLimits, AllocationPolicy, Conditions, Contract, PanicMode, Predicates, RuleId,
+        Service, ServiceSet,
     },
     quantities::{Count, Counts, Position, Quantities},
     report::{
@@ -696,7 +696,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
         no_block: false,
         deterministic: false,
         stack: None,
-        no_panic: false,
+        no_panic: None,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -1474,7 +1474,7 @@ fn the_golden_report_is_reproduced() {
     );
     let mut guarded = contract(&[], AllocationPolicy::None);
     guarded.stack = Some(512);
-    guarded.no_panic = true;
+    guarded.no_panic = Some(PanicMode::IfValid);
     guarded.conditions = Conditions::WithSource(
         Predicates::Both("n > 0".parse().unwrap(), "| r | r == n".parse().unwrap()).into(),
     );
@@ -1632,7 +1632,7 @@ impl Random {
             no_block: self.below(2) == 0,
             deterministic: self.below(2) == 0,
             stack: None,
-            no_panic: false,
+            no_panic: None,
             effects,
             allocation,
         }

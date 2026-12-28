@@ -1,7 +1,7 @@
 //! What the driver is asked to keep, and what it records about the build
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     fs, io,
     path::{Path, PathBuf},
@@ -10,7 +10,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target};
+use crate::policy::{
+    CompilerCommit, ExpectedRoot, FeatureSet, InputExample, PackageName, RootPath, Target,
+};
 
 /// Environment variable with the path of a [`MachineRequest`]
 pub const MACHINE_REQUEST_ENV: &str = "BLOODLUST_MACHINE_REQUEST";
@@ -187,10 +189,27 @@ pub struct UnitBuild {
     pub contracts: Vec<ExpectedRoot>,
     /// Tracked functions whose pointer adapter occupies the slot after the direct entry
     pub stack_adapters: BTreeSet<RootPath>,
+    /// Each input guard adds one failure address after the function and any stack adapter
+    pub input_guards: BTreeMap<RootPath, InputGuard>,
     /// Compiler items that start or resume every Rust panic, which have the remaining slots
     ///
     /// A library has none, and neither has a program with its own panic handler
     pub panic_starts: Vec<String>,
+}
+
+/// Evidence about the precondition before the executable is examined
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InputGuard {
+    /// The compiler found an input and excluded another call of this contract from its body
+    Ready {
+        /// Input on which the exact predicate holds
+        witness: InputExample,
+    },
+    /// The bounded search did not find a valid input
+    NoWitness {},
+    /// A nested invocation might reach the same failure address
+    Reentry {},
 }
 
 impl UnitBuild {

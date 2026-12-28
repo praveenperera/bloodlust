@@ -9,7 +9,12 @@ use syn::{
     spanned::Spanned,
 };
 
-use crate::function::{Function, fits_binding};
+use crate::{
+    function::{Function, fits_binding},
+    policy::PanicMode,
+};
+
+mod witness;
 
 // a macro_rules expression can have invisible parentheses that change precedence
 fn normalized(tokens: TokenStream) -> String {
@@ -220,7 +225,7 @@ impl<'a> Scope<'a> {
         })
     }
 
-    fn predicate(&mut self, expr: &Expr) -> Result<TokenStream> {
+    fn predicate(&mut self, expr: &Expr) -> Result<Term> {
         let term = self.parse(expr)?;
         if term.ty != Scalar::Bool {
             return Err(Error::new_spanned(
@@ -228,12 +233,7 @@ impl<'a> Scope<'a> {
                 "write a boolean condition, for example `n <= 4096`",
             ));
         }
-        let code = term.emit(Scalar::Bool);
-        Ok(if term.checked() {
-            quote_spanned!(Span::mixed_site()=> 'bloodlust_condition: { #code })
-        } else {
-            code
-        })
+        Ok(term)
     }
 
     fn parse(&mut self, expr: &Expr) -> Result<Term> {
@@ -388,7 +388,22 @@ enum Node {
     Arithmetic(&'static str, Box<Term>, Box<Term>),
 }
 
+#[derive(Clone, Copy)]
+enum Evaluation {
+    Guard,
+    Constant,
+}
+
 impl Term {
+    fn predicate(&self, mode: Evaluation) -> TokenStream {
+        let code = self.emit(Scalar::Bool, mode);
+        if self.checked() {
+            quote_spanned!(Span::mixed_site()=> 'bloodlust_condition: { #code })
+        } else {
+            code
+        }
+    }
+
     fn checked(&self) -> bool {
         match &self.kind {
             Node::Value(_) | Node::Integer(_) => false,
@@ -398,7 +413,7 @@ impl Term {
         }
     }
 
-    fn emit(&self, expected: Scalar) -> TokenStream {
+    fn emit(&self, expected: Scalar, mode: Evaluation) -> TokenStream {
         let span = self.span;
         match &self.kind {
             Node::Value(value) => quote!(#value),
@@ -413,18 +428,25 @@ impl Term {
                 })
             }
             Node::Not(a) => {
-                let a = a.emit(Scalar::Bool);
+                let a = a.emit(Scalar::Bool, mode);
                 quote!(!(#a))
             }
             Node::From(a) => {
                 let to = self.ty.primitive();
                 let from = a.ty.primitive();
-                let a = a.emit(a.ty);
-                quote_spanned!(Span::mixed_site()=> <#to as __bloodlust_std::convert::From<#from>>::from(#a))
+                let a = a.emit(a.ty, mode);
+                // the guard requires the lossless primitive From implementation.
+                // Its cast has the same value and can run in a constant
+                match mode {
+                    Evaluation::Guard => {
+                        quote_spanned!(Span::mixed_site()=> <#to as __bloodlust_std::convert::From<#from>>::from(#a))
+                    }
+                    Evaluation::Constant => quote!(((#a) as #to)),
+                }
             }
             Node::Binary(ty, a, op, b) => {
-                let a = a.emit(*ty);
-                let b = b.emit(*ty);
+                let a = a.emit(*ty, mode);
+                let b = b.emit(*ty, mode);
                 quote!((#a #op #b))
             }
             Node::Negate(a) => {
@@ -441,14 +463,14 @@ impl Term {
                         (#n as #ty).wrapping_neg()
                     });
                 }
-                let a = a.emit(expected);
+                let a = a.emit(expected, mode);
                 checked(quote!(#ty::checked_neg(#a)))
             }
             Node::Arithmetic(method, a, b) => {
                 let ty = expected.primitive();
                 let method = Ident::new(method, span);
-                let a = a.emit(expected);
-                let b = b.emit(expected);
+                let a = a.emit(expected, mode);
+                let b = b.emit(expected, mode);
                 checked(quote!(#ty::#method(#a, #b)))
             }
         }
@@ -472,7 +494,13 @@ pub struct Guards {
 }
 
 impl Conditions {
-    pub fn expand(&self, function: &Function<'_>, helper: Option<Ident>) -> Result<Guards> {
+    pub fn expand(
+        &self,
+        function: &Function<'_>,
+        helper: Option<Ident>,
+        panic: Option<PanicMode>,
+        tool: Option<&Ident>,
+    ) -> Result<Guards> {
         let sig = &function.signature;
         let span = Span::mixed_site();
         let unit: Type = syn::parse_quote!(());
@@ -481,10 +509,30 @@ impl Conditions {
         let mut definition = TokenStream::new();
         let requires = if let Some(tokens) = &self.requires {
             let expr: Expr = syn::parse2(tokens.clone())?;
-            let predicate = scope.predicate(&expr)?;
+            let term = scope.predicate(&expr)?;
+            let predicate = term.predicate(Evaluation::Guard);
             let text = normalized(expr.to_token_stream());
             let message = format!("bloodlust: {} requires({text})", sig.ident);
-            pre = quote_spanned!(span=> __bloodlust_std::assert!(#predicate,#message););
+            pre = if panic == Some(PanicMode::IfValid) {
+                let input = tool.map(|tool| witness::search(tool, &scope, &term));
+                // each cold path writes its own retained byte. The different relocation
+                // keeps the compiler and linker from folding equal failures together
+                quote_spanned!(span=>
+                    if !(#predicate) {
+                        #[cold] #[inline(never)] #[track_caller]
+                        fn __bloodlust_invalid() -> ! {
+                            #input
+                            #[used]
+                            static FAILED: __bloodlust_std::sync::atomic::AtomicBool = __bloodlust_std::sync::atomic::AtomicBool::new(false);
+                            FAILED.store(true, __bloodlust_std::sync::atomic::Ordering::Relaxed);
+                            __bloodlust_std::panic!(#message)
+                        }
+                        __bloodlust_invalid()
+                    }
+                )
+            } else {
+                quote_spanned!(span=> __bloodlust_std::assert!(#predicate,#message);)
+            };
             if let Some(name) = helper {
                 // the crate may import std under another name. Each slice only needs a
                 // length, so its element type can be independent of the original generics
@@ -594,7 +642,7 @@ impl Conditions {
                 Pat::Wild(p) if p.attrs.is_empty() => {}
                 _ => return Err(invalid()),
             }
-            let predicate = scope.predicate(&closure.body)?;
+            let predicate = scope.predicate(&closure.body)?.predicate(Evaluation::Guard);
             let text = normalized(closure.to_token_stream());
             let message = format!("bloodlust: {} ensures({text})", sig.ident);
             let result = scalar(output).map(|ty| {

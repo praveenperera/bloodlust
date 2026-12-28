@@ -635,6 +635,13 @@ parsed_string!(
     |value| !value.is_empty() && value.trim() == value && !value.contains(char::is_control)
 );
 
+parsed_string!(
+    /// One argument tuple for which the compiler evaluated the entry predicate to true
+    InputExample,
+    "input example",
+    |value| value.starts_with('(') && value.ends_with(')') && !value.contains(char::is_control)
+);
+
 /// Run-time checks and whether a source policy accompanies them
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
@@ -686,6 +693,26 @@ impl Conditions {
     }
 }
 
+/// Inputs for which the executable must exclude a panic
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum PanicMode {
+    /// Every input, including a failed entry check
+    Always,
+    /// Inputs that satisfy the entry check
+    IfValid,
+}
+
+impl PanicMode {
+    /// Spelling in the contract
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Always => "no_panic",
+            Self::IfValid => "no_panic(if_valid)",
+        }
+    }
+}
+
 /// Declared upper bound of one root
 ///
 /// Every source contract states its services and its allocation policy. Other claims are clauses
@@ -717,7 +744,7 @@ pub struct Contract {
     /// Maximum bytes of stack below a call, which only a finished executable can show
     pub stack: Option<u64>,
     /// Forbid every path to the start of a panic, which only a finished executable can show
-    pub no_panic: bool,
+    pub no_panic: Option<PanicMode>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -739,6 +766,7 @@ enum ClauseWire {
     Deterministic {},
     Stack { limit: u64 },
     NoPanic {},
+    NoPanicIfValid {},
     Requires { text: Predicate },
     Ensures { text: Predicate },
 }
@@ -757,6 +785,9 @@ pub enum ClauseError {
     /// Only executable conditions can omit effects
     #[error("only a contract with just requires or ensures can omit effects")]
     MissingEffects,
+    /// The conditional panic clause needs the entry predicate of this same function
+    #[error("no-panic-if-valid requires a requires clause")]
+    MissingRequirement,
 }
 
 impl From<Contract> for ContractWire {
@@ -768,7 +799,10 @@ impl From<Contract> for ContractWire {
             .deterministic
             .then_some(ClauseWire::Deterministic {});
         let stack = contract.stack.map(|limit| ClauseWire::Stack { limit });
-        let no_panic = contract.no_panic.then_some(ClauseWire::NoPanic {});
+        let no_panic = contract.no_panic.map(|mode| match mode {
+            PanicMode::Always => ClauseWire::NoPanic {},
+            PanicMode::IfValid => ClauseWire::NoPanicIfValid {},
+        });
         let (requires, ensures) = contract.conditions.expressions();
 
         Self {
@@ -801,7 +835,7 @@ impl TryFrom<ContractWire> for Contract {
             no_block: false,
             deterministic: false,
             stack: None,
-            no_panic: false,
+            no_panic: None,
         };
         let (mut requires, mut ensures) = (None, None);
         for clause in wire.clauses {
@@ -818,9 +852,14 @@ impl TryFrom<ContractWire> for Contract {
                     std::mem::replace(&mut contract.deterministic, true),
                 ),
                 ClauseWire::Stack { limit } => ("stack", contract.stack.replace(limit).is_some()),
-                ClauseWire::NoPanic {} => {
-                    ("no-panic", std::mem::replace(&mut contract.no_panic, true))
-                }
+                ClauseWire::NoPanic {} => (
+                    "no-panic",
+                    contract.no_panic.replace(PanicMode::Always).is_some(),
+                ),
+                ClauseWire::NoPanicIfValid {} => (
+                    "no-panic",
+                    contract.no_panic.replace(PanicMode::IfValid).is_some(),
+                ),
                 ClauseWire::Requires { text } => ("requires", requires.replace(text).is_some()),
                 ClauseWire::Ensures { text } => ("ensures", ensures.replace(text).is_some()),
             };
@@ -846,6 +885,9 @@ impl Contract {
         requires: Option<Predicate>,
         ensures: Option<Predicate>,
     ) -> Result<Self, ClauseError> {
+        if self.no_panic == Some(PanicMode::IfValid) && requires.is_none() {
+            return Err(ClauseError::MissingRequirement);
+        }
         let predicates = match (requires, ensures) {
             (Some(r), Some(e)) => Predicates::Both(r, e),
             (Some(r), None) => Predicates::Requires(r),
@@ -876,10 +918,8 @@ impl Contract {
     pub fn executable_clause(&self) -> Option<&'static str> {
         if self.stack.is_some() {
             Some("stack")
-        } else if self.no_panic {
-            Some("no_panic")
         } else {
-            None
+            self.no_panic.map(PanicMode::name)
         }
     }
 }
@@ -919,8 +959,8 @@ impl Display for Contract {
         if self.deterministic {
             f.write_str(", deterministic")?;
         }
-        if self.no_panic {
-            f.write_str(", no_panic")?;
+        if let Some(mode) = self.no_panic {
+            write!(f, ", {}", mode.name())?;
         }
         let (requires, ensures) = self.conditions.expressions();
         let mut sep = if self.checks_source() { ", " } else { "" };
@@ -967,7 +1007,7 @@ pub struct MarkerRecord {
     /// Value of `stack`, when present
     pub stack: Option<u64>,
     /// Presence of `no_panic`
-    pub no_panic: bool,
+    pub no_panic: Option<PanicMode>,
 }
 
 /// Marker attribute that does not describe a contract
@@ -1350,7 +1390,7 @@ mod tests {
 
     use super::{
         AllocationCheckMode, AllocationLimits, AllocationPolicy, Contract, EmptyBudget,
-        ExpectationFile, MarkerError, MarkerRecord, Service, ServiceSet,
+        ExpectationFile, MarkerError, MarkerRecord, PanicMode, Service, ServiceSet,
     };
 
     const FRAME_DEMO: &str = include_str!("../../fixtures/frame-demo/expect.json");
@@ -1435,6 +1475,16 @@ mod tests {
             },
             "listed more than once",
         );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind":"no-panic-if-valid"}]),
+            "requires a requires clause",
+        );
+        rejected(
+            |v| {
+                v["roots"][0]["clauses"] = json!([{"kind":"no-panic"},{"kind":"no-panic-if-valid"}])
+            },
+            "listed more than once",
+        );
         rejected(|v| v["schema"] = json!(1), "schema 1");
         rejected(|v| v["schema"] = json!(3), "schema 3");
         rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
@@ -1515,7 +1565,7 @@ mod tests {
             no_block: false,
             deterministic: false,
             stack: None,
-            no_panic: false,
+            no_panic: None,
         };
 
         assert_eq!(
@@ -1527,7 +1577,7 @@ mod tests {
                 no_block: false,
                 deterministic: false,
                 stack: None,
-                no_panic: false,
+                no_panic: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()
@@ -1566,7 +1616,7 @@ mod tests {
             no_block: true,
             deterministic: true,
             stack: Some(512),
-            no_panic: true,
+            no_panic: Some(PanicMode::Always),
         };
         let stored = json!({
             "effects": ["clock"],
@@ -1596,7 +1646,7 @@ mod tests {
             no_block: false,
             deterministic: false,
             stack: None,
-            no_panic: false,
+            no_panic: None,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }

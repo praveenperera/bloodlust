@@ -25,3 +25,4 @@ requires(true), budget(stack = 128), effects(), ensures(|_| true) => #[bloodlust
 effects(), no_panic => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(no_panic))]
 no_panic, budget(stack = 64), no_block, effects(), no_alloc(static) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses(no_block, stack = 64, no_panic))]
 requires(true), no_panic, effects(), ensures(|_| true) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(no_panic, requires = "true", ensures = "| _ | true"))]
+effects(), no_panic(if_valid), requires(true) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(no_panic_if_valid, requires = "true"))]

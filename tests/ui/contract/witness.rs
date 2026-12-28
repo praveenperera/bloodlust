@@ -24,3 +24,9 @@ pub fn v2(args: TokenStream, item: TokenStream) -> TokenStream {
 
     output
 }
+
+/// Leaves the compiler's input example in its failure function
+#[proc_macro_attribute]
+pub fn witness(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}

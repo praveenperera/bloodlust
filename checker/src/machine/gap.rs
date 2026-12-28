@@ -66,6 +66,18 @@ pub enum GapReason {
     /// Optimization can copy a short one into its callers, where nothing shows that it was a handler
     #[error("the program has its own panic handler, whose code can be part of any function")]
     PanicHandler,
+    /// No concrete example of an input that passes the entry guard
+    #[error("no input satisfying `requires` was found")]
+    NoWitness,
+    /// A nested call could reach the same entry check
+    #[error("recursion or an unresolved call can reach this entry check again")]
+    Reentry,
+    /// The linker left no distinct address for the failure
+    #[error("the input check does not have a distinct failure address")]
+    SharedGuard,
+    /// No reader for the input condition
+    #[error("the reader cannot yet isolate this input check")]
+    ConditionalCheck,
     /// More code than the limits of the reader allow
     #[error("the code is too large to follow")]
     Limit,

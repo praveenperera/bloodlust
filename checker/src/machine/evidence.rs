@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::{
-    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitBuild, UnitRecord},
+    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, InputGuard, UnitBuild, UnitRecord},
     gap::{Gap, GapReason},
     image::{Image, ImageError, Word},
     panic::{PanicAnswer, PanicReader},
     stack::{StackBound, StackEntry, bound},
     value::Value,
 };
-use crate::policy::{Contract, PackageName, RootPath, Target};
+use crate::policy::{Contract, PackageName, PanicMode, RootPath, Target};
 
 /// Bytes of the magic number, the build digest and the number of entries, before the pointer
 const HEADER: u64 = 48;
@@ -39,6 +39,7 @@ struct Entry {
     contract: Contract,
     address: u64,
     adapter: Option<u64>,
+    input: Option<(u64, InputGuard)>,
 }
 
 /// Stack use of one entry in one executable
@@ -172,7 +173,7 @@ impl<'data> Artifact<'data> {
         for build in builds.filter(|build| build.is_part_of(main)) {
             let digest = build.digest();
             let roots = build.entries().collect::<Vec<_>>();
-            let own_slots = roots.len() + build.stack_adapters.len();
+            let own_slots = roots.len() + build.stack_adapters.len() + build.input_guards.len();
             let slots = own_slots + build.panic_starts.len();
             let position = tables
                 .iter()
@@ -192,13 +193,23 @@ impl<'data> Artifact<'data> {
             for root in roots {
                 let tracked =
                     root.contract.stack.is_some() && build.stack_adapters.contains(&root.path);
+                let direct = address()?;
+                let adapter = tracked.then(&mut address).transpose()?;
+                let input = match (root.contract.no_panic, build.input_guards.get(&root.path)) {
+                    (Some(PanicMode::IfValid), Some(guard)) => Some((address()?, guard.clone())),
+                    (Some(PanicMode::IfValid), None) | (_, Some(_)) => {
+                        return Err(EvidenceError::Table(table.start));
+                    }
+                    (_, None) => None,
+                };
                 entries.push(Entry {
                     package: build.package.clone(),
                     target: build.target.clone(),
                     name: root.path.clone(),
                     contract: root.contract.clone(),
-                    address: address()?,
-                    adapter: tracked.then(&mut address).transpose()?,
+                    address: direct,
+                    adapter,
+                    input,
                 });
             }
             if own.next().is_some() {
@@ -263,11 +274,18 @@ impl<'data> Artifact<'data> {
         let has_own_handler = self.main.panic_starts.is_empty();
         self.entries
             .iter()
-            .filter(|entry| entry.contract.no_panic)
+            .filter(|entry| entry.contract.no_panic.is_some())
             .map(|entry| {
-                let (answer, code) = if has_own_handler {
+                let gap = match &entry.input {
+                    Some((_, InputGuard::NoWitness {})) => Some(GapReason::NoWitness),
+                    Some((_, InputGuard::Reentry {})) => Some(GapReason::Reentry),
+                    Some((_, InputGuard::Ready { .. })) => Some(GapReason::ConditionalCheck),
+                    _ if has_own_handler => Some(GapReason::PanicHandler),
+                    _ => None,
+                };
+                let (answer, code) = if let Some(reason) = gap {
                     let gap = Gap {
-                        reason: GapReason::PanicHandler,
+                        reason,
                         address: entry.address,
                         path: vec![self.image.name(entry.address)],
                     };
