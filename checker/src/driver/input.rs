@@ -127,6 +127,7 @@ fn closed<'tcx>(tcx: TyCtxt<'tcx>, root: Instance<'tcx>, failure: DefId) -> Opti
                     }
                     // a panic hook cannot run until a panic has already started
                     if target == failure
+                        || tcx.is_lang_item(target, LangItem::Panic)
                         || tcx.is_lang_item(target, LangItem::PanicFmt)
                         || tcx.is_lang_item(target, LangItem::PanicImpl)
                     {

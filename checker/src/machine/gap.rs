@@ -75,9 +75,6 @@ pub enum GapReason {
     /// The linker left no distinct address for the failure
     #[error("the input check does not have a distinct failure address")]
     SharedGuard,
-    /// No reader for the input condition
-    #[error("the reader cannot yet isolate this input check")]
-    ConditionalCheck,
     /// More code than the limits of the reader allow
     #[error("the code is too large to follow")]
     Limit,

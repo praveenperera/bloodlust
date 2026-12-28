@@ -12,7 +12,7 @@ use super::{
     stack::{StackBound, StackEntry, bound},
     value::Value,
 };
-use crate::policy::{Contract, PackageName, PanicMode, RootPath, Target};
+use crate::policy::{Contract, PackageName, PanicMode, Predicate, RootPath, Target};
 
 /// Bytes of the magic number, the build digest and the number of entries, before the pointer
 const HEADER: u64 = 48;
@@ -39,7 +39,14 @@ struct Entry {
     contract: Contract,
     address: u64,
     adapter: Option<u64>,
-    input: Option<(u64, InputGuard)>,
+    input: Option<InputCheck>,
+}
+
+#[derive(Debug)]
+struct InputCheck {
+    failure: u64,
+    requires: Predicate,
+    guard: InputGuard,
 }
 
 /// Stack use of one entry in one executable
@@ -196,7 +203,17 @@ impl<'data> Artifact<'data> {
                 let direct = address()?;
                 let adapter = tracked.then(&mut address).transpose()?;
                 let input = match (root.contract.no_panic, build.input_guards.get(&root.path)) {
-                    (Some(PanicMode::IfValid), Some(guard)) => Some((address()?, guard.clone())),
+                    (Some(PanicMode::IfValid), Some(guard)) => Some(InputCheck {
+                        failure: address()?,
+                        requires: root
+                            .contract
+                            .conditions
+                            .expressions()
+                            .0
+                            .cloned()
+                            .ok_or(EvidenceError::Table(table.start))?,
+                        guard: guard.clone(),
+                    }),
                     (Some(PanicMode::IfValid), None) | (_, Some(_)) => {
                         return Err(EvidenceError::Table(table.start));
                     }
@@ -272,26 +289,53 @@ impl<'data> Artifact<'data> {
     pub fn panics(&self) -> Vec<EntryPanic> {
         let mut reader = PanicReader::new(&self.image, &self.panic_starts);
         let has_own_handler = self.main.panic_starts.is_empty();
+        // do not trust the linker to keep even two identical cold paths apart
+        let mut seen: BTreeSet<_> = self.panic_starts.keys().copied().collect();
+        let mut shared = BTreeSet::new();
+        for entry in &self.entries {
+            for address in [
+                Some(entry.address),
+                entry.adapter,
+                entry.input.as_ref().map(|input| input.failure),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !seen.insert(address) {
+                    shared.insert(address);
+                }
+            }
+        }
         self.entries
             .iter()
             .filter(|entry| entry.contract.no_panic.is_some())
             .map(|entry| {
-                let gap = match &entry.input {
-                    Some((_, InputGuard::NoWitness {})) => Some(GapReason::NoWitness),
-                    Some((_, InputGuard::Reentry {})) => Some(GapReason::Reentry),
-                    Some((_, InputGuard::Ready { .. })) => Some(GapReason::ConditionalCheck),
-                    _ if has_own_handler => Some(GapReason::PanicHandler),
-                    _ => None,
-                };
-                let (answer, code) = if let Some(reason) = gap {
+                let unknown = |reason| {
                     let gap = Gap {
                         reason,
                         address: entry.address,
                         path: vec![self.image.name(entry.address)],
                     };
                     (PanicAnswer::Unknown(gap), BTreeSet::new())
-                } else {
-                    reader.answer(entry.address)
+                };
+                let (answer, code) = match &entry.input {
+                    _ if has_own_handler => unknown(GapReason::PanicHandler),
+                    None => reader.answer(entry.address),
+                    Some(input) => match &input.guard {
+                        InputGuard::NoWitness {} => unknown(GapReason::NoWitness),
+                        InputGuard::Reentry {} => unknown(GapReason::Reentry),
+                        InputGuard::Ready { .. } if shared.contains(&input.failure) => {
+                            unknown(GapReason::SharedGuard)
+                        }
+                        InputGuard::Ready { witness } => {
+                            PanicReader::new(&self.image, &self.panic_starts).if_valid(
+                                entry.address,
+                                input.failure,
+                                input.requires.clone(),
+                                witness.clone(),
+                            )
+                        }
+                    },
                 };
                 EntryPanic {
                     package: entry.package.clone(),

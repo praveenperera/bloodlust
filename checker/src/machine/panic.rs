@@ -21,7 +21,10 @@ use super::{
     value::{Place, StackAddress, Symbol, Value},
     walk::{End, Stuck, Walk},
 };
-use crate::graph::SourceLocation;
+use crate::{
+    graph::SourceLocation,
+    policy::{InputExample, Predicate},
+};
 
 /// Most places that one answer lists
 const MAX_SITES: usize = 16;
@@ -128,12 +131,29 @@ const ARGUMENTS: [Register; 6] = [
 /// The location of an assertion can follow seven other words, so it can occupy the second stack slot
 const STACK_WORDS: usize = 2;
 
+/// What a caller must establish before it can rely on a conditional answer
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallerObligation {
+    /// Supply arguments that meet the entry condition
+    SatisfyRequires,
+}
+
 /// Answer to the question whether a call of an entry can start or resume a panic
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PanicAnswer {
     /// All code was followed, and no panic starts in it
     Absent,
+    /// No path to a panic remains after excluding this call's input failure
+    Conditional {
+        /// The expression evaluated at entry
+        requires: Predicate,
+        /// A tuple for which this expression holds
+        witness: InputExample,
+        /// The caller's part of the contract
+        caller: CallerObligation,
+    },
     /// Some path leads to the start of a panic, although no execution has to take it
     Possible {
         /// First places that start one, each with a shortest path
@@ -167,6 +187,8 @@ pub struct PanicReader<'image, 'data> {
     image: &'image Image<'data>,
     /// Compiler items that start a panic, by their address
     starts: &'image BTreeMap<u64, String>,
+    /// Only the outer call can omit its private, diverging failure path
+    excluded: Option<(u64, u64)>,
     functions: BTreeMap<u64, Function>,
     /// Functions whose result relies on a summary that changed since
     outdated: BTreeSet<u64>,
@@ -187,8 +209,7 @@ struct Function {
     uses_memory: bool,
     /// Functions that rely on the summary above
     callers: BTreeSet<u64>,
-    /// A later condition on the inputs of a contract would leave out exactly one of these, the
-    /// failure of its own check
+    /// Calls that remain possible under the caller's obligations
     calls: BTreeMap<Call, Arguments>,
     gap: Option<(u64, GapReason)>,
     code: BTreeSet<u64>,
@@ -288,12 +309,34 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         Self {
             image,
             starts,
+            excluded: None,
             functions: BTreeMap::new(),
             outdated: BTreeSet::new(),
             nested: 0,
             followed: 0,
             limit: MAX_ENTRY,
         }
+    }
+
+    /// Consume the reader so a later entry cannot inherit the exclusion or its summaries
+    pub(super) fn if_valid(
+        mut self,
+        entry: u64,
+        failure: u64,
+        requires: Predicate,
+        witness: InputExample,
+    ) -> (PanicAnswer, BTreeSet<u64>) {
+        self.excluded = Some((entry, failure));
+        let (answer, code) = self.answer(entry);
+        let answer = match answer {
+            PanicAnswer::Absent => PanicAnswer::Conditional {
+                requires,
+                witness,
+                caller: CallerObligation::SatisfyRequires,
+            },
+            other => other,
+        };
+        (answer, code)
     }
 
     /// Follows one entry and returns its answer with the addresses of all instructions on the way
@@ -384,6 +427,9 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
+                    if self.excluded == Some((start, target)) {
+                        continue;
+                    }
                     if self.starts.contains_key(&target) {
                         let callee = target;
                         let arguments = self.arguments(&state);
@@ -402,6 +448,9 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 let mut comes_back = false;
                 let mut uses_memory = false;
                 for callee in callees {
+                    if self.excluded == Some((start, callee)) {
+                        continue;
+                    }
                     found.call(Call { address, callee }, &arguments);
                     if self.starts.contains_key(&callee) {
                         continue;

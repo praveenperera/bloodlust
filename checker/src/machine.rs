@@ -26,7 +26,7 @@ pub use self::{
     evidence::{Artifact, EntryPanic, EntryStack, EvidenceError},
     gap::{Gap, GapReason},
     image::ImageError,
-    panic::{PanicAnswer, PanicSite},
+    panic::{CallerObligation, PanicAnswer, PanicSite},
     report::{
         BuildReport, ExecutableReport, ExecutableVerdict, PanicJudgment, RootPanic, RootStack,
         TargetAnswers, TargetIdentity, TargetMismatch, VerifyError,

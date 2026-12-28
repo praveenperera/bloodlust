@@ -22,7 +22,7 @@ use crate::{
         PanicAnswer, PanicJudgment, PanicSite, RootPanic, RootStack, StackBound, StackEntry,
         TargetAnswers, TargetIdentity, TargetMismatch, UnitBuild,
     },
-    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract, RootPath},
+    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract, PanicMode, RootPath},
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DiagnosticCode, DriverReport, Evidence, Finding,
@@ -362,6 +362,16 @@ fn write_panics(out: &mut String, root: &RootPanic, build: &UnitBuild) -> fmt::R
             writeln!(out, "pass {path}")?;
             writeln!(out, "  no_panic: no path leads to a panic")
         }
+        PanicAnswer::Conditional {
+            requires, witness, ..
+        } => {
+            writeln!(out, "conditional {path}")?;
+            writeln!(
+                out,
+                "  no_panic(if_valid): the caller must satisfy requires({requires})"
+            )?;
+            writeln!(out, "  valid input: {witness}")
+        }
         PanicAnswer::Possible { sites, total, gap } => {
             writeln!(out, "FAIL {path}")?;
             let noun = if *total == 1 { "place" } else { "places" };
@@ -387,6 +397,7 @@ fn write_panics(out: &mut String, root: &RootPanic, build: &UnitBuild) -> fmt::R
             // a shared panic path need not identify which guard failed
             if let Some(contract) = contract_for(build, root.path()) {
                 let (requires, ensures) = contract.conditions.expressions();
+                let requires = requires.filter(|_| contract.no_panic != Some(PanicMode::IfValid));
                 for (name, text) in [("requires", requires), ("ensures", ensures)] {
                     if let Some(text) = text {
                         writeln!(
@@ -499,11 +510,22 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
     } else {
         "stack limits"
     };
+    let conditional = report
+        .panics()
+        .filter(|root| root.outcome() == PanicJudgment::Conditional)
+        .count();
     let is_kept = report.stacks().all(|root| root.outcome() == Judgment::Pass)
-        && report
-            .panics()
-            .all(|root| root.outcome() == PanicJudgment::Pass);
-    let answers = if is_kept {
+        && report.panics().all(|root| {
+            matches!(
+                root.outcome(),
+                PanicJudgment::Pass | PanicJudgment::Conditional
+            )
+        });
+    let answers = if is_kept && conditional > 0 {
+        format!(
+            "{conditional} of {panics} panic checks depend on the caller, all other checks in the file hold"
+        )
+    } else if is_kept {
         let subject = match (limits, panics) {
             (1, 0) => "1 stack limit holds".to_owned(),
             (_, 0) => format!("all {limits} stack limits hold"),
@@ -540,6 +562,7 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
     };
     let verdict = match report.verdict() {
         ExecutableVerdict::Pass => "pass",
+        ExecutableVerdict::Conditional => "conditional",
         ExecutableVerdict::Fail => "fail",
     };
     let outcomes = report.obligations().map(Obligations::outcome);
@@ -575,18 +598,20 @@ fn write_target_mismatches(out: &mut String, targets: &[TargetMismatch]) -> fmt:
 pub(super) struct Unjudged {
     stack: usize,
     no_panic: usize,
+    if_valid: usize,
 }
 
 impl Unjudged {
     pub(super) fn add(&mut self, report: &DriverReport) {
         for contract in report.roots().iter().map(RootReport::declared) {
             self.stack += usize::from(contract.stack.is_some());
-            self.no_panic += usize::from(contract.no_panic.is_some());
+            self.no_panic += usize::from(contract.no_panic == Some(PanicMode::Always));
+            self.if_valid += usize::from(contract.no_panic == Some(PanicMode::IfValid));
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.stack + self.no_panic == 0
+        self.stack + self.no_panic + self.if_valid == 0
     }
 }
 
@@ -596,13 +621,18 @@ impl Display for Unjudged {
         let counts = [
             (self.stack, "stack limit", "stack limits"),
             (self.no_panic, "`no_panic`", "`no_panic`"),
+            (
+                self.if_valid,
+                "`no_panic(if_valid)`",
+                "`no_panic(if_valid)`",
+            ),
         ];
         let named = counts
             .iter()
             .filter(|(count, ..)| *count > 0)
             .map(|(count, one, many)| format!("{count} {}", if *count == 1 { one } else { many }))
             .collect::<Vec<_>>();
-        let verb = if self.stack + self.no_panic == 1 {
+        let verb = if self.stack + self.no_panic + self.if_valid == 1 {
             "was"
         } else {
             "were"

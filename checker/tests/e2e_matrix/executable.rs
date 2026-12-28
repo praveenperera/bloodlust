@@ -1410,6 +1410,14 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
             "reentry",
         ),
         ("post", "n: u8", "n > 0", "n", "ready"),
+        ("body", "n: u8", "n > 0", "assert!(n != 7); n", "ready"),
+        (
+            "cycle",
+            "n: u8",
+            "n > 0",
+            "if n == 1 { back(0) } else { n }",
+            "reentry",
+        ),
     ];
     for (name, args, pre, body, _) in cases {
         let mut clauses = vec![
@@ -1430,7 +1438,7 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
             "clauses":clauses
         }));
     }
-    source.push_str("fn main() {\n    assert_eq!(narrow(93), 93);\n");
+    source.push_str("#[inline(always)] fn back(n: u8) -> u8 { cycle(n) }\nfn main() {\n    assert_eq!(narrow(93), 93);\n");
     consumer.edit(AGENT, "fn main() {\n", &source);
     consumer.write(EXPECT, &inventory.to_string());
     let summary = check_agent_status(&consumer, Profile::Release, 1);
@@ -1448,6 +1456,18 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
             expected,
             "{name} {guards}"
         );
+        let outcome = match (name, expected) {
+            ("post" | "body" | "outer", _) => PanicJudgment::Finding,
+            (_, "ready") => PanicJudgment::Conditional,
+            _ => PanicJudgment::Unknown,
+        };
+        let (found, detail) = built.panic("packet-agent", &format!("crate::{name}"));
+        assert_eq!(found, outcome, "{name} {detail}\n{}", built.stderr);
+        match expected {
+            "reentry" => assert!(detail.contains("Reentry"), "{detail}"),
+            "no-witness" => assert!(detail.contains("NoWitness"), "{detail}"),
+            _ => {}
+        }
     }
     assert_eq!(guards["crate::narrow"]["witness"], "(n = 93)");
     assert_eq!(guards["crate::signed"]["witness"], "(n = -7)");
@@ -1455,4 +1475,13 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
         guards["crate::slice"]["witness"],
         "(flag = true, xs.len() = 11)"
     );
+    let (status, text) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, Some(1), "{text}");
+    assert!(text.contains("conditional crate::inner\n  no_panic(if_valid): the caller must satisfy requires(n > 0)\n  valid input: (n = 1)"), "{text}");
+    assert!(text.contains("condition: ensures(| r | r < 2)"), "{text}");
+    assert!(!text.contains("condition: requires("), "{text}");
 }
+
+// these generated programs need the real contract macro and a Cargo build
+#[path = "../machine/conditions.rs"]
+mod conditions;

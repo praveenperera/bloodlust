@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, StackEntry, UnitBuild,
-    UnitRecord,
+    Artifact, EvidenceError, FileDigest, InputGuard, Judgment, PanicAnswer, StackBound, StackEntry,
+    UnitBuild, UnitRecord,
 };
 use crate::{
-    policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
+    policy::{PackageName, PanicMode, ProfileName, RootPath, Target, TargetKind},
     report::{DiagnosticCode, InventoryMismatches, Obligations, ReportSchema},
 };
 
@@ -25,6 +25,8 @@ const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum ExecutableVerdict {
     /// Every executable clause holds
     Pass,
+    /// All checks succeeded and at least one depends on the arguments of the call
+    Conditional,
     /// At least one clause is violated or cannot be established
     Fail,
 }
@@ -125,6 +127,8 @@ pub struct RootPanic {
 pub enum PanicJudgment {
     /// No call starts or resumes a panic
     Pass,
+    /// A call that meets the input condition cannot start or resume a panic
+    Conditional,
     /// Some path leads to the start of a panic
     Finding,
     /// Some code could not be followed
@@ -258,16 +262,20 @@ impl ExecutableReport {
     /// Returns whether every clause about the executable holds in the file, and no crate in it can
     /// lose a value that must be finished
     pub fn verdict(&self) -> ExecutableVerdict {
-        let mut stacks = self.stacks().map(RootStack::outcome);
-        let mut panics = self.panics().map(RootPanic::outcome);
-        if stacks.all(|outcome| outcome == Judgment::Pass)
-            && panics.all(|outcome| outcome == PanicJudgment::Pass)
-            && self.obligations().all(Obligations::is_kept)
+        if self.stacks().any(|root| root.outcome() != Judgment::Pass)
+            || !self.obligations().all(Obligations::is_kept)
         {
-            ExecutableVerdict::Pass
-        } else {
-            ExecutableVerdict::Fail
+            return ExecutableVerdict::Fail;
         }
+        let mut verdict = ExecutableVerdict::Pass;
+        for result in self.panics().map(RootPanic::outcome) {
+            match result {
+                PanicJudgment::Pass => {}
+                PanicJudgment::Conditional => verdict = ExecutableVerdict::Conditional,
+                PanicJudgment::Finding | PanicJudgment::Unknown => return ExecutableVerdict::Fail,
+            }
+        }
+        verdict
     }
 }
 
@@ -322,6 +330,7 @@ impl RootPanic {
     pub const fn outcome(&self) -> PanicJudgment {
         match self.answer {
             PanicAnswer::Absent => PanicJudgment::Pass,
+            PanicAnswer::Conditional { .. } => PanicJudgment::Conditional,
             PanicAnswer::Possible { .. } => PanicJudgment::Finding,
             PanicAnswer::Unknown(_) => PanicJudgment::Unknown,
         }
@@ -330,7 +339,7 @@ impl RootPanic {
     /// Returns the code of a clause that was not shown to hold
     pub const fn code(&self) -> Option<DiagnosticCode> {
         match self.outcome() {
-            PanicJudgment::Pass => None,
+            PanicJudgment::Pass | PanicJudgment::Conditional => None,
             PanicJudgment::Finding => Some(DiagnosticCode::PotentialPanic),
             PanicJudgment::Unknown => Some(DiagnosticCode::UnresolvedCall),
         }
@@ -383,11 +392,49 @@ impl TryFrom<ExecutableWire> for ExecutableReport {
             profile: wire.profile,
             targets: wire.targets,
         };
-        if report.verdict() != wire.verdict {
+        if report.verdict() != wire.verdict
+            || !report.targets.iter().all(TargetAnswers::matches_panics)
+        {
             return Err(StoredError::DerivedField);
         }
 
         Ok(report)
+    }
+}
+
+impl TargetAnswers {
+    // the result cannot drop a condition, invent a witness or omit a contract
+    fn matches_panics(&self) -> bool {
+        let mut results = self.panics.iter();
+        for root in self.build.entries().filter(|_| self.in_executable) {
+            let Some(mode) = root.contract.no_panic else {
+                continue;
+            };
+            let Some(result) = results.next().filter(|r| r.path == root.path) else {
+                return false;
+            };
+            let evidence = self.build.input_guards.get(&root.path);
+            match (mode, &result.answer, evidence) {
+                (PanicMode::Always, PanicAnswer::Conditional { .. }, _) => return false,
+                (PanicMode::Always, _, None) => {}
+                (
+                    PanicMode::IfValid,
+                    PanicAnswer::Conditional {
+                        requires, witness, ..
+                    },
+                    Some(InputGuard::Ready { witness: found }),
+                ) if Some(requires) == root.contract.conditions.expressions().0
+                    && witness == found => {}
+                (
+                    PanicMode::IfValid,
+                    PanicAnswer::Possible { .. },
+                    Some(InputGuard::Ready { .. }),
+                )
+                | (PanicMode::IfValid, PanicAnswer::Unknown(_), Some(_)) => {}
+                _ => return false,
+            }
+        }
+        results.next().is_none()
     }
 }
 
