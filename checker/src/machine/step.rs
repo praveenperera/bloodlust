@@ -104,9 +104,13 @@ impl<'image, 'data> Machine<'image, 'data> {
         }
     }
 
-    /// Runs one instruction
-    pub fn run(&mut self, instruction: &Instruction, mut state: State) -> Result<Flow, GapReason> {
-        let next = instruction.next_ip();
+    /// Runs one instruction, with the address a conditional branch can fall through to
+    pub fn run(
+        &mut self,
+        instruction: &Instruction,
+        mut state: State,
+        next: Option<u64>,
+    ) -> Result<Flow, GapReason> {
         // the last three can reverse the direction of string instructions
         if instruction.is_privileged()
             || matches!(
@@ -893,7 +897,12 @@ fn sub_limits(left: Limits, right: Limits) -> Option<Limits> {
     Some((left.0.checked_sub(right.1)?, left.1.checked_sub(right.0)?))
 }
 
-fn branch(instruction: &Instruction, target: u64, next: u64, state: State) -> Vec<(u64, State)> {
+fn branch(
+    instruction: &Instruction,
+    target: u64,
+    next: Option<u64>,
+    state: State,
+) -> Vec<(u64, State)> {
     let (taken, not_taken) = match instruction.condition_code() {
         ConditionCode::e => (Relation::Equal, Relation::NotEqual),
         ConditionCode::ne => (Relation::NotEqual, Relation::Equal),
@@ -901,10 +910,14 @@ fn branch(instruction: &Instruction, target: u64, next: u64, state: State) -> Ve
         ConditionCode::ae => (Relation::AboveOrEqual, Relation::Below),
         ConditionCode::be => (Relation::BelowOrEqual, Relation::Above),
         ConditionCode::a => (Relation::Above, Relation::BelowOrEqual),
-        _ => return vec![(target, state.clone()), (next, state)],
+        _ => {
+            let mut targets = vec![(target, state.clone())];
+            targets.extend(next.map(|next| (next, state)));
+            return targets;
+        }
     };
     let taken = state.clone().assume(taken).map(|state| (target, state));
-    let not_taken = state.assume(not_taken).map(|state| (next, state));
+    let not_taken = next.zip(state.assume(not_taken));
 
     taken.into_iter().chain(not_taken).collect()
 }

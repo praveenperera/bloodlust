@@ -872,8 +872,58 @@ fn trail(parents: &Parents, mut start: u64) -> Vec<(u64, Call)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, GapReason, PanicAnswer, PanicReader};
-    use crate::machine::image::test_support::executable;
+    use super::{BTreeMap, GapReason, PanicAnswer, PanicReader, Returns};
+    use crate::machine::image::test_support::{executable, framed};
+
+    #[test]
+    fn an_assumed_tail_return_stays_assumed() {
+        // the call at 1 ends exactly where the unrelated function at 6 starts
+        #[rustfmt::skip]
+        let bytes = [
+            0x50, 0xe8, 9, 0, 0, 0,       // 0: push rax, call guard
+            0x48, 0x83, 0xe4, 0xf0,       // 6: and rsp, -16
+            0xe8, 17, 0, 0, 0,            // 10: call panic
+            0x50, 0xe8, 4, 0, 0, 0,       // 15: guard pushes rax and calls exit
+            0x58, 0xeb, 0x00,             // 21: pop rax, jump to the leaf
+            0xc3,                         // 24: ret
+            0xb8, 231, 0, 0, 0, 0x0f, 5,  // 25: mov eax, 231, syscall
+        ];
+        let image = framed(&bytes, [(0, 6), (6, 15), (15, 24), (24, 25)]);
+        let starts = BTreeMap::from([(32, "panic".into())]);
+        let mut reader = PanicReader::new(&image, &starts);
+        let (answer, code) = reader.answer(0);
+        assert!(
+            matches!(&answer, PanicAnswer::Unknown(gap)
+            if gap.reason == GapReason::Instruction("syscall".into())),
+            "{answer:?}"
+        );
+        assert!(code.contains(&24) && !code.contains(&6), "{code:?}");
+        assert_eq!(reader.functions[&15].returns, Returns::Assumed);
+        assert_eq!(reader.functions[&0].returns, Returns::Never);
+    }
+
+    #[test]
+    fn an_assumed_path_follows_only_the_taken_branch_at_the_end() {
+        #[rustfmt::skip]
+        let image = framed(&[
+            0x50, 0xe8, 16, 0, 0, 0,     // 0: push rax, call raw
+            0x75, 5,                     // 6: jne 13, no fallthrough into the next function
+            0xe8, 11, 0, 0, 0,           // 8: unrelated call to panic
+            0xb8, 20, 0, 0, 0, 0xff, 0xe0, // 13: mov eax, 20, jmp rax
+            0x58, 0xc3,                  // 20: pop rax, ret, without a frame record
+            0x0f, 5,                     // 22: syscall
+        ], [(0, 8), (8, 13), (13, 20)]);
+        let starts = BTreeMap::from([(24, "panic".into())]);
+        let mut reader = PanicReader::new(&image, &starts);
+        let (answer, code) = reader.answer(0);
+        assert!(
+            matches!(&answer, PanicAnswer::Unknown(gap)
+            if gap.reason == GapReason::Instruction("syscall".into())),
+            "{answer:?}"
+        );
+        assert!(code.contains(&21) && !code.contains(&8), "{code:?}");
+        assert_eq!(reader.functions[&0].returns, Returns::Assumed);
+    }
 
     #[test]
     fn each_entry_has_its_own_limit() {

@@ -501,6 +501,12 @@ fn jump_tables(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
 pub(super) mod test_support {
     use super::{Image, Segment};
 
+    pub fn framed(bytes: &[u8], frames: impl IntoIterator<Item = (u64, u64)>) -> Image<'_> {
+        let mut image = executable(bytes);
+        image.frames.extend(frames);
+        image
+    }
+
     pub fn executable(bytes: &[u8]) -> Image<'_> {
         Image {
             is_fixed: true,

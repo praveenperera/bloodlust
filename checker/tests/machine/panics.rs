@@ -285,6 +285,14 @@ fn generated_functions_with_a_pass_never_panic() {
                     let built = workspace.compile(&name, &path, FLAGS[kind]);
                     let answers = built.panics();
                     assert_eq!(answers.len(), programs::RISKY);
+                    if kind == 2 {
+                        let tail = &answers[&format!("f{}", programs::RISKY - 1)].answer;
+                        assert!(
+                            matches!(tail, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                            if gap.reason == GapReason::IndirectCall),
+                            "{name}: {tail:?}"
+                        );
+                    }
                     let count = require_no_wrong_pass(&built, &answers);
                     started.fetch_add(count, Ordering::Relaxed);
                     for panic in answers.values() {
@@ -895,6 +903,49 @@ fn main() { black_box([aligned as fn(u64) -> u64, aligned_plain, mixed_frame]); 
                 "{answer:?}"
             );
             assert_eq!(answers["aligned_plain"].answer, PanicAnswer::Absent);
+        }
+    }
+}
+
+#[test]
+fn tail_calls_after_a_gap() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[inline(never)] fn check(n: u64) -> u64 { if n == 7 { panic!("in check") } black_box(n) }
+#[entry] #[inline(never)] fn call_after_syscall(n: u64) -> u64 { check(raw(n)) ^ 1 }
+#[entry] #[inline(never)] fn tail_after_syscall(n: u64) -> u64 { check(raw(n)) }
+#[entry] #[inline(never)] fn tail_after_pointer(f: fn(), n: u64) -> u64 { f(); check(n) }
+fn main() { black_box((call_after_syscall(1), tail_after_syscall(1), tail_after_pointer(|| {}, 1))); }
+"#;
+    let workspace = Workspace::new("tail");
+    for (name, strip) in [
+        ("tail", "-Cstrip=none"),
+        ("tail-stripped", "-Cstrip=symbols"),
+    ] {
+        let built = program(&workspace, name, TEXT, &["-Copt-level=2", strip]);
+        let answers = built.panics();
+        for (entry, reason) in [
+            (
+                "call_after_syscall",
+                GapReason::Instruction("syscall".into()),
+            ),
+            (
+                "tail_after_syscall",
+                GapReason::Instruction("syscall".into()),
+            ),
+            ("tail_after_pointer", GapReason::IndirectCall),
+        ] {
+            let answer = &answers[entry].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                if gap.reason == reason),
+                "{name} {entry}: {answer:?}"
+            );
+            require_line(answer, TEXT, "in check");
         }
     }
 }
