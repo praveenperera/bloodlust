@@ -92,6 +92,15 @@ impl Scalar {
     }
 }
 
+// a macro's type fragment can introduce a group at any depth, including behind a reference
+fn ungroup(ty: &Type) -> &Type {
+    match ty {
+        Type::Group(g) => ungroup(&g.elem),
+        Type::Paren(p) => ungroup(&p.elem),
+        _ => ty,
+    }
+}
+
 fn scalar(ty: &Type) -> Option<Scalar> {
     let Type::Path(path) = ty else { return None };
     Scalar::parse(&path.path.get_ident()?.to_string())
@@ -138,7 +147,8 @@ impl<'a> Scope<'a> {
                 return Err(Error::new_spanned(arg, INPUT));
             }
             // a closure can move just one field of an owned argument and reorder drops
-            if post && !matches!(*arg.ty, Type::Reference(_)) && scalar(&arg.ty).is_none() {
+            let ty = ungroup(&arg.ty);
+            if post && !matches!(ty, Type::Reference(_)) && scalar(ty).is_none() {
                 return Err(Error::new_spanned(
                     &arg.ty,
                     "with `ensures`, borrow this parameter or pass a primitive integer or bool",
@@ -153,11 +163,7 @@ impl<'a> Scope<'a> {
                     "repeated parameter name, give each parameter a distinct name for conditions",
                 ));
             };
-            slot.insert(Argument {
-                name,
-                ty: &arg.ty,
-                snapshot,
-            });
+            slot.insert(Argument { name, ty, snapshot });
         }
         Ok(Self {
             args,
@@ -187,7 +193,7 @@ impl<'a> Scope<'a> {
         let Argument { name, ty, snapshot } =
             self.args.get(&key).ok_or_else(|| Error::new(span, INPUT))?;
         let (ty, value) = if length {
-            if !matches!(ty,Type::Reference(r) if r.mutability.is_none() && matches!(*r.elem,Type::Slice(_)))
+            if !matches!(ty, Type::Reference(r) if r.mutability.is_none() && matches!(ungroup(&r.elem), Type::Slice(_)))
             {
                 return Err(Error::new(span, INPUT));
             }
@@ -468,7 +474,7 @@ impl Conditions {
                         return None;
                     };
                     let id = &pat.ident;
-                    let ty = match &*p.ty {
+                    let ty = match ungroup(&p.ty) {
                         Type::Reference(_) => quote!(&[impl ::std::marker::Sized]),
                         ty => quote!(#ty),
                     };
@@ -529,9 +535,10 @@ impl Conditions {
             let output = match &sig.output {
                 ReturnType::Default => &unit,
                 ReturnType::Type(_, ty)
-                    if fits_binding(ty) && !matches!(**ty, Type::Reference(_) | Type::Never(_)) =>
+                    if fits_binding(ty)
+                        && !matches!(ungroup(ty), Type::Reference(_) | Type::Never(_)) =>
                 {
-                    ty
+                    ungroup(ty)
                 }
                 _ => {
                     return Err(Error::new_spanned(

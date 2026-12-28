@@ -324,6 +324,7 @@ mod tests {
             ("fn f() -> impl Copy {0}", "ownedCopyresult"),
             ("fn f() -> ! {loop{}}", "ownedCopyresult"),
             ("fn f(n: &u8) -> &u8 {n}", "ownedCopyresult"),
+            ("fn f(n: &u8) -> (&u8) {n}", "ownedCopyresult"),
             ("#[track_caller] fn f() {}", "cannotforward"),
         ] {
             let expanded = expand("ensures(|_| true)", item, Markers::Omit);
