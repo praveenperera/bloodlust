@@ -269,7 +269,8 @@ impl<'image, 'data> Machine<'image, 'data> {
             instruction.mnemonic(),
             Mnemonic::Bt | Mnemonic::Btc | Mnemonic::Btr | Mnemonic::Bts
         ) && instruction.op1_kind() == OpKind::Register;
-        if selects_bit && target.address.is_local() {
+        let is_local = |register| state.register(register).is_local();
+        if selects_bit && (target.address.is_local() || is_local(instruction.op1_register())) {
             target.address = Value::Local;
             target.lowest = Value::Local;
         }
@@ -359,12 +360,12 @@ impl<'image, 'data> Machine<'image, 'data> {
         }
 
         let addresses = start.add(&scaled(&Value::known(low..=high), scale));
-        // the stack lies outside of the file, so only a list inside of it excludes local storage
-        let is_in_file = || {
+        // no stack lies in protected memory, but a static can hold one
+        let is_protected = || {
             let places = self.image.places(&addresses);
-            places.is_some_and(|places| places.iter().all(|&place| self.image.contains(place)))
+            places.is_some_and(|places| places.iter().all(|&place| self.image.is_protected(place)))
         };
-        if index.is_local() && !is_in_file() {
+        if index.is_local() && !is_protected() {
             return Value::Local;
         }
 

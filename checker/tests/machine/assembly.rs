@@ -277,6 +277,16 @@ functions! {
         "mov rcx, rsp", "and ecx, 1", "lea rax, [rip + {table}]", "sub rsp, 8",
         "call [rax + rcx*8]", "add rsp, 8", "ret",
     ] (table = sym TABLE);
+    /// Selects something in a static, which could hold the stack itself
+    address_part_in_static = call_address_part_in_static: [
+        "mov rcx, rsp", "and ecx, 511", "lea rax, [rip + {other}]", "mov byte ptr [rax + rcx], 1",
+        "mov eax, 1", "ret",
+    ] (other = sym OTHER);
+    /// Uses eight times an address to select a bit from the start of memory
+    address_selects_bit = call_address_selects_bit: [
+        "lea rcx, [rsp - 100]", "shl rcx, 3", "xor eax, eax", "bts [rax], rcx", "mov eax, 1",
+        "ret",
+    ];
     /// Can leave the file, on a path that no input takes
     address_part_behind_file = call_address_part_behind_file: [
         "test rsp, rsp", "jne 2f", "mov rcx, rsp", "and ecx, 511", "lea rax, [rip + _end - 8]",
@@ -285,7 +295,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 51] = [
+    let entries: [(&str, measure::Entry); 53] = [
         ("call_16", call_16),
         ("call_64", call_64),
         ("call_256", call_256),
@@ -338,6 +348,8 @@ fn main() {
         ("call_address_as_index", call_address_as_index),
         ("call_known_address_as_index", call_known_address_as_index),
         ("call_address_part_in_file", call_address_part_in_file),
+        ("call_address_part_in_static", call_address_part_in_static),
+        ("call_address_selects_bit", call_address_selects_bit),
         ("call_address_part_behind_file", call_address_part_behind_file),
         // a trap on the other stack would end the measurement
         ("call_switched", |n| n),

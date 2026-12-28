@@ -120,8 +120,6 @@ pub struct Version {
 struct Segment<'data> {
     address: u64,
     bytes: &'data [u8],
-    /// Size in memory, where bytes after those of the file start as zero
-    size: u64,
     is_writable: bool,
     is_executable: bool,
 }
@@ -212,7 +210,6 @@ impl<'data> Image<'data> {
                     let segment = Segment {
                         address: program.p_vaddr(LE),
                         bytes,
-                        size: program.p_memsz(LE),
                         is_writable: program.p_flags(LE).contains(elf::PF_W),
                         is_executable: program.p_flags(LE).contains(elf::PF_X),
                     };
@@ -294,13 +291,10 @@ impl<'data> Image<'data> {
         })
     }
 
-    /// Whether an address belongs to the memory of this file
-    pub fn contains(&self, address: u64) -> bool {
-        self.segments.iter().any(|segment| {
-            address
-                .checked_sub(segment.address)
-                .is_some_and(|offset| offset < segment.size)
-        })
+    /// Whether this is a byte of the file that nothing can change while the program runs
+    pub fn is_protected(&self, address: u64) -> bool {
+        self.segment(address)
+            .is_some_and(|(segment, _)| !segment.is_writable || self.protected.contains(&address))
     }
 
     /// Returns the code from an address to the end of its segment
@@ -347,10 +341,9 @@ impl<'data> Image<'data> {
 
     /// Reads up to eight bytes that have the same value in every run and at any time
     pub fn constant(&self, address: u64, size: usize) -> Option<Word> {
-        let (segment, bytes) = self.segment(address)?;
-        let end = address.checked_add(size as u64)?;
-        let is_protected = self.protected.contains(&address) && end <= self.protected.end;
-        if segment.is_writable && !is_protected {
+        let bytes = self.initial(address, size)?;
+        let last = address.checked_add(u64::try_from(size).ok()?.checked_sub(1)?)?;
+        if !self.is_protected(address) || !self.is_protected(last) {
             return None;
         }
         if size == 8 {
@@ -360,7 +353,7 @@ impl<'data> Image<'data> {
             return None;
         }
         let mut word = [0; 8];
-        word[..size].copy_from_slice(bytes.get(..size)?);
+        word[..size].copy_from_slice(bytes);
 
         Some(Word::Number(u64::from_le_bytes(word)))
     }
@@ -626,7 +619,6 @@ pub(super) mod test_support {
             segments: vec![Segment {
                 address: 0,
                 bytes,
-                size: bytes.len() as u64,
                 is_writable: false,
                 is_executable: true,
             }],

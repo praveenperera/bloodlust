@@ -648,6 +648,7 @@ The build runs in the [private cache](cli.md#dependency-cache) under its lock. T
 ### What a bound and `no_panic` assume
 
 - Unsafe code and assembly keep the rules of Rust and of the ABI. They do not write to registers that the compiler saved in the frame, and they use nothing more than 128 bytes below the stack pointer through a calculated address
+- A function that runs on a stack inside of a static does not use the name of this static to change what the stack holds
 - The linker keeps the addresses of separate statics apart. An option that gives this up, such as `--ignore-data-address-equality` in LLD together with `--icf=all`, can merge the failure of an `if_valid` entry with an identical function written by hand, and the reader then leaves out both
 - At run time, the loader finds the libraries that the linker saw. No shared or preloaded library replaces a reviewed function or installs a callback in it. The program does not use dynamic lookup to set hooks that leave no name in the executable
 - The recorded jump table sizes are right. An index beyond the table would already be undefined behavior

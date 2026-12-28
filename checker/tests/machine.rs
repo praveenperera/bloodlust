@@ -187,6 +187,8 @@ fn unusual_machine_code() {
             ("call_address_as_index", Above(128, 100)),
             ("call_known_address_as_index", Above(128, 0)),
             ("call_address_part_in_file", Above(16 + 64, 16 + 16)),
+            ("call_address_part_in_static", Above(128, 0)),
+            ("call_address_selects_bit", Above(128, 100)),
             ("call_address_part_behind_file", Above(128, 0)),
         ],
         // the second file is loaded where the linker laid it out
