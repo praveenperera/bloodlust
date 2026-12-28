@@ -557,3 +557,13 @@ pub fn same_representation(value: Up) {
     let value = unsafe { mem::transmute::<Up, Up>(value) };
     value.abort()
 }
+
+pub fn empty_constant() -> Option<Up> {
+    const NONE: Option<Up> = None;
+    NONE
+}
+
+pub fn mixed_constant() -> (&'static str, Option<Up>) {
+    const START: (&str, Option<Up>) = ("example", Some(made()));
+    START
+}

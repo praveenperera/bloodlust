@@ -152,3 +152,22 @@ pub fn erase_tail() -> Box<Pair<dyn Any>> {
 }
 
 struct Pair<T: ?Sized>(Option<Up>, T);
+
+pub fn mixed_constant() -> &'static Up {
+    const START: (&Up, Option<Up>) = (&made(), None);
+    let (example, current) = START;
+    if let Some(upload) = current {
+        upload.abort()
+    }
+    example
+}
+
+pub fn mixed_pointer() -> (*const (), Option<Up>) {
+    const START: (*const (), Option<Up>) = (&made() as *const Up as *const (), None);
+    START
+}
+
+pub fn mixed_object() -> (&'static dyn Any, Up) {
+    const START: (&dyn Any, Up) = (&made(), made());
+    START
+}

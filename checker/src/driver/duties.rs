@@ -436,11 +436,30 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return;
         }
         let ty = tcx.type_of(id).instantiate_identity().skip_norm_wip();
-        let is_hidden = !self.asks(ty, View::Hands)
-            && body
-                .local_decls
-                .iter()
-                .any(|local| self.asks(local.ty, View::Holds));
+        // a pointer can keep one temporary alive even when another field transfers ownership
+        let borrowed = body
+            .basic_blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .any(|statement| {
+                let StatementKind::Assign(assignment) = &statement.kind else {
+                    return false;
+                };
+                match &assignment.1 {
+                    Rvalue::Ref(_, _, place)
+                    | Rvalue::RawPtr(_, place)
+                    | Rvalue::Reborrow(_, _, place) => {
+                        self.asks(body.local_decls[place.local].ty, View::Holds)
+                    }
+                    _ => false,
+                }
+            });
+        let is_hidden = borrowed
+            || (!self.asks(ty, View::Hands)
+                && body
+                    .local_decls
+                    .iter()
+                    .any(|local| self.asks(local.ty, View::Holds)));
         if is_hidden {
             let site = self
                 .walk
