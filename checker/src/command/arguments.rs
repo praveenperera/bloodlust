@@ -12,7 +12,8 @@ use std::{
 use thiserror::Error;
 
 use crate::policy::{
-    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Profile, TargetName,
+    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Profile, ProfileName,
+    TargetName,
 };
 
 /// Time a run can take without `--timeout`
@@ -34,6 +35,10 @@ Usage:
   cargo bloodlust review --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       --expect <path> [--accept] [--timeout <seconds>]
+  cargo bloodlust build --manifest-path <path> -p <package> --bin <name>
+      [--release | --profile <name>] [--features <list>] [--no-default-features] [--all-features]
+      --expect <path> --json <path> [--timeout <seconds>]
+  cargo bloodlust verify --artifact <path> --report <path>
   cargo bloodlust --version
 
 Commands:
@@ -42,6 +47,8 @@ Commands:
   check      Compare the contracts with a reviewed expectation file and judge them
   inventory  Print an expectation file for the contracts in the source
   review     Show how the contracts differ from the expectation file, and update it with --accept
+  build      Build one executable and judge the stack limits in exactly that file. Ship this file
+  verify     Judge the same executable again and compare it with the report of `build`
 
 Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
@@ -67,6 +74,8 @@ pub(super) enum Invocation {
     Check(CheckArguments),
     Inventory(InventoryArguments),
     Review(ReviewArguments),
+    Build(BuildArguments),
+    Verify(VerifyArguments),
 }
 
 /// Arguments of `check`
@@ -90,6 +99,46 @@ pub(super) struct ReviewArguments {
     pub(super) selection: Selection,
     pub(super) expect: PathBuf,
     pub(super) accept: bool,
+}
+
+/// Arguments of `build`, which can only name one executable
+#[derive(Debug)]
+pub(super) struct BuildArguments {
+    pub(super) manifest_path: PathBuf,
+    pub(super) package: PackageName,
+    pub(super) bin: TargetName,
+    pub(super) profile: ProfileName,
+    pub(super) features: FeatureSelection,
+    pub(super) timeout: Duration,
+    pub(super) expect: PathBuf,
+    pub(super) json: PathBuf,
+}
+
+impl BuildArguments {
+    /// Finds the option that names the file where the program has to go
+    ///
+    /// Only Cargo knows that place, so this check cannot be part of the parsing
+    pub(super) fn replaced_by_program(&self, program: &Path) -> Option<&'static str> {
+        if entry(&self.json) == entry(program) {
+            return Some(Flag::Json.name());
+        }
+        let inputs = [
+            (Flag::Expect, &self.expect),
+            (Flag::ManifestPath, &self.manifest_path),
+        ];
+
+        inputs
+            .into_iter()
+            .find(|(_, input)| is_same_entry(program, input))
+            .map(|(flag, _)| flag.name())
+    }
+}
+
+/// Arguments of `verify`
+#[derive(Debug)]
+pub(super) struct VerifyArguments {
+    pub(super) artifact: PathBuf,
+    pub(super) report: PathBuf,
 }
 
 /// The one build that a run analyzes
@@ -136,12 +185,12 @@ pub(super) enum FeatureSelection {
 pub enum UsageError {
     /// No subcommand was given
     #[error(
-        "a subcommand is missing, expected `check`, `inventory`, `review`, `enable` or `disable`"
+        "a subcommand is missing, expected `check`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
     )]
     MissingCommand,
     /// The subcommand does not exist
     #[error(
-        "unknown subcommand `{0}`, expected `check`, `inventory`, `review`, `enable` or `disable`"
+        "unknown subcommand `{0}`, expected `check`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
     )]
     UnknownCommand(String),
     /// The subcommand does not have this option
@@ -173,6 +222,12 @@ pub enum UsageError {
     /// Neither `--lib` nor `--bin` was given
     #[error("select one target with `--lib` or `--bin <name>`")]
     NoTarget,
+    /// `build` was given several packages or executables, or none
+    #[error("`build` needs exactly one `{0}`, because a stack limit is judged in one executable")]
+    NotOneExecutable(&'static str),
+    /// `--release` was combined with `--profile`
+    #[error("`--release` and `--profile` cannot be combined")]
+    AmbiguousProfile,
     /// Conflicting package selectors
     #[error("`--workspace` and `--package` cannot be combined")]
     AmbiguousPackages,
@@ -216,6 +271,8 @@ enum Subcommand {
     Check,
     Inventory,
     Review,
+    Build,
+    Verify,
 }
 
 impl Subcommand {
@@ -224,6 +281,8 @@ impl Subcommand {
             Self::Check => "check",
             Self::Inventory => "inventory",
             Self::Review => "review",
+            Self::Build => "build",
+            Self::Verify => "verify",
         }
     }
 }
@@ -244,25 +303,34 @@ enum Flag {
     Json,
     Out,
     Accept,
+    Profile,
+    Artifact,
+    Report,
 }
 
 impl Flag {
     fn parse(name: &str, command: Subcommand) -> Option<Self> {
+        use Subcommand::{Build, Check, Inventory, Review, Verify};
+
         let flag = match name {
+            "--artifact" if command == Verify => Self::Artifact,
+            "--report" if command == Verify => Self::Report,
+            _ if command == Verify => return None,
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
-            "--workspace" => Self::Workspace,
-            "--lib" => Self::Lib,
+            "--workspace" if command != Build => Self::Workspace,
+            "--lib" if command != Build => Self::Lib,
             "--bin" => Self::Bin,
             "--release" => Self::Release,
             "--features" => Self::Features,
             "--no-default-features" => Self::NoDefaultFeatures,
             "--all-features" => Self::AllFeatures,
             "--timeout" => Self::Timeout,
-            "--expect" if command != Subcommand::Inventory => Self::Expect,
-            "--json" if command == Subcommand::Check => Self::Json,
-            "--out" if command == Subcommand::Inventory => Self::Out,
-            "--accept" if command == Subcommand::Review => Self::Accept,
+            "--expect" if command != Inventory => Self::Expect,
+            "--json" if matches!(command, Check | Build) => Self::Json,
+            "--out" if command == Inventory => Self::Out,
+            "--accept" if command == Review => Self::Accept,
+            "--profile" if command == Build => Self::Profile,
             _ => return None,
         };
 
@@ -285,6 +353,9 @@ impl Flag {
             Self::Json => "--json",
             Self::Out => "--out",
             Self::Accept => "--accept",
+            Self::Profile => "--profile",
+            Self::Artifact => "--artifact",
+            Self::Report => "--report",
         }
     }
 
@@ -326,6 +397,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         Some("check") => Subcommand::Check,
         Some("inventory") => Subcommand::Inventory,
         Some("review") => Subcommand::Review,
+        Some("build") => Subcommand::Build,
+        Some("verify") => Subcommand::Verify,
         Some("help" | "--help" | "-h") => return Ok(Invocation::Help),
         Some("--version" | "-V") => return Ok(Invocation::Version),
         _ => return Err(UsageError::UnknownCommand(lossy(&command)).into()),
@@ -349,6 +422,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         Subcommand::Check => options.check().map(Invocation::Check),
         Subcommand::Inventory => options.inventory().map(Invocation::Inventory),
         Subcommand::Review => options.review().map(Invocation::Review),
+        Subcommand::Build => options.build().map(Invocation::Build),
+        Subcommand::Verify => options.verify().map(Invocation::Verify),
     };
 
     parsed.map_err(|error| options.protect_inputs(json, error))
@@ -451,16 +526,53 @@ impl Options {
     }
 
     fn check(&self) -> Result<CheckArguments, UsageError> {
-        let selection = self.selection()?;
-        let json = PathBuf::from(self.required(Flag::Json)?);
-        if let Some(input) = self.replaced_input(&json) {
-            return Err(UsageError::ResultReplacesInput(input.name()));
-        }
-
         Ok(CheckArguments {
-            selection,
+            selection: self.selection()?,
+            json: self.json()?,
             expect: self.required(Flag::Expect)?.into(),
-            json,
+        })
+    }
+
+    fn json(&self) -> Result<PathBuf, UsageError> {
+        let json = PathBuf::from(self.required(Flag::Json)?);
+        match self.replaced_input(&json) {
+            Some(input) => Err(UsageError::ResultReplacesInput(input.name())),
+            None => Ok(json),
+        }
+    }
+
+    fn build(&self) -> Result<BuildArguments, UsageError> {
+        let mut packages = self.packages.iter();
+        let mut targets = self.targets.iter();
+        let (Some(package), None) = (packages.next(), packages.next()) else {
+            return Err(UsageError::NotOneExecutable(Flag::Package.name()));
+        };
+        let (Some(TargetSelector::Bin(bin)), None) = (targets.next(), targets.next()) else {
+            return Err(UsageError::NotOneExecutable(Flag::Bin.name()));
+        };
+        let profile = match (self.values.get(&Flag::Profile), self.has(Flag::Release)) {
+            (Some(_), true) => return Err(UsageError::AmbiguousProfile),
+            (Some(name), false) => parse_value(Flag::Profile, name)?,
+            (None, true) => ProfileName::from(Profile::Release),
+            (None, false) => ProfileName::from(Profile::Dev),
+        };
+
+        Ok(BuildArguments {
+            manifest_path: self.required(Flag::ManifestPath)?.into(),
+            package: package.clone(),
+            bin: bin.clone(),
+            profile,
+            features: self.features()?,
+            timeout: self.timeout()?,
+            json: self.json()?,
+            expect: self.required(Flag::Expect)?.into(),
+        })
+    }
+
+    fn verify(&self) -> Result<VerifyArguments, UsageError> {
+        Ok(VerifyArguments {
+            artifact: self.required(Flag::Artifact)?.into(),
+            report: self.required(Flag::Report)?.into(),
         })
     }
 
@@ -581,19 +693,48 @@ fn split_inline_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
 }
 
 /// Returns whether replacing the directory entry `output` would replace `input`
-///
-/// The result file is renamed into place, which replaces a link instead of following it
 fn is_same_entry(output: &Path, input: &Path) -> bool {
-    let entry = |path: &Path| {
-        let path = std::path::absolute(path).ok()?;
-        let parent = path.parent()?;
-        let parent = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
-
-        Some(parent.join(path.file_name()?))
-    };
     let output = entry(output);
 
     output.is_some() && (output == entry(input) || output == input.canonicalize().ok())
+}
+
+/// Finds the directory entry that a file with this path takes
+///
+/// Files are renamed into place, which replaces a link instead of following it. A link to a
+/// directory counts even before that directory exists, because the build can create it
+fn entry(path: &Path) -> Option<PathBuf> {
+    // the limit of Linux for one path. The system rejects a longer chain too
+    const MAX_LINKS: usize = 40;
+
+    let path = std::path::absolute(path).ok()?;
+    let reversed = |path: &Path| {
+        let parts = path.components().rev();
+        parts
+            .map(|part| part.as_os_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = reversed(path.parent()?);
+    let mut directory = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
+            directory.pop();
+            continue;
+        }
+        // the root replaces everything before it
+        directory.push(part);
+        if let Ok(target) = directory.read_link() {
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
+            }
+            directory.pop();
+            pending.extend(reversed(&target));
+        }
+    }
+
+    Some(directory.join(path.file_name()?))
 }
 
 fn lossy(value: &OsStr) -> String {

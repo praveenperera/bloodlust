@@ -1620,6 +1620,21 @@ pub(super) open spec fn accounts_for(reach: Reach<'_>, routes: Routes, choices: 
     }
 }
 
+/// One more visit is accounted for, and nothing about the earlier ones changes
+pub(super) proof fn lemma_visit_covered(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, pos: int)
+    requires
+        accounts_for(reach, routes, choices, pos),
+        ({
+            let node = reach.nodes@[reach.visits@[pos].node as int];
+            node.owner == Owner::Local ==> {
+                &&& operations_covered(node, pos, routes.fact, keys(choices))
+                &&& calls_covered(node, pos, routes, keys(choices), edges(node).len() as int)
+            }
+        }),
+    ensures accounts_for(reach, routes, choices, pos + 1),
+{
+}
+
 pub(super) proof fn lemma_sources_covered(reach: Reach<'_>, routes: Routes, choices: Seq<Choice<'_>>, pos: int, sources: Seq<Source<'_>>)
     requires
         ({

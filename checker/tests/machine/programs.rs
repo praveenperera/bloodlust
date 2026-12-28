@@ -29,14 +29,6 @@ impl Random {
     }
 }
 
-/// Names of all entries of a program
-pub fn entries() -> Vec<String> {
-    let functions = (0..FUNCTIONS).map(|number| format!("crate::f{number}"));
-    let joins = (0..JOINS).map(|number| format!("crate::j{number}"));
-
-    functions.chain(joins).collect()
-}
-
 /// Writes a program where each function only calls functions with a smaller number
 ///
 /// The compiler does not change the assembly, so that part has a seed of its own
@@ -134,7 +126,7 @@ fn join(text: &mut String, random: &mut Random, number: usize) {
     let lines = lines.join("\", \"");
     writeln!(
         text,
-        "#[unsafe(naked)]\nextern \"C\" fn a{number}(_: u64) -> u64 {{ naked_asm!(\"{lines}\", table = sym DEPTHS) }}\n#[inline(never)]\nfn j{number}(n: u64) -> u64 {{ a{number}(n) }}\n"
+        "#[unsafe(naked)]\nextern \"C\" fn a{number}(_: u64) -> u64 {{ naked_asm!(\"{lines}\", table = sym DEPTHS) }}\n#[entry]\n#[inline(never)]\nfn j{number}(n: u64) -> u64 {{ a{number}(n) }}\n"
     )
     .unwrap();
 }
@@ -189,7 +181,7 @@ fn function(text: &mut String, random: &mut Random, number: usize) {
     let inline = random.pick(&["#[inline(never)]", "#[inline(never)]", "", "#[cold]"]);
     writeln!(
         text,
-        "{inline}\nfn f{number}(n: u64) -> u64 {{\n    let mut x = n;"
+        "#[entry]\n{inline}\nfn f{number}(n: u64) -> u64 {{\n    let mut x = n;"
     )
     .unwrap();
     for part in 0..=random.below(3) {

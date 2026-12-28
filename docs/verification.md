@@ -7,7 +7,9 @@ Bloodlust proves the parts where a mistake would stay hidden. The list says what
 - **The bounds of the checker.** The checker adds up copies and heap requests along every path and looks for cycles that spend no step. A mistake there would report a limit that is too low. The arithmetic and the decisions are proven in the code, the method in a model. The solver that connects them is tested
 - **The accounting of `Steps`.** A mistake there would let a program do more work than its budget allows
 
-The [stack bounds](architecture.md#stack-bounds-of-an-executable) of executables are tested, not proven. The tests build programs in many configurations, run their functions on a painted stack one instruction at a time, and compare the deepest use and every executed address with what the reader said. For each function, the first 4,000 instructions run one at a time, and the measured use covers each position of the stack pointer in them. After that, and for everything below the stack pointer, only changed paint counts. So the tests can miss space that is reserved late and never written, a read below the stack pointer, and any input that they do not try. They cover generated functions, generated assembly whose numbers depend on the path, and handwritten machine code with one mistake each.
+The [stack bounds](architecture.md#stack-bounds-of-an-executable) of executables and the commands `build` and `verify` are tested, not proven. The tests build programs in many configurations, run their functions on a painted stack one instruction at a time, and compare the deepest use and every executed address with what the reader said. For each function, the first 4,000 instructions run one at a time, and the measured use covers each position of the stack pointer in them. After that, and for everything below the stack pointer, only changed paint counts. So the tests can miss space that is reserved late and never written, a read below the stack pointer, and any input that they do not try. They cover generated functions, generated assembly whose numbers depend on the path, and handwritten machine code with one mistake each.
+
+For the commands, the tests try to get a pass from something other than the judged file: another compiler flag, a changed dependency, a changed or stripped program, an edited report, a second build at the same time, a limit that was raised, removed or never reviewed, a renamed function, a dynamic library, and two libraries with one crate name.
 
 You need none of this to use the library or the command. The proofs add no dependency and no code to your build.
 
@@ -133,6 +135,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [45 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 17 of them, the recorded operations must also differ from the model
-- **Checker.** [61 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [65 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

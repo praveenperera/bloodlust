@@ -210,6 +210,7 @@ impl FirstEntry {
                     // the first format had none of these clauses
                     no_block: false,
                     deterministic: false,
+                    stack: None,
                 },
             })
             .collect();

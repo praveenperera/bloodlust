@@ -5,18 +5,21 @@
 use std::{hint::black_box, mem::MaybeUninit};
 
 /// Needs nothing, so the call becomes a jump
+#[entry]
 #[inline(never)]
 fn tail(n: u64) -> u64 {
     leaf(n.wrapping_mul(3))
 }
 
 /// Uses the space below the stack pointer, which the frame record does not show
+#[entry]
 #[inline(never)]
 fn leaf(n: u64) -> u64 {
     let bytes = [n as u8; 64];
     u64::from(black_box(&bytes)[3])
 }
 
+#[entry]
 #[inline(never)]
 fn nested(n: u64) -> u64 {
     let local = [n as u8; 32];
@@ -24,6 +27,7 @@ fn nested(n: u64) -> u64 {
 }
 
 /// Alignment that depends on the caller
+#[entry]
 #[inline(never)]
 fn aligned(n: u64) -> u64 {
     #[repr(align(256))]
@@ -32,6 +36,7 @@ fn aligned(n: u64) -> u64 {
 }
 
 /// Touches each page of its frame in a fixed sequence or in a loop
+#[entry]
 #[inline(never)]
 fn probed(n: u64) -> u64 {
     let mut words = [MaybeUninit::<u64>::uninit(); 1300];
@@ -40,6 +45,7 @@ fn probed(n: u64) -> u64 {
     n
 }
 
+#[entry]
 #[inline(never)]
 fn probed_in_a_loop(n: u64) -> u64 {
     let mut words = [MaybeUninit::<u64>::uninit(); 13000];
@@ -49,12 +55,14 @@ fn probed_in_a_loop(n: u64) -> u64 {
 }
 
 /// Fills its frame through the C library, although the source calls nothing
+#[entry]
 #[inline(never)]
 fn filled(n: u64) -> u64 {
     let bytes = [n as u8; 8192];
     u64::from(black_box(&bytes)[3])
 }
 
+#[entry]
 #[inline(never)]
 fn recursive(n: u64) -> u64 {
     if n % 8 == 0 {
@@ -64,6 +72,7 @@ fn recursive(n: u64) -> u64 {
     }
 }
 
+#[entry]
 #[inline(never)]
 fn even(n: u64) -> u64 {
     if n % 16 == 0 {
@@ -73,6 +82,7 @@ fn even(n: u64) -> u64 {
     }
 }
 
+#[entry]
 #[inline(never)]
 fn odd(n: u64) -> u64 {
     if n % 16 == 0 {
@@ -87,6 +97,7 @@ type Function = fn(u64) -> u64;
 /// Each target is known, and the deepest one is not the first
 static TARGETS: [Function; 3] = [tail, nested, leaf];
 
+#[entry]
 #[inline(never)]
 fn one_of_three(n: u64) -> u64 {
     TARGETS[(n % 3) as usize](n) ^ 1
@@ -95,12 +106,14 @@ fn one_of_three(n: u64) -> u64 {
 /// The same call, but the target can change while the program runs
 static mut TARGET: Function = leaf;
 
+#[entry]
 #[inline(never)]
 fn replaced_target(n: u64) -> u64 {
     // SAFETY: the program has one thread
     unsafe { TARGET(n) ^ 1 }
 }
 
+#[entry]
 #[inline(never)]
 fn dynamic(n: u64) -> u64 {
     let value: &dyn Fn(u64) -> u64 = if black_box(n) % 2 == 0 {
@@ -112,6 +125,7 @@ fn dynamic(n: u64) -> u64 {
 }
 
 /// Compiles to a jump table
+#[entry]
 #[inline(never)]
 fn selected(n: u64) -> u64 {
     match n % 8 {
@@ -126,11 +140,13 @@ fn selected(n: u64) -> u64 {
     }
 }
 
+#[entry]
 #[inline(never)]
 fn panics(n: u64) -> u64 {
     [1, 2, 3][n as usize % 5]
 }
 
+#[entry]
 #[inline(never)]
 fn library(n: u64) -> u64 {
     unsafe extern "C" {

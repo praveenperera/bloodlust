@@ -23,13 +23,15 @@ use crate::{
 
 #[path = "e2e_matrix/controls.rs"]
 mod controls;
+#[path = "e2e_matrix/executable.rs"]
+mod executable;
 #[path = "e2e_matrix/harness.rs"]
 mod harness;
 #[path = "e2e_matrix/integration.rs"]
 mod integration;
 
 /// Number of controls per area and profile, counted by hand from the acceptance plan
-const EXPECTED: [(Area, usize); 18] = [
+const EXPECTED: [(Area, usize); 19] = [
     (Area::Downstream, 28),
     (Area::Positive, 13),
     (Area::ServiceFamily, 8),
@@ -48,6 +50,7 @@ const EXPECTED: [(Area, usize); 18] = [
     (Area::Variation, 326),
     (Area::Waiting, 93),
     (Area::Generic, 27),
+    (Area::Stack, 37),
 ];
 
 /// Cargo builds that run at the same time
@@ -77,7 +80,7 @@ fn every_control_runs_and_holds() {
                 run: Box::new(move || case.run(profile)),
             });
         }
-        for (name, run) in integration::JOBS {
+        for (name, run) in integration::JOBS.into_iter().chain(executable::JOBS) {
             jobs.push(Job {
                 name: format!("{name} {profile:?}"),
                 run: Box::new(move || run(profile)),
