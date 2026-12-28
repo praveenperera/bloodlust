@@ -1,0 +1,201 @@
+//! Machine code that a compiler rarely writes, next to a neighbor with one change
+//!
+//! Each function has the C calling convention and comes with a Rust function that calls it
+
+use std::arch::naked_asm;
+
+type Function = extern "C" fn(u64) -> u64;
+
+macro_rules! functions {
+    ($($(#[$note:meta])* $name:ident = $wrapper:ident: [$($line:tt),* $(,)?] $(($($operand:tt)*))?;)*) => {
+        $(
+            $(#[$note])*
+            #[unsafe(naked)]
+            extern "C" fn $name(_: u64) -> u64 {
+                naked_asm!($($line),* $(, $($operand)*)?)
+            }
+
+            #[inline(never)]
+            fn $wrapper(n: u64) -> u64 {
+                $name(n)
+            }
+        )*
+    };
+}
+
+/// Read-only addresses of functions with different uses, and one more after the table
+static TABLE: [Function; 5] = [uses_16, uses_64, uses_256, uses_1024, uses_4096];
+
+static mut OTHER: [u64; 1024] = [0; 1024];
+
+functions! {
+    uses_16 = call_16: ["mov byte ptr [rsp - 16], 1", "mov eax, 1", "ret"];
+    uses_64 = call_64: ["mov byte ptr [rsp - 64], 1", "mov eax, 1", "ret"];
+    uses_256 = call_256: ["mov byte ptr [rsp - 256], 1", "mov eax, 1", "ret"];
+    uses_1024 = call_1024: ["mov byte ptr [rsp - 1024], 1", "mov eax, 1", "ret"];
+    uses_4096 = call_4096: ["mov byte ptr [rsp - 4096], 1", "mov eax, 1", "ret"];
+
+    /// Moves the stack pointer by a number in the code
+    fixed_frame = call_fixed_frame: [
+        "push rbp", "mov rbp, rsp", "mov edi, 0xff0", "sub rsp, rdi", "mov byte ptr [rsp], 1",
+        "mov eax, 1", "leave", "ret",
+    ];
+    /// Moves it by a number of the caller
+    variable_frame = call_variable_frame: [
+        "push rbp", "mov rbp, rsp", "and edi, 0xff0", "add edi, 16", "sub rsp, rdi",
+        "mov byte ptr [rsp], 1", "mov eax, 1", "leave", "ret",
+    ];
+    /// Runs on other memory for a moment
+    switched = call_switched: [
+        "mov rax, rsp", "lea rsp, [rip + {other} + 4096]", "push rax", "pop rsp", "mov eax, 1",
+        "ret",
+    ] (other = sym OTHER);
+
+    /// Pushes and pops ten times
+    fixed_loop = call_fixed_loop: [
+        "mov ecx, 10", "2:", "push rcx", "dec ecx", "cmp ecx, 0", "jne 2b",
+        "mov ecx, 10", "3:", "pop rax", "dec ecx", "cmp ecx, 0", "jne 3b", "mov eax, 1", "ret",
+    ];
+    /// Pushes as often as the caller wants
+    variable_loop = call_variable_loop: [
+        "and edi, 7", "inc edi", "mov ecx, edi", "2:", "push rcx", "dec ecx", "cmp ecx, 0",
+        "jne 2b", "lea rsp, [rsp + rdi*8]", "mov eax, 1", "ret",
+    ];
+
+    /// Fills forty words from the bottom up
+    upward = call_upward: [
+        "lea rdi, [rsp - 400]", "mov ecx, 40", "xor eax, eax", "rep stosq", "mov eax, 1", "ret",
+    ];
+    /// Fills the same words from the top down
+    downward = call_downward: [
+        "lea rdi, [rsp - 88]", "mov ecx, 40", "xor eax, eax", "std", "rep stosq", "cld",
+        "mov eax, 1", "ret",
+    ];
+    /// Fills one word more than there is room below the return address
+    overflowing = call_overflowing: [
+        "mov rdx, [rsp]", "lea rdi, [rsp - 400]", "mov ecx, 51", "mov rax, rdx", "rep stosq",
+        "mov eax, 1", "ret",
+    ];
+
+    /// Jumps through its own return address
+    returns_elsewhere = call_returns_elsewhere: [
+        "pop rcx", "lea rax, [rip + 2f]", "push rcx", "push rax", "ret", "2:", "mov eax, 1", "ret",
+    ];
+    system_call = call_system_call: ["mov eax, 39", "syscall", "mov eax, 1", "ret"];
+
+    /// Limits the index and calls one of the first four functions
+    limited = call_limited: [
+        "and edi, 7", "cmp edi, 3", "ja 2f", "mov edi, edi", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Changes the index after the comparison, which reaches the fifth function
+    changed_index = call_changed_index: [
+        "and edi, 7", "cmp edi, 3", "ja 2f", "inc edi", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Compares the low half, but uses all bits
+    half_index = call_half_index: [
+        "cmp edi, 3", "ja 2f", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Compares as signed numbers, which lets negative ones pass
+    signed_index = call_signed_index: [
+        "movsxd rdi, edi", "cmp rdi, 3", "jg 2f", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Tests something else before the jump
+    other_flags = call_other_flags: [
+        "mov edi, edi", "cmp edi, 3", "test eax, eax", "ja 2f", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rdi*8]", "add rsp, 8", "2:", "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+
+    keeps_frame_pointer = call_keeps: ["push rbp", "mov ebp, 5", "pop rbp", "mov eax, 1", "ret"];
+    loses_frame_pointer = call_loses: ["lea rbp, [rbp - 64]", "mov eax, 1", "ret"];
+    /// Needs the callee to give back the frame pointer
+    trusting = call_trusting: [
+        "push rbp", "mov rbp, rsp", "sub rsp, 64", "call {callee}", "mov rsp, rbp", "pop rbp",
+        "ret",
+    ] (callee = sym keeps_frame_pointer);
+    /// Same code with a callee that breaks the ABI, which moves the stack
+    betrayed = call_betrayed: [
+        "push r12", "push rbp", "mov r12, rbp", "mov rbp, rsp", "sub rsp, 72", "call {callee}",
+        "mov rsp, rbp", "add rsp, 64", "mov rbp, r12", "add rsp, 8", "pop r12", "ret",
+    ] (callee = sym loses_frame_pointer);
+
+    /// Keeps its frame pointer in memory
+    spilled = call_spilled: [
+        "push rbp", "mov rbp, rsp", "sub rsp, 32", "mov [rsp + 8], rbp", "xor ebp, ebp",
+        "mov rbp, [rsp + 8]", "mov rsp, rbp", "pop rbp", "mov eax, 1", "ret",
+    ];
+    /// Changes one byte of it there, although it writes the same byte
+    partly_changed = call_partly_changed: [
+        "push rbp", "mov rbp, rsp", "sub rsp, 32", "mov [rsp + 8], rbp", "mov al, [rsp + 8]",
+        "mov [rsp + 8], al", "mov rbp, [rsp + 8]", "mov rsp, rbp", "pop rbp", "mov eax, 1", "ret",
+    ];
+
+    /// Leaves an address in memory for a function that uses the space below it
+    passes_address = call_passes_address: [
+        "lea rax, [rsp - 48]", "mov [rsp - 8], rax", "mov rcx, [rsp - 8]",
+        "mov byte ptr [rcx - 200], 1", "mov eax, 1", "ret",
+    ];
+    /// Leaves seven bytes of an address behind and uses it
+    keeps_most_bytes = call_keeps_most_bytes: [
+        "lea rax, [rsp - 100]", "mov [rsp - 8], rax", "mov cl, [rsp - 8]", "mov [rsp - 8], cl",
+        "mov rcx, [rsp - 8]", "mov byte ptr [rcx], 1", "mov eax, 1", "ret",
+    ];
+    /// Keeps an address because the condition of the write is false
+    keeps_address = call_keeps_address: [
+        "lea rcx, [rsp - 100]", "xor eax, eax", "bsf rcx, rax", "mov byte ptr [rcx], 1",
+        "mov eax, 1", "ret",
+    ];
+    /// Compares the low half of a register whose other half stays
+    keeps_high_half = call_keeps_high_half: [
+        "mov rax, rdi", "xor ecx, ecx", "cmpxchg ecx, edx", "cmp eax, 3", "ja 2f",
+        "lea rcx, [rip + {table}]", "sub rsp, 8", "call [rcx + rax*8]", "add rsp, 8", "2:",
+        "mov eax, 1", "ret",
+    ] (table = sym TABLE);
+    /// Selects a bit far below the address that is in the instruction
+    selects_bit = call_selects_bit: [
+        "mov rax, -640", "bts [rsp - 8], rax", "mov eax, 1", "ret",
+    ];
+    /// Calculates an address with half of the bits
+    wraps_around = call_wraps_around: [
+        "mov eax, 0xffffffff", "lea rcx, [eax + 2]", "shl ecx, 3", "lea rax, [rip + {table}]",
+        "sub rsp, 8", "call [rax + rcx]", "add rsp, 8", "ret",
+    ] (table = sym TABLE);
+}
+
+fn main() {
+    let entries: [(&str, measure::Entry); 26] = [
+        ("call_4096", call_4096),
+        ("call_fixed_frame", call_fixed_frame),
+        ("call_variable_frame", call_variable_frame),
+        ("call_fixed_loop", call_fixed_loop),
+        ("call_variable_loop", call_variable_loop),
+        ("call_upward", call_upward),
+        ("call_downward", call_downward),
+        ("call_overflowing", call_overflowing),
+        ("call_returns_elsewhere", call_returns_elsewhere),
+        ("call_system_call", call_system_call),
+        ("call_limited", call_limited),
+        ("call_changed_index", call_changed_index),
+        // these would leave the table with a larger or negative number
+        ("call_half_index", |n| call_half_index(n & 7)),
+        ("call_signed_index", |n| call_signed_index(n & 7)),
+        ("call_other_flags", |n| call_other_flags(n & 3)),
+        ("call_trusting", call_trusting),
+        ("call_betrayed", call_betrayed),
+        ("call_spilled", call_spilled),
+        ("call_partly_changed", call_partly_changed),
+        ("call_passes_address", call_passes_address),
+        ("call_keeps_most_bytes", call_keeps_most_bytes),
+        ("call_keeps_address", call_keeps_address),
+        ("call_keeps_high_half", |n| call_keeps_high_half(n & 7)),
+        ("call_selects_bit", call_selects_bit),
+        ("call_wraps_around", call_wraps_around),
+        // a trap on the other stack would end the measurement
+        ("call_switched", |n| n),
+    ];
+    assert_eq!(call_switched(1), 1);
+    measure::all(&entries, &[0, 1, 2, 3, 4, 5, 6, 7, 1000]);
+}

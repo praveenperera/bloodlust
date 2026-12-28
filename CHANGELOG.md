@@ -2,6 +2,10 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## Unreleased
+
+- The library of `bloodlust-checker` can bound the stack that a function uses in a finished x86-64 Linux executable. It [follows the machine code](docs/architecture.md#stack-bounds-of-an-executable) of the function and everything that it calls, and gives no bound when it cannot follow all of it. No contract or command uses this yet
+
 ## 0.3.2
 
 Faster checks, faster `Scratch` lists and cheaper budgets, and more generic library code.
