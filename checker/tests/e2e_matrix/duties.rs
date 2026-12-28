@@ -1316,6 +1316,10 @@ fn concrete_contracts_check_calls_and_generic_contracts_also_check_returned_code
         #[contract(effects())]
         pub fn table_of<T>(_: &T) -> &'static [fn(); 1] { &[now as fn()] }
         #[contract(effects())]
+        pub fn by_number<const N: usize>() -> fn() { now as fn() }
+        #[contract(effects())]
+        pub fn by_lifetime<'a>(_: &'a u8) -> fn() { now as fn() }
+        #[contract(effects())]
         pub fn object() -> &'static &'static dyn Act { &(&Host as &dyn Act) }
         #[contract(effects())]
         pub fn object_of<T>(_: &T) -> &'static &'static dyn Act { &(&Host as &dyn Act) }
@@ -1333,6 +1337,8 @@ fn concrete_contracts_check_calls_and_generic_contracts_also_check_returned_code
     let names = [
         "table",
         "table_of<T>",
+        "by_number<const N>",
+        "by_lifetime",
         "object",
         "object_of<T>",
         "call_table",
@@ -1358,10 +1364,10 @@ fn concrete_contracts_check_calls_and_generic_contracts_also_check_returned_code
             finding["code"] == "BL101" && finding["violation"]["service"] == "clock"
         });
         match result["path"].as_str().unwrap() {
-            "crate::table" | "crate::object" => {
+            "crate::table" | "crate::object" | "crate::by_lifetime" => {
                 assert_eq!(result["verdict"], "pass", "{}", checked.stderr)
             }
-            "crate::table_of<T>" | "crate::object_of<T>" => {
+            "crate::table_of<T>" | "crate::object_of<T>" | "crate::by_number<const N>" => {
                 assert!(uses_clock, "{}", checked.stderr)
             }
             "crate::call_table"
