@@ -19,7 +19,7 @@ use super::{
     state::{CALLEE_SAVED, State},
     step::{Exit, Outside},
     value::{Place, StackAddress, Symbol, Value},
-    walk::{End, Stuck, Walk},
+    walk::{End, Path, Stuck, Walk},
 };
 use crate::{
     graph::SourceLocation,
@@ -197,12 +197,39 @@ pub struct PanicReader<'image, 'data> {
     limit: usize,
 }
 
+/// Evidence that some path returns
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Returns {
+    Never,
+    Assumed,
+    Seen,
+    Both,
+}
+
+impl Returns {
+    fn on(path: Path) -> Self {
+        match path {
+            Path::Direct => Self::Seen,
+            Path::AfterGap => Self::Both,
+            Path::Assumed { .. } => Self::Assumed,
+        }
+    }
+
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Never, r) | (r, Self::Never) => r,
+            (a, b) if a == b => a,
+            _ => Self::Both,
+        }
+    }
+}
+
 /// Function of the file, with the result of its last visit
 #[derive(Debug)]
 struct Function {
     /// Whether some path may return. A function that calls itself starts without one, and each path
     /// that is found makes its callers wait for another visit
-    returns: bool,
+    returns: Returns,
     /// Registers of the caller that every return gives back
     preserved: Vec<Register>,
     /// Whether a call can change a saved argument in the caller's frame
@@ -211,8 +238,16 @@ struct Function {
     callers: BTreeSet<u64>,
     /// Calls that remain possible under the caller's obligations
     calls: BTreeMap<Call, Arguments>,
-    gap: Option<(u64, GapReason)>,
+    gap: Option<Stop>,
     code: BTreeSet<u64>,
+}
+
+#[derive(Debug)]
+struct Stop {
+    /// Prefer the gap in the callee to one caused by losing a register there
+    after_gap: bool,
+    address: u64,
+    reason: GapReason,
 }
 
 /// Call of a known function, or a jump to the start of a panic
@@ -264,7 +299,7 @@ impl Lines {
 impl Default for Function {
     fn default() -> Self {
         Self {
-            returns: false,
+            returns: Returns::Never,
             preserved: CALLEE_SAVED.to_vec(),
             uses_memory: false,
             callers: BTreeSet::new(),
@@ -284,21 +319,33 @@ impl Function {
         }
     }
 
-    fn note(&mut self, address: u64, reason: GapReason) {
-        // unfinished paths can return without giving back any known register values
-        self.returns = true;
+    /// An unfinished path can return without giving back any known register values
+    fn unfinished(&mut self) {
+        self.returns = self.returns.join(Returns::Assumed);
         self.preserved.clear();
-        self.gap_at(address, reason);
     }
 
-    fn gap_at(&mut self, address: u64, reason: GapReason) {
-        if self.gap.as_ref().is_none_or(|(known, _)| address < *known) {
-            self.gap = Some((address, reason));
+    fn note(&mut self, address: u64, reason: GapReason, after_gap: bool) {
+        self.unfinished();
+        self.gap_at(address, reason, after_gap);
+    }
+
+    fn gap_at(&mut self, address: u64, reason: GapReason, after_gap: bool) {
+        if self
+            .gap
+            .as_ref()
+            .is_none_or(|old| (after_gap, address) < (old.after_gap, old.address))
+        {
+            self.gap = Some(Stop {
+                after_gap,
+                address,
+                reason,
+            });
         }
     }
 
-    fn give_back(&mut self, state: &State) {
-        self.returns = true;
+    fn give_back(&mut self, state: &State, returns: Returns) {
+        self.returns = self.returns.join(returns);
         self.preserved
             .retain(|&register| state.is_restored(register));
     }
@@ -372,7 +419,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     fn follow(&mut self, start: u64) {
         let mut found = Function::default();
         if self.followed >= self.limit {
-            found.note(start, GapReason::Limit);
+            found.note(start, GapReason::Limit, false);
             return self.learn(start, found, BTreeSet::new());
         }
         self.nested += 1;
@@ -387,7 +434,9 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         while let Some(end) = walk.advance() {
             match end {
                 Ok(end) => self.end(start, &mut found, &mut walk, end),
-                Err(Stuck { address, reason }) => found.note(address, reason),
+                Err(Stuck { address, reason }) => {
+                    found.note(address, reason, walk.path() != Path::Direct)
+                }
             }
         }
         self.nested -= 1;
@@ -399,7 +448,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     /// Replaces the result of a function, and gives up the promises that no longer hold
     fn learn(&mut self, start: u64, found: Function, code: BTreeSet<u64>) {
         let known = self.functions.get_mut(&start).expect("inserted before");
-        let returns = known.returns || found.returns;
+        let returns = known.returns.join(found.returns);
         let uses_memory = known.uses_memory || found.uses_memory || found.gap.is_some();
         let mut preserved = known.preserved.clone();
         preserved.retain(|register| found.preserved.contains(register));
@@ -424,6 +473,15 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             next,
             exit,
         } = end;
+        let after_gap = walk.path() != Path::Direct;
+        let assume_return = |walk: &mut Walk<'_, '_>, found: &mut Function, state| {
+            if let Some(end) = self.image.code_end(address) {
+                walk.assume_return(next, end, state);
+            } else {
+                // no range does not mean that the call is the last instruction
+                found.unfinished();
+            }
+        };
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
@@ -441,11 +499,11 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             }
             Exit::Call(callees, mut after) => {
                 if let Err(reason) = callee_start(&after) {
-                    return found.note(address, reason);
+                    return found.note(address, reason, after_gap);
                 }
                 let arguments = self.arguments(&after);
                 let mut kept = CALLEE_SAVED.to_vec();
-                let mut comes_back = false;
+                let mut returns = Returns::Never;
                 let mut uses_memory = false;
                 for callee in callees {
                     if self.excluded == Some((start, callee)) {
@@ -459,29 +517,36 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                     let summary = self.functions.get_mut(&callee).expect("just followed");
                     summary.callers.insert(start);
                     // a function that never returns says nothing about later code
-                    if summary.returns {
-                        comes_back = true;
+                    if summary.returns != Returns::Never {
+                        returns = returns.join(summary.returns);
                         uses_memory |= summary.uses_memory;
                         kept.retain(|register| summary.preserved.contains(register));
                     }
                 }
-                if comes_back {
+                if returns != Returns::Never {
                     let preserved = |register| kept.contains(&register);
                     if uses_memory {
                         after.call(address, preserved);
                     } else {
                         after.call_registers_only(address, preserved);
                     }
-                    walk.resume(next, after);
+                    if returns == Returns::Assumed {
+                        assume_return(walk, found, after);
+                    } else {
+                        if returns == Returns::Both {
+                            walk.mark_gap();
+                        }
+                        walk.resume(next, after);
+                    }
                 }
             }
             Exit::Outside(outside) => {
-                if !outside
+                let known = outside
                     .import
                     .as_ref()
-                    .is_some_and(|import| is_known(import, &self.image.callbacks))
-                {
-                    found.gap_at(address, outside.reason());
+                    .is_some_and(|import| is_known(import, &self.image.callbacks));
+                if !known {
+                    found.gap_at(address, outside.reason(), after_gap);
                 }
                 let import = outside.import.as_ref();
                 if import.is_some_and(|import| FINAL.contains(&&*import.name)) {
@@ -493,21 +558,30 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 } = outside;
                 if !is_call {
                     // the target returns to the caller of this function
-                    if state.stack_pointer() == Some(StackAddress::ENTRY) {
-                        found.give_back(&state);
+                    if state.stack_pointer() != Some(StackAddress::ENTRY) {
+                        found.note(address, GapReason::UnbalancedReturn, after_gap);
                     } else {
-                        found.note(address, GapReason::UnbalancedReturn);
+                        let returns = if known {
+                            Returns::on(walk.path())
+                        } else {
+                            Returns::Assumed
+                        };
+                        found.give_back(&state, returns);
                     }
                     return;
                 }
                 if let Err(reason) = callee_start(&state) {
-                    return found.note(address, reason);
+                    return found.note(address, reason, after_gap);
                 }
                 state.call(address, |_| true);
-                walk.resume(next, state);
+                if known {
+                    walk.resume(next, state);
+                } else {
+                    assume_return(walk, found, state);
+                }
             }
-            Exit::Return(state) => found.give_back(&state),
-            Exit::Stop => found.gap_at(address, GapReason::Trap),
+            Exit::Return(state) => found.give_back(&state, Returns::on(walk.path())),
+            Exit::Stop => found.gap_at(address, GapReason::Trap, after_gap),
         }
     }
 
@@ -592,18 +666,19 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         for start in &reached {
             code.extend(&self.functions[start].code);
         }
-        let gap = reached.iter().find_map(|&start| {
-            let (address, reason) = self.functions[&start].gap.as_ref()?;
-            Some(Gap {
-                reason: reason.clone(),
-                address: *address,
-                path: self.names(&trail(&parents, start), start, *address),
-            })
-        });
+        let gap = reached
+            .iter()
+            .filter_map(|&start| Some((start, self.functions[&start].gap.as_ref()?)))
+            .min_by_key(|(_, stop)| stop.after_gap)
+            .map(|(start, stop)| Gap {
+                reason: stop.reason.clone(),
+                address: stop.address,
+                path: self.names(&trail(&parents, start), start, stop.address),
+            });
 
         let is_last = |call: Call| {
             self.starts.contains_key(&call.callee)
-                || !self.functions[&call.callee].returns
+                || self.functions[&call.callee].returns == Returns::Never
                     && ways.distances.contains_key(&call.callee)
         };
         let (order, parents) = self.order(entry, |call| !is_last(call));
@@ -858,8 +933,58 @@ fn trail(parents: &Parents, mut start: u64) -> Vec<(u64, Call)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, GapReason, PanicAnswer, PanicReader};
-    use crate::machine::image::test_support::executable;
+    use super::{BTreeMap, GapReason, PanicAnswer, PanicReader, Returns};
+    use crate::machine::image::test_support::{executable, framed};
+
+    #[test]
+    fn an_assumed_tail_return_stays_assumed() {
+        // the call at 1 ends exactly where the unrelated function at 6 starts
+        #[rustfmt::skip]
+        let bytes = [
+            0x50, 0xe8, 9, 0, 0, 0,       // 0: push rax, call guard
+            0x48, 0x83, 0xe4, 0xf0,       // 6: and rsp, -16
+            0xe8, 17, 0, 0, 0,            // 10: call panic
+            0x50, 0xe8, 4, 0, 0, 0,       // 15: guard pushes rax and calls exit
+            0x58, 0xeb, 0x00,             // 21: pop rax, jump to the leaf
+            0xc3,                         // 24: ret
+            0xb8, 231, 0, 0, 0, 0x0f, 5,  // 25: mov eax, 231, syscall
+        ];
+        let image = framed(&bytes, [(0, 6), (6, 15), (15, 24), (24, 25)]);
+        let starts = BTreeMap::from([(32, "panic".into())]);
+        let mut reader = PanicReader::new(&image, &starts);
+        let (answer, code) = reader.answer(0);
+        assert!(
+            matches!(&answer, PanicAnswer::Unknown(gap)
+            if gap.reason == GapReason::Instruction("syscall".into())),
+            "{answer:?}"
+        );
+        assert!(code.contains(&24) && !code.contains(&6), "{code:?}");
+        assert_eq!(reader.functions[&15].returns, Returns::Assumed);
+        assert_eq!(reader.functions[&0].returns, Returns::Never);
+    }
+
+    #[test]
+    fn an_assumed_path_follows_only_the_taken_branch_at_the_end() {
+        #[rustfmt::skip]
+        let image = framed(&[
+            0x50, 0xe8, 16, 0, 0, 0,     // 0: push rax, call raw
+            0x75, 5,                     // 6: jne 13, no fallthrough into the next function
+            0xe8, 11, 0, 0, 0,           // 8: unrelated call to panic
+            0xb8, 20, 0, 0, 0, 0xff, 0xe0, // 13: mov eax, 20, jmp rax
+            0x58, 0xc3,                  // 20: pop rax, ret, without a frame record
+            0x0f, 5,                     // 22: syscall
+        ], [(0, 8), (8, 13), (13, 20)]);
+        let starts = BTreeMap::from([(24, "panic".into())]);
+        let mut reader = PanicReader::new(&image, &starts);
+        let (answer, code) = reader.answer(0);
+        assert!(
+            matches!(&answer, PanicAnswer::Unknown(gap)
+            if gap.reason == GapReason::Instruction("syscall".into())),
+            "{answer:?}"
+        );
+        assert!(code.contains(&21) && !code.contains(&8), "{code:?}");
+        assert_eq!(reader.functions[&0].returns, Returns::Assumed);
+    }
 
     #[test]
     fn each_entry_has_its_own_limit() {

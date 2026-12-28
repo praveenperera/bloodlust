@@ -771,7 +771,7 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | transitive | transitive | transitive | transitive |
 | `foldhash` | 0.2.0 | Zlib |  |  | transitive |  |
 | `generic-array` | 0.14.7 | MIT |  | transitive |  |  |
-| `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
+| `gimli` | 0.34.1 | MIT OR Apache-2.0 |  | direct |  | transitive |
 | `hashbrown` | 0.17.2 | MIT OR Apache-2.0 | transitive | transitive | direct | transitive |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |  |  | transitive |  |
 | `iced-x86` | 1.22.0 | MIT |  | direct |  |  |

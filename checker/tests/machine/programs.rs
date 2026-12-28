@@ -303,7 +303,7 @@ fn statement(text: &mut String, random: &mut Random, number: usize, part: u64) {
 }
 
 /// Functions per program of [`risky`], all of them entries
-pub const RISKY: usize = 40;
+pub const RISKY: usize = 41;
 
 /// Writes a program whose functions panic for some numbers, or for none
 ///
@@ -324,7 +324,7 @@ unsafe extern \"C\" { fn prctl(option: i32, value: u64) -> i32; }
 
 ",
     );
-    for number in 0..RISKY {
+    for number in 0..RISKY - 1 {
         let inline = random.pick(&["#[inline(never)]", "#[inline(never)]", "", "#[cold]"]);
         writeln!(
             text,
@@ -337,6 +337,22 @@ unsafe extern \"C\" { fn prctl(option: i32, value: u64) -> i32; }
         }
         text.push_str("    x\n}\n\n");
     }
+    // keep the same random statements and add a tail call after an unknown pointer
+    writeln!(
+        text,
+        "#[inline(never)] fn check(n: u64) -> u64 {{
+    if n == {} {{ panic!(\"after pointer\") }}
+    black_box(n)
+}}
+static mut TARGET: fn(u64) -> u64 = u64::swap_bytes;
+#[entry] #[inline(never)] fn f{}(n: u64) -> u64 {{
+    // SAFETY: only the main thread sets and calls the pointer
+    check(unsafe {{ TARGET(n) }})
+}}",
+        random.below(70),
+        RISKY - 1
+    )
+    .unwrap();
     let names = (0..RISKY)
         .map(|number| format!("(\"f{number}\", f{number})"))
         .collect::<Vec<_>>();
@@ -344,6 +360,8 @@ unsafe extern \"C\" { fn prctl(option: i32, value: u64) -> i32; }
         text,
         "fn main() {{
     let functions: [(&str, fn(u64) -> u64); {RISKY}] = [{}];
+    // SAFETY: no other thread uses the pointer
+    unsafe {{ TARGET = black_box(std::convert::identity) }};
     let name = std::env::args().nth(1).unwrap();
     let (_, function) = functions.iter().find(|(known, _)| *known == name).unwrap();
     unsafe {{ prctl(4, 0) }};

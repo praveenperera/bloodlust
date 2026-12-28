@@ -27,6 +27,7 @@ pub struct Walk<'image, 'data> {
     visited: BTreeMap<u64, BTreeSet<StackAddress>>,
     /// Instruction to go on with before any other block
     current: Option<(u64, State)>,
+    path: Path,
     /// Blocks that were followed, counting each round of a loop
     pub followed: usize,
     /// Most of these blocks
@@ -53,7 +54,15 @@ pub struct Stuck {
 /// Start of a block, where the stack pointer belongs to the position
 ///
 /// A loop that moves the stack pointer is therefore followed round by round
-type Position = (u64, StackAddress);
+type Position = (u64, StackAddress, Path);
+
+/// How the reader got here. Only an assumed return limits the code it can follow
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Path {
+    Direct,
+    AfterGap,
+    Assumed { end: Option<u64> },
+}
 
 struct Block {
     state: State,
@@ -77,6 +86,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             waiting: BTreeSet::new(),
             visited: BTreeMap::new(),
             current: None,
+            path: Path::Direct,
             followed: 0,
             limit,
             code: BTreeSet::new(),
@@ -101,6 +111,24 @@ impl<'image, 'data> Walk<'image, 'data> {
         self.current = Some((address, state));
     }
 
+    /// Follows a possible return only where the file still shows code of the caller
+    pub fn assume_return(&mut self, next: u64, end: u64, state: State) {
+        if next < end {
+            self.path = Path::Assumed { end: Some(end) };
+            self.resume(next, state);
+        }
+    }
+
+    /// A callee with a gap can also have an observed return on another path
+    pub fn mark_gap(&mut self) {
+        self.path = self.path.max(Path::AfterGap);
+    }
+
+    /// How the current block was reached
+    pub fn path(&self) -> Path {
+        self.path
+    }
+
     /// Follows the next straight piece of code, or returns nothing when all are done
     ///
     /// Without [`Self::enter`] or [`Self::resume`], nothing after the returned end is followed
@@ -109,6 +137,7 @@ impl<'image, 'data> Walk<'image, 'data> {
             Some(current) => current,
             None => {
                 let position = self.waiting.pop_first()?;
+                self.path = position.2;
                 if let Err(stuck) = self.count(position) {
                     self.waiting.clear();
                     return Some(Err(stuck));
@@ -120,7 +149,7 @@ impl<'image, 'data> Walk<'image, 'data> {
         Some(self.straight(address, state))
     }
 
-    fn count(&mut self, (address, stack_pointer): Position) -> Result<(), Stuck> {
+    fn count(&mut self, (address, stack_pointer, _): Position) -> Result<(), Stuck> {
         let reason = GapReason::Limit;
         if self.followed == self.limit {
             return Err(Stuck { address, reason });
@@ -137,10 +166,17 @@ impl<'image, 'data> Walk<'image, 'data> {
 
     fn straight(&mut self, start: u64, mut state: State) -> Result<End, Stuck> {
         let stuck = |address, reason| Stuck { address, reason };
-        let code = self
+        let mut code = self
             .image
             .code(start)
             .ok_or_else(|| stuck(start, GapReason::InvalidCode))?;
+        let limit = match self.path {
+            Path::Assumed { end } => end,
+            _ => None,
+        };
+        if let Some(end) = limit {
+            code = &code[..code.len().min(end.saturating_sub(start) as usize)];
+        }
         let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
         let mut other_decoder = Decoder::with_ip(64, code, start, DecoderOptions::AMD);
         loop {
@@ -155,13 +191,16 @@ impl<'image, 'data> Walk<'image, 'data> {
                 return Err(stuck(address, unsupported(&instruction)));
             }
             self.code.insert(address);
-            let flow = self.machine.run(&instruction, state);
+            // the taken branch has a target even when the next byte is outside this function
+            let next = instruction.next_ip();
+            let fallthrough = (limit != Some(next)).then_some(next);
+            let flow = self.machine.run(&instruction, state, fallthrough);
             match flow.map_err(|reason| stuck(address, reason))? {
                 Flow::Next(next) => state = next,
                 Flow::Leave(exit) => {
                     return Ok(End {
                         address,
-                        next: instruction.next_ip(),
+                        next,
                         exit,
                     });
                 }
@@ -174,7 +213,14 @@ impl<'image, 'data> Walk<'image, 'data> {
         let Some(stack_pointer) = state.stack_pointer() else {
             unreachable!("every instruction that loses the stack pointer is refused");
         };
-        let position = (address, stack_pointer);
+        // a tail jump changes the range but cannot turn an assumed return into an observed one
+        let path = match self.path {
+            Path::Assumed { .. } => Path::Assumed {
+                end: self.image.code_end(address),
+            },
+            path => path,
+        };
+        let position = (address, stack_pointer, path);
         match self.blocks.entry(position) {
             btree_map::Entry::Vacant(entry) => {
                 entry.insert(Block { state, rounds: 0 });

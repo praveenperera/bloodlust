@@ -288,6 +288,14 @@ fn generated_functions_with_a_pass_never_panic() {
                     let built = workspace.compile(&name, &path, FLAGS[kind]);
                     let answers = built.panics();
                     assert_eq!(answers.len(), programs::RISKY);
+                    if kind == 2 {
+                        let tail = &answers[&format!("f{}", programs::RISKY - 1)].answer;
+                        assert!(
+                            matches!(tail, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                            if gap.reason == GapReason::IndirectCall),
+                            "{name}: {tail:?}"
+                        );
+                    }
                     let count = require_no_wrong_pass(&built, &answers);
                     started.fetch_add(count, Ordering::Relaxed);
                     for panic in answers.values() {
@@ -778,4 +786,222 @@ fn indirect_function_in_the_program() {
         matches!(answer, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Import("sinf".into())),
         "{answer:?}"
     );
+}
+
+#[test]
+fn an_unfinished_call_at_the_end_of_a_function() {
+    let mut text = String::from(
+        r#"
+use std::{arch::asm, hint::black_box};
+#[repr(align(64))] struct Wide([u64; 8]);
+#[inline(never)] fn leave(code: u64) -> ! {
+    unsafe { asm!("syscall", in("rax") 231u64, in("rdi") code, options(noreturn)) }
+}
+"#,
+    );
+    let mut mains = String::new();
+    for index in 0..16 {
+        let body = (0..index)
+            .map(|k| format!("n = (n ^ {}).rotate_left({});", 3 + k * 7, k + 1))
+            .collect::<String>();
+        text += &format!(
+            r#"
+#[entry] #[inline(never)] fn guarded_{index:02}(mut n: u64) -> u64 {{
+    if n == 3 {{ leave(n) }}
+    {body}
+    n
+}}
+#[entry] #[inline(never)] fn guarded_{index:02}_unrelated(n: u64) -> u64 {{
+    let wide = black_box(Wide([n; 8]));
+    if wide.0[3] == 7 {{ panic!("unrelated {index}") }}
+    n ^ {index}
+}}
+"#
+        );
+        mains += &format!(
+            "black_box(guarded_{index:02}(black_box(1))); black_box(guarded_{index:02}_unrelated(black_box(1)));"
+        );
+    }
+    text += &format!("fn main() {{ {mains} }}");
+    let workspace = Workspace::new("guarded");
+    // in both layouts the call in guarded_15 ends where a function that can panic starts
+    for (name, flags) in [
+        ("realigned_size", &["-Copt-level=s"][..]),
+        (
+            "realigned_bfd",
+            &["-Copt-level=2", "-Clink-arg=-fuse-ld=bfd"],
+        ),
+        ("stripped", &["-Copt-level=s", "-Cstrip=symbols"]),
+    ] {
+        let built = program(&workspace, name, &text, flags);
+        let answers = built.panics();
+        for index in (0..16).rev() {
+            let guarded = format!("guarded_{index:02}");
+            let answer = &answers[&guarded].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Unknown(gap)
+                    if gap.reason == GapReason::Instruction("syscall".into())
+                        && gap.path.len() == 2
+                        && (name == "stripped" || gap.path[1] == "app::leave")),
+                "{name} {guarded}: {answer:?}"
+            );
+            let other = &answers[&format!("{guarded}_unrelated")].answer;
+            assert!(
+                matches!(other, PanicAnswer::Possible { total: 1, .. }),
+                "{other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_call_in_a_realigned_frame() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[repr(align(64))] struct Wide([u64; 8]);
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[inline(never)] fn plain(n: u64) -> u64 { black_box(n) }
+#[inline(never)] fn sometimes(n: u64) -> u64 {
+    if n == 3 { return raw(n) ^ 1 }
+    n
+}
+#[entry] #[inline(never)] fn mixed_frame(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    sometimes(n) + black_box(&wide).0[3]
+}
+#[entry] #[inline(never)] fn aligned(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    let a = raw(n);
+    if a == 5 { panic!("after raw") }
+    a + black_box(&wide).0[3]
+}
+#[entry] #[inline(never)] fn aligned_plain(n: u64) -> u64 {
+    let wide = black_box(Wide([n; 8]));
+    plain(n) + black_box(&wide).0[3]
+}
+fn main() { black_box([aligned as fn(u64) -> u64, aligned_plain, mixed_frame]); }
+"#;
+    let workspace = Workspace::new("frames");
+    for (name, strip) in [("named", "-Cstrip=none"), ("stripped", "-Cstrip=symbols")] {
+        let built = program(&workspace, name, TEXT, &["-Copt-level=2", strip]);
+        let answers = built.panics();
+        assert_eq!(answers["aligned_plain"].answer, PanicAnswer::Absent);
+        // sometimes also has an observed return. The first gap is still inside raw
+        let mixed = &answers["mixed_frame"].answer;
+        assert!(
+            matches!(mixed, PanicAnswer::Unknown(gap)
+                if gap.reason == GapReason::Instruction("syscall".into()) && gap.path.len() == 3),
+            "{strip}: {mixed:?}"
+        );
+        let answer = &answers["aligned"].answer;
+        require_line(answer, TEXT, "after raw");
+        assert!(
+            matches!(answer, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                if gap.reason == GapReason::Instruction("syscall".into()) && gap.path.len() == 2),
+            "{strip}: {answer:?}"
+        );
+        if strip == "-Cstrip=symbols" {
+            // without a frame the search ends at raw, but the gap still rules out a pass
+            let frames = section(&built.bytes, ".eh_frame");
+            let without = forge(&built, |bytes| bytes[frames].fill(0));
+            let answers = without.panics();
+            let answer = &answers["aligned"].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Unknown(gap)
+                    if gap.reason == GapReason::Instruction("syscall".into())),
+                "{answer:?}"
+            );
+            assert_eq!(answers["aligned_plain"].answer, PanicAnswer::Absent);
+        }
+    }
+}
+
+#[test]
+fn tail_calls_after_a_gap() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[inline(never)] fn check(n: u64) -> u64 { if n == 7 { panic!("in check") } black_box(n) }
+#[entry] #[inline(never)] fn call_after_syscall(n: u64) -> u64 { check(raw(n)) ^ 1 }
+#[entry] #[inline(never)] fn tail_after_syscall(n: u64) -> u64 { check(raw(n)) }
+#[entry] #[inline(never)] fn tail_after_pointer(f: fn(), n: u64) -> u64 { f(); check(n) }
+fn main() { black_box((call_after_syscall(1), tail_after_syscall(1), tail_after_pointer(|| {}, 1))); }
+"#;
+    let workspace = Workspace::new("tail");
+    for (name, strip) in [
+        ("tail", "-Cstrip=none"),
+        ("tail-stripped", "-Cstrip=symbols"),
+    ] {
+        let built = program(&workspace, name, TEXT, &["-Copt-level=2", strip]);
+        let answers = built.panics();
+        for (entry, reason) in [
+            (
+                "call_after_syscall",
+                GapReason::Instruction("syscall".into()),
+            ),
+            (
+                "tail_after_syscall",
+                GapReason::Instruction("syscall".into()),
+            ),
+            ("tail_after_pointer", GapReason::IndirectCall),
+        ] {
+            let answer = &answers[entry].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Possible { total: 1, gap: Some(gap), .. }
+                if gap.reason == reason),
+                "{name} {entry}: {answer:?}"
+            );
+            require_line(answer, TEXT, "in check");
+        }
+    }
+}
+
+#[test]
+fn places_without_unwind_tables() {
+    const TEXT: &str = r#"
+use std::{arch::asm, hint::black_box};
+#[inline(never)] fn raw(n: u64) -> u64 {
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+#[entry] #[unsafe(no_mangle)] #[inline(never)] fn two(n: u64) -> u64 {
+    if n == 7 { panic!("one") }
+    let d = 100 / black_box(n);
+    raw(n) ^ d
+}
+#[entry] #[inline(never)] fn outer(n: u64) -> u64 {
+    let a = two(n);
+    if a == 9 { panic!("three") }
+    a ^ 2
+}
+fn main() { black_box(outer(1)); }
+"#;
+    let workspace = Workspace::new("no-tables");
+    let flags = ["-Copt-level=2", "-Cpanic=abort", "-Cforce-unwind-tables=no"];
+    let built = program(&workspace, "no-tables", TEXT, &flags);
+    // even if only outer has a known size, the call of two is not itself a panic
+    let file = object::File::parse(&*built.bytes).unwrap();
+    let two = file.symbol_by_name("two").unwrap();
+    let size = section(&built.bytes, ".symtab").start + 24 * two.index().0 + 16;
+    let unsized_two = forge(&built, |bytes| bytes[size..size + 8].fill(0));
+    for program in [&built, &unsized_two] {
+        let answers = program.panics();
+        for (name, expected) in [("outer", 3), ("two", 2)] {
+            let answer = &answers[name].answer;
+            assert!(
+                matches!(answer, PanicAnswer::Possible { sites, total, gap: Some(gap) }
+                if *total == expected && sites.len() == expected && gap.reason == GapReason::Instruction("syscall".into())),
+                "{name}: {answer:?}"
+            );
+            for line in ["one", "100 /", "three"].into_iter().take(expected) {
+                require_line(answer, TEXT, line);
+            }
+        }
+    }
 }
