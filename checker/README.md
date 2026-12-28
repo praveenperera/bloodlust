@@ -17,7 +17,7 @@ The command uses `cargo check`. A [private cache](https://github.com/praveenpere
 
 With a reviewed `expect.json`, run `cargo bloodlust enable` to show violations and unknowns as compiler errors during `cargo check`. Run `cargo bloodlust disable` to remove the project setting.
 
-Automatic checks use Linux `/proc` to read the initial environment of the parent Cargo process. If access is restricted, use `cargo bloodlust check`. Put shared environment settings in the workspace root configuration so both builds see them. Run `cargo bloodlust check` after `cargo fix`, which skips automatic checks. The next `cargo check` can pass without a check until a source file changes.
+Automatic checks use Linux `/proc` to read the initial environment of the parent Cargo process. If access is restricted, use `cargo bloodlust check`. Put shared environment settings in the workspace root configuration so both builds see them. `cargo fix` skips automatic checks, and the next `cargo check` can then pass without a check. Prevent that with `cargo fix --config 'build.rustc-workspace-wrapper=""'`, or run `cargo bloodlust check` afterwards.
 
 Build scripts can set `LD_LIBRARY_PATH` for the crate. Bloodlust locates its compiler libraries separately. Leave [compiler settings and package identity](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#environment-and-cargo-configuration) to Cargo and Bloodlust.
 
