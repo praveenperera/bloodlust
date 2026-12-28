@@ -6,7 +6,7 @@ use rustc_middle::{
         Body, Operand,
         interpret::{GlobalAlloc, alloc_range},
     },
-    ty::Instance,
+    ty::{self, Instance},
 };
 
 impl<'tcx> BodyVisit<'_, 'tcx> {
@@ -34,12 +34,22 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
         let ty = self
             .instantiate(receiver.ty(&body.local_decls, tcx))?
             .builtin_deref(true)?;
-        let adt = ty.ty_adt_def()?;
-        let index = adt
+        let ty::Adt(adt, args) = *ty.kind() else {
+            return None;
+        };
+        let (index, inner) = adt
             .non_enum_variant()
             .fields
             .iter()
-            .position(|f| f.name.as_str() == field)?;
+            .enumerate()
+            .find(|(_, f)| f.name.as_str() == field)?;
+        let function = if field == "data" {
+            // LazyLock<T, F> stores F in its data union
+            args.type_at(1)
+        } else {
+            tcx.try_normalize_erasing_regions(env, inner.ty(tcx, args))
+                .ok()?
+        };
         let layout = tcx.layout_of(env.as_query_input(ty)).ok()?;
         let (provenance, offset) = value
             .try_eval_scalar(tcx, env)?
@@ -75,7 +85,12 @@ impl<'tcx> BodyVisit<'_, 'tcx> {
             .ok()?;
         let (provenance, offset) = pointer.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
-            GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
+            GlobalAlloc::Function { instance }
+                if offset.bytes() == 0
+                    && super::stored::compatible(tcx, env, instance, function) =>
+            {
+                Some(instance)
+            }
             // only the start of a function identifies the initializer
             GlobalAlloc::Function { .. }
             | GlobalAlloc::Static(_)

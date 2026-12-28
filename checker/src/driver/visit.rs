@@ -12,6 +12,8 @@ mod constants;
 mod initializers;
 #[path = "visit/shapes.rs"]
 mod shapes;
+#[path = "visit/stored.rs"]
+mod stored;
 #[path = "visit/tables.rs"]
 mod tables;
 #[path = "visit/variation.rs"]
@@ -736,12 +738,20 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     fn callee(&self, body: &Body<'tcx>, func: &Operand<'tcx>) -> Callee<'tcx> {
         let ty = func.ty(&body.local_decls, self.walker.tcx);
         match self.instantiate(ty) {
-            Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func) {
+            Some(ty) if ty.is_fn_ptr() => match self.constant_function(body, func, ty) {
                 Some(instance) => Callee::Known(instance),
                 None if let Some(Definition::Constant(c)) = trace(body, func)
                     && let Some(value) = self.instantiate(c.const_)
                     && let Some(targets) = self.walker.constant_returns(self.context, value)
-                    && !targets.is_empty() =>
+                    && !targets.is_empty()
+                    && targets.iter().all(|target| {
+                        stored::compatible(
+                            self.walker.tcx,
+                            self.walker.env(self.context),
+                            *target,
+                            ty,
+                        )
+                    }) =>
                 {
                     Callee::pointers(targets)
                 }
@@ -831,6 +841,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         &self,
         body: &Body<'tcx>,
         pointer: &Operand<'tcx>,
+        ty: Ty<'tcx>,
     ) -> Option<Instance<'tcx>> {
         let tcx = self.walker.tcx;
         let env = self.walker.env(self.context);
@@ -873,7 +884,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         };
         let (provenance, offset) = value.to_pointer(&tcx).into_raw_parts();
         match tcx.global_alloc(provenance?.alloc_id()) {
-            GlobalAlloc::Function { instance } if offset.bytes() == 0 => Some(instance),
+            GlobalAlloc::Function { instance }
+                if offset.bytes() == 0 && stored::compatible(tcx, env, instance, ty) =>
+            {
+                Some(instance)
+            }
             // only the start of a function proves a direct call target
             GlobalAlloc::Function { .. }
             | GlobalAlloc::Static(_)

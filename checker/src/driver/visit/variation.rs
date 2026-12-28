@@ -309,6 +309,8 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
 pub(in crate::driver) enum Storage {
     /// Every reachable byte keeps its first value
     Fixed,
+    /// An address lies outside a pointer field of the declared type
+    UnknownView,
     /// The program can change it
     Mutable(String),
     /// Another language defines it
@@ -395,6 +397,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 .storage(self.walker.env(self.context), value, constant.span)
             {
                 Some(Storage::Fixed) => {}
+                Some(Storage::UnknownView) => self.missing_source(
+                    UnknownReason::UnsupportedOperation,
+                    format!("pointer in constant `{raw}`"),
+                    site,
+                ),
                 Some(Storage::Mutable(name)) => self.expose(Exposure::Shared, name, site),
                 Some(Storage::Foreign(name)) => {
                     self.missing_source(UnknownReason::RawFfi, name, site);
@@ -521,7 +528,7 @@ impl<'tcx> Walker<'tcx> {
             Const::Val(value, _) => Some(value),
             Const::Ty(..) | Const::Unevaluated(..) => value.eval(self.tcx, env, span).ok(),
         };
-        match evaluated {
+        let storage = match evaluated {
             Some(ConstValue::Scalar(Scalar::Ptr(pointer, _))) => {
                 Some(self.behind(pointer.provenance.alloc_id()))
             }
@@ -532,7 +539,14 @@ impl<'tcx> Walker<'tcx> {
                 Some(Storage::Fixed)
             }
             None => is_fixed(self.tcx, env, value.ty()).then_some(Storage::Fixed),
+        }?;
+        if matches!(storage, Storage::Fixed)
+            && let Some(evaluated) = evaluated
+            && !super::stored::matches(self.tcx, env, value.ty(), evaluated)
+        {
+            return Some(Storage::UnknownView);
         }
+        Some(storage)
     }
 
     fn behind(&mut self, first: AllocId) -> Storage {
@@ -602,7 +616,6 @@ fn is_fixed<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool
             ty::FnDef(..) => {}
             ty::Tuple(fields) => pending.extend(fields.iter()),
             ty::Array(inner, _) | ty::Slice(inner) | ty::Pat(inner, _) => pending.push(inner),
-            ty::Ref(_, inner, mutability) if mutability.is_not() => pending.push(inner),
             ty::Adt(adt, args) if !adt.is_union() && !adt.is_unsafe_cell() => {
                 for field in adt.all_fields() {
                     let field = field.ty(tcx, args);

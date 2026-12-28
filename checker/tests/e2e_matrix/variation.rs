@@ -17,6 +17,61 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::constant_links", Area::Variation),
+    holds("crate::memory::constant_safe", Area::Variation),
+    breaks(
+        "crate::memory::constant_cast",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "unsafe { DISGUISED.read() }"),
+        )],
+    ),
+    breaks(
+        "crate::memory::constant_bytes",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "pointer in constant",
+            (MEMORY, "unsafe { WORD.assume_init() }"),
+        )],
+    ),
+    breaks(
+        "crate::memory::constant_call",
+        Area::Variation,
+        &[
+            finding(
+                "BL201",
+                "function-pointer",
+                &[],
+                "call through fn(*const *const u32) -> usize",
+                (MEMORY, "CHANGED(&raw const link)"),
+            ),
+            finding(
+                "BL202",
+                "unsupported-operation (variation)",
+                &[],
+                "pointer in constant",
+                (MEMORY, "CHANGED(&raw const link)"),
+            ),
+        ],
+    ),
+    breaks(
+        "crate::memory::constant_field",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "function-pointer",
+            &[],
+            "call through fn(*const *const u32) -> usize",
+            (MEMORY, "(TABLE.1)(&raw const link)"),
+        )],
+    ),
     holds("crate::memory::wide_length", Area::Variation),
     breaks(
         "crate::memory::wide_length_from_address",

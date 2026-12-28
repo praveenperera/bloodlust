@@ -282,3 +282,65 @@ pub fn wide_union(byte: &u8) -> usize {
     // SAFETY: both words are initialized, and no slice is formed
     unsafe { view.slice }.len()
 }
+
+static ITEM: u32 = 9;
+static LINK: &u32 = &ITEM;
+const DISGUISED: *const usize = (&raw const LINK).cast();
+
+/// Reads a fixed value through two links
+#[contract(effects(), deterministic)]
+pub fn constant_links() -> u32 {
+    const LINKS: &[&u32] = &[LINK, &ITEM];
+    *LINKS[0]
+}
+
+/// Hides a pointer cast in a constant
+#[contract(effects(), deterministic)]
+pub fn constant_cast() -> usize {
+    // SAFETY: LINK occupies one initialized word with the alignment of usize
+    unsafe { DISGUISED.read() }
+}
+
+/// Keeps the address in storage with no declared pointer
+#[contract(effects(), deterministic)]
+pub fn constant_bytes() -> usize {
+    // SAFETY: the destination can hold any bit pattern
+    const WORD: MaybeUninit<usize> = unsafe { transmute(&ITEM) };
+    // SAFETY: the address fills the word
+    unsafe { WORD.assume_init() }
+}
+
+fn read_word(word: *const usize) -> usize {
+    // SAFETY: callers supply a pointer to one initialized word
+    unsafe { word.read() }
+}
+
+type ReadLink = fn(*const *const u32) -> usize;
+// SAFETY: both arguments are thin pointers and the result type is unchanged
+const CHANGED: ReadLink = unsafe { transmute::<fn(*const usize) -> usize, ReadLink>(read_word) };
+
+/// Calls an address reader through another signature
+#[contract(effects(), deterministic)]
+pub fn constant_call(value: &u32) -> usize {
+    let link = ptr::from_ref(value);
+    CHANGED(&raw const link)
+}
+
+/// Needs a known target even without the variation clause
+#[contract(effects())]
+pub fn constant_field(value: &u32) -> usize {
+    const TABLE: (u32, ReadLink) = (1, CHANGED);
+    let link = ptr::from_ref(value);
+    (TABLE.1)(&raw const link)
+}
+
+/// Widens safety and instantiates a lifetime without changing the argument
+#[contract(effects(), deterministic)]
+pub fn constant_safe(value: &u32) -> u32 {
+    fn load(value: &u32) -> u32 {
+        *value
+    }
+    const LOAD: unsafe fn(&u32) -> u32 = load;
+    // SAFETY: the target is a safe function
+    unsafe { LOAD(value) }
+}

@@ -45,7 +45,7 @@ const EXPECTED: [(Area, usize); 18] = [
     (Area::Features, 23),
     (Area::Rust101, 33),
     (Area::Maps, 63),
-    (Area::Variation, 273),
+    (Area::Variation, 279),
     (Area::Waiting, 93),
     (Area::Generic, 27),
 ];
