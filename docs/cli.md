@@ -286,8 +286,9 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `features` lists exactly the features that are enabled in the package, including `default`
 - `roots` lists every function with a contract. It can be empty only with `must_finish`
 - `must_finish` lists the types that the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) follows, such as `["bloodlust::linear::Duty"]`. A crate without such a check leaves the field out, and an empty list is an error
-- `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
+- `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`. Use `null` for conditions alone and `[]` to exclude services
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}`, `no_block` is `{"kind": "no-block"}` and `budget(stack = 256)` is `{"kind": "stack", "limit": 256}`
+- A condition has a kind and its normalized expression, for example `{"kind":"requires","text":"n > 0"}` or `{"kind":"ensures","text":"| r | r == n"}`. An edit or removal gives `BL303`. Review the text that `inventory` writes
 
 `no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
 
@@ -299,7 +300,7 @@ Unknown fields, unknown or repeated clauses, repeated roots, repeated features a
 
 | `result` | Other fields | Status |
 |---|---|---|
-| `complete` | `schema`, `report` | 0 or 1, by `report.verdict` |
+| `complete` | `schema`, `report` | 0 or 1 for a source verdict, 2 for `run-time-only` |
 | `inventory-mismatch` | `schema`, `mismatches`, `report` | 2 |
 | `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
@@ -335,12 +336,13 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 | Clause | Requested by |
 |---|---|
-| `services` | `effects(...)`, so every contract |
+| `services` | `effects(...)` |
 | `allocation` | `no_alloc`, `no_alloc(static)`, `budget(allocations = n)`, `budget(bytes = n)` |
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
 | `no-block` | `no_block` |
 | `deterministic` | `deterministic` |
+| `requires`, `ensures` | [Input and result checks](rules-and-limits.md#conditions) |
 | `stack` | `budget(stack = n)` |
 | `no-panic` | `no_panic` |
 
@@ -357,7 +359,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget, a stack limit or `no_panic` does not change it. Until the program runs, a positive budget is a request and not a result.
+For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
 `findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
 
@@ -392,7 +394,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `inventory-mismatch` | `schema`, `targets` with `package`, `target` and `mismatches` | 2 |
 | `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
-`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, `stacks` with a result for each limit, and `panics` with one for each `no_panic`. The bound is only here and never in the expectation file, because it changes with the compiler and the code.
+`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, `stacks` with a result for each limit, and `panics` with one for each `no_panic`. The bound is only here and never in the expectation file, because it changes with the compiler and the code. Each stack result gives the entry that determined the bound or gap in `via`, either `direct` or `function-pointer`.
 
 ```json
 {

@@ -16,7 +16,10 @@ use bloodlust_checker::{
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
         UnknownReason, Variation, Waiting, analyze,
     },
-    policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
+    policy::{
+        AllocationLimits, AllocationPolicy, Conditions, Contract, Predicates, RuleId, Service,
+        ServiceSet,
+    },
     quantities::{Count, Counts, Position, Quantities},
     report::{
         DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
@@ -222,7 +225,7 @@ mod oracle {
             }
         }
 
-        evidence.retain(|violation, _| is_violated(root.contract, *violation));
+        evidence.retain(|violation, _| is_violated(&root.contract, *violation));
         for (fact, entry) in evidence
             .iter_mut()
             .map(|(v, e)| (fact(*v), e))
@@ -273,7 +276,7 @@ mod oracle {
         distances
     }
 
-    fn is_violated(contract: Contract, violation: Violation) -> bool {
+    fn is_violated(contract: &Contract, violation: Violation) -> bool {
         let is_zero = match contract.allocation {
             AllocationPolicy::Unlimited => false,
             AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
@@ -444,7 +447,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
 
     for (root, report) in graph.roots().iter().zip(&reports) {
         assert_eq!(report.path(), &root.path);
-        assert_eq!(report.declared(), root.contract);
+        assert_eq!(report.declared(), &root.contract);
 
         let found = oracle::Expected {
             services: report.inferred().effects.iter().collect(),
@@ -691,6 +694,7 @@ fn unknown(reason: UnknownReason, dimension: UnknownDimension) -> Unknown {
 
 fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
     Contract {
+        conditions: Default::default(),
         copies: None,
         steps: false,
         no_block: false,
@@ -1112,7 +1116,7 @@ fn roots_with_a_shared_helper_are_judged_separately() {
     for (n, (contract, _)) in policies.iter().enumerate() {
         let entry = sketch.node("entry");
         sketch.calls(entry, &[helper]);
-        sketch.root(&format!("crate::root{n}"), *contract, entry);
+        sketch.root(&format!("crate::root{n}"), contract.clone(), entry);
     }
     let both = sketch.node("entry");
     sketch.calls(both, &[helper, extra]);
@@ -1149,7 +1153,7 @@ fn nodes_with_the_same_label_stay_distinct() {
     sketch.calls(first, &[clean]);
     sketch.calls(second, &[clean, dirty]);
     let policy = contract(&[], AllocationPolicy::None);
-    sketch.root("crate::first", policy, first);
+    sketch.root("crate::first", policy.clone(), first);
     sketch.root("crate::second", policy, second);
 
     let reports = sketch.check();
@@ -1283,7 +1287,7 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
         sketch.calls(entry, &[operation]);
         sketch.describe(operation, leaf("support::lock", waiting));
         let open = contract(&[], AllocationPolicy::None);
-        sketch.root(&format!("crate::{name}"), open, entry);
+        sketch.root(&format!("crate::{name}"), open.clone(), entry);
         let strict = Contract {
             no_block: true,
             ..open
@@ -1344,10 +1348,10 @@ fn variation_only_matters_when_a_contract_forbids_it() {
         sketch.calls(entry, &[operation]);
         sketch.describe(operation, leaf(variation));
         let open = contract(&[], AllocationPolicy::None);
-        sketch.root(&format!("crate::{name}"), open, entry);
+        sketch.root(&format!("crate::{name}"), open.clone(), entry);
         let strict = Contract {
             deterministic: true,
-            ..open
+            ..open.clone()
         };
         sketch.root(&format!("crate::{name}_strict"), strict, entry);
         // the other clause never judges this fact
@@ -1386,7 +1390,7 @@ fn unexpanded_and_unsupported_nodes_fail_without_any_limit() {
         sketch.describe(node, NodeBody::Opaque { known, missing });
     }
     let everything = contract(&Service::ALL, AllocationPolicy::Unlimited);
-    sketch.root("crate::draw", everything, draw);
+    sketch.root("crate::draw", everything.clone(), draw);
     sketch.root("crate::stream", everything, stream);
 
     let reports = sketch.check();
@@ -1419,7 +1423,7 @@ fn a_cycle_through_every_instance_needs_no_deep_stack() {
     let last = *nodes.last().unwrap();
     sketch.analyzed(last, vec![clock("now")], vec![call(nodes[0])]);
     let policy = contract(&[], AllocationPolicy::None);
-    sketch.root("crate::first", policy, nodes[0]);
+    sketch.root("crate::first", policy.clone(), nodes[0]);
     sketch.root("crate::last", policy, last);
 
     let reports = sketch.check();
@@ -1472,7 +1476,13 @@ fn the_golden_report_is_reproduced() {
             variation: Variation::Never,
         }),
     );
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    let mut guarded = contract(&[], AllocationPolicy::None);
+    guarded.stack = Some(512);
+    guarded.no_panic = true;
+    guarded.conditions = Conditions::WithSource(
+        Predicates::Both("n > 0".parse().unwrap(), "| r | r == n".parse().unwrap()).into(),
+    );
+    sketch.root("crate::draw", guarded, draw);
     let budget = contract(&[], limited(Some(4), Some(4096)));
     sketch.root("crate::copy_frame", budget, copy);
 
@@ -1620,6 +1630,7 @@ impl Random {
         ]);
 
         Contract {
+            conditions: Default::default(),
             copies: self.pick(&[None, Some(0), Some(2)]),
             steps: self.below(2) == 0,
             no_block: self.below(2) == 0,

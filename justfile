@@ -37,7 +37,7 @@ fmt-check: (_fmt "--check")
 
 _fmt mode:
     cargo +{{ stable }} fmt --all -- {{ mode }}
-    rustfmt +{{ stable }} --edition 2024 {{ mode }} src/steps/proofs.rs tests/ui/steps.rs
+    rustfmt +{{ stable }} --edition 2024 {{ mode }} src/steps/proofs.rs tests/ui/steps.rs proofs/conditions/lib.rs
     cargo +{{ stable }} fmt --all --manifest-path fixtures/Cargo.toml -- {{ mode }}
     @just _fmt-checker {{ mode }}
     @if [ -f measure/Cargo.toml ]; then set -x; cargo +{{ stable }} fmt --all --manifest-path measure/Cargo.toml -- {{ mode }}; fi
@@ -480,6 +480,11 @@ prove-bounds: _kani-check
     fi
     bash checker/tests/bounds/verify.sh
 
+# prove guarded functions and reject wrong results, narrow domains and missing coverage
+[script]
+prove-conditions: _kani-check
+    bash proofs/conditions/prove.sh
+
 # prove all step transitions and require a counterexample for each injected fault
 [script]
 prove-steps: _kani-check
@@ -527,7 +532,7 @@ prove-steps: _kani-check
     reject steps_loan 's/self.part.used()/self.part.limit/' 'exact charge'
 
 # run every proof, which is no part of `accept` because few people have the tools
-prove: prove-checker prove-scratch prove-steps prove-bounds
+prove: prove-checker prove-scratch prove-steps prove-bounds prove-conditions
 
 # prove the scratch allocator with Kani and Lean, or only one part: code, model or mutations
 prove-scratch part="all": _stable-check

@@ -584,7 +584,7 @@ fn markers_become_roots_even_when_unused() {
     let roots = checked.0.graph.roots();
     let contract = |path: &str| {
         let root = roots.iter().find(|root| root.path.as_str() == path);
-        root.unwrap().contract
+        root.unwrap().contract.clone()
     };
     let unused = contract("crate::unused_private");
     assert_eq!(
@@ -607,6 +607,26 @@ fn markers_become_roots_even_when_unused() {
 #[test]
 fn malformed_markers_are_protocol_failures() {
     let cases = [
+        (
+            r#"schema = 2, run_time_only, alloc = "unlimited", clauses()"#,
+            "only a contract with just requires",
+        ),
+        (
+            r#"schema = 2, run_time_only, alloc = "unlimited", clauses(stack = 64, requires = "true")"#,
+            "only a contract with just requires",
+        ),
+        (
+            r#"schema = 2, run_time_only, alloc = "none", clauses(requires = "true")"#,
+            "only a contract with just requires",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(requires = "true", requires = "true")"#,
+            "field `requires` is repeated",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(ensures = "")"#,
+            "not a valid condition text",
+        ),
         (
             r#"schema = 3, effects(), alloc = "none", clauses()"#,
             "marker schema 3 is not supported",
@@ -2737,6 +2757,36 @@ fn generic_bound_on_a_different_key_or_receiver_cannot_cover_dispatch() {
             .assert(&[], false, &[UnknownReason::UnresolvedGeneric]);
     }
     checked.root("crate::named<T>").assert(&[], false, &[]);
+}
+
+#[test]
+fn tracked_coercions_keep_callback_work_and_result_drops() {
+    let checked = analyze(&marked(
+        r#"
+        struct Token;
+        impl Drop for Token { fn drop(&mut self) { std::time::Instant::now(); } }
+        #[track_caller]
+        fn work(input: &[u8]) -> Token {
+            let lock = std::sync::Mutex::new(input.to_vec());
+            drop(lock.lock().unwrap());
+            Token
+        }
+        trait Job { fn run(&self, input: &[u8]) -> Token; }
+        impl Job for () {
+            #[track_caller] fn run(&self, input: &[u8]) -> Token { work(input) }
+        }
+        #[root] fn pointer<T>(_: &T) -> fn(&[u8]) -> Token { work }
+        #[root] fn object<T>(_: &T) -> &'static dyn Job { &() }
+    "#,
+    ));
+    let reports = checked.graph_reports();
+    for path in ["crate::pointer<T>", "crate::object<T>"] {
+        let root = checked.root(path);
+        root.assert(&[Service::Clock], true, &[]);
+        assert!(root.observed().any(|o| o.fact == Fact::MayCopy), "{path}");
+        let report = reports.iter().find(|r| r.path().as_str() == path).unwrap();
+        assert!(report.inferred().may_wait, "{path}");
+    }
 }
 
 #[test]

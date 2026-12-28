@@ -161,6 +161,8 @@ Since 0.3.1, `BL104` means the checker could not fit all logical copies inside t
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 
+A `requires` or `ensures` check always has evidence `run-time` and outcome `not-run`. Review changes to the expression like other contract changes. With `effects: null` the verdict is `run-time-only`. A target with only those contracts exits 2, unless the crate-wide check found a value that must be finished. A mixed target judges only the contracts with source checks.
+
 ## Unknown and unsupported
 
 The checker follows a call through `dyn` when it can trace the reference to one concrete type in the same function, or to a direct argument from its caller. It can't trace a reference that comes from a list, a field, another function, or two places.

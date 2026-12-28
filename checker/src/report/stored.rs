@@ -140,7 +140,7 @@ impl<V> PlacedFinding<V> {
 
 /// Reads what the counts leave open. The positions repeat those in `bounds`, so that a reader of
 /// the findings needs no other field
-fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> Vec<LimitFinding> {
+fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> Vec<LimitFinding> {
     let required = bounds.findings(declared);
     // without any analysis the function itself is the place where it is missing
     let whole = || {
@@ -218,12 +218,12 @@ fn placed_limits(places: LimitPlaces) -> impl Iterator<Item = PlacedFinding<Plac
 
 impl From<RootReport> for Root {
     fn from(report: RootReport) -> Self {
-        let limits = limit_findings(&report.path, report.declared, &report.bounds);
+        let limits = limit_findings(&report.path, &report.declared, &report.bounds);
         // without counts the places are only candidates, and no finding may claim them
         let places = report
             .limits
             .clone()
-            .keep(report.bounds.findings(report.declared))
+            .keep(report.bounds.findings(&report.declared))
             .expect("attached counts have the places they need");
 
         Self {
@@ -324,7 +324,7 @@ impl TryFrom<Root> for RootReport {
             verdict: root.verdict,
         })?;
         if root.checks != report.checks()
-            || limits != limit_findings(&report.path, report.declared, &report.bounds)
+            || limits != limit_findings(&report.path, &report.declared, &report.bounds)
         {
             return Err(ReportError::DerivedFieldMismatch);
         }

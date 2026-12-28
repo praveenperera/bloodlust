@@ -197,9 +197,7 @@ fn run_program(program: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// The application and its library hold with optimization, and have no bound without it
-fn limits_that_hold(profile: Profile) -> Vec<Control> {
-    let consumer = Consumer::new("stack-holds");
+fn check_agent(consumer: &Consumer, profile: Profile) -> String {
     let checked = consumer
         .command()
         .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
@@ -215,6 +213,13 @@ fn limits_that_hold(profile: Profile) -> Vec<Control> {
         .unwrap();
     let stderr = String::from_utf8(checked.stderr).unwrap();
     assert_eq!(checked.status.code(), Some(0), "{stderr}");
+    stderr
+}
+
+/// The application and its library hold with optimization, and have no bound without it
+fn limits_that_hold(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-holds");
+    let stderr = check_agent(&consumer, profile);
     for line in [
         "pass (source only) crate::decode\n",
         "pass (source only) crate::checksum\n",
@@ -258,6 +263,290 @@ fn limits_that_hold(profile: Profile) -> Vec<Control> {
         control(profile, "library function in the application"),
         control(profile, "verify repeats the result"),
     ]
+}
+
+#[test]
+fn tracked_stack_limits_include_the_pointer_and_object_adapter() {
+    let consumer = Consumer::new("stack-adapter");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let method = "crate::{impl#0 <u64 as Reader>}::read";
+    let mut source = String::new();
+    // the seventh argument is the hidden location. The adapter needs space to pass it
+    for (name, limit, attribute, condition) in [
+        ("callback", 48, "", ", ensures(|r| r == a)"),
+        ("exact", 80, "", ", ensures(|r| r == a)"),
+        ("tracked", 48, "#[track_caller]", ""),
+        ("plain", 48, "", ""),
+    ] {
+        source.push_str(&format!(
+            r#"
+            #[contract(effects(), budget(stack = {limit}){condition})]
+            {attribute} #[inline(never)]
+            fn {name}(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {{
+                black_box(&mut [b, c, d, e, f]); a
+            }}
+        "#
+        ));
+        let mut clauses = vec![json!({"kind":"stack","limit":limit})];
+        if !condition.is_empty() {
+            clauses.push(json!({"kind":"ensures","text":"| r | r == a"}));
+        }
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":clauses
+        }));
+    }
+    roots.push(json!({
+        "path":method, "effects":[], "allocation":{"kind":"unlimited"},
+        "clauses":[{"kind":"stack","limit":48}]
+    }));
+    source.push_str(
+        r#"
+        trait Reader { fn read(&self, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64; }
+        impl Reader for u64 {
+            #[contract(effects(), budget(stack = 48))]
+            #[track_caller] #[inline(never)]
+            fn read(&self, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+                black_box(&mut [b, c, d, e, f]); *self
+            }
+        }
+        fn main() {
+            type F = fn(u64, u64, u64, u64, u64, u64) -> u64;
+            for f in [callback as F, exact, tracked, plain] {
+                assert_eq!(black_box(f)(1, 2, 3, 4, 5, 6), 1);
+            }
+            let reader: &dyn Reader = black_box(&1u64);
+            assert_eq!(black_box(reader).read(1, 2, 3, 4, 5), 1);
+    "#,
+    );
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+    let built = Request::agent(Profile::Release, "result.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    assert_eq!(run_program(&built.program), "sum 84\n");
+    let report = built.report();
+    let adapters = report
+        .targets()
+        .iter()
+        .flat_map(|target| &target.build.stack_adapters)
+        .map(|path| path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        adapters,
+        ["crate::callback", "crate::exact", "crate::tracked", method]
+    );
+    for (path, judgment, expected) in [
+        ("crate::callback", Judgment::Exceeded, 80),
+        ("crate::exact", Judgment::Pass, 80),
+        ("crate::tracked", Judgment::Exceeded, 80),
+        ("crate::plain", Judgment::Pass, 48),
+        (method, Judgment::Exceeded, 64),
+    ] {
+        let (outcome, bound) = built.root("packet-agent", path);
+        assert_eq!(outcome, judgment, "{path} {bound:?}");
+        assert!(
+            matches!(bound, StackBound::Within { bytes, .. } if bytes == expected),
+            "{path} {bound:?}"
+        );
+    }
+    let (status, verified) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, built.status);
+    for text in [&built.stderr, &verified] {
+        assert_eq!(
+            text.matches("through a function pointer").count(),
+            4,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn conditions_and_stack_limits_keep_their_own_evidence() {
+    let consumer = Consumer::new("stack-conditions");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let mut source = String::from("#[contract(requires(n > 0))] fn only(n: u64) -> u64 { n }\n");
+    roots.push(json!({
+        "path":"crate::only", "effects":null, "allocation":{"kind":"unlimited"},
+        "clauses":[{"kind":"requires","text":"n > 0"}]
+    }));
+    // a retained assertion can enter the panic hook. When both disappear, the array
+    // in the closure must still be counted, even if the closure was inlined
+    for (name, limit, pre, post, body) in [
+        ("entry", 512, "n > 0", "r == n", "n"),
+        ("exit", 512, "true", "r > 0", "n"),
+        ("fits", 512, "true", "r == n", "black_box(&mut [n; 8]); n"),
+        ("small", 1, "true", "r == n", "black_box(&mut [n; 8]); n"),
+    ] {
+        source.push_str(&format!(
+            "#[contract(effects(), budget(stack = {limit}), requires({pre}), ensures(|r| {post}))]\nfn {name}(n: u64) -> u64 {{ {body} }}\n"
+        ));
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":[{"kind":"stack","limit":limit},{"kind":"requires","text":pre},
+                       {"kind":"ensures","text":format!("| r | {post}")}]
+        }));
+    }
+    source.push_str("fn main() {\n    assert_eq!(only(entry(exit(fits(small(2))))), 2);\n");
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+
+    for profile in [Profile::Dev, Profile::Release] {
+        let summary = check_agent(&consumer, profile);
+        assert!(
+            summary.contains("run-time checks not run, 5 stack limits were not judged"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("contracts passed 6, failed 0"),
+            "{summary}"
+        );
+        let check: Value =
+            serde_json::from_slice(&fs::read(consumer.path("check.json")).unwrap()).unwrap();
+        let agent = check["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["package"] == "packet-agent")
+            .unwrap();
+        let roots = agent["outcome"]["report"]["roots"].as_array().unwrap();
+        let root = |name: &str| {
+            roots
+                .iter()
+                .find(|r| r["path"] == format!("crate::{name}"))
+                .unwrap()
+        };
+        assert_eq!(root("only")["verdict"], "run-time-only");
+        for name in ["entry", "exit", "fits", "small"] {
+            assert_eq!(root(name)["verdict"], "pass");
+            assert_eq!(
+                root(name)["checks"],
+                json!([
+                    {"clause":"services","evidence":"source","outcome":"pass"},
+                    {"clause":"stack","evidence":"executable","outcome":"not-run"},
+                    {"clause":"requires","evidence":"run-time","outcome":"not-run"},
+                    {"clause":"ensures","evidence":"run-time","outcome":"not-run"}
+                ])
+            );
+        }
+        let built = Request::agent(profile, "result.json").run(&consumer);
+        assert_eq!(built.status, Some(1), "{}", built.stderr);
+        assert_eq!(built.report().stacks().count(), 6);
+        assert_eq!(run_program(&built.program), "sum 84\n");
+        for name in ["entry", "exit"] {
+            let (outcome, bound) = built.root("packet-agent", &format!("crate::{name}"));
+            assert_eq!(outcome, Judgment::Unknown, "{name} {bound:?}");
+        }
+        if matches!(profile, Profile::Release) {
+            for (name, expected) in [("fits", Judgment::Pass), ("small", Judgment::Exceeded)] {
+                let (outcome, bound) = built.root("packet-agent", &format!("crate::{name}"));
+                assert_eq!(outcome, expected, "{}", built.stderr);
+                assert!(
+                    matches!(bound, StackBound::Within { bytes: 64.., .. }),
+                    "{bound:?}"
+                );
+            }
+            assert!(built.stderr.contains("BL109"));
+        }
+        let (status, evidence) = verify(&consumer, &built.program, &built.json);
+        assert_eq!(status, Some(1), "{evidence}");
+        assert!(evidence.contains("UNKNOWN crate::entry"), "{evidence}");
+        if matches!(profile, Profile::Release) {
+            assert!(evidence.contains("BL109"), "{evidence}");
+        }
+        let mut forged = built.result.clone();
+        forged["report"]["verdict"] = json!("run-time-only");
+        assert!(serde_json::from_value::<BuildReport>(forged).is_err());
+    }
+}
+
+#[test]
+fn conditions_count_as_panic_paths_until_removed() {
+    let consumer = Consumer::new("panic-conditions");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let roots = inventory["targets"][0]["roots"].as_array_mut().unwrap();
+    let mut source = String::new();
+    for (name, guard, clauses) in [
+        (
+            "entry",
+            "requires(n > 0)",
+            json!([{"kind":"requires","text":"n > 0"}]),
+        ),
+        (
+            "exit",
+            "ensures(|r| r > 0)",
+            json!([{"kind":"ensures","text":"| r | r > 0"}]),
+        ),
+        (
+            "elided",
+            "requires(true), ensures(|r| r == n)",
+            json!([
+                {"kind":"requires","text":"true"}, {"kind":"ensures","text":"| r | r == n"}
+            ]),
+        ),
+    ] {
+        source.push_str(&format!(
+            "#[contract(effects(), no_panic, {guard})] fn {name}(n: u64) -> u64 {{ n }}\n"
+        ));
+        let mut declared = vec![json!({"kind":"no-panic"})];
+        declared.extend_from_slice(clauses.as_array().unwrap());
+        roots.push(json!({
+            "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+            "clauses":declared
+        }));
+    }
+    source.push_str("fn main() {\n    assert_eq!(entry(exit(elided(1))), 1);\n");
+    consumer.edit(AGENT, "fn main() {\n", &source);
+    consumer.write(EXPECT, &inventory.to_string());
+
+    for profile in [Profile::Dev, Profile::Release] {
+        let summary = check_agent(&consumer, profile);
+        for name in ["entry", "exit", "elided"] {
+            assert!(
+                summary.contains(&format!("pass (source only) crate::{name}\n")),
+                "{summary}"
+            );
+        }
+        assert!(
+            summary.contains(
+                "run-time checks not run, 1 stack limit and 3 `no_panic` were not judged"
+            ),
+            "{summary}"
+        );
+        let built = Request::agent(profile, "result.json").run(&consumer);
+        assert_eq!(built.status, Some(1), "{}", built.stderr);
+        let (status, verified) = verify(&consumer, &built.program, &built.json);
+        assert_eq!(status, built.status, "{verified}");
+        for (name, condition) in [
+            ("entry", "requires(n > 0)"),
+            ("exit", "ensures(| r | r > 0)"),
+        ] {
+            let (outcome, detail) = built.panic("packet-agent", &format!("crate::{name}"));
+            assert_eq!(outcome, PanicJudgment::Finding, "{detail}");
+            for text in [&built.stderr, &verified] {
+                let heading = format!("FAIL crate::{name}\n  BL110");
+                let (_, rest) = text
+                    .split_once(&heading)
+                    .unwrap_or_else(|| panic!("{text}"));
+                assert!(
+                    rest.lines()
+                        .skip(1)
+                        .take_while(|line| line.starts_with("  "))
+                        .any(|line| line.contains(condition)),
+                    "{text}"
+                );
+            }
+        }
+        if matches!(profile, Profile::Release) {
+            let (outcome, detail) = built.panic("packet-agent", "crate::elided");
+            assert_eq!(outcome, PanicJudgment::Pass, "{detail}");
+            assert!(verified.contains("pass crate::elided\n"), "{verified}");
+        }
+    }
 }
 
 /// Every reason to withhold a pass, next to a function that has one

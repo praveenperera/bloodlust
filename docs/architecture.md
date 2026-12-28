@@ -59,6 +59,10 @@ For plain `no_alloc` and allocation or byte limits, `bloodlust-macros` always wr
 
 ### Guard and expansion
 
+For [conditions](rules-and-limits.md#conditions), the macro parses each expression once. It saves the named scalars and slice lengths before the body and checks the input. For `ensures`, a closure with the declared return type captures every normal exit. An owned argument with a destructor could have some of its fields moved into that closure and change their drop order. This is why the macro accepts only primitive scalars and references as arguments with `ensures`. A type bound checks that the result is `Copy`.
+
+The emitted code binds each scalar to a primitive type from a local import of the standard library. A user type with the same spelling fails that assignment before it can supply an operator. Conversions name both primitive types and the standard `From` trait. Slice lengths use the slice type directly. Tag checks match standard variants by value. Checked integer operations leave the whole expression with `false` on failure. The optional input helper uses the same generated expression. No guard gives the compiler an unchecked assumption.
+
 A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
 
 ```rust,ignore
@@ -178,18 +182,21 @@ One marker is added to the function. The instrumented body stays the same in bot
 
 ```text
 marker  = "#[bloodlust_check::v2(schema = 2, " effects ", " alloc ", " clauses ")]"
-effects = "effects(" [ service { ", " service } ] ")"
+effects = "run_time_only" | "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
         | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 clauses = "clauses(" [ clause { ", " clause } ] ")"
-clause  = "copies = " u64 | "steps" | "no_block"
+clause  = "copies = " u64 | "steps" | "no_block" | "deterministic"
+        | "stack = " u64 | "requires = " text | "ensures = " text
+text    = normalized expression as a Rust string literal
 u64     = unsuffixed decimal integer literal
 ```
 
 ```rust,ignore
+#[bloodlust_check::v2(schema = 2, run_time_only, alloc = "unlimited", clauses(requires = "n > 0"))]
 #[bloodlust_check::v2(schema = 2, effects(clock), alloc = "unlimited", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses())]
@@ -282,7 +289,7 @@ When the caller selects a method, the driver still checks its arguments. It foll
 
 For example, `Extend::extend` accepts an `IntoIterator`. Its `IntoIter` type implements `Iterator`. A mapper can run when the recipient calls `next`, even if `into_iter` just returns its argument. On the pinned standard library, slice iterators and chains of `map` over them use the same stored operations for stepping, folding and unchecked access. For primitive items or references to them at every step, the driver follows `next` and drop. The other operations come from the recipient. This rule checks the compiler's iterator trait and the definitions in the sysroot. It does not cover user implementations of `Iterator`.
 
-A function pointer or trait object created in a generic function or its helpers can reach caller code inside another value. The driver follows the function or the methods available through the object's vtable at the coercion. Closed helpers reached from generic definitions are therefore kept separate from the same helpers reached from concrete roots.
+A function pointer or trait object created in a generic function or its helpers can reach caller code inside another value. The driver follows the function or the methods available through the object's vtable at the coercion. It follows the compiler’s adapter when a tracked function becomes a pointer or implements an untracked trait method in that table. The adapter fixes the caller location. If the trait method itself tracks the caller, the table forwards that location. This also applies when a sized receiver selects a final blanket implementation. A direct call through a generic bound needs no such adapter. Closed helpers reached from generic definitions are therefore kept separate from the same helpers reached from concrete roots.
 
 For constant operands, associated constants and native thread-local initializers the driver follows pointers in the evaluated allocations, including other statics and the method and drop entries of vtables. It visits each allocation once per operand, so cycles terminate. For mutable storage, including a thread-local slot, it checks the initializer and also reports `handed-over` if the value can hold code. When evaluation depends on a parameter, the driver checks whether the type can hold code by walking its fields. This leaves ordinary data such as `Option<usize>` outside the callback check.
 
@@ -353,6 +360,8 @@ A rule that replaces a body hides everything in it, so each fact has its own rev
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 
+For a call to a closure with no arguments, a captured budget can also come from the caller. The driver matches the compiler’s call trait and the construction of the closure immediately before the call. It maps each field separately to its input through direct moves and reborrows. No call, write or escape can intervene. The closure used by `ensures` follows the same rule as user code. A helper that checks its result before returning cannot forward a charge to the loop. See [the limit on charge helpers](counts.md#check-every-loop).
+
 The driver also adds each recorded copy and each new budget to the graph as a fact of the body that contains the call. The search for places then works as for any other fact. These facts never decide a verdict, which follows from the counts and the step coverage alone. Relocations have no clause, so nothing looks for their places.
 
 The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. A broken limit appears in `findings` and in `checks`. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
@@ -383,12 +392,14 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `handed-over`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
 | `inline-assembly`, `unsupported-shim`, `coroutine`, `task-spawn`, `tls-init`, `unsupported-operation`, `unsupported-root` | `BL202` |
 
-An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or `all`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit, one that affects only waiting only with `no_block`, and one that affects only variation only with `deterministic`. Either way it is listed in `inferred.unknowns`.
+An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or `all`. One that can affect services fails any root that asks for source checks. One that affects only allocation fails it only under a zero limit, one that affects only waiting only with `no_block`, and one that affects only variation only with `deterministic`. Either way it is listed in `inferred.unknowns`.
 
 ### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. The optional `must_finish` lists the types of the crate-wide check, and a file with it can have no root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
+
+Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause. A stack limit always needs a service declaration. The executable verdict can only be `pass` or `fail`, even if another function in the same file has only run-time checks.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -479,7 +490,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `obligations` | Result of the [crate-wide check](#obligations): `must_finish`, `functions`, `owners`, `findings`, `open` and `outcome`, which is `pass`, `fail` or `no-owner`. Absent when the crate does not ask for it |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
-| `verdict` | `pass` when every root passes and `obligations` has no finding, otherwise `fail` |
+| `verdict` | `fail` if any source check fails or `obligations` has a finding, `run-time-only` if there are roots but no source checks and `obligations` is absent or `no-owner`, otherwise `pass` |
 
 For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 
@@ -532,6 +543,8 @@ The markers in this build have the fixed namespace `bloodlust_check_build`, not 
 The driver refuses functions without a single body, coverage and profiling builds, `-C linker-plugin-lto` for the executable, and targets other than `x86_64-unknown-linux-gnu`.
 
 ### Follow the code
+
+For a stack limit on a function that tracks its caller, the next slot after the function holds its function pointer adapter. An untracked trait method with a tracked implementation uses the same adapter. The record names the functions with this second slot. The reader follows both entries, keeps the larger bound and reports an unknown if either has no bound. The adapter supplies a caller location and adds no panic path of its own.
 
 The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame, addresses in the file and small sets of numbers. The loader decides where the file is in memory, so an address in it counts as a number only when the file has a fixed place. Otherwise the distance between two addresses is known, but no comparison of an address with a number. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
 

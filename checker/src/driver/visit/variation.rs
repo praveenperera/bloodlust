@@ -19,7 +19,7 @@ use rustc_middle::{
     },
     ty::{self, Instance, Ty, TyCtxt, TypingEnv},
 };
-use rustc_span::Span;
+use rustc_span::{Span, sym};
 
 use super::{BodyVisit, Operation, Uses, printed, printed_path, shapes::Shape};
 use crate::driver::{
@@ -443,11 +443,40 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         self.expose(Exposure::Table, format!("hash table `{name}`"), site);
     }
 
+    // an untracked frame, including a function pointer shim, fixes the site in this build
+    fn external_location(&self) -> bool {
+        self.inputs.caller_location
+            && self
+                .frames
+                .iter()
+                .all(|frame| frame.def.requires_caller_location(self.walker.tcx))
+    }
+
+    /// Whether the callee receives the location passed to the contract
+    pub(super) fn forwards_location(&self, callee: Instance<'tcx>) -> bool {
+        self.external_location() && callee.def.requires_caller_location(self.walker.tcx)
+    }
+
     /// Reports a call that shows something besides its inputs, whatever its body does
     ///
     /// An allocator of a user receives storage without the type of its contents, and can read the
     /// addresses in it as numbers. A result of the standard library can say how much storage is left
     pub(super) fn boundary(&mut self, callee: Instance<'tcx>, site: Option<Site>) {
+        // the intrinsic reads the enclosing frame's hidden argument before any new frame exists
+        if let ty::InstanceKind::Intrinsic(id) = callee.def
+            && self.external_location()
+            && self
+                .walker
+                .tcx
+                .intrinsic(id)
+                .is_some_and(|i| i.name == sym::caller_location)
+        {
+            self.observe_source(
+                Fact::MayVary,
+                "location of the contract's caller".into(),
+                site.clone(),
+            );
+        }
         if self.walker.rules.receives_storage(callee) {
             let name = printed_path(self.walker.tcx, callee.def_id());
             let operation = format!("storage without its type, for the allocator `{name}`");

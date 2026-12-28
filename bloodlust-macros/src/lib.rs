@@ -6,6 +6,7 @@ use proc_macro::TokenStream;
 
 use crate::expand::{Markers, runtime_crate};
 
+mod condition;
 mod expand;
 mod function;
 mod policy;
@@ -15,6 +16,7 @@ mod policy;
 ///
 /// ```text
 /// #[contract(effects(<service>, ...))]
+/// #[contract(requires(n <= 4096), ensures(|r| r == n + 7))]
 /// #[contract(effects(<service>, ...), no_alloc)]
 /// #[contract(effects(<service>, ...), no_alloc(static))]
 /// #[contract(effects(<service>, ...), no_copy)]
@@ -26,7 +28,7 @@ mod policy;
 /// ```
 ///
 /// Services are `fs`, `net`, `stdio`, `clock`, `env` and `process`, in any order. `effects(...)`
-/// is required even when it is empty. A budget needs one or more fields, written as unsuffixed
+/// is required unless the contract contains only `requires` or `ensures`. A budget uses unsuffixed
 /// decimal integers. Leave the budget out to make no claim about allocation
 ///
 /// A contract needs a safe, synchronous function with a body and the Rust ABI. It can be a
@@ -65,17 +67,25 @@ mod policy;
 /// compares calls of the same build with the same input. A pass means that there are no listed
 /// sources of variation, and does not prove equal results
 ///
+/// `requires` checks the inputs before the body. `ensures` checks an owned Copy result on each
+/// normal return, with the original input values. Use primitive integers, booleans, shared slice
+/// lengths, lossless `from` conversions and checked arithmetic. Put `#[requires_fn(name)]` below
+/// the contract to generate a private input predicate for a proof or a caller
+///
 /// `budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it
 /// calls. Only `cargo bloodlust build` can judge it, because the limit is about the machine code of
 /// one finished executable. `cargo bloodlust check` lists it as not run. The function needs one
-/// body, so it cannot be generic, and it gets no run-time guard for the stack
+/// body, so it cannot be generic, and it gets no run-time guard for the stack. A condition that
+/// can still panic in that executable leaves the stack bound unknown
 ///
 /// `no_panic` says that no call can start or resume a panic, not even one that it would catch. It is
 /// also about one finished executable, so `cargo bloodlust build` judges it and the same rule for
 /// generic functions applies. The guard of `no_alloc` and of a heap budget can panic itself, so
-/// combine `no_panic` with `no_alloc(static)`
+/// combine `no_panic` with `no_alloc(static)`. Both `requires` and `ensures` count if their panic paths remain
 ///
 /// # Panics
+///
+/// A false condition or failed arithmetic in a condition panics in every build
 ///
 /// A function with a heap limit panics before its body when the thread is not
 /// prepared, and after its body when the budget was exceeded or could not be measured

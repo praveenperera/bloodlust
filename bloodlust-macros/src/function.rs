@@ -84,6 +84,9 @@ impl Function<'_> {
             signature,
             body,
         } = self;
+        let attributes = attributes
+            .iter()
+            .filter(|a| !a.path().is_ident("requires_fn"));
         let inner_attributes = &body.inner_attributes;
         let note = note();
         let mut block = Group::new(

@@ -22,6 +22,7 @@ A contract does not say that a function always returns the same result, or that 
 
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
+| [`requires` and `ensures`](#conditions) | Panic on a false input or result check, also in release builds | Records each condition as `run-time`, `not-run` |
 | `effects(...)` | Syntax only | Declare every service the function reaches within the [static check](#generic-functions-and-methods) |
 | No allocation clause | No claim | Allocation is reported in the result file, but never judged |
 | `no_alloc(static)` | Syntax only, no guard | No heap request within the [static check](#generic-functions-and-methods) |
@@ -38,6 +39,33 @@ No clause asks for the check of [values that must be finished](#values-that-must
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
+## Conditions
+
+```rust
+use bloodlust::contract;
+
+#[contract(requires(n <= 4096), ensures(|end| u32::from(end) == 7 + u32::from(n)))]
+fn frame_end(mut n: u16) -> u16 {
+    n += 7;
+    n
+}
+```
+
+Here `frame_end(4096)` returns 4103. A call with 4097 panics before the body runs. The result check uses the original `n`. It runs after the body's locals drop on every normal exit, including `return`, `?`, `Err` and the final expression. It does not run during a panic. A failure names the function and condition.
+
+With `requires` alone, a failure points to the contract. Add `#[track_caller]` to point to the caller instead. This also affects the body, including `Location::caller()`, indexing and `unwrap()`. With `ensures`, the macro tracks the caller for both checks and keeps the body in its own untracked closure. A function pointer or an untracked trait method can still report the function site.
+
+Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions. A constant or import in the body cannot hide an input from a condition.
+
+- Read a named primitive integer or `bool` input, or the length of a shared slice with `xs.len()`. You can use `mut` parameters. Use distinct parameter names, even in a macro. Use `&self` or `&mut self` for a method. Leave the receiver out of the condition.
+- Compare values of the same type. Use integer or boolean literals and lossless conversions such as `u32::from(n)`. Give a literal inside a conversion a suffix. Arithmetic with `+`, `-`, `*`, `/` and `%` is checked. Overflow or division by zero anywhere in an evaluated expression fails the whole condition, even inside a negation. The body keeps its own arithmetic rules.
+- Give the result a new name or use `|_|`. Compare primitive results, or test a `Result` with `is_ok()` or `is_err()`, or an `Option` with `is_some()` or `is_none()`. There are no user functions, overloaded operators, macros, casts or indexing in conditions.
+- With `ensures`, pass only integers, booleans and references. Return an owned `Copy` value. The macro uses a closure to catch normal exits. It rejects explicit `#[track_caller]`, borrowed return types, `impl Trait` results and `-> !` with this clause. Use an ordinary synchronous Rust function with a body. A `const fn` cannot run these checks.
+
+Only a contract made entirely of conditions may omit `effects(...)`. It makes no source claim. Add `effects()` to ask the checker to exclude services. All source checks include the guards under the usual rules for panic handling. No check assumes a condition holds. See [counts](counts.md) and the [Kani recipe](verification.md#conditions).
+
+Include `effects(...)` when you combine a condition with a [stack limit](#stack-limits). The bound includes the checks and the body inside the `ensures` closure. If a check can still panic in the executable, the bound is unknown. A source pass or a Kani proof cannot supply a missing stack bound.
+
 ## Stack limits
 
 `budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it calls. It fits next to the other limits, as in `budget(allocations = 4, stack = 2048)`. The limit exists only for [`cargo bloodlust build`](cli.md#build). The program has no guard for it.
@@ -50,6 +78,7 @@ fn decode(packet: &[u8; 32], mask: u8) -> Option<u32> {
 The compiler decides how much stack a function needs, so only the machine code of one file can answer. A pass holds for calls of this function in that file. It says nothing about another build, even of the same source.
 
 - The count starts at the first instruction of the function. The return address, and arguments that the caller puts on its stack, belong to the caller
+- With `#[track_caller]` or `ensures`, the compiler can add an adapter for calls through a function pointer or a trait object. The checker counts the larger of the direct and adapter bounds. If either is unknown, the limit has no bound
 - **Code that was inlined into a caller belongs to the limit of that caller.** The compiler can also make further copies of a small function, for example in another crate. The limit is about the copy that `build` keeps in the file for it. Put the limit on the outermost function that has to fit, such as the entry of a thread or a callback
 - To choose the size of a thread, add what the standard library and the kernel use before and next to your function. Signal handlers can run on the same stack
 - A path that can panic has no bound today, because the panic hook can run any code. An index, a division or `unwrap` that the compiler cannot rule out gives an unknown. Use `get`, checked arithmetic or a fixed size
@@ -63,7 +92,7 @@ A function with a stack limit needs one body. The macro refuses type and const p
 
 ## No panic
 
-`no_panic` says that a call of this function in one finished executable cannot start or resume a Rust panic, not even one that it would catch itself. [`cargo bloodlust build`](cli.md#build) judges it, and the program has no guard for it.
+`no_panic` says that a call of this function in one finished executable cannot start or resume a Rust panic, not even one that it would catch itself. [`cargo bloodlust build`](cli.md#build) judges it, and the program has no guard for it. It includes any check of `requires` or `ensures` that can still panic. For example, `requires(n > 0)` on a `u64` input can fail with zero. The compiler can remove `ensures(|r| r == n)` from a function that returns `n`.
 
 ```rust
 #[contract(effects(), no_alloc(static), budget(stack = 256), no_panic)]
@@ -424,6 +453,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
 | Asking whether storage is left: `try_reserve`, `read_to_end` even on a byte slice (it can return `OutOfMemory`), `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
 | Detecting processor features, volatile reads and writes | `BL108` |
+| `Location::caller()` | `BL108` if the contract and each function down to the read track the caller. An untracked frame fixes the location in this build. This includes the adapter for a function pointer or a trait object whose trait method is untracked |
 | Reading a value as other bytes when its type has padding, a pointer or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |
 | An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |
@@ -628,7 +658,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
-An unknown says which facts it hides. One that can affect services fails every contract. One that hides only whether an operation can wait fails contracts with `no_block`, and one that hides only variation fails contracts with `deterministic`. The other contracts list it under `unknowns`.
+An unknown says which facts it hides. One that can affect services fails every contract that declares services. One that hides only whether an operation can wait fails contracts with `no_block`, and one that hides only variation fails contracts with `deterministic`. The other contracts list it under `unknowns`.
 
 ### Builds
 

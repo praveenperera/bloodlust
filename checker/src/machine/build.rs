@@ -1,6 +1,7 @@
 //! What the driver is asked to keep, and what it records about the build
 
 use std::{
+    collections::BTreeSet,
     fmt::{self, Display, Formatter},
     fs, io,
     path::{Path, PathBuf},
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, Target},
+    policy::{CompilerCommit, ExpectedRoot, FeatureSet, PackageName, RootPath, Target},
     report::{Obligations, SourceFiles},
 };
 
@@ -202,6 +203,8 @@ pub struct UnitBuild {
     /// Every contract in the crate, where those about the executable have the first slots of the
     /// table in this order
     pub contracts: Vec<ExpectedRoot>,
+    /// Tracked functions whose pointer adapter occupies the slot after the direct entry
+    pub stack_adapters: BTreeSet<RootPath>,
     /// Compiler items that start or resume every Rust panic, which have the remaining slots
     ///
     /// A library has none, and neither has a program with its own panic handler

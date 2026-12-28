@@ -203,6 +203,69 @@ fn a_request_without_any_owner_is_never_a_pass() {
     );
 }
 
+/// Leaves only conditions, which nothing but the running program checks
+fn keep_conditions_only(setup: &mut Setup) {
+    let conditions = json!({
+        "effects": null, "allocation": {"kind": "unlimited"},
+        "clauses": [{"kind": "requires", "text": "n > 0"}],
+    });
+    for root in setup.expect["roots"].as_array_mut().unwrap() {
+        root.as_object_mut()
+            .unwrap()
+            .extend(conditions.as_object().unwrap().clone());
+    }
+    for root in setup.report["roots"].as_array_mut().unwrap() {
+        root["declared"] = conditions.clone();
+        root["checks"] = json!([
+            {"clause": "requires", "evidence": "run-time", "outcome": "not-run"},
+        ]);
+        root["verdict"] = json!("run-time-only");
+    }
+}
+
+#[test]
+fn run_time_conditions_leave_the_verdict_to_the_crate_wide_check() {
+    let mut kept = watching("duty-conditions-pass", &[]);
+    keep_conditions_only(&mut kept);
+    let outcome = kept.check();
+    assert_eq!(outcome.complete(0).verdict(), Verdict::Pass);
+    assert_lines(
+        &outcome.stderr,
+        &[
+            "result: pass in the source, no source checks requested, run-time checks not run, every value is finished",
+        ],
+    );
+
+    let mut lossy = watching("duty-conditions-lost", &[lost("BL103", json!("dropped"))]);
+    keep_conditions_only(&mut lossy);
+    let outcome = lossy.check();
+    assert_eq!(outcome.complete(1).verdict(), Verdict::Fail);
+    assert_lines(
+        &outcome.stderr,
+        &[
+            "result: fail, no source checks requested, run-time checks not run, 1 place can lose a value",
+        ],
+    );
+
+    // nobody holds such a value, so neither part judged anything
+    let unjudged = |name, verdict| {
+        let mut setup = watching(name, &[]);
+        keep_conditions_only(&mut setup);
+        setup.report["obligations"]["owners"] = json!(0);
+        setup.report["obligations"]["outcome"] = json!("no-owner");
+        setup.report["verdict"] = json!(verdict);
+        setup
+    };
+    let outcome = unjudged("duty-conditions-nothing", "run-time-only").check();
+    assert_eq!(outcome.complete(2).verdict(), Verdict::RunTimeOnly);
+    assert_lines(&outcome.stderr, &["result: nothing was judged"]);
+
+    // a stored pass cannot claim more than that
+    unjudged("duty-conditions-forged", "pass")
+        .check()
+        .tool_failure("invalid");
+}
+
 #[test]
 fn contradictions_in_a_report_are_refused() {
     let cases: [Edit<Value>; 5] = [

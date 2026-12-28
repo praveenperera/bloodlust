@@ -18,11 +18,11 @@ use crate::{
         UnknownDimension,
     },
     machine::{
-        BuildReport, ExecutableReport, Frame, Gap, GapReason, Judgment, PanicAnswer, PanicJudgment,
-        PanicSite, RootPanic, RootStack, StackBound, TargetAnswers, TargetIdentity, TargetMismatch,
-        UnitBuild,
+        BuildReport, ExecutableReport, ExecutableVerdict, Frame, Gap, GapReason, Judgment,
+        PanicAnswer, PanicJudgment, PanicSite, RootPanic, RootStack, StackBound, StackEntry,
+        TargetAnswers, TargetIdentity, TargetMismatch, UnitBuild,
     },
-    policy::{AllocationCheckMode, AllocationPolicy, Contract, RootPath},
+    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract, RootPath},
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DiagnosticCode, DriverReport, Evidence, Finding,
@@ -58,8 +58,13 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             .iter()
             .any(|check| check.outcome() == Outcome::Finding);
         let label = match root.verdict() {
-            // the word alone would claim the clauses about the machine code as well
-            Verdict::Pass if root.declared().executable_clause().is_some() => "pass (source only)",
+            Verdict::RunTimeOnly => "run-time only",
+            Verdict::Pass
+                if root.declared().executable_clause().is_some()
+                    || !matches!(root.declared().conditions, Conditions::None) =>
+            {
+                "pass (source only)"
+            }
             Verdict::Pass => "pass",
             Verdict::Fail if is_violated => {
                 violated += 1;
@@ -104,18 +109,45 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         )?;
     }
 
-    let roots = report.roots().len();
+    let roots = report
+        .roots()
+        .iter()
+        .filter(|root| root.declared().checks_source())
+        .count();
     writeln!(
         out,
         "scope: contracts only. Run `cargo build` to check code generation and linking."
     )?;
-    if let Some(result) = report.obligations() {
-        return write_result(out, report, result, violated, undecided);
-    }
-    let noun = if roots == 1 { "contract" } else { "contracts" };
     let mut unjudged = Unjudged::default();
     unjudged.add(report);
+    let has_conditions = report
+        .roots()
+        .iter()
+        .any(|root| !matches!(root.declared().conditions, Conditions::None));
+    if let Some(result) = report.obligations() {
+        let mut pending = Vec::new();
+        if has_conditions {
+            pending.push("run-time checks not run".to_owned());
+        }
+        if !unjudged.is_empty() {
+            pending.push(format!("{unjudged} not judged"));
+        }
+        return write_result(out, report, result, [violated, undecided, roots], &pending);
+    }
+    let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
+        Verdict::RunTimeOnly => writeln!(out, "result: no source checks requested"),
+        Verdict::Pass if has_conditions => {
+            let pending = if unjudged.is_empty() {
+                String::new()
+            } else {
+                format!(", {unjudged} not judged")
+            };
+            writeln!(
+                out,
+                "result: source checks passed for {roots} {noun}, run-time checks not run{pending}"
+            )
+        }
         Verdict::Pass if !unjudged.is_empty() => {
             let verb = if roots == 1 { "holds" } else { "hold" };
             writeln!(
@@ -141,24 +173,25 @@ fn describe_places(outcome: ObligationOutcome, places: usize) -> String {
     }
 }
 
-/// Judges the contracts and the whole crate in one line
+/// Judges the contracts and the whole crate in one line, with what this run could not judge
 fn write_result(
     out: &mut String,
     report: &DriverReport,
     result: &Obligations,
-    violated: usize,
-    undecided: usize,
+    [violated, undecided, roots]: [usize; 3],
+    pending: &[String],
 ) -> fmt::Result {
-    let roots = report.roots().len();
+    let is_empty = report.roots().is_empty();
     let verdict = match report.verdict() {
-        Verdict::Pass if roots == 0 && result.outcome() == ObligationOutcome::NoOwner => {
-            "nothing was judged"
-        }
-        Verdict::Pass => "pass",
+        Verdict::Pass if is_empty && !result.is_judged() => "nothing was judged",
+        Verdict::RunTimeOnly => "nothing was judged",
+        Verdict::Pass if pending.is_empty() => "pass",
+        Verdict::Pass => "pass in the source",
         Verdict::Fail => "fail",
     };
     let contracts = match (roots, violated + undecided) {
-        (0, _) => "no contracts".to_owned(),
+        (0, _) if is_empty => "no contracts".to_owned(),
+        (0, _) => "no source checks requested".to_owned(),
         (1, 0) => "1 contract holds".to_owned(),
         (_, 0) => format!("all {roots} contracts hold"),
         _ => format!(
@@ -168,8 +201,12 @@ fn write_result(
     };
     let places = result.findings().len();
     let crate_wide = describe_places(result.outcome(), places);
+    let parts = std::iter::once(&contracts)
+        .chain(pending)
+        .chain([&crate_wide]);
+    let parts = parts.map(String::as_str).collect::<Vec<_>>();
 
-    writeln!(out, "result: {verdict}, {contracts}, {crate_wide}")
+    writeln!(out, "result: {verdict}, {}", parts.join(", "))
 }
 
 /// Explains the answers about one executable
@@ -287,6 +324,12 @@ fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Re
                     "  {code} the bound of {bytes} bytes exceeds the limit of {limit}"
                 )?;
             }
+            if root.via() == StackEntry::FunctionPointer {
+                writeln!(
+                    out,
+                    "  the larger bound is for a call through a function pointer"
+                )?;
+            }
             for Frame { function, bytes } in calls {
                 writeln!(out, "    {bytes:>6} {function}")?;
             }
@@ -298,6 +341,9 @@ fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Re
                 "  {code} no bound for the limit of {limit} bytes: {}",
                 gap.reason
             )?;
+            if root.via() == StackEntry::FunctionPointer {
+                writeln!(out, "  a call through a function pointer has no bound")?;
+            }
             for function in &gap.path {
                 writeln!(out, "    {function}")?;
             }
@@ -338,6 +384,18 @@ fn write_panics(out: &mut String, root: &RootPanic, build: &UnitBuild) -> fmt::R
             if let Some(gap) = gap {
                 writeln!(out, "  also unknown: {gap}")?;
             }
+            // a shared panic path need not identify which guard failed
+            if let Some(contract) = contract_for(build, root.path()) {
+                let (requires, ensures) = contract.conditions.expressions();
+                for (name, text) in [("requires", requires), ("ensures", ensures)] {
+                    if let Some(text) = text {
+                        writeln!(
+                            out,
+                            "  condition: {name}({text}) also counts if its check remains in this file"
+                        )?;
+                    }
+                }
+            }
             write_help(out, panic_help(root, build))
         }
         PanicAnswer::Unknown(gap) => {
@@ -357,7 +415,7 @@ fn write_help(out: &mut String, help: Option<&str>) -> fmt::Result {
 
 /// Says what a person can change about a panic, where that is known
 fn panic_help(root: &RootPanic, build: &UnitBuild) -> Option<&'static str> {
-    if has_guard(build, root.path()) {
+    if contract_for(build, root.path()).is_some_and(has_guard) {
         return Some(
             "the run-time guard of this contract can panic. `no_alloc(static)` has no guard",
         );
@@ -390,16 +448,20 @@ fn is_unoptimized(build: &UnitBuild) -> bool {
     build.inputs.optimize == "No"
 }
 
-/// Whether the macro added a check that panics when it fails
-fn has_guard(build: &UnitBuild, path: &RootPath) -> bool {
-    let mut contracts = build.contracts.iter();
-    let root = contracts.find(|known| known.path == *path);
-    root.is_some_and(|root| {
-        matches!(
-            root.contract.allocation.check_mode(),
-            AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
-        )
-    })
+fn contract_for<'a>(build: &'a UnitBuild, path: &RootPath) -> Option<&'a Contract> {
+    build
+        .contracts
+        .iter()
+        .find(|known| known.path == *path)
+        .map(|known| &known.contract)
+}
+
+/// Whether the macro added an allocation guard
+fn has_guard(contract: &Contract) -> bool {
+    matches!(
+        contract.allocation.check_mode(),
+        AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
+    )
 }
 
 /// Says what a person can change about a missing bound, where that is known
@@ -408,7 +470,10 @@ fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static
         return Some("this build is not optimized. `--release` usually gives a bound");
     }
     if gap.path.iter().any(|name| name.contains("panicking::")) {
-        return Some(if has_guard(build, root.path()) {
+        let contract = contract_for(build, root.path())?;
+        return Some(if !matches!(contract.conditions, Conditions::None) {
+            "a path that can panic has no bound. This includes any condition check that can still fail in this build"
+        } else if has_guard(contract) {
             "a path that can panic has no bound, and the run-time guard of this contract can panic. `no_alloc(static)` has no guard"
         } else {
             "a path that can panic has no bound. Remove the panic, for example with `get` instead of an index"
@@ -474,8 +539,8 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
         parts.join(", ")
     };
     let verdict = match report.verdict() {
-        Verdict::Pass => "pass",
-        Verdict::Fail => "fail",
+        ExecutableVerdict::Pass => "pass",
+        ExecutableVerdict::Fail => "fail",
     };
     let outcomes = report.obligations().map(Obligations::outcome);
     let duties = outcomes.reduce(|one, other| match (one, other) {
@@ -561,6 +626,18 @@ fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
 }
 
 fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
+    let (requires, ensures) = root.declared().conditions.expressions();
+    for (name, text) in [("requires", requires), ("ensures", ensures)] {
+        if let Some(text) = text {
+            writeln!(out, "  {name}({text}): run-time check, not run")?;
+        }
+    }
+    if !root.declared().checks_source() {
+        return writeln!(
+            out,
+            "  no source claims about services, allocation or other operations"
+        );
+    }
     if let CheckScope::Generic { through_caller } = root.scope() {
         if !through_caller.is_empty() {
             writeln!(

@@ -9,6 +9,7 @@
 
 Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood) programming language to Rust. Put a contract on a function to say what it may do and how much, and Bloodlust checks it.
 
+- `requires` checks inputs and `ensures` checks results [on each call](docs/rules-and-limits.md#conditions), including in release builds. Use [Kani](docs/verification.md#conditions) to prove the same checks for a range of inputs
 - `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
 - `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
@@ -20,7 +21,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 - `linear::Duty` marks a value that has to be finished wherever it goes, and the checker reports each path that loses one
 
-Runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
+Conditions, runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
@@ -51,7 +52,7 @@ To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlus
 
 | Feature | Gives you | Also builds |
 |---|---|---|
-| `contract` | `#[contract(effects(...))]` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
+| `contract` | Conditions, `effects(...)` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
 | `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
 | `linear` | `linear::run`, `Duty`, `Queue`, `drain` and `finish_writer` | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
@@ -355,7 +356,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses `effects(...)`, `no_alloc(static)`, copy limits, `steps`, `no_block` or `linear` needs neither step.
+Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses conditions, `effects(...)`, `no_alloc(static)`, copy limits, `steps`, `no_block` or `linear` needs neither step.
 
 ## What a result means
 

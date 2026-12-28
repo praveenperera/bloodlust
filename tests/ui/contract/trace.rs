@@ -23,6 +23,50 @@ fn plain_tail(_argument: Noisy) -> u8 {
     Noisy("temporary").value()
 }
 
+#[contract(requires(n < 10))]
+fn checked_tail(n: u8, _argument: Noisy) -> u8 {
+    let _local = Noisy("local");
+    Noisy("temporary").value()
+}
+
+#[contract(effects(), no_alloc, requires(n < 10), ensures(|r| r == n))]
+fn checked_window(n: u8) -> u8 {
+    let _local = Noisy("local");
+    Noisy("temporary").value()
+}
+
+mod other {
+    #[allow(non_upper_case_globals)]
+    pub const n: u32 = 1;
+}
+
+// items and glob imports are in scope from the start of their block
+macro_rules! hidden {
+    ($name:ident, $item:item, $($policy:tt)*) => {
+        #[contract(requires(n < 10), $($policy)*)]
+        fn $name(n: u32) -> u32 {
+            $item
+            n
+        }
+    };
+}
+
+hidden!(
+    local,
+    #[allow(non_upper_case_globals)]
+    const n: u32 = 1;,
+);
+hidden!(glob, use other::*;, effects(), no_alloc(static));
+hidden!(metered, use other::*;, effects(), no_alloc);
+hidden!(post, use other::*;, ensures(|r| r == 1 && n == 2));
+hidden!(
+    both,
+    use other::*;,
+    effects(),
+    no_alloc,
+    ensures(|r| r == 1 && n == 2)
+);
+
 #[contract(effects(), no_alloc(static))]
 fn unguarded_tail(_argument: Noisy) -> u8 {
     let _local = Noisy("local");
@@ -136,6 +180,20 @@ fn main() {
     };
     assert_eq!(plain_tail(Noisy("argument")), 1);
     assert_events(&[order[0], order[1], "argument"]);
+    assert_eq!(checked_tail(1, Noisy("argument")), 1);
+    assert_events(&[order[0], order[1], "argument"]);
+    assert_eq!(checked_window(1), 1);
+    assert_events(&[
+        "open crate::checked_window WINDOW",
+        order[0],
+        order[1],
+        "close",
+    ]);
+    for check in [local, glob, metered, post, both] {
+        assert_eq!(check(2), 1);
+        assert!(catch_unwind(|| check(50)).is_err());
+    }
+    let _ = take();
     assert_eq!(unguarded_tail(Noisy("argument")), 1);
     assert_events(&[order[0], order[1], "argument"]);
     assert_eq!(unguarded_outer(), 8);

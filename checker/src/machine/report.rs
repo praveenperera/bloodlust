@@ -9,14 +9,25 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, UnitBuild, UnitRecord,
+    Artifact, EvidenceError, FileDigest, Judgment, PanicAnswer, StackBound, StackEntry, UnitBuild,
+    UnitRecord,
 };
 use crate::{
     policy::{PackageName, ProfileName, RootPath, Target, TargetKind},
-    report::{DiagnosticCode, InventoryMismatches, Obligations, ReportSchema, Verdict},
+    report::{DiagnosticCode, InventoryMismatches, Obligations, ReportSchema},
 };
 
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Result of judging executable clauses in one file, independent of any run-time checks
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutableVerdict {
+    /// Every executable clause holds
+    Pass,
+    /// At least one clause is violated or cannot be established
+    Fail,
+}
 
 /// Content of the file that `cargo bloodlust build --json` writes, except for a failed run
 ///
@@ -96,6 +107,7 @@ pub struct TargetAnswers {
 pub struct RootStack {
     path: RootPath,
     limit: u64,
+    via: StackEntry,
     bound: StackBound,
 }
 
@@ -162,6 +174,7 @@ impl ExecutableReport {
                         .map(|stack| RootStack {
                             path: stack.entry.clone(),
                             limit: stack.limit,
+                            via: stack.via,
                             bound: stack.stack.clone(),
                         })
                         .collect(),
@@ -244,21 +257,26 @@ impl ExecutableReport {
 
     /// Returns whether every clause about the executable holds in the file, and no crate in it can
     /// lose a value that must be finished
-    pub fn verdict(&self) -> Verdict {
+    pub fn verdict(&self) -> ExecutableVerdict {
         let mut stacks = self.stacks().map(RootStack::outcome);
         let mut panics = self.panics().map(RootPanic::outcome);
         if stacks.all(|outcome| outcome == Judgment::Pass)
             && panics.all(|outcome| outcome == PanicJudgment::Pass)
             && self.obligations().all(Obligations::is_kept)
         {
-            Verdict::Pass
+            ExecutableVerdict::Pass
         } else {
-            Verdict::Fail
+            ExecutableVerdict::Fail
         }
     }
 }
 
 impl RootStack {
+    /// Returns the call that determines the bound or the gap
+    pub const fn via(&self) -> StackEntry {
+        self.via
+    }
+
     /// Returns the path of the function in its crate
     pub const fn path(&self) -> &RootPath {
         &self.path
@@ -327,7 +345,7 @@ struct ExecutableWire {
     sha256: FileDigest,
     profile: ProfileName,
     targets: Vec<TargetAnswers>,
-    verdict: Verdict,
+    verdict: ExecutableVerdict,
 }
 
 /// Stored report whose fields contradict each other or this version
@@ -378,6 +396,7 @@ impl TryFrom<ExecutableWire> for ExecutableReport {
 struct RootStackWire {
     path: RootPath,
     limit: u64,
+    via: StackEntry,
     outcome: Judgment,
     code: Option<DiagnosticCode>,
     bound: StackBound,
@@ -390,6 +409,7 @@ impl From<RootStack> for RootStackWire {
             code: root.code(),
             path: root.path,
             limit: root.limit,
+            via: root.via,
             bound: root.bound,
         }
     }
@@ -402,6 +422,7 @@ impl TryFrom<RootStackWire> for RootStack {
         let root = Self {
             path: wire.path,
             limit: wire.limit,
+            via: wire.via,
             bound: wire.bound,
         };
         if (root.outcome(), root.code()) != (wire.outcome, wire.code) {

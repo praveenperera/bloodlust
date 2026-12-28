@@ -1,6 +1,6 @@
 ---
 name: bloodlust
-description: "Use in Rust projects that depend on Bloodlust, or that need declared services, heap limits or resources that must be finished. Design, write, check and review the code."
+description: "Use in Rust projects that depend on Bloodlust, or that need input and result checks, declared services, heap limits or resources that must be finished. Design, write, check and review the code."
 license: Apache-2.0
 ---
 

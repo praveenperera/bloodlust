@@ -6,10 +6,11 @@ use bloodlust_checker::{
     bounds::{BlockId, Body, End, Event, Fact},
     graph::{Graph, NodeId, UnknownReason},
 };
+use rustc_abi::FieldIdx;
 use rustc_middle::{
     mir::{
-        self, BasicBlock, Local, Operand, Place, ProjectionElem, Rvalue, StatementKind,
-        TerminatorKind,
+        self, AggregateKind, BasicBlock, Local, Operand, Place, ProjectionElem, Rvalue,
+        StatementKind, TerminatorKind,
     },
     ty::{self, Instance, Ty},
 };
@@ -25,10 +26,17 @@ const MANY: &str = "bloodlust::steps::Steps::tick_n";
 const LEND: &str = "bloodlust::steps::Steps::lend";
 pub(super) const NEW: &str = "bloodlust::steps::Steps::new";
 
+/// A captured budget and an explicit argument have independent origins
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Parameter(usize),
+    Capture(FieldIdx),
+}
+
 /// Argument numbers refer to MIR locals, with the first parameter at one
 #[derive(Debug, Default)]
 pub(super) struct Plan {
-    parameters: Vec<usize>,
+    parameters: Vec<Slot>,
     calls: Vec<Call>,
 }
 
@@ -36,13 +44,13 @@ pub(super) struct Plan {
 struct Call {
     at: usize,
     callee: NodeId,
-    arguments: Vec<(usize, usize)>,
+    arguments: Vec<(Slot, Slot)>,
     spend: Spend,
 }
 
 #[derive(Debug)]
 enum Spend {
-    Tick { parent: usize, gate: Gate },
+    Tick { parent: Slot, gate: Gate },
     Helper(Gate),
     None,
 }
@@ -67,11 +75,11 @@ fn direct(place: Place<'_>) -> Option<Local> {
         .then_some(place.local)
 }
 
-fn source(value: &Rvalue<'_>) -> Option<Local> {
+fn source<'tcx>(value: &Rvalue<'tcx>) -> Option<Place<'tcx>> {
     match value {
-        Rvalue::Use(op, _) => direct(op.place()?),
+        Rvalue::Use(op, _) => op.place(),
         Rvalue::Ref(_, _, place) | Rvalue::Reborrow(_, _, place) | Rvalue::CopyForDeref(place) => {
-            direct(*place)
+            Some(*place)
         }
         _ => None,
     }
@@ -85,14 +93,15 @@ fn budget<'tcx>(walker: &Walker<'tcx>, ty: Ty<'tcx>) -> bool {
         == Some("bloodlust::steps::Steps")
 }
 
-/// Only single-origin reborrows and moves carry provenance. A merge or an aggregate loses it
-struct Origins {
-    sources: HashMap<Local, Option<Local>>,
+/// Only single-origin reborrows and moves carry provenance
+struct Origins<'tcx> {
+    sources: HashMap<Local, Option<Place<'tcx>>>,
     args: usize,
+    closure: Option<Local>,
 }
 
-impl Origins {
-    fn new(body: &mir::Body<'_>) -> Self {
+impl<'tcx> Origins<'tcx> {
+    fn new(body: &mir::Body<'tcx>) -> Self {
         let mut sources = HashMap::new();
         let mut assign = |place: Place<'_>, src| {
             sources
@@ -116,19 +125,97 @@ impl Origins {
         Self {
             sources,
             args: body.arg_count,
+            closure: body.args_iter().next().filter(|&arg| {
+                matches!(body.local_decls[arg].ty.peel_refs().kind(), ty::Closure(..))
+            }),
         }
     }
 
-    fn argument(&self, op: &Operand<'_>) -> Option<usize> {
-        let mut local = direct(op.place()?)?;
+    fn argument(&self, op: &Operand<'tcx>) -> Option<Slot> {
+        let mut place = op.place()?;
         for _ in 0..=self.sources.len() {
+            let local = place.local;
             if (1..=self.args).contains(&local.as_usize()) {
-                return (!self.sources.contains_key(&local)).then_some(local.as_usize());
+                if self.sources.contains_key(&local) {
+                    return None;
+                }
+                if direct(place).is_some() {
+                    return Some(Slot::Parameter(local.as_usize()));
+                }
+                // only a direct closure call can supply a capture slot. A field of self
+                // or of any nested aggregate cannot inherit a parameter's provenance
+                let mut fields = place
+                    .projection
+                    .iter()
+                    .filter(|p| !matches!(p, ProjectionElem::Deref));
+                return match (fields.next(), fields.next()) {
+                    (Some(ProjectionElem::Field(field, _)), None)
+                        if self.closure == Some(local) =>
+                    {
+                        Some(Slot::Capture(field))
+                    }
+                    _ => None,
+                };
             }
-            local = (*self.sources.get(&local)?)?;
+            direct(place)?;
+            place = (*self.sources.get(&local)?)?;
         }
         None
     }
+}
+
+/// The capture list of an immediate call with no intervening writes or escapes
+fn captures<'a, 'tcx>(
+    tcx: ty::TyCtxt<'tcx>,
+    body: &'a mir::Body<'tcx>,
+    data: &'a mir::BasicBlockData<'tcx>,
+) -> Option<impl Iterator<Item = (FieldIdx, &'a Operand<'tcx>)>> {
+    let TerminatorKind::Call { func, args, .. } = &data.terminator().kind else {
+        return None;
+    };
+    let ty::FnDef(method, _) = *func.ty(&body.local_decls, tcx).kind() else {
+        return None;
+    };
+    let owner = tcx.trait_of_assoc(method)?;
+    let lang = tcx.lang_items();
+    if ![lang.fn_trait(), lang.fn_mut_trait(), lang.fn_once_trait()].contains(&Some(owner)) {
+        return None;
+    }
+    let [receiver, inputs] = &args[..] else {
+        return None;
+    };
+    if !inputs.node.ty(&body.local_decls, tcx).is_unit() {
+        return None;
+    }
+    let mut statements = data.statements.iter().rev().filter(|s| {
+        !matches!(
+            s.kind,
+            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop
+        )
+    });
+    let mut assignment = |local| {
+        let StatementKind::Assign(pair) = &statements.next()?.kind else {
+            return None;
+        };
+        (pair.0.as_local()? == local).then_some(&pair.1)
+    };
+    // before optimization the compiler also stores the empty argument tuple
+    if let Some(tuple) = inputs.node.place() {
+        let Rvalue::Aggregate(kind, _) = assignment(tuple.as_local()?)? else {
+            return None;
+        };
+        if !matches!(**kind, AggregateKind::Tuple) {
+            return None;
+        }
+    }
+    let mut value = assignment(receiver.node.place()?.as_local()?)?;
+    if let Rvalue::Ref(_, _, place) = value {
+        value = assignment(place.as_local()?)?;
+    }
+    let Rvalue::Aggregate(kind, fields) = value else {
+        return None;
+    };
+    matches!(**kind, AggregateKind::Closure(..)).then_some(fields.iter_enumerated())
 }
 
 impl Plan {
@@ -146,7 +233,7 @@ impl Plan {
             .filter(|&local| {
                 concrete(mir.local_decls[local].ty).is_some_and(|ty| budget(walker, ty))
             })
-            .map(Local::as_usize)
+            .map(|local| Slot::Parameter(local.as_usize()))
             .collect::<Vec<_>>();
         let mut plan = Self {
             parameters,
@@ -186,8 +273,15 @@ impl Plan {
             let mut arguments = args
                 .iter()
                 .enumerate()
-                .filter_map(|(i, arg)| Some((i + 1, origins.argument(&arg.node)?)))
+                .filter_map(|(i, arg)| Some((Slot::Parameter(i + 1), origins.argument(&arg.node)?)))
                 .collect::<Vec<_>>();
+            if let Some(fields) = captures(walker.tcx, mir, data) {
+                arguments.extend(
+                    fields.filter_map(|(i, field)| {
+                        Some((Slot::Capture(i), origins.argument(field)?))
+                    }),
+                );
+            }
             // lend calls the supplied closure with exactly one argument, the part of self
             if lending
                 && args.len() == 2
@@ -196,7 +290,7 @@ impl Plan {
                     rustc_middle::ty::Tuple(_)
                 )
             {
-                arguments = vec![(2, 1)];
+                arguments = vec![(Slot::Parameter(2), Slot::Parameter(1))];
             }
             let operation = walker.input.key(callee);
             // any library call with write access could replace the budget, even through
@@ -233,7 +327,7 @@ impl Plan {
                 .and_then(|dest| outcome(&walker.input, mir, body, bb, dest.as_local()?));
             let spend = match (gate, operation) {
                 (Some(gate), Some(TICK | MANY)) if positive => match arguments.first() {
-                    Some(&(1, parent)) => Spend::Tick { parent, gate },
+                    Some(&(Slot::Parameter(1), parent)) => Spend::Tick { parent, gate },
                     _ => Spend::None,
                 },
                 (Some(gate), _) => Spend::Helper(gate),
@@ -281,7 +375,7 @@ fn outcome(
                 {
                     value = pair.0.as_local()?;
                     discriminant = true;
-                } else if source(&pair.1) == Some(value) {
+                } else if source(&pair.1).and_then(direct) == Some(value) {
                     value = pair.0.as_local()?;
                 } else if pair.0.local == value
                     || matches!(pair.1, Rvalue::RawPtr(_,p) if p.local == value)
@@ -432,7 +526,7 @@ fn returns_error(
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Context {
     function: NodeId,
-    trusted: Vec<usize>,
+    trusted: Vec<Slot>,
 }
 
 impl Context {

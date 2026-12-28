@@ -7,6 +7,8 @@ The checker reports two upper bounds on heap requests in the checked build. A fi
 
 A parameter's destructor runs outside the guard. It counts on both paths where it can run. The checker uses a guard only when it sees the runtime entry with a constant limit and can isolate the guarded region. A direct request to `System` bypasses the global meter, so it prevents this reduction. The meter itself, panic machinery and panic hooks are outside these counts. So is the work inside the global allocator.
 
+The [input and result checks](rules-and-limits.md#conditions) run inside a heap budget. The checker includes their code in copy and step checks too. Reading a scalar or saving a slice length copies no buffer. A failed check panics, so the checker must still consider cleanup on that path.
+
 The checker adds sequential requests and takes the largest alternative at a branch. Each possible growth counts even when the capacity is sufficient. For example, reserving 128 bytes for a string and appending two short strings normally costs one request. The upper bound is three. The checker makes no claim about the number of bytes.
 
 A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The report shows the cycle. Missing code and arithmetic overflow also give no number. A positive runtime limit still applies in each case. A bound above it is a note. The static zero-allocation rule still rejects any possible request.
@@ -108,6 +110,10 @@ fn skip(input: &mut &[u8], steps: &mut Steps<'_>) -> Result<(), StepsExhausted> 
 One unit means what the author chooses. It does not measure time or instructions. A successful `tick` or a `tick_n` with a known positive amount can cover a loop. A failed charge cannot. For example, `let _ = steps.tick();` permits an infinite loop after exhaustion. Returning an error with `?`, leaving the loop on `Err`, or panicking on error makes that difference visible to the checker.
 
 The budget must come from a parameter or a loan through `Steps::lend`. The checker follows moves and reborrows for each call. A tick on an unrelated value cannot establish the claim. Swapping budgets, taking a raw pointer to a budget or giving a library function unreviewed write access can prevent a proof. Creating a new budget is a separate finding even in straight-line code. The checker can reject a valid loop if it loses track of a reference, an amount or the result of the charge. Use a direct reborrow and test the result immediately.
+
+You can combine `steps` with `ensures`. The checker can follow a captured budget into a closure called immediately with no arguments. The budget still has to come from a parameter or a loan. A budget stored in a field of `self` does not qualify. A closure that escapes or takes arguments can lose this information.
+
+A loop that calls a helper with `ensures` can fail with `BL105` even if the helper charges the budget. The helper checks the result before it returns, so the checker cannot follow the charge. Call `steps.tick()?` in the loop or use a charge helper without `ensures`.
 
 The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
 

@@ -845,3 +845,490 @@ fn main() {}
         "distinct calls at one position and repeated calls",
     )]
 }
+
+#[test]
+fn conditions_keep_their_identity_and_never_supply_source_evidence() {
+    for profile in [Profile::Dev, Profile::Release] {
+        conditions(profile);
+    }
+}
+
+fn conditions(profile: Profile) {
+    let consumer = Consumer::new("conditions");
+    let source = "frame-renderer/src/main.rs";
+    let check = || consumer.check(RENDERER.selection, profile);
+    let expect = |roots| {
+        let inventory = json!({
+            "schema":2, "package":"frame-renderer", "features":[],
+            "target":{"kind":"bin","name":"frame-renderer"}, "roots":roots
+        });
+        consumer.write(RENDERER.selection.expect, &inventory.to_string());
+    };
+    let host = r#"
+        #[bl::contract(requires(n>0), ensures(|r| r == n))]
+        pub fn host(n: u8) -> u8 { eprintln!("log"); n }
+        fn main() {}
+    "#;
+    let executable = json!({
+        "path":"crate::host","effects":null,"allocation":{"kind":"unlimited"},
+        "clauses":[{"kind":"requires","text":"n > 0"},{"kind":"ensures","text":"| r | r == n"}]
+    });
+    expect(json!([executable]));
+    consumer.write(source, host);
+    let result = check();
+    assert_eq!(result.status, Some(2), "{}", result.stderr);
+    assert_eq!(
+        result.result["report"]["verdict"], "run-time-only",
+        "{}",
+        result.stderr
+    );
+    let root = &result.result["report"]["roots"][0];
+    assert_eq!(root["verdict"], "run-time-only");
+    assert_eq!(root["findings"], json!([]));
+    assert_eq!(
+        root["checks"],
+        json!([
+            {"clause":"requires","evidence":"run-time","outcome":"not-run"},
+            {"clause":"ensures","evidence":"run-time","outcome":"not-run"}
+        ])
+    );
+    assert!(!result.stderr.contains("pass crate::host"));
+    assert!(result.stderr.contains("no source claims"));
+
+    for changed in [
+        host.replace("n>0", "n > 1"),
+        host.replace(", ensures(|r| r == n)", ""),
+    ] {
+        consumer.write(source, &changed);
+        let result = check();
+        assert_eq!(result.status, Some(2));
+        assert_eq!(
+            result.result["mismatches"][0]["code"], "BL303",
+            "{}",
+            result.stderr
+        );
+    }
+
+    let combined = r#"
+        #[bl::contract(effects(), no_alloc, steps, no_copy, deterministic, no_block,
+                      requires(n <= 8), ensures(|r| r == n + 1))]
+        pub fn next(n:u8) -> u8 { n+1 }
+    "#;
+    expect(json!([executable,{
+        "path":"crate::next","effects":[],"allocation":{"kind":"none"},
+        "clauses":[{"kind":"copies","limit":0},{"kind":"steps"},{"kind":"no-block"},
+            {"kind":"deterministic"},{"kind":"requires","text":"n <= 8"},
+            {"kind":"ensures","text":"| r | r == n + 1"}]
+    }]));
+    for (body, code) in [
+        ("n+1", None),
+        ("std::thread::park(); n+1", Some("BL107")),
+        ("let _ = std::time::Instant::now(); n+1", Some("BL108")),
+        ("let _ = Box::new(n); n+1", Some("BL102")),
+        ("let _ = [n].to_vec(); n+1", Some("BL104")),
+        ("while std::hint::black_box(false) {} n+1", Some("BL105")),
+        (
+            "unsafe extern \"C\" { safe fn getpid() -> i32; } getpid(); n+1",
+            Some("BL201"),
+        ),
+    ] {
+        consumer.write(source, &format!("{host}{}", combined.replace("n+1", body)));
+        let checked = check();
+        assert_eq!(
+            checked.status,
+            Some(i32::from(code.is_some())),
+            "{body}: {}",
+            checked.stderr
+        );
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        let root = roots.iter().find(|r| r["path"] == "crate::next").unwrap();
+        if let Some(code) = code {
+            assert!(
+                root["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["code"] == code),
+                "{body}: {}",
+                checked.stderr
+            );
+        } else {
+            assert_eq!(root["verdict"], "pass");
+            assert!(
+                checked
+                    .stderr
+                    .contains("source checks passed for 1 contract, run-time checks not run")
+            );
+            assert_eq!(root["checks"].as_array().unwrap().len(), 9);
+            for rule in [
+                "support::panic-machinery",
+                "meter::enter-budget",
+                "meter::budget-guard-drop",
+            ] {
+                assert!(root["rule_hits"][rule].as_u64().unwrap() > 0, "{rule}");
+            }
+        }
+    }
+}
+
+#[test]
+fn conditions_keep_the_callers_charges_and_counts() {
+    let consumer = Consumer::new("condition-charges");
+    let source = r#"
+        use bl::{Steps, StepsExhausted};
+        type Done = Result<(), StepsExhausted>;
+        #[guard]
+        fn charged(n: u8, s: &mut Steps<'_>) -> Done {
+            for _ in 0..n { s.tick()?; }
+            Ok(())
+        }
+        #[guard]
+        fn fill(xs: &[u8], out: &mut [u8], s: &mut Steps<'_>) -> usize {
+            let mut k = 0;
+            for x in xs {
+                if s.tick().is_err() { return k; }
+                if let Some(o) = out.get_mut(k) { *o = *x; k += 1; }
+            }
+            k
+        }
+        #[guard]
+        fn named<'a, T>(xs: &'a [T], s: &mut Steps<'_>) -> Result<Option<&'a T>, StepsExhausted> {
+            for _ in 0..xs.len() { s.tick()?; }
+            Ok(xs.first())
+        }
+        #[guard]
+        fn skipped(s: &mut Steps<'_>, skip: bool) -> Done {
+            loop { if !skip { s.tick()?; } }
+        }
+        #[guard]
+        fn fresh(s: &mut Steps<'_>) -> Done {
+            s.tick()?;
+            loop { Steps::new(1).tick()?; }
+        }
+        #[guard]
+        fn swapped(s: &mut Steps<'static>, other: &mut Option<Steps<'static>>) -> Done {
+            loop { std::mem::swap(s, other.as_mut().unwrap()); s.tick()?; }
+        }
+        #[guard]
+        fn replaced(s: &mut Steps<'static>, other: &mut Option<Steps<'static>>) -> Done {
+            loop { *s = other.take().unwrap(); s.tick()?; }
+        }
+        #[guard]
+        fn nested(s: &mut Steps<'_>, repeat: bool) -> Done {
+            s.tick()?;
+            (|| { while repeat {} })();
+            Ok(())
+        }
+        #[guard]
+        fn foreign(s: &mut Steps<'_>, other: &mut Option<Steps<'static>>) -> Done {
+            s.tick()?;
+            loop { other.as_mut().unwrap().tick()?; }
+        }
+        struct Inside(Steps<'static>);
+        impl Inside {
+            #[guard]
+            fn inside(&mut self) -> Done { loop { self.0.tick()?; } }
+            #[guard]
+            fn method(&mut self, s: &mut Steps<'_>) -> Done { loop { s.tick()?; } }
+        }
+        #[guard]
+        fn copied(xs: &[u8]) -> usize { xs.to_vec().len() }
+        #[guard]
+        fn grown(xs: &mut Vec<u8>) { xs.push(1); }
+        fn main() {}
+    "#;
+    let cases = [
+        ("charged", "metered", "", [0, 0, 0]),
+        ("fill", "metered", "", [0, 0, 0]),
+        ("named<T>", "metered", "", [0, 0, 0]),
+        ("skipped", "unticked", "BL105", [0, 0, 0]),
+        ("fresh", "unticked", "BL105 BL106", [0, 0, 0]),
+        ("swapped", "unknown", "BL202", [0, 0, 0]),
+        ("replaced", "unknown", "BL202", [0, 0, 0]),
+        ("nested", "unticked", "BL105", [0, 0, 0]),
+        ("foreign", "unticked", "BL105", [0, 0, 0]),
+        ("{impl#0 Inside}::inside", "unticked", "BL105", [0, 0, 0]),
+        ("{impl#0 Inside}::method", "metered", "", [0, 0, 0]),
+        ("copied", "acyclic", "BL102 BL104", [1, 1, 0]),
+        ("grown", "acyclic", "BL102", [1, 0, 1]),
+    ];
+    for (extra, condition) in [
+        ("", None),
+        (
+            ", requires(true)",
+            Some(json!({"kind":"requires","text":"true"})),
+        ),
+        (
+            ", ensures(|_| true)",
+            Some(json!({"kind":"ensures","text":"| _ | true"})),
+        ),
+    ] {
+        let attr = format!(
+            "#[bl::contract(effects(), no_alloc, no_copy, steps, no_block, deterministic{extra})]"
+        );
+        consumer.write(
+            "frame-renderer/src/main.rs",
+            &source.replace("#[guard]", &attr),
+        );
+        let mut clauses = vec![
+            json!({"kind":"copies","limit":0}),
+            json!({"kind":"steps"}),
+            json!({"kind":"no-block"}),
+            json!({"kind":"deterministic"}),
+        ];
+        clauses.extend(condition);
+        let expected = cases.iter().map(|(name,..)| json!({
+            "path":format!("crate::{name}"),"effects":[],"allocation":{"kind":"none"},"clauses":clauses
+        })).collect::<Vec<_>>();
+        consumer.write(
+            RENDERER.selection.expect,
+            &json!({
+                "schema":2,"package":"frame-renderer","features":[],
+                "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+            })
+            .to_string(),
+        );
+        for profile in [Profile::Dev, Profile::Release] {
+            let checked = consumer.check(RENDERER.selection, profile);
+            assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+            let roots = checked.result["report"]["roots"].as_array().unwrap();
+            assert_eq!(roots.len(), cases.len());
+            for (name, coverage, codes, counts) in cases {
+                let root = roots
+                    .iter()
+                    .find(|r| r["path"] == format!("crate::{name}"))
+                    .unwrap();
+                let bounds = &root["bounds"];
+                assert_eq!(
+                    bounds["steps"]["coverage"]["kind"], coverage,
+                    "{name}{extra}"
+                );
+                assert_eq!(
+                    root["verdict"],
+                    if codes.is_empty() { "pass" } else { "fail" },
+                    "{name}{extra}"
+                );
+                let mut found = root["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["code"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                found.sort_unstable();
+                assert_eq!(found.join(" "), codes, "{name}{extra}");
+                for path in ["returns", "prefixes"] {
+                    for (metric, count) in ["allocations", "copies", "relocations"]
+                        .into_iter()
+                        .zip(counts)
+                    {
+                        assert_eq!(
+                            bounds[path][metric],
+                            json!({"kind":"finite","maximum":count}),
+                            "{name}{extra} {path} {metric}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn conditions_keep_only_directly_forwarded_helper_charges() {
+    let consumer = Consumer::new("condition-helper");
+    consumer.write(
+        "frame-renderer/src/main.rs",
+        r#"
+        use bl::{Steps, StepsExhausted};
+        type Done = Result<(), StepsExhausted>;
+        fn plain(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(requires(true))]
+        fn pre(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(ensures(|_| true))]
+        fn post(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(effects(), steps)]
+        fn via_plain(s: &mut Steps<'_>) -> Done { loop { plain(s)?; } }
+        #[bl::contract(effects(), steps)]
+        fn via_pre(s: &mut Steps<'_>) -> Done { loop { pre(s)?; } }
+        #[bl::contract(effects(), steps)]
+        fn via_post(s: &mut Steps<'_>) -> Done { loop { post(s)?; } }
+        fn main() {}
+    "#,
+    );
+    let mut expected = ["via_plain", "via_pre", "via_post"]
+        .map(|name| {
+            json!({
+                "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+                "clauses":[{"kind":"steps"}]
+            })
+        })
+        .to_vec();
+    for (name, kind, text) in [
+        ("pre", "requires", "true"),
+        ("post", "ensures", "| _ | true"),
+    ] {
+        expected.push(json!({
+            "path":format!("crate::{name}"), "effects":null, "allocation":{"kind":"unlimited"},
+            "clauses":[{"kind":kind,"text":text}]
+        }));
+    }
+    consumer.write(
+        RENDERER.selection.expect,
+        &json!({
+            "schema":2,"package":"frame-renderer","features":[],
+            "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+        })
+        .to_string(),
+    );
+    for profile in [Profile::Dev, Profile::Release] {
+        let checked = consumer.check(RENDERER.selection, profile);
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        for name in ["via_plain", "via_pre", "via_post"] {
+            let root = roots
+                .iter()
+                .find(|r| r["path"] == format!("crate::{name}"))
+                .unwrap();
+            let coverage = &root["bounds"]["steps"]["coverage"]["kind"];
+            if name == "via_post" {
+                assert_eq!(root["verdict"], "fail");
+                assert_eq!(coverage, "unticked");
+                assert_eq!(root["findings"][0]["code"], "BL105");
+            } else {
+                assert_eq!(root["verdict"], "pass");
+                assert_eq!(coverage, "metered");
+            }
+        }
+    }
+}
+
+#[test]
+fn conditions_keep_the_callers_location_only_across_tracked_frames() {
+    let consumer = Consumer::new("condition-location");
+    consumer.write("frame-renderer/src/main.rs", r#"
+        use std::{panic::Location, cell::RefCell};
+        #[inline(always)] #[track_caller]
+        fn read() -> u32 { Location::caller().line() }
+        #[inline(always)]
+        fn fixed() -> u32 { read() }
+        trait Site { #[track_caller] fn get(&self) -> u32; }
+        impl Site for () { fn get(&self) -> u32 { read() } }
+        trait Plain { fn get(&self) -> u32; }
+        struct Holder<T>(T);
+        impl<T> Plain for Holder<T> { #[track_caller] fn get(&self) -> u32 { read() } }
+        trait Caller { fn invoke<F: Plain>(&self, f: F) -> u32; }
+        trait Clock {}
+        impl Clock for u8 {}
+        trait Blanket { fn get(&self) -> u32; }
+        impl<T: ?Sized + Clock> Blanket for T {
+            #[track_caller] fn get(&self) -> u32 { read() }
+        }
+        trait Tracked { #[track_caller] fn get(&self) -> u32; }
+        impl<T: ?Sized + Clock> Tracked for T { fn get(&self) -> u32 { read() } }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_obj<T: Clock>(t: &T) -> u32 { let x: &dyn Blanket = t; x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_ptr<T: Clock>(_: &T) -> fn(&T) -> u32 { <T as Blanket>::get }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn concrete_obj(t: &u8) -> u32 { let x: &dyn Blanket = t; x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn concrete_ptr(_: &u8) -> fn(&u8) -> u32 { <u8 as Blanket>::get }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_direct<T: Clock>(t: &T) -> u32 { Blanket::get(t) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn blanket_tracked<T: Clock>(t: &T) -> u32 { let x: &dyn Tracked = t; x.get() }
+        #[track_caller] fn dispatch(x: &dyn Site) -> u32 { x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn direct() -> u32 { Location::caller().line() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic<T>(_: &T) -> u32 { read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn dynamic() -> u32 { dispatch(&()) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn mixed() -> u32 { fixed() ^ read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn broken_chain() -> u32 { fixed() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn closure() -> u32 { (|| read())() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn pointer() -> fn() -> u32 { read }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_pointer<T>(_: &T) -> fn() -> u32 { read }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_dynamic<T>(_: &T) -> u32 { dispatch(&()) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn shim<T>(_: &T) -> u32 { let x: &dyn Plain = &Holder(()); x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_shim<T>(t: &T) -> u32 { let x: &dyn Plain = &Holder(t); x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn bound<T: Caller>(t: &T) -> u32 { t.invoke(Holder(())) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn panics(xs: &[u8], n: usize, x: Option<u8>, y: Option<u8>, v: &mut Vec<u8>, c: &RefCell<u8>) {
+            v.push(x.unwrap() ^ y.expect("empty") ^ xs[n]);
+            *c.borrow_mut() = 1;
+        }
+        #[bl::contract(effects(), deterministic)]
+        fn untracked() -> u32 { read() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn unresolved(f: fn() -> u32) -> u32 { f() }
+        fn main() {}
+    "#);
+    let cases = [
+        ("panics", ""),
+        ("untracked", ""),
+        ("broken_chain", ""),
+        ("closure", ""),
+        ("pointer", ""),
+        ("generic_pointer<T>", ""),
+        ("shim<T>", ""),
+        ("generic_shim<T>", ""),
+        ("blanket_obj<T>", ""),
+        ("blanket_ptr<T>", ""),
+        ("concrete_obj", ""),
+        ("concrete_ptr", ""),
+        ("blanket_direct<T>", "BL108"),
+        ("blanket_tracked<T>", "BL108"),
+        ("unresolved", "BL201"),
+        ("direct", "BL108"),
+        ("generic<T>", "BL108"),
+        ("dynamic", "BL108"),
+        ("generic_dynamic<T>", "BL108"),
+        ("bound<T>", "BL108"),
+        ("mixed", "BL108"),
+    ];
+    let expected = cases.map(|(name, _)| {
+        json!({
+            "path":format!("crate::{name}"),"effects":[],"allocation":{"kind":"unlimited"},
+            "clauses":[{"kind":"deterministic"}]
+        })
+    });
+    consumer.write(
+        RENDERER.selection.expect,
+        &json!({
+            "schema":2,"package":"frame-renderer","features":[],
+            "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+        })
+        .to_string(),
+    );
+    for profile in [Profile::Dev, Profile::Release] {
+        let checked = consumer.check(RENDERER.selection, profile);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), cases.len());
+        for (name, code) in cases {
+            let root = roots
+                .iter()
+                .find(|r| r["path"] == format!("crate::{name}"))
+                .unwrap();
+            assert_eq!(
+                root["verdict"],
+                if code.is_empty() { "pass" } else { "fail" },
+                "{name} {}",
+                root["findings"]
+            );
+            if !code.is_empty() {
+                assert_eq!(root["findings"][0]["code"], code, "{name}");
+            }
+        }
+    }
+}

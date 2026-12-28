@@ -94,12 +94,17 @@ enum Formatting {
 
 impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     /// Starts a visit of the body of `instance`
-    pub fn new(walker: &'a mut Walker<'tcx>, context: Context, instance: Instance<'tcx>) -> Self {
+    pub fn new(
+        walker: &'a mut Walker<'tcx>,
+        context: Context,
+        instance: Instance<'tcx>,
+        inputs: Inputs<'tcx>,
+    ) -> Self {
         Self {
             walker,
             context,
             instance,
-            inputs: Inputs::default(),
+            inputs,
             observations: Vec::new(),
             edges: Vec::new(),
             scopes: HashMap::new(),
@@ -645,7 +650,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     let args = tcx.mk_args_from_iter(
                         std::iter::once(table.self_ty().into()).chain(virtual_args.iter().skip(1)),
                     );
-                    callee = self.walker.resolve(self.context, method, args);
+                    callee = self.walker.vtable_method(self.context, method, args);
                 }
             } else if let Some(ty::VtblEntry::Method(target)) = tcx.vtable_entries(table).get(slot)
             {
@@ -925,9 +930,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                 for target in targets {
                     let context = self.walker.branch(self.context, target.assumptions);
                     self.boundary(target.instance, site.clone());
-                    let callee =
-                        self.walker
-                            .connect(context, target.instance, Inputs::default())?;
+                    let inputs = Inputs {
+                        caller_location: self.forwards_location(target.instance),
+                        ..Inputs::default()
+                    };
+                    let callee = self.walker.connect(context, target.instance, inputs)?;
                     self.edges.push(Edge {
                         callee,
                         kind,
@@ -997,6 +1004,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
     ) -> Result<(), CapReached> {
         self.boundary(instance, site.clone());
         let inputs = Inputs {
+            caller_location: self.forwards_location(instance),
             accounted: self.accounted(instance),
             ..inputs
         };

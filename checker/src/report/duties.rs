@@ -162,6 +162,11 @@ impl Obligations {
     pub closed spec fn keeps_all(self) -> bool {
         self.findings@.len() == 0
     }
+
+    /// Whether the crate holds such a value or can lose one, so that there was something to judge
+    pub closed spec fn judged(self) -> bool {
+        self.owners > 0 || self.findings@.len() > 0
+    }
 }
 
 } // verus!
@@ -223,14 +228,20 @@ impl Obligations {
         self.findings.is_empty()
     }
 
+    /// Returns whether the crate holds such a value or can lose one
+    #[cfg_attr(verus_only, verus_spec(judged => ensures judged == self.judged()))]
+    pub const fn is_judged(&self) -> bool {
+        self.owners > 0 || !self.findings.is_empty()
+    }
+
     /// Returns what the check says about the crate
     pub const fn outcome(&self) -> ObligationOutcome {
         if !self.is_kept() {
             ObligationOutcome::Fail
-        } else if self.owners == 0 {
-            ObligationOutcome::NoOwner
-        } else {
+        } else if self.is_judged() {
             ObligationOutcome::Pass
+        } else {
+            ObligationOutcome::NoOwner
         }
     }
 }

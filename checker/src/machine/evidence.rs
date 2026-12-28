@@ -9,7 +9,7 @@ use super::{
     gap::{Gap, GapReason},
     image::{Image, ImageError, Word},
     panic::{PanicAnswer, PanicReader},
-    stack::{StackBound, bound},
+    stack::{StackBound, StackEntry, bound},
     value::Value,
 };
 use crate::policy::{Contract, PackageName, RootPath, Target};
@@ -38,6 +38,7 @@ struct Entry {
     name: RootPath,
     contract: Contract,
     address: u64,
+    adapter: Option<u64>,
 }
 
 /// Stack use of one entry in one executable
@@ -55,6 +56,8 @@ pub struct EntryStack {
     pub executable: FileDigest,
     /// Bound, or the reason why there is none
     pub stack: StackBound,
+    /// Entry that gave the bound or gap
+    pub via: StackEntry,
     /// Addresses of all instructions that were followed, as the linker laid out the file
     pub code: BTreeSet<u64>,
 }
@@ -169,7 +172,8 @@ impl<'data> Artifact<'data> {
         for build in builds.filter(|build| build.is_part_of(main)) {
             let digest = build.digest();
             let roots = build.entries().collect::<Vec<_>>();
-            let slots = roots.len() + build.panic_starts.len();
+            let own_slots = roots.len() + build.stack_adapters.len();
+            let slots = own_slots + build.panic_starts.len();
             let position = tables
                 .iter()
                 .position(|table| table.build == digest && table.addresses.len() == slots)
@@ -177,16 +181,28 @@ impl<'data> Artifact<'data> {
                     package: build.package.clone(),
                 })?;
             let table = tables.swap_remove(position);
-            let (own, starts) = table.addresses.split_at(roots.len());
-            for (root, address) in roots.into_iter().zip(own) {
+            let (own, starts) = table.addresses.split_at(own_slots);
+            let mut own = own.iter().copied();
+            // every direct entry and adapter must resolve inside this file
+            let mut address = || {
+                own.next()
+                    .flatten()
+                    .ok_or(EvidenceError::Table(table.start))
+            };
+            for root in roots {
+                let tracked =
+                    root.contract.stack.is_some() && build.stack_adapters.contains(&root.path);
                 entries.push(Entry {
                     package: build.package.clone(),
                     target: build.target.clone(),
                     name: root.path.clone(),
-                    contract: root.contract,
-                    // the linker puts every function of this crate into the file
-                    address: address.ok_or(EvidenceError::Table(table.start))?,
+                    contract: root.contract.clone(),
+                    address: address()?,
+                    adapter: tracked.then(&mut address).transpose()?,
                 });
+            }
+            if own.next().is_some() {
+                return Err(EvidenceError::Table(table.start));
             }
             // a program that loads the standard library calls the names of that file instead
             let starts = build.panic_starts.iter().zip(starts);
@@ -217,7 +233,15 @@ impl<'data> Artifact<'data> {
             .iter()
             .filter_map(|entry| {
                 let limit = entry.contract.stack?;
-                let (stack, code) = bound(&self.image, entry.address);
+                let (direct, mut code) = bound(&self.image, entry.address);
+                let (via, stack) = match entry.adapter {
+                    Some(address) => {
+                        let (adapter, instructions) = bound(&self.image, address);
+                        code.extend(instructions);
+                        direct.combine(adapter)
+                    }
+                    None => (StackEntry::Direct, direct),
+                };
 
                 Some(EntryStack {
                     package: entry.package.clone(),
@@ -226,6 +250,7 @@ impl<'data> Artifact<'data> {
                     limit,
                     executable: self.executable,
                     stack,
+                    via,
                     code,
                 })
             })

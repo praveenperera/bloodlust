@@ -11,6 +11,7 @@ use quote::{quote, quote_spanned};
 use syn::{Error, Result, ReturnType};
 
 use crate::{
+    condition::Guards,
     function::{Body, Function, Item, fits_binding},
     policy::{Allocation, AllocationClause, Budget, Policy},
 };
@@ -75,24 +76,43 @@ pub fn contract(
     };
 
     let expansion = match (policy, Function::try_from(&parsed)) {
-        (Ok(policy), Ok(function)) => {
-            let checked = if policy.stack.is_some() {
-                function.require_one_body("a stack limit")
+        (Ok(policy), Ok(function)) => (|| {
+            if policy.stack.is_some() {
+                function.require_one_body("a stack limit")?;
             } else if policy.no_panic {
-                function.require_one_body("`no_panic`")
+                function.require_one_body("`no_panic`")?;
+            }
+            let mut helper = None;
+            for attr in function
+                .attributes
+                .iter()
+                .filter(|a| a.path().is_ident("requires_fn"))
+            {
+                if helper.replace(attr.parse_args()?).is_some() {
+                    return Err(Error::new_spanned(attr, "keep one `#[requires_fn(name)]`"));
+                }
+            }
+            let guards = if policy.conditions.is_empty() && helper.is_none() {
+                None
             } else {
-                Ok(())
+                Some(policy.conditions.expand(&function, helper)?)
             };
-            let instrumented =
-                checked.and_then(|()| instrument(policy.allocation, &function, runtime_crate));
-            instrumented.map(|function| {
-                let marker = match markers {
-                    Markers::Emit => Some(marker(&policy)),
-                    Markers::Omit => None,
-                };
-                quote!(#marker #function)
-            })
-        }
+            // only an exit check moves the body into a separate, untracked frame
+            let track = guards
+                .as_ref()
+                .and_then(|g| g.ensures.as_ref())
+                .map(|_| quote!(#[track_caller]));
+            let helper = guards.as_ref().map(|g| &g.helper);
+            instrument(policy.allocation, &function, guards.as_ref(), runtime_crate).map(
+                |function| {
+                    let marker = match markers {
+                        Markers::Emit => Some(marker(&policy, guards.as_ref())),
+                        Markers::Omit => None,
+                    };
+                    quote!(#marker #track #function #helper)
+                },
+            )
+        })(),
         (Err(mut error), Err(other)) => {
             error.combine(other);
             Err(error)
@@ -116,13 +136,17 @@ fn reject(error: &Error, item: &TokenStream) -> TokenStream {
 fn instrument(
     clause: Option<AllocationClause>,
     function: &Function<'_>,
+    guards: Option<&Guards>,
     runtime_crate: impl FnOnce(Span) -> Result<TokenStream>,
 ) -> Result<TokenStream> {
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
     let (limits, location) = match clause.map(|clause| (clause.allocation, clause.span)) {
         None | Some((Allocation::StaticOnly, _)) => {
-            return Ok(function.with_statements(&function.body.statements()));
+            return Ok(match guards {
+                Some(g) => function.with_statements(&g.body),
+                None => function.with_statements(&function.body.statements()),
+            });
         }
         Some((Allocation::None, location)) => (quote_spanned!(span=> NONE), location),
         Some((Allocation::Limited(budget), location)) => {
@@ -167,6 +191,13 @@ fn instrument(
 
     // the binding drops temporaries of an edition 2021 tail expression inside the window, and the
     // lint would blame the user for the generated tail of a body that never returns
+    let block = match guards {
+        Some(g) => {
+            let body = &g.body;
+            quote!({#body})
+        }
+        None => quote!(#block),
+    };
     let guarded = quote_spanned! {span=>
         let __bloodlust_guard = #guard;
         let __bloodlust_result #annotation = #block;
@@ -178,7 +209,7 @@ fn instrument(
 }
 
 /// Describes the contract to the checker in marker schema 2
-fn marker(policy: &Policy) -> TokenStream {
+fn marker(policy: &Policy, guards: Option<&Guards>) -> TokenStream {
     let span = Span::mixed_site();
     let mut tool = match env::var("BLOODLUST_MARKER_TOOL") {
         Ok(name) => match syn::parse_str::<Ident>(&name) {
@@ -194,7 +225,13 @@ fn marker(policy: &Policy) -> TokenStream {
     let services = policy
         .services
         .iter()
+        .flatten()
         .map(|service| Ident::new(service.name(), span));
+    let effects = if policy.services.is_some() {
+        quote!(effects(#(#services),*))
+    } else {
+        quote!(run_time_only)
+    };
     let (kind, budget) = match policy.allocation.map(|clause| clause.allocation) {
         None => ("unlimited", None),
         Some(Allocation::None) => ("none", None),
@@ -225,7 +262,17 @@ fn marker(policy: &Policy) -> TokenStream {
         .chain(no_block)
         .chain(deterministic)
         .chain(stack)
-        .chain(no_panic);
+        .chain(no_panic)
+        .chain(
+            guards
+                .and_then(|g| g.requires.as_ref())
+                .map(|text| quote!(requires = #text)),
+        )
+        .chain(
+            guards
+                .and_then(|g| g.ensures.as_ref())
+                .map(|text| quote!(ensures = #text)),
+        );
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
@@ -234,7 +281,7 @@ fn marker(policy: &Policy) -> TokenStream {
     quote_spanned! {span=>
         #[#tool::v2(
             schema = 2,
-            effects(#(#services),*),
+            #effects,
             alloc = #kind #allocations #bytes,
             clauses(#(#clauses),*)
         )]
@@ -277,6 +324,27 @@ mod tests {
             expand(args, item, Markers::Omit),
             compact(&tokens(expected))
         );
+    }
+
+    #[test]
+    fn conditions_refuse_ambiguous_inputs_and_exits() {
+        for (item, cause) in [
+            ("fn f((n, _): (u8, u8)) {}", "namedinteger"),
+            ("const fn f() {}", "remove`const`"),
+            ("fn f(self) {}", "use`&self`"),
+            ("fn f(n: impl Copy) {}", "borrowthisparameter"),
+            ("fn f() -> impl Copy {0}", "ownedCopyresult"),
+            ("fn f() -> ! {loop{}}", "ownedCopyresult"),
+            ("fn f(n: &u8) -> &u8 {n}", "ownedCopyresult"),
+            ("fn f(n: &u8) -> (&u8) {n}", "ownedCopyresult"),
+            ("#[track_caller] fn f() {}", "cannotforward"),
+        ] {
+            let expanded = expand("ensures(|_| true)", item, Markers::Omit);
+            assert!(
+                expanded.contains("compile_error!") && expanded.contains(cause),
+                "{expanded}"
+            );
+        }
     }
 
     #[test]
@@ -405,7 +473,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 24);
+        assert_eq!(cases.len(), 26);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

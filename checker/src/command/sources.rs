@@ -254,11 +254,17 @@ fn reviewed_macro(
         && macro_digest(dir.as_std_path()).is_ok_and(|digest| digest == REVIEWED)
 }
 
-const REVIEWED: &str = "59d034955905836f4810eff25acf3d901a695efd1ab42f4a750d6e5276149528";
+const REVIEWED: &str = "0898a4ebb01a1b1ae358f114d6a32972a94ea275742ab9239bedde6edeb0c51b";
 
 fn macro_digest(dir: &Path) -> io::Result<String> {
     let mut hash = blake3::Hasher::new();
-    for name in ["lib.rs", "expand.rs", "function.rs", "policy.rs"] {
+    for name in [
+        "lib.rs",
+        "expand.rs",
+        "function.rs",
+        "policy.rs",
+        "condition.rs",
+    ] {
         hash.update(blake3::hash(&fs::read(dir.join("src").join(name))?).as_bytes());
     }
     Ok(hash.finalize().to_hex().to_string())

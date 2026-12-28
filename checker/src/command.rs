@@ -124,6 +124,7 @@ impl From<&CheckReport> for CheckStatus {
                 Self::ToolFailure
             }
             CheckReport::Complete { report, .. } => match report.verdict() {
+                Verdict::RunTimeOnly => Self::ToolFailure,
                 Verdict::Pass => Self::Pass,
                 Verdict::Fail => Self::Findings,
             },
@@ -515,7 +516,7 @@ fn reconcile(
 /// Lists every difference between the reviewed inventory and the discovered one
 fn compare<'a>(
     reviewed: &[ExpectedRoot],
-    discovered: impl Iterator<Item = (&'a RootPath, Contract)>,
+    discovered: impl Iterator<Item = (&'a RootPath, &'a Contract)>,
     must_finish: Option<&Watch>,
     found: Option<&Watch>,
 ) -> Option<InventoryMismatches> {
@@ -524,10 +525,10 @@ fn compare<'a>(
     for ExpectedRoot { path, contract } in reviewed {
         match discovered.remove(path) {
             None => mismatches.push(InventoryMismatch::Missing { path: path.clone() }),
-            Some(found) if found != *contract => mismatches.push(InventoryMismatch::Changed {
+            Some(found) if found != contract => mismatches.push(InventoryMismatch::Changed {
                 path: path.clone(),
-                expected: *contract,
-                found,
+                expected: contract.clone(),
+                found: found.clone(),
             }),
             Some(_) => {}
         }
@@ -620,7 +621,7 @@ fn inventory(report: &DriverReport) -> Result<ExpectationFile, CommandError> {
         .iter()
         .map(|root| ExpectedRoot {
             path: root.path().clone(),
-            contract: root.declared(),
+            contract: root.declared().clone(),
         })
         .collect();
     ExpectationFile::new(

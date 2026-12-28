@@ -26,11 +26,11 @@ use super::{
 };
 use crate::{
     machine::{
-        BuildReport, ExecutableReport, MACHINE_REQUEST_ENV, MachineRequest, SourceCheck,
-        TargetIdentity, TargetMismatch, UnitBuild, UnitRecord, UnitRequest,
+        BuildReport, ExecutableReport, ExecutableVerdict, MACHINE_REQUEST_ENV, MachineRequest,
+        SourceCheck, TargetIdentity, TargetMismatch, UnitBuild, UnitRecord, UnitRequest,
     },
     policy::{Profile, ProfileName, TargetKind},
-    report::{DriverRequest, Obligations, ProgramPart, ReportSchema, Verdict},
+    report::{DriverRequest, Obligations, ProgramPart, ReportSchema},
 };
 
 /// Bytes of the linked file and the records of everything in it
@@ -86,8 +86,8 @@ pub(super) fn verify(arguments: &VerifyArguments) -> Result<CheckStatus, Command
 
 fn status(report: &ExecutableReport) -> CheckStatus {
     match report.verdict() {
-        Verdict::Pass => CheckStatus::Pass,
-        Verdict::Fail => CheckStatus::Findings,
+        ExecutableVerdict::Pass => CheckStatus::Pass,
+        ExecutableVerdict::Fail => CheckStatus::Findings,
     }
 }
 
@@ -384,7 +384,7 @@ fn differences(
         let found = build
             .contracts
             .iter()
-            .map(|root| (&root.path, root.contract));
+            .map(|root| (&root.path, &root.contract));
         if let Some(mismatches) = compare(roots, found, entry.must_finish(), watch) {
             targets.push(TargetMismatch {
                 package: build.package.clone(),

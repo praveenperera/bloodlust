@@ -15,6 +15,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 
 | You want | Write | Stable Rust | `cargo bloodlust check` |
 |---|---|---|---|
+| Check inputs and results in every build | `requires(n < 255), ensures(\|r\| r == n + 1)` | Panics on failure | Records both checks as `not-run` |
 | Only the named services are reachable | `effects(clock)`, or `effects()` for none | Checks the syntax only | Follows every call |
 | No heap request, guarded in every build | `effects(), no_alloc` | Panics after a call that made one | Fails when a request is possible |
 | No heap request, without any setup | `effects(), no_alloc(static)` | Checks the syntax only | Fails when a request is possible |
@@ -27,9 +28,15 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
-`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
+Only contracts with just conditions can omit `effects(...)`. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
 
 Prefer zero when it's possible, because it's the only heap limit that the checker judges. Take `no_alloc(static)` only where the checker runs in CI, because nothing else enforces it. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+
+## Conditions
+
+After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use distinct parameter names, including in macros. Use integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. The helper returns a primitive boolean. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
+
+With `requires` alone, a failure points to the contract. Add `#[track_caller]` to report the caller for both the check and the body. With `ensures`, only the checks track the caller. A `deterministic` function fails with `BL108` if every frame from the contract to `Location::caller()` tracks the caller. Converting a tracked function to a function pointer breaks this chain. A trait object forwards the caller only if the trait method tracks it.
 
 ## Copy and step limits
 
@@ -37,15 +44,15 @@ Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all
 
 Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 
-Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
+Since 0.3.1, `steps` requires a successful charge on every cycle, including recursion. With `ensures`, give the function a direct budget parameter, because a field of `self` does not qualify. Take a `Steps` argument from the caller and use `steps.tick()?` before repeating the work. A charge helper with `ensures` can cause `BL105`. Charge in the loop itself or use a helper without `ensures`. A failed charge does not count. Read the assumptions in the report for library loops that are bounded by their inputs.
 
 The checker does not look inside the global allocator. When a result lists `allocator-internals`, copy limits and `steps` assume that every heap request ends and copies nothing except the contents of a block it resizes. Review a `GlobalAlloc` of your own for loops and copies.
 
 ## Code that must not wait
 
-`budget(stack = n)` is newer than 0.3.3. It limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits).
+`budget(stack = n)` is newer than 0.3.3. It limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. With `ensures` or `#[track_caller]`, the larger bound of the direct call and the function pointer adapter counts. A condition that can still panic leaves the bound unknown.
 
-`no_panic` is newer than 0.3.3 and also needs `cargo bloodlust build`. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
+`no_panic` is newer than 0.3.3 and also needs `cargo bloodlust build`. It includes both `requires` and `ensures` if their panic paths remain. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
 
 `no_block` is newer than 0.3.3. It suits an audio callback, a frame or an executor thread. Pair it with `no_alloc`, because the clause does not look inside the global allocator. It sets no time limit, and a loop that spins passes.
 

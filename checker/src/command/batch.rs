@@ -372,10 +372,11 @@ impl Totals {
         };
         match report.as_ref() {
             CheckReport::Complete { report, .. } => {
-                self.judged += 1;
+                self.judged += usize::from(report.verdict() != Verdict::RunTimeOnly);
                 self.unjudged.add(report);
                 for root in report.roots() {
                     match root.verdict() {
+                        Verdict::RunTimeOnly => {}
                         Verdict::Pass => self.passed += 1,
                         Verdict::Fail => self.failed += 1,
                     }

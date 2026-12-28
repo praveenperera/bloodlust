@@ -169,10 +169,10 @@ pub enum Quantities {
 impl Quantities {
     /// Judge only the requested clauses. A proven bound above a runtime limit is advisory
     #[cfg_attr(verus_only, verus_spec(found => ensures
-        found == self.required_findings(contract),
-        found.clear() <==> self.satisfies(contract),
+        found == self.required_findings(*contract),
+        found.clear() <==> self.satisfies(*contract),
     ))]
-    pub const fn findings(&self, contract: Contract) -> BoundFindings {
+    pub const fn findings(&self, contract: &Contract) -> BoundFindings {
         let copies = match (contract.copies, self) {
             (None, _) => None,
             (Some(limit), Self::Checked { prefixes, .. }) => match &prefixes.copies {

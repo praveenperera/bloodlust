@@ -1,0 +1,10 @@
+property: stored reports
+fails in: verdict
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -690,3 +690,3 @@
+         if !self.declared.checks_source() {
+-            return Verdict::RunTimeOnly;
++            return Verdict::Pass;
+         }
