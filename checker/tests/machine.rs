@@ -2,7 +2,7 @@
 //!
 //! Each program runs its functions one instruction at a time and reports the deepest use and every
 //! executed address. A bound below that use fails the test, and so does an executed address that
-//! the reader did not follow
+//! the reader did not follow. The measurement sees the stack pointer and writes, but no reads
 
 // without the driver there is nothing to build the programs with
 #![cfg(feature = "rustc-driver")]
@@ -166,6 +166,8 @@ fn unusual_machine_code() {
             ("call_joined_copies", Exact(16 + 16)),
             ("call_joined_unknown", Unknown(GapReason::IndirectCall)),
             ("call_leaves", Exact(320)),
+            // the measurement cannot see a read
+            ("call_leaves_low", Above(128, 120)),
             ("call_leaves_half", instruction("leave")),
             ("call_returns_half", instruction("ret")),
             ("call_jumps_half", instruction("jmp")),

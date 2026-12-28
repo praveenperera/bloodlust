@@ -226,6 +226,9 @@ impl Built {
 
     /// Runs the program and requires that no bound is too small and no executed code was missed
     ///
+    /// A bound that only leaves out a read below the stack pointer passes, because the measurement
+    /// does not see it. The controls have their exact bounds for that
+    ///
     /// Returns each bound with the measured use, without the entries that have no bound
     pub fn compare(&self) -> BTreeMap<String, (u64, u64)> {
         let stacks = self.stacks();

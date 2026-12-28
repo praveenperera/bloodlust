@@ -185,6 +185,11 @@ functions! {
         "mov rcx, rsp", "mov rdx, rbp", "sub rsp, 128", "mov rbp, rsp", "leave",
         "mov byte ptr [rsp - 200], 1", "mov rsp, rcx", "mov rbp, rdx", "mov eax, 1", "ret",
     ];
+    /// Reads the lowest bytes that it uses and changes none of them
+    leaves_low = call_leaves_low: [
+        "mov rcx, rsp", "mov rdx, rbp", "lea rbp, [rsp - 128]", "leave", "mov rsp, rcx",
+        "mov rbp, rdx", "mov eax, 1", "ret",
+    ];
     /// Takes only two bytes from the stack
     leaves_half = call_leaves_half: [
         "mov rcx, rsp", "mov rdx, rbp", "sub rsp, 128", "mov rbp, rsp", ".byte 0x66", "leave",
@@ -211,7 +216,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 34] = [
+    let entries: [(&str, measure::Entry); 35] = [
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
@@ -241,6 +246,7 @@ fn main() {
         // the other path would leave the table
         ("call_joined_unknown", |n| call_joined_unknown(n & 3)),
         ("call_leaves", call_leaves),
+        ("call_leaves_low", call_leaves_low),
         ("call_leaves_half", call_leaves_half),
         // the processor decides what these do
         ("call_returns_half", |n| n),

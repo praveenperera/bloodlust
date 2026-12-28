@@ -7,7 +7,7 @@ Bloodlust proves the parts where a mistake would stay hidden. The list says what
 - **The bounds of the checker.** The checker adds up copies and heap requests along every path and looks for cycles that spend no step. A mistake there would report a limit that is too low. The arithmetic and the decisions are proven in the code, the method in a model. The solver that connects them is tested
 - **The accounting of `Steps`.** A mistake there would let a program do more work than its budget allows
 
-The [stack bounds](architecture.md#stack-bounds-of-an-executable) of executables are tested, not proven. The tests build programs in many configurations, run their functions on a painted stack one instruction at a time, and compare the deepest use and every executed address with what the reader said. They cover generated functions, generated assembly whose numbers depend on the path, and handwritten machine code with one mistake each.
+The [stack bounds](architecture.md#stack-bounds-of-an-executable) of executables are tested, not proven. The tests build programs in many configurations, run their functions on a painted stack one instruction at a time, and compare the deepest use and every executed address with what the reader said. The measured use covers each position of the stack pointer and each write. It misses a read below the stack pointer, and it only covers the inputs that the tests try. They cover generated functions, generated assembly whose numbers depend on the path, and handwritten machine code with one mistake each.
 
 You need none of this to use the library or the command. The proofs add no dependency and no code to your build.
 

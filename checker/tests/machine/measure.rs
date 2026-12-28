@@ -2,6 +2,9 @@
 //!
 //! The processor raises a trap after each instruction, and the handler notes the stack pointer and
 //! the address of the next instruction. The paint also shows writes below the stack pointer
+//!
+//! A read below the stack pointer leaves no trace, and neither does a write of the painted value.
+//! The measured use can therefore be smaller than the real one, but never larger
 
 use std::{
     arch::asm,

@@ -356,6 +356,8 @@ impl<'image, 'data> Machine<'image, 'data> {
                 let Value::Stack(frame) = state.register(Register::RBP) else {
                     return Err(GapReason::StackPointer);
                 };
+                // the stack pointer never stops at the bytes that are taken from the frame
+                self.touch(&Value::Stack(frame), state)?;
                 let saved = state.load(frame, 8);
                 state.set_register(instruction.ip(), Register::RBP, saved, None);
                 state.set_stack_pointer(frame.add(8).ok_or(GapReason::StackPointer)?);
