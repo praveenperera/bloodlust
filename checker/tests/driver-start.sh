@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# compare the compiler environment with a plain offline build
+set -euo pipefail
+repo=$PWD
+tools=${1:?supply the directory of the command and driver}
+sysroot=${2:?supply a reviewed Rust sysroot}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"/{cargo,src}
+ln -s "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo/registry"
+export CARGO_HOME=$work/cargo BLOODLUST_CACHE_DIR=$work/cache PATH="$tools:$sysroot/bin:/usr/bin:/bin"
+export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never LD_LIBRARY_PATH=/caller/lib
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTC CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
+unset BLOODLUST_DRIVER BLOODLUST_PIN_RUSTC BLOODLUST_PIN_CARGO BLOODLUST_PIN_HOME
+cd "$work"
+cp "$repo/Cargo.lock" .
+cat >Cargo.toml <<TOML
+[workspace]
+[package]
+name = "probe"
+edition = "2024"
+[dependencies]
+bloodlust = { path = "$repo" }
+TOML
+cat >build.rs <<'RS'
+fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo:rustc-env=LD_LIBRARY_PATH=/script lib::/other");
+    println!("cargo:rustc-env=BLOODLUST_DRIVER_LIB=/wrong");
+}
+RS
+cat >src/main.rs <<'RS'
+#[bloodlust::contract(effects(), no_panic)]
+fn value() -> &'static str { env!("LD_LIBRARY_PATH") }
+const _: () = assert!(matches!(env!("LD_LIBRARY_PATH").as_bytes(), b"/script lib::/other"));
+fn main() {
+    assert_eq!(Some(value()), option_env!("LD_LIBRARY_PATH"));
+    print!("{}", value());
+}
+RS
+echo '{"schema":2,"package":"probe","target":{"kind":"bin","name":"probe"},"features":[],"roots":[{"path":"crate::value","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic"}]}]}' >expect.json
+unit=(--manifest-path Cargo.toml -p probe --bin probe --release)
+check=(cargo bloodlust check "${unit[@]}" --expect expect.json --json check.json)
+build=(cargo bloodlust build "${unit[@]}" --expect expect.json --json build.json)
+compare_builds() {
+    cargo build --release --offline
+    target/release/probe >plain
+    echo "plain Cargo sees '$(cat plain)'"
+    "${check[@]}"
+    jq -e '.result == "complete" and .report.verdict == "pass"' check.json
+    "${build[@]}"
+    target/bloodlust/release/probe >checked
+    cmp plain checked
+    cargo bloodlust verify --artifact target/bloodlust/release/probe --report build.json
+}
+compare_builds
+[[ $(cat plain) == '/script lib::/other' ]]
+cargo bloodlust inventory "${unit[@]}" --out found.json
+diff -u <(jq -S . expect.json) <(jq -S . found.json)
+cargo bloodlust review "${unit[@]}" --expect expect.json
+cargo bloodlust enable
+cargo check --release
+# the same environment still has to reveal a violation, even after a pass
+sed -i 's/{ env!/{ let _ = std::time::Instant::now(); env!/' src/main.rs
+if cargo check --release >log 2>&1; then cat log; exit 1; fi
+grep -F BL101 log
+for name in CARGO_PKG_NAME BLOODLUST_DRIVER; do
+    printf 'fn main() { println!("cargo:rustc-env=LD_LIBRARY_PATH=/script lib::/other"); println!("cargo:rustc-env=%s=changed"); }\n' "$name" >build.rs
+    if cargo check --release >log 2>&1; then cat log; exit 1; fi
+    grep -F "$name" log
+done
+cargo bloodlust disable
+sed -i 's/let _ = std::time::Instant::now(); //;s|/script lib::/other|/caller/lib|' src/main.rs
+for name in BLOODLUST_DRIVER_REQUEST BLOODLUST_MACHINE_REQUEST SYSROOT BLOODLUST_EMIT_MARKERS CARGO_BIN_NAME CARGO; do
+    printf 'fn main() { println!("cargo::rustc-env=%s=changed"); }\n' "$name" >build.rs
+    code=0
+    "${check[@]}" >log 2>&1 || code=$?
+    [[ $code == 2 ]] && grep -F "\`$name\`" log || { cat log; exit 1; }
+    jq -e '.result == "tool-failure"' check.json
+done
+cat >build.rs <<'RS'
+fn main() {
+    if std::env::var_os("BLOODLUST_MACHINE_REQUEST").is_some() {
+        println!("cargo:rustc-env=BLOODLUST_MACHINE_REQUEST=changed");
+    }
+}
+RS
+code=0
+"${build[@]}" >log 2>&1 || code=$?
+[[ $code == 2 ]] && grep -F 'compiler setting `BLOODLUST_MACHINE_REQUEST` changed' log || { cat log; exit 1; }
+jq -e '.result == "tool-failure"' build.json
+rm build.rs
+compare_builds
+[[ $(cat plain) == '/caller/lib' ]]
+# the loader must preserve the distinction even when the caller supplies no directory
+cat >src/main.rs <<'RS'
+#[bloodlust::contract(effects(), no_panic)]
+fn value() -> Option<&'static str> { option_env!("LD_LIBRARY_PATH") }
+fn main() { print!("{:?}", value()); }
+RS
+export LD_LIBRARY_PATH=
+compare_builds
+[[ $(cat plain) == 'Some("")' ]]
+unset LD_LIBRARY_PATH
+cargo clean -p probe --release
+compare_builds
