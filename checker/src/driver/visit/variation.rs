@@ -12,8 +12,8 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{
         AssertKind, BasicBlock, BinOp, Body, CastKind, Const, ConstOperand, ConstValue, Location,
-        Operand, Place, PlaceElem, Rvalue, SourceScope, Statement, StatementKind, Terminator,
-        TerminatorKind, UnOp,
+        NonDivergingIntrinsic, Operand, Place, PlaceElem, Rvalue, SourceScope, Statement,
+        StatementKind, Terminator, TerminatorKind, UnOp,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::{PlaceContext, Visitor},
     },
@@ -23,7 +23,7 @@ use rustc_span::Span;
 
 use super::{
     BodyVisit, Operation, Uses, printed, printed_path,
-    shapes::{Shape, is_atomic},
+    shapes::{Shape, holds_atomic, is_atomic},
 };
 use crate::driver::{
     rules::exposures::{Exposure, Exposures, Frame},
@@ -84,6 +84,15 @@ impl<'tcx> Operands<'_, '_, 'tcx> {
             | CastKind::IntToInt
             | CastKind::Subtype
             | CastKind::PointerCoercion(..) => {}
+        }
+    }
+
+    /// Judges a copy of storage behind a pointer, which can be shared with another thread
+    fn copied(&mut self, ty: Ty<'tcx>) {
+        let walker = &self.visit.walker;
+        let ty = self.visit.instantiate(ty).unwrap_or(ty);
+        if holds_atomic(walker.tcx, walker.env(self.visit.context), ty) {
+            self.show(Exposure::Shared, "copy of an atomic");
         }
     }
 
@@ -239,6 +248,45 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             }
         }
         self.super_projection_elem(place, element, context, location);
+    }
+
+    fn visit_operand(&mut self, operand: &Operand<'tcx>, location: Location) {
+        // no atomic is `Copy`, so only unsafe code gets a second one out of the same storage
+        if let Operand::Copy(place) = operand
+            && place.is_indirect()
+        {
+            self.copied(place.ty(&self.body.local_decls, self.visit.walker.tcx).ty);
+        }
+        self.super_operand(operand, location);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'tcx>, location: Location) {
+        if let StatementKind::Intrinsic(operation) = &statement.kind
+            && let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**operation
+            && let Some(ty) = copy
+                .src
+                .ty(&self.body.local_decls, self.visit.walker.tcx)
+                .builtin_deref(true)
+        {
+            self.copied(ty);
+        }
+        self.super_statement(statement, location);
+    }
+
+    fn visit_terminator(&mut self, terminator: &Terminator<'tcx>, location: Location) {
+        let tcx = self.visit.walker.tcx;
+        if let Some((id, args)) = match &terminator.kind {
+            TerminatorKind::Call { func, .. } => func.const_fn_def(),
+            _ => None,
+        } && let Some(intrinsic) = tcx.intrinsic(id)
+            && matches!(
+                intrinsic.name.as_str(),
+                "copy" | "copy_nonoverlapping" | "read_via_copy" | "typed_swap_nonoverlapping"
+            )
+        {
+            self.copied(args.type_at(0));
+        }
+        self.super_terminator(terminator, location);
     }
 
     fn visit_const_operand(&mut self, constant: &ConstOperand<'tcx>, _: Location) {

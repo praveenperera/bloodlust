@@ -48,6 +48,11 @@ pub(super) fn is_atomic<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         .is_some_and(|adt| tcx.is_diagnostic_item(sym::Atomic, adt.did()))
 }
 
+/// Returns whether the storage of a value holds an atomic, outside of what it points to
+pub(super) fn holds_atomic<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+    !ty.is_freeze(tcx, env) && Shapes { tcx, env }.holds_atomic(ty, 0)
+}
+
 struct Shapes<'tcx> {
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -126,6 +131,24 @@ impl<'tcx> Shapes<'tcx> {
     fn size(&self, ty: Ty<'tcx>) -> Option<u64> {
         let layout = self.tcx.layout_of(self.env.as_query_input(ty)).ok()?;
         layout.is_sized().then(|| layout.size.bytes())
+    }
+
+    fn holds_atomic(&self, ty: Ty<'tcx>, depth: usize) -> bool {
+        if depth == MAX_DEPTH || is_atomic(self.tcx, ty) {
+            return true;
+        }
+        let within = |ty| self.holds_atomic(ty, depth + 1);
+        match *ty.kind() {
+            ty::Adt(adt, args) => adt
+                .all_fields()
+                .any(|field| self.field(field, args).is_none_or(within)),
+            ty::Array(element, _) | ty::Slice(element) | ty::Pat(element, _) => within(element),
+            ty::Tuple(fields) => fields.iter().any(within),
+            ty::Closure(_, args) => args.as_closure().upvar_tys().iter().any(within),
+            // the caller picks this type, and its concrete calls are judged on their own
+            ty::Param(_) | ty::Alias(..) => false,
+            _ => !ty.is_freeze(self.tcx, self.env),
+        }
     }
 
     fn is_data(&self, ty: Ty<'tcx>, depth: usize) -> bool {

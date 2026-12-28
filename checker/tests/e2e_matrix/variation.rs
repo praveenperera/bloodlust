@@ -689,6 +689,15 @@ pub const ROOTS: &[Root] = &[
             (VARIATION, "std::ptr::from_ref(value).cast::<u32>()"),
         )],
     ),
+    breaks(
+        "crate::atomic_copy",
+        Area::Variation,
+        &[varies(
+            &["::read"],
+            "copy of an atomic",
+            (VARIATION, "ptr::read(value)"),
+        )],
+    ),
     holds("crate::atomic_taken", Area::Variation),
     breaks(
         "crate::lock",
