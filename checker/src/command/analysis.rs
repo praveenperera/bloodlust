@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
@@ -96,9 +97,7 @@ pub enum AnalysisError {
     #[error("the analysis build failed: {0}")]
     Cargo(String),
     /// Cargo selected different compiler inputs or did not record enough to compare them
-    #[error(
-        "cannot verify compiler inputs for {package}: {reason}. Put settings in the workspace root configuration or environment, or run cargo bloodlust check for the selected package"
-    )]
+    #[error("cannot verify compiler inputs for {package}: {reason}")]
     Inputs {
         /// Selected package
         package: String,
@@ -218,18 +217,17 @@ pub(super) fn analyze(
         match compiled.artifact(unit, &request.report_path)? {
             Some(artifact) => {
                 let features = parse_features(artifact.features.clone())?;
-                let arguments = request.report_path.with_extension("arguments.json");
+                let inputs = request.report_path.with_extension("inputs.json");
                 analysis
                     .reports
                     .push(read_report(request, features, toolchain)?);
                 // the cache lock protects the dependency graph until comparison is complete
                 if let Some(options) = outer {
-                    super::automatic::compare(options, artifact, &arguments).map_err(|error| {
-                        AnalysisError::Inputs {
+                    super::automatic::compare(options, artifact, &inputs, &compiled.changes)
+                        .map_err(|error| AnalysisError::Inputs {
                             package: unit.package.to_string(),
                             reason: error.to_string(),
-                        }
-                    })?;
+                        })?;
                 }
             }
             None => analysis.skip(request.package, request.target),
@@ -349,6 +347,7 @@ pub(super) struct Compiled<'a> {
     run: &'a RunDirectory,
     cache: Option<Build>,
     evidence: Evidence,
+    changes: BTreeSet<OsString>,
     shows_notes: bool,
 }
 
@@ -453,6 +452,7 @@ impl CargoBuild {
             run,
             cache,
             evidence: evidence?,
+            changes: toolchain.environment.changes(&command),
             shows_notes: style.is_some(),
         })
     }

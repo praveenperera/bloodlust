@@ -7,8 +7,9 @@ mod native;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -16,7 +17,7 @@ use cargo_metadata::Artifact;
 use serde::{Deserialize, Deserializer};
 
 use super::{OuterUnit, UnitEnvironment};
-use crate::{command::cache::dep_info, policy::Profile};
+use crate::{command::unit::CompilerInputs, policy::Profile};
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent()
@@ -116,6 +117,15 @@ impl Record {
         self.features.is_empty() && self.path == 0 && self.target == 0
     }
 
+    fn tracks_reruns(&self) -> bool {
+        self.local.iter().any(|input| {
+            matches!(
+                input,
+                LocalInput::RerunIfChanged { .. } | LocalInput::RerunIfEnvChanged { .. }
+            )
+        })
+    }
+
     fn difference(&self, other: &Self) -> Option<&'static str> {
         [
             ("compiler", self.rustc != other.rustc),
@@ -141,6 +151,16 @@ struct Node {
     package: String,
     features: Vec<String>,
     record: Record,
+    inputs: Inputs,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Inputs {
+    ScriptRun,
+    Compilation {
+        output: PathBuf,
+        reads: BTreeMap<String, Option<String>>,
+    },
 }
 
 impl Node {
@@ -152,7 +172,7 @@ impl Node {
             .to_owned();
         let mut record: Record = serde_json::from_slice(&fs::read(path)?)?;
         // run-custom-build has no features of its own and points at the compiled build script
-        let features = if record.script_execution() {
+        let (features, inputs) = if record.script_execution() {
             if let [LocalInput::Precalculated(value)] = record.local.as_slice()
                 && package_mtime(value)
             {
@@ -161,14 +181,20 @@ impl Node {
                 record.local[0] =
                     LocalInput::ScriptOutput(native::script_output(&stdout, &unit.join("out")));
             }
-            Vec::new()
+            (Vec::new(), Inputs::ScriptRun)
         } else {
-            serde_json::from_str(&record.features)?
+            let output = parent(parent(path)?)?.join("out");
+            let reads = recorded_reads(&output)?;
+            (
+                serde_json::from_str(&record.features)?,
+                Inputs::Compilation { output, reads },
+            )
         };
         Ok(Self {
             package,
             features,
             record,
+            inputs,
         })
     }
 }
@@ -270,14 +296,16 @@ fn adjacent(output: &Path) -> io::Result<PathBuf> {
     }
 }
 
+// keep the referring variable for diagnostics until the walk verifies the script pair
+type ScriptPaths = BTreeMap<(u64, u64), Option<String>>;
+
 fn compare_arguments(
     outer: &[String],
-    path: &Path,
+    inner: &[String],
     outer_output: &Path,
     inner_output: &Path,
-) -> io::Result<BTreeSet<(u64, u64)>> {
-    let inner: Vec<String> = serde_json::from_slice(&fs::read(path)?)?;
-    let mut scripts = BTreeSet::new();
+) -> io::Result<ScriptPaths> {
+    let mut scripts = ScriptPaths::new();
     for index in 0..outer.len().max(inner.len()) {
         if let (Some(left), Some(right)) = (outer.get(index), inner.get(index)) {
             if left == right {
@@ -285,9 +313,11 @@ fn compare_arguments(
             }
             if index > 0
                 && outer[index - 1] == "-L"
+                && let (Some(left), Some(right)) =
+                    (left.strip_prefix("native="), right.strip_prefix("native="))
                 && let Some(pair) = native::Search::pair(left, right, outer_output, inner_output)
             {
-                scripts.insert(pair);
+                scripts.insert(pair, None);
                 continue;
             }
         }
@@ -305,7 +335,7 @@ fn compare_arguments(
             "rustc argument {} differs: cargo check {}, analysis {}",
             index + 1,
             describe(outer),
-            describe(&inner)
+            describe(inner)
         )));
     }
     Ok(scripts)
@@ -331,9 +361,18 @@ fn unescape(value: &str) -> io::Result<String> {
     Ok(decoded)
 }
 
-fn compare_environment(artifact: &Path, environment: &UnitEnvironment) -> io::Result<()> {
-    let path = dep_info(artifact).ok_or_else(|| io::Error::other("missing rustc dep-info"))?;
-    let info = fs::read_to_string(path)?;
+// Cargo 1.101 gives each compiler invocation its own output directory, including
+// build script compilations which do not have a lib*.rmeta artifact
+fn recorded_reads(output: &Path) -> io::Result<BTreeMap<String, Option<String>>> {
+    let mut path = None;
+    for file in fs::read_dir(output)? {
+        let file = file?.path();
+        if file.extension().is_some_and(|ext| ext == "d") && path.replace(file).is_some() {
+            return Err(io::Error::other("ambiguous rustc dep-info"));
+        }
+    }
+    let info = fs::read_to_string(path.ok_or_else(|| io::Error::other("missing rustc dep-info"))?)?;
+    let mut reads = BTreeMap::new();
     for line in info
         .lines()
         .filter_map(|line| line.strip_prefix("# env-dep:"))
@@ -342,20 +381,106 @@ fn compare_environment(artifact: &Path, environment: &UnitEnvironment) -> io::Re
             Some((key, value)) => (unescape(key)?, Some(unescape(value)?)),
             None => (unescape(line)?, None),
         };
-        if environment.get(&key) != value.as_deref().map(OsStr::new) {
-            return Err(io::Error::other(format!(
-                "environment variable {key} differs"
-            )));
+        if reads.insert(key, value).is_some() {
+            return Err(io::Error::other(
+                "duplicate environment read in rustc dep-info",
+            ));
+        }
+    }
+    Ok(reads)
+}
+
+fn differs(key: &OsStr) -> io::Error {
+    io::Error::other(format!(
+        "environment variable {} differs",
+        key.to_string_lossy()
+    ))
+}
+
+fn compare_environment(
+    outer: &UnitEnvironment,
+    inner: Vec<(OsString, [u8; 32])>,
+    changes: &BTreeSet<OsString>,
+) -> io::Result<()> {
+    let mut remaining: BTreeMap<_, _> = outer.0.iter().collect();
+    for (name, digest) in inner {
+        let value = remaining.remove(&name);
+        if !per_build(&name, changes)
+            && value.is_none_or(|v| blake3::hash(v.as_bytes()).as_bytes() != &digest)
+        {
+            return Err(differs(&name));
+        }
+    }
+    if let Some(name) = remaining.keys().find(|name| !per_build(name, changes)) {
+        return Err(differs(name));
+    }
+    Ok(())
+}
+
+fn per_build(name: &OsStr, changes: &BTreeSet<OsString>) -> bool {
+    // derive the command's settings from the actual child environment
+    changes.contains(name)
+        || matches!(
+            name.to_str(),
+            // each script run owns a separate directory
+            Some("OUT_DIR")
+        // Cargo passes its own job server descriptors
+        | Some("CARGO_MAKEFLAGS")
+        // the outer check can select a dependent package
+        | Some("CARGO_PRIMARY_PACKAGE")
+        // Cargo sets its library path before [env], which never replaces a Cargo setting
+        | Some("LD_LIBRARY_PATH")
+        )
+}
+
+fn compare_reads(outer: &Inputs, inner: &Inputs, required: &mut ScriptPaths) -> io::Result<()> {
+    let (
+        Inputs::Compilation {
+            output: left,
+            reads: a,
+        },
+        Inputs::Compilation {
+            output: right,
+            reads: b,
+        },
+    ) = (outer, inner)
+    else {
+        return Err(io::Error::other("expected matching compiler invocations"));
+    };
+    for name in a.keys().chain(b.keys().filter(|key| !a.contains_key(*key))) {
+        let (one, two) = (a.get(name), b.get(name));
+        if one == two {
+            continue;
+        }
+        if let (Some(Some(x)), Some(Some(y))) = (one, two)
+            && let Some(pair) = native::Search::pair(x, y, left, right)
+        {
+            required.insert(pair, Some(name.clone()));
+        } else {
+            return Err(differs(OsStr::new(name)));
         }
     }
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::command) enum ComparisonError {
+    #[error(
+        "different build script records for dependency {0}. Run the same command again. Cargo can keep the previous record for one build after a script removes its last rerun directive"
+    )]
+    ScriptRecord(String),
+    #[error(
+        "{0}. Put settings in the workspace root configuration or environment, or run cargo bloodlust check for the selected package"
+    )]
+    Other(#[from] io::Error),
+}
+
 pub(in crate::command) fn compare(
     unit: &OuterUnit,
     artifact: &Artifact,
-    arguments: &Path,
-) -> io::Result<()> {
+    inputs: &Path,
+    changes: &BTreeSet<OsString>,
+) -> Result<(), ComparisonError> {
     let options = &unit.options;
     let output = options
         .output
@@ -366,8 +491,21 @@ pub(in crate::command) fn compare(
         .first()
         .ok_or_else(|| io::Error::other("missing analysis artifact"))?;
     let inner_output = parent(file.as_std_path())?;
-    let mut scripts = compare_arguments(&options.arguments, arguments, output, inner_output)?;
-    compare_environment(file.as_std_path(), &unit.environment)?;
+    let inputs: CompilerInputs =
+        serde_json::from_slice(&fs::read(inputs)?).map_err(io::Error::other)?;
+    let mut scripts =
+        compare_arguments(&options.arguments, &inputs.arguments, output, inner_output)?;
+    compare_environment(&unit.environment, inputs.environment, changes)?;
+    // even a per-build value must match exactly when the selected crate reads it
+    let selected = Node::read(&adjacent(inner_output)?)?;
+    let Inputs::Compilation { reads, .. } = &selected.inputs else {
+        return Err(io::Error::other("missing selected compilation").into());
+    };
+    for (name, value) in reads {
+        if unit.environment.get(name) != value.as_deref().map(OsStr::new) {
+            return Err(differs(OsStr::new(name)).into());
+        }
+    }
     let inner = Graph::open(inner_output, options.target())?;
     let outer = Graph::open(output, options.target())?;
     let mut roots = BTreeMap::new();
@@ -380,7 +518,7 @@ pub(in crate::command) fn compare(
             .insert(name.to_owned(), fingerprint(&adjacent(dir)?)?)
             .is_some()
         {
-            return Err(io::Error::other(format!("duplicate --extern {name}")));
+            return Err(io::Error::other(format!("duplicate --extern {name}")).into());
         }
     }
     let mut script = unit
@@ -389,7 +527,7 @@ pub(in crate::command) fn compare(
         .map(|dir| fingerprint(&adjacent(Path::new(dir))?))
         .transpose()?;
     let mut work = Vec::new();
-    for (_, name, _, hash) in Node::read(&adjacent(inner_output)?)?.record.deps {
+    for (_, name, _, hash) in selected.record.deps {
         let actual = if inner.lookup(&name, hash)?.record.script_execution() {
             script.take()
         } else {
@@ -399,16 +537,18 @@ pub(in crate::command) fn compare(
         work.push((name, actual, hash));
     }
     if script.is_some() {
-        return Err(io::Error::other("extra build script in cargo check"));
+        return Err(io::Error::other("extra build script in cargo check").into());
     }
     if let Some((name, hash)) = roots.first_key_value() {
         let extra = outer.lookup(name, *hash)?;
         return Err(io::Error::other(format!(
             "extra dependency {} with features {:?}",
             extra.package, extra.features
-        )));
+        ))
+        .into());
     }
     let mut seen = BTreeSet::new();
+    let mut matched = BTreeSet::new();
     while let Some((name, actual, analyzed)) = work.pop() {
         if !seen.insert((actual, analyzed)) {
             continue;
@@ -419,22 +559,33 @@ pub(in crate::command) fn compare(
             return Err(io::Error::other(format!(
                 "cargo check built {} with features {:?}, analysis built {} with features {:?}. With --all-targets, dev-dependencies can add features. Try cargo check without --all-targets or set rust-analyzer.check.allTargets to false",
                 a.package, a.features, b.package, b.features
-            )));
+            )).into());
+        }
+        if a.record.script_execution()
+            && b.record.script_execution()
+            && a.record.tracks_reruns() != b.record.tracks_reruns()
+        {
+            return Err(ComparisonError::ScriptRecord(a.package));
         }
         if let Some(field) = a.record.difference(&b.record) {
             return Err(io::Error::other(format!(
                 "different {field} for dependency {}",
                 a.package
-            )));
+            ))
+            .into());
         }
-        if a.record.script_execution() && b.record.script_execution() {
-            scripts.remove(&(actual, analyzed));
+        if matches!(
+            (&a.inputs, &b.inputs),
+            (Inputs::ScriptRun, Inputs::ScriptRun)
+        ) {
+            matched.insert((actual, analyzed));
+        } else {
+            compare_reads(&a.inputs, &b.inputs, &mut scripts)?;
         }
         if a.record.deps.len() != b.record.deps.len() {
-            return Err(io::Error::other(format!(
-                "different dependencies of {}",
-                a.package
-            )));
+            return Err(
+                io::Error::other(format!("different dependencies of {}", a.package)).into(),
+            );
         }
         for ((id, alias, public, left), (other_id, other_alias, other_public, right)) in
             a.record.deps.into_iter().zip(b.record.deps)
@@ -443,15 +594,21 @@ pub(in crate::command) fn compare(
                 return Err(io::Error::other(format!(
                     "different dependency {alias} of {}",
                     a.package
-                )));
+                ))
+                .into());
             }
             work.push((alias, left, right));
         }
     }
-    if !scripts.is_empty() {
-        return Err(io::Error::other(
-            "native search paths do not refer to matching build scripts in these builds",
-        ));
+    if let Some((_, name)) = scripts.iter().find(|(pair, _)| !matched.contains(pair)) {
+        let source = name.as_ref().map_or_else(
+            || "native search paths".to_owned(),
+            |name| format!("paths in environment variable {name}"),
+        );
+        return Err(io::Error::other(format!(
+            "{source} do not refer to matching build scripts in these builds",
+        ))
+        .into());
     }
     Ok(())
 }

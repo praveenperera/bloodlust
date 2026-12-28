@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- Automatic checks compare the selected crate's environment and the environment inputs rustc records for dependencies. This catches settings from a member directory or `--config` that could hide a violation
 - Automatic checks keep build script settings local to each crate. In 0.3.3 a dependency could see the selected crate's settings and a violation could pass. Automatic checks now stop if they cannot verify the parent Cargo process or read its initial environment through Linux `/proc`
 - The checker uses the system allocator to reduce startup time for each compiler call
 - An empty or absent library path no longer adds the project directory to the driver's library search

@@ -1,8 +1,11 @@
 //! Cargo's compiler arguments, shared by the analysis and project wrappers
 
 use std::{
+    env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -39,6 +42,14 @@ impl Requests {
             Self::Many(requests) => requests,
         }
     }
+}
+
+/// A crate's environment can contain secrets and non-UTF-8 bytes
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompilerInputs {
+    pub(super) arguments: Vec<String>,
+    pub(super) environment: Vec<(OsString, [u8; 32])>,
 }
 
 /// Options that identify a Cargo compilation
@@ -158,11 +169,16 @@ impl UnitOptions {
             && !self.emit.iter().any(|kind| kind == "link")
     }
 
-    /// Saves the arguments of the selected invocation beside its report
+    /// Saves the selected invocation after restoring Cargo's library path
     pub fn record(&self, report: &Path) -> io::Result<()> {
-        let file = fs::File::create_new(report.with_extension("arguments.json"))?;
-        serde_json::to_writer(file, &self.arguments)?;
-        Ok(())
+        let inputs = CompilerInputs {
+            arguments: self.arguments.clone(),
+            environment: env::vars_os()
+                .map(|(name, value)| (name, *blake3::hash(value.as_bytes()).as_bytes()))
+                .collect(),
+        };
+        fs::File::create_new(report.with_extension("inputs.json"))?
+            .write_all(&serde_json::to_vec(&inputs)?)
     }
 
     /// Cargo omits the crate type when it checks the target as a test harness

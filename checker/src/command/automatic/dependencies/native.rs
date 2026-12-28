@@ -1,4 +1,4 @@
-//! Native search paths below a Cargo build script's output directory
+//! Paths below a Cargo build script's output directory
 
 use std::path::{Component, Path};
 
@@ -13,8 +13,7 @@ pub(super) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    fn parse(arg: &'a str, output: &Path) -> Option<Self> {
-        let path = arg.strip_prefix("native=")?;
+    fn parse(path: &'a str, output: &Path) -> Option<Self> {
         let build = profile_dir(output).ok()?.join("build");
         let relative = path.strip_prefix(build.to_str()?)?.strip_prefix('/')?;
         let (package, rest) = relative.split_once('/')?;
@@ -59,25 +58,32 @@ fn below<'a>(path: &'a str, out: &Path) -> Option<&'a str> {
     .then_some(suffix)
 }
 
-/// Preserve every byte except the script's own OUT_DIR in a native link-search directive
+/// Only the script's own output directory can move in these directives
 pub(super) fn script_output(stdout: &[u8], out: &Path) -> blake3::Hash {
     let mut hash = blake3::Hasher::new();
     for line in stdout.split_inclusive(|b| *b == b'\n') {
-        let native = std::str::from_utf8(line).ok().and_then(|text| {
+        let relative = std::str::from_utf8(line).ok().and_then(|text| {
             let text = text.trim_end_matches(['\r', '\n']);
-            let (syntax, path) = text
-                .strip_prefix("cargo::rustc-link-search=native=")
-                .map(|path| (2, path))
-                .or_else(|| {
-                    text.strip_prefix("cargo:rustc-link-search=native=")
-                        .map(|path| (1, path))
-                })?;
+            let directive = text
+                .strip_prefix("cargo::")
+                .or_else(|| text.strip_prefix("cargo:"))?;
+            let path = directive
+                .strip_prefix("rustc-link-search=native=")
+                .or_else(|| Some(directive.strip_prefix("rustc-env=")?.split_once('=')?.1))?;
             let suffix = below(path, out)?;
-            Some((syntax, &line[text.len() - suffix.len()..]))
+            Some((
+                &line[..text.len() - path.len()],
+                &line[text.len() - suffix.len()..],
+            ))
         });
-        // each record keeps its line ending and a distinct tag for unmodified bytes
-        let (tag, bytes) = native.unwrap_or((0, line));
-        hash.update(&[tag]).update(bytes);
+        if let Some((prefix, rest)) = relative {
+            hash.update(&[1])
+                .update(&prefix.len().to_le_bytes())
+                .update(prefix)
+                .update(rest);
+        } else {
+            hash.update(&[0]).update(line);
+        }
     }
     hash.finalize()
 }

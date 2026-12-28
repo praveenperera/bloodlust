@@ -1,7 +1,7 @@
 //! Variables that the command reads, and those that would change what it analyzes
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fs, io,
@@ -133,6 +133,23 @@ impl CargoEnvironment {
         let mut command = Command::new(path);
         command.env_clear().envs(&self.values);
         command
+    }
+
+    // command() starts from env_clear(), so get_envs includes the full child environment
+    pub(super) fn changes(&self, command: &Command) -> BTreeSet<OsString> {
+        let child: BTreeMap<_, _> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        self.values
+            .keys()
+            .map(OsString::as_os_str)
+            .chain(child.keys().copied())
+            .filter(|name| {
+                self.values.get(*name).map(OsString::as_os_str) != child.get(name).copied()
+            })
+            .map(OsStr::to_owned)
+            .collect()
     }
 
     pub(super) fn search_path(&self, tool: impl AsRef<Path>) -> Option<PathBuf> {
