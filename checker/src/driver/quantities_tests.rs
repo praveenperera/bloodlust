@@ -185,18 +185,32 @@ fn transfers_survive_mir_optimization() {
 }
 
 #[test]
-fn pure_assembly_hides_steps_but_no_buffer_work() {
+fn pure_assembly_hides_steps_and_copies_in_its_own_frame() {
     let roots = reports(analyze(
         &r#"
         use std::arch::asm;
         #[root] fn register(mut x: u64) -> u64 {
-            unsafe { asm!("inc {}", inout(reg) x, options(pure, nomem)) }; x
+            unsafe { asm!("inc {}", inout(reg) x, options(pure, nomem, nostack)) }; x
         }
         #[root] fn reads(x: &u64) -> u64 {
-            let y; unsafe { asm!("mov {}, [{}]", out(reg) y, in(reg) x, options(pure, readonly)) }; y
+            let y; unsafe { asm!("mov {}, [{}]", out(reg) y, in(reg) x, options(pure, readonly, nostack)) }; y
         }
         #[root] fn beside(x: &[u8], mut y: u64) -> (Vec<u8>, u64) {
-            unsafe { asm!("inc {}", inout(reg) y, options(pure, nomem)) }; (x.to_vec(), y)
+            unsafe { asm!("inc {}", inout(reg) y, options(pure, nomem, nostack)) }; (x.to_vec(), y)
+        }
+        #[root] fn frame(x: &[u64; 2]) -> u64 {
+            let y;
+            unsafe {
+                asm!(
+                    "sub rsp, 16", "mov rdi, rsp", "mov ecx, 2", "rep movsq", "mov rax, [rsp + 8]",
+                    "add rsp, 16", inout("rsi") x.as_ptr() => _, out("rdi") _, out("rcx") _,
+                    out("rax") y, options(pure, readonly),
+                )
+            };
+            y
+        }
+        #[root] fn own_memory(mut x: u64) -> u64 {
+            unsafe { asm!("push {0}", "pop {0}", inout(reg) x, options(pure, nomem)) }; x
         }
         #[root] fn nomem(mut x: u64) -> u64 {
             unsafe { asm!("inc {}", inout(reg) x, options(nomem)) }; x
@@ -207,7 +221,7 @@ fn pure_assembly_hides_steps_but_no_buffer_work() {
         #[root] fn plain(mut x: u64) -> u64 { unsafe { asm!("inc {}", inout(reg) x) }; x }
         #[root] fn both(mut x: u64) -> u64 {
             unsafe {
-                asm!("inc {}", inout(reg) x, options(pure, nomem));
+                asm!("inc {}", inout(reg) x, options(pure, nomem, nostack));
                 asm!("inc {}", inout(reg) x);
             }
             x
@@ -215,7 +229,7 @@ fn pure_assembly_hides_steps_but_no_buffer_work() {
         #[root] fn target(x: u64) -> u64 {
             fn copies(x: u64) -> u64 { drop([1u8].to_vec()); x }
             let mut f: fn(u64) -> u64 = copies;
-            unsafe { asm!("/* {} */", inout(reg) f, options(pure, nomem)) };
+            unsafe { asm!("/* {} */", inout(reg) f, options(pure, nomem, nostack)) };
             f(x)
         }
     "#
@@ -246,6 +260,15 @@ fn pure_assembly_hides_steps_but_no_buffer_work() {
         assert_eq!(counts(name), [&finite(0); 3], "{name}");
     }
     assert_eq!(counts("beside"), [&finite(1), &finite(1), &finite(0)]);
+    // a copy into the block's own frame breaks none of its promises
+    for name in ["frame", "own_memory"] {
+        let [allocations, copies, relocations] = counts(name);
+        assert_eq!([allocations, relocations], [&finite(0); 2], "{name}");
+        assert!(
+            matches!(copies, Count::Unknown { .. }),
+            "{name}: {copies:?}"
+        );
+    }
     for name in ["nomem", "readonly", "plain", "both", "target"] {
         for count in counts(name) {
             assert!(matches!(count, Count::Unknown { .. }), "{name}: {count:?}");

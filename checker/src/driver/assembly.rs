@@ -12,7 +12,9 @@ use rustc_ast::InlineAsmOptions;
 /// Promise that the author of a block made to the compiler
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Assembly {
-    /// The block writes nothing but its outputs and has no side effects
+    /// Pure, and the block also leaves the stack alone
+    Registers,
+    /// The block has no side effects and writes to no memory that other code can see
     Pure,
     /// The block can do anything
     Opaque,
@@ -21,22 +23,27 @@ pub(super) enum Assembly {
 impl Assembly {
     pub(super) fn read(options: InlineAsmOptions) -> Self {
         // the compiler rejects `pure` without one of the two, which the walk does not rely on
-        if options.contains(InlineAsmOptions::PURE)
-            && options.intersects(InlineAsmOptions::NOMEM | InlineAsmOptions::READONLY)
+        if !options.contains(InlineAsmOptions::PURE)
+            || !options.intersects(InlineAsmOptions::NOMEM | InlineAsmOptions::READONLY)
         {
-            Self::Pure
-        } else {
             Self::Opaque
+        } else if options.contains(InlineAsmOptions::NOSTACK) {
+            Self::Registers
+        } else {
+            Self::Pure
         }
     }
 
     /// Facts about counts and steps that stay unknown after the block
     ///
-    /// A pure block cannot write to a buffer or change the state of an allocator. It must return,
-    /// but it can loop over its input for as long as it likes, so the promise gives no step
+    /// A pure block cannot change an allocator or a live buffer. The memory promises cover only
+    /// what other code can see, so without `nostack` the block can still copy a buffer into its
+    /// own frame. It must return, but it can loop over its input for as long as it likes, so no
+    /// promise gives a step
     pub(super) fn events(self) -> Vec<Event> {
         let hidden: &[Fact] = match self {
-            Self::Pure => &[Fact::Steps],
+            Self::Registers => &[Fact::Steps],
+            Self::Pure => &[Fact::Count(Metric::Copy), Fact::Steps],
             Self::Opaque => &[
                 Fact::Count(Metric::Allocation),
                 Fact::Count(Metric::Copy),

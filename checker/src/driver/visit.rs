@@ -545,7 +545,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             }
             TerminatorKind::InlineAsm { options, .. } => {
                 match Assembly::read(*options) {
-                    Assembly::Pure => {
+                    Assembly::Registers | Assembly::Pure => {
                         self.walker.assumptions.insert(Assumption::PureAssembly);
                     }
                     Assembly::Opaque => {
