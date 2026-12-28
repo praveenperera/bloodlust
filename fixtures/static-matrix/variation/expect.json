@@ -2772,6 +2772,42 @@
       ]
     },
     {
+      "path": "crate::memory::read_tail",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::write_tail",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
+      "path": "crate::memory::tail_header",
+      "effects": [],
+      "allocation": {
+        "kind": "unlimited"
+      },
+      "clauses": [
+        {
+          "kind": "deterministic"
+        }
+      ]
+    },
+    {
       "path": "crate::tree_keys",
       "effects": [],
       "allocation": {

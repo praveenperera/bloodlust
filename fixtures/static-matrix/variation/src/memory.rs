@@ -427,3 +427,27 @@ pub fn enum_address() -> Result<MaybeUninit<usize>, &'static str> {
         Ok(unsafe { transmute::<&u32, MaybeUninit<usize>>(&ITEM) });
     HIDDEN
 }
+
+/// A slice with a header in the same allocation
+pub struct Tail {
+    head: u32,
+    body: [u8],
+}
+
+/// Reads the tail after a bounds check
+#[contract(effects(), deterministic)]
+pub fn read_tail(t: &Tail, i: usize) -> u8 {
+    t.body[i]
+}
+
+/// Writes the tail after a bounds check
+#[contract(effects(), deterministic)]
+pub fn write_tail(t: &mut Tail, i: usize) {
+    t.body[i] = 1;
+}
+
+/// An explicit raw pointer can leave the header
+#[contract(effects(), deterministic)]
+pub fn tail_header(t: &Tail) -> *const u32 {
+    &raw const t.head
+}

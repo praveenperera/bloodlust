@@ -12,8 +12,8 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
     mir::{
         AssertKind, BasicBlock, BinOp, Body, CastKind, Const, ConstOperand, ConstValue, Location,
-        Operand, Place, PlaceElem, Rvalue, SourceScope, Statement, StatementKind, Terminator,
-        TerminatorKind, UnOp,
+        Operand, Place, PlaceElem, RawPtrKind, Rvalue, SourceScope, Statement, StatementKind,
+        Terminator, TerminatorKind, UnOp,
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::{PlaceContext, Visitor},
     },
@@ -182,6 +182,8 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
         match value {
             Rvalue::Cast(kind, operand, target) => self.cast(kind, operand, *target),
             Rvalue::BinaryOp(op, operands) => self.binary(*op, &operands.0),
+            // a bounds check only needs the length and gives the program no pointer
+            Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, _) => {}
             // a raw pointer can leave any enclosing field without another cast
             Rvalue::RawPtr(_, place) => {
                 let tcx = self.visit.walker.tcx;

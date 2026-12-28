@@ -17,6 +17,19 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::memory::read_tail", Area::Variation),
+    holds("crate::memory::write_tail", Area::Variation),
+    breaks(
+        "crate::memory::tail_header",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &[],
+            "raw pointer to a field of `matrix_variation::memory::Tail",
+            (MEMORY, "&raw const t.head"),
+        )],
+    ),
     breaks(
         "crate::timed_text",
         Area::Variation,
