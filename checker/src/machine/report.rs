@@ -427,10 +427,9 @@ impl TargetAnswers {
                     && witness == found => {}
                 (
                     PanicMode::IfValid,
-                    PanicAnswer::Possible { .. },
-                    Some(InputGuard::Ready { .. }),
-                )
-                | (PanicMode::IfValid, PanicAnswer::Unknown(_), Some(_)) => {}
+                    PanicAnswer::Possible { .. } | PanicAnswer::Unknown(_),
+                    Some(_),
+                ) => {}
                 _ => return false,
             }
         }

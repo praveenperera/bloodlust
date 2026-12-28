@@ -318,11 +318,30 @@ impl<'data> Artifact<'data> {
                     };
                     (PanicAnswer::Unknown(gap), BTreeSet::new())
                 };
+                let or_finding = |reason: GapReason, input: &super::evidence::InputCheck| {
+                    let Some(range) = self.image.entry_range(entry.address) else {
+                        return unknown(reason);
+                    };
+                    let (answer, code) = PanicReader::new(&self.image, &self.panic_starts).if_valid(
+                        range,
+                        entry.adapter,
+                        input.failure,
+                        input.requires.clone(),
+                        "(n = 0)".parse().expect("placeholder witness"),
+                    );
+                    // never turn an unknown guard into a pass or conditional result
+                    match answer {
+                        PanicAnswer::Possible { .. } => (answer, code),
+                        PanicAnswer::Absent
+                        | PanicAnswer::Conditional { .. }
+                        | PanicAnswer::Unknown(_) => unknown(reason),
+                    }
+                };
                 let (answer, code) = match &entry.input {
                     _ if has_own_handler => unknown(GapReason::PanicHandler),
                     None => reader.answer(entry.address),
-                    Some(_) if let Some(name) = &self.main.fixed_function => {
-                        unknown(GapReason::FixedFunction(name.clone()))
+                    Some(input) if let Some(name) = &self.main.fixed_function => {
+                        or_finding(GapReason::FixedFunction(name.clone()), input)
                     }
                     Some(input) => match &input.guard {
                         InputGuard::NoWitness {} => unknown(GapReason::NoWitness),
@@ -330,11 +349,11 @@ impl<'data> Artifact<'data> {
                             unknown(GapReason::UnsupportedParameter(name.clone()))
                         }
                         InputGuard::Unresolved { operation } => {
-                            unknown(GapReason::Unresolved(operation.clone()))
+                            or_finding(GapReason::Unresolved(operation.clone()), input)
                         }
-                        InputGuard::Reentry {} => unknown(GapReason::Reentry),
+                        InputGuard::Reentry {} => or_finding(GapReason::Reentry, input),
                         InputGuard::Ready { .. } if shared.contains(&input.failure) => {
-                            unknown(GapReason::SharedGuard)
+                            or_finding(GapReason::SharedGuard, input)
                         }
                         InputGuard::Ready { witness } => {
                             match self.image.entry_range(entry.address) {

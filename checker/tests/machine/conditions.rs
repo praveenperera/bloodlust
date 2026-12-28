@@ -673,8 +673,7 @@ fn if_valid_remaining_clauses_and_duty() {
     let built = Request::agent(Profile::Release, "clauses.json").run(&consumer);
     assert_eq!(built.status, Some(1), "{}", built.stderr);
     let (out, det) = built.panic("packet-agent", "crate::with_alloc_budget");
-    assert_eq!(out, PanicJudgment::Unknown, "{det}");
-    assert!(det.contains("BudgetGuard"), "{det}");
+    assert_eq!(out, PanicJudgment::Finding, "{det}");
     let (out, det) = built.panic("packet-agent", "crate::with_copies");
     assert_eq!(out, PanicJudgment::Conditional, "{det}");
     let (out, det) = built.panic("packet-agent", "crate::with_stack");
@@ -827,4 +826,50 @@ fn if_valid_core_panic_helpers_are_conditional_when_elided_and_findings_when_kep
         assert_eq!(out, PanicJudgment::Unknown, "{det}");
         assert!(det.contains("Reentry"), "{det}");
     }
+}
+
+#[test]
+fn if_valid_findings_override_unknown_reasons() {
+    let consumer = Consumer::new("if-valid-finding-over-unknown");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::fixed_and_panics","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::fixed_and_clean","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn custom_sym(x: u8) -> u8 { x }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn fixed_and_panics(n: u8) -> u8 {
+            assert!(n != 1);
+            n
+        }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn fixed_and_clean(n: u8) -> u8 { n }
+
+        fn main() {
+            black_box((custom_sym(1), fixed_and_panics(2), fixed_and_clean(1)));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "override.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let (out, det) = built.panic("packet-agent", "crate::fixed_and_panics");
+    assert_eq!(out, PanicJudgment::Finding, "{det}");
+    let (out, det) = built.panic("packet-agent", "crate::fixed_and_clean");
+    assert_eq!(out, PanicJudgment::Unknown, "{det}");
+    assert!(det.contains("FixedFunction("), "{det}");
+    let (verified, text) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(verified, Some(1), "{text}");
+    assert!(text.contains("FAIL crate::fixed_and_panics"), "{text}");
+    assert!(text.contains("UNKNOWN crate::fixed_and_clean"), "{text}");
 }
