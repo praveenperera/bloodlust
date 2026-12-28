@@ -6,7 +6,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 - An input check reads the parameter even when the body declares or imports a constant with the same name
 - A condition on a function with two parameters of the same name now gives a compile error, even when a macro made the two names distinct to Rust
-- [`steps`](docs/counts.md#check-every-loop) now follows the caller’s budget into an immediately called closure with no arguments. A loop that charges the caller on every cycle can pass with `ensures`
+- [`steps`](docs/counts.md#check-every-loop) now follows the caller’s budget into an immediately called closure with no arguments. A loop that charges the caller on every cycle can pass with `ensures`. Charge in the loop or use a charge helper without `ensures`
 - [`requires` and `ensures`](docs/rules-and-limits.md#conditions) check inputs and normal returns in every build. The [Kani recipe](docs/verification.md#conditions) proves examples with those same checks. A contract with only conditions can omit `effects(...)`. The checker reports it as `run-time-only`
 - The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
 - `BL104` and `BL106` name every call in your code that leads to a copy or a new step budget, with their number, in the terminal, the compiler errors and the JSON result. Before, two calls of the same library function showed up as one

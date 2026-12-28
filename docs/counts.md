@@ -113,6 +113,8 @@ The budget must come from a parameter or a loan through `Steps::lend`. The check
 
 You can combine `steps` with `ensures`. The checker can follow a captured budget into a closure called immediately with no arguments. The budget still has to come from a parameter or a loan. A budget stored in a field of `self` does not qualify. A closure that escapes or takes arguments can lose this information.
 
+A loop that calls a helper with `ensures` can fail with `BL105` even if the helper charges the budget. The helper checks the result before it returns, so the checker cannot follow the charge. Call `steps.tick()?` in the loop or use a charge helper without `ensures`.
+
 The checker reports whether there is no cycle, every cycle spends, or it found a cycle without a successful charge. It shows a path for each region where a cycle can skip all ticks. Unknown operations can hide more cycles.
 
 The report lists exceptions for reviewed library code. The byte and UTF-8 scans advance over a finite slice. Substring search advances a position in the needle or the search window. Integer conversion and arithmetic helpers have a fixed word width. Bulk memory operations have an explicit length. These operations can run between charges, so one step can do more work on longer inputs. A callback or an iterator written by the caller has no such exception.

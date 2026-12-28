@@ -1130,3 +1130,72 @@ fn conditions_keep_the_callers_charges_and_counts() {
         }
     }
 }
+
+#[test]
+fn conditions_keep_only_directly_forwarded_helper_charges() {
+    let consumer = Consumer::new("condition-helper");
+    consumer.write(
+        "frame-renderer/src/main.rs",
+        r#"
+        use bl::{Steps, StepsExhausted};
+        type Done = Result<(), StepsExhausted>;
+        fn plain(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(requires(true))]
+        fn pre(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(ensures(|_| true))]
+        fn post(s: &mut Steps<'_>) -> Done { s.tick()?; Ok(()) }
+        #[bl::contract(effects(), steps)]
+        fn via_plain(s: &mut Steps<'_>) -> Done { loop { plain(s)?; } }
+        #[bl::contract(effects(), steps)]
+        fn via_pre(s: &mut Steps<'_>) -> Done { loop { pre(s)?; } }
+        #[bl::contract(effects(), steps)]
+        fn via_post(s: &mut Steps<'_>) -> Done { loop { post(s)?; } }
+        fn main() {}
+    "#,
+    );
+    let mut expected = ["via_plain", "via_pre", "via_post"]
+        .map(|name| {
+            json!({
+                "path":format!("crate::{name}"), "effects":[], "allocation":{"kind":"unlimited"},
+                "clauses":[{"kind":"steps"}]
+            })
+        })
+        .to_vec();
+    for (name, kind, text) in [
+        ("pre", "requires", "true"),
+        ("post", "ensures", "| _ | true"),
+    ] {
+        expected.push(json!({
+            "path":format!("crate::{name}"), "effects":null, "allocation":{"kind":"unlimited"},
+            "clauses":[{"kind":kind,"text":text}]
+        }));
+    }
+    consumer.write(
+        RENDERER.selection.expect,
+        &json!({
+            "schema":2,"package":"frame-renderer","features":[],
+            "target":{"kind":"bin","name":"frame-renderer"},"roots":expected
+        })
+        .to_string(),
+    );
+    for profile in [Profile::Dev, Profile::Release] {
+        let checked = consumer.check(RENDERER.selection, profile);
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        for name in ["via_plain", "via_pre", "via_post"] {
+            let root = roots
+                .iter()
+                .find(|r| r["path"] == format!("crate::{name}"))
+                .unwrap();
+            let coverage = &root["bounds"]["steps"]["coverage"]["kind"];
+            if name == "via_post" {
+                assert_eq!(root["verdict"], "fail");
+                assert_eq!(coverage, "unticked");
+                assert_eq!(root["findings"][0]["code"], "BL105");
+            } else {
+                assert_eq!(root["verdict"], "pass");
+                assert_eq!(coverage, "metered");
+            }
+        }
+    }
+}
