@@ -34,6 +34,7 @@ A contract does not say that a function always returns the same result, or that 
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 | `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 | `no_panic` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
+| `no_panic(if_valid)` | Needs `requires` in the same contract | The same executable check for calls that meet `requires` |
 
 No clause asks for the check of [values that must be finished](#values-that-must-be-finished). It covers the whole crate.
 
@@ -105,10 +106,24 @@ The source rarely shows whether a check can fail. `packet[index & 31]` has a che
 | Result | Meaning |
 |---|---|
 | `pass` | Every instruction that a call can reach was followed, and none starts a panic |
+| `conditional` | The caller must meet `requires`. The output gives one input that meets it |
 | `FAIL` with `BL110` | Some path leads to the start of a panic. The output lists the source lines that the checker can trace |
 | `UNKNOWN` with `BL201` | Some code could not be followed. This never becomes a pass |
 
-**A pass is not a promise that the program keeps running.** It does not exclude an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
+Use `no_panic(if_valid)` when the caller has to supply valid arguments.
+
+```rust
+#[contract(effects(), requires(n + 1 > 1), no_panic(if_valid))]
+fn reading(n: u8) -> u8 {
+    n
+}
+```
+
+Here `1` is a valid input. Both `0` and `255` still panic in every build. At `255` the addition fails. Only the failure of this call's own `requires` is left out of the panic check. A failing `ensures`, an assertion in the body or a callee's input check still counts, even if the callee has the same condition. A stack limit still includes every guard.
+
+The result is at best `conditional`, even if the compiler removes the check. The caller must meet the condition on each call. The checker tries up to 256 inputs for at most eight parameters. It can use primitive integers, booleans and lengths of shared slices of those types. It can miss a valid input. If it finds none or cannot rule out a call back into this function, the result is `UNKNOWN`. This includes recursion and calls through unresolved function pointers.
+
+**Neither guarantee promises that the program keeps running.** Neither excludes an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
 
 What to expect in practice:
 
@@ -118,7 +133,7 @@ What to expect in practice:
 - `format!` is a finding because it can panic when a formatter returns an error. `write!` through an unresolved trait object or function pointer is unknown. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
 - The C library is known for copying, comparing and filling memory. Calls to `malloc` and related functions are unknown if the executable imports or defines an allocator hook. Before glibc 2.34 these hooks could run program code. The version recorded for `malloc` does not tell the checker which glibc will run
 - The checker recognizes specific versions of numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call `matherr` in the program. Numeric imports are also unknown when the executable supplies `__errno_location`, `memset` or `memmove`, which older math libraries can call
-- Recursion and long loops are fine, when all of their code is known
+- Plain `no_panic` allows recursion and long loops when all of their code is known
 - The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
 - A build without optimization has checks for arguments that never fail. Use `--release`
 - A program without the standard library, with its own `#[panic_handler]`, gets no answer, because the compiler can copy a short handler into any function

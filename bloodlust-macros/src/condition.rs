@@ -514,7 +514,7 @@ impl Conditions {
             let text = normalized(expr.to_token_stream());
             let message = format!("bloodlust: {} requires({text})", sig.ident);
             pre = if panic == Some(PanicMode::IfValid) {
-                let input = tool.map(|tool| witness::search(tool, &scope, &term));
+                let input = tool.map(|tool| witness::search(tool, &scope, &term, sig.inputs.len()));
                 // each cold path writes its own retained byte. The different relocation
                 // keeps the compiler and linker from folding equal failures together
                 quote_spanned!(span=>

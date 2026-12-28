@@ -522,8 +522,9 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
             )
         });
     let answers = if is_kept && conditional > 0 {
+        let remaining = panics - conditional;
         format!(
-            "{conditional} of {panics} panic checks depend on the caller, all other checks in the file hold"
+            "{conditional} conditional panic checks, {remaining} unconditional, {limits} {stack_noun} met"
         )
     } else if is_kept {
         let subject = match (limits, panics) {
@@ -557,6 +558,9 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
                 count(PanicJudgment::Finding),
                 count(PanicJudgment::Unknown)
             ));
+            if conditional > 0 {
+                parts.push(format!("{conditional} conditional"));
+            }
         }
         parts.join(", ")
     };

@@ -208,6 +208,7 @@ pub struct UnitBuild {
     /// Tracked functions whose pointer adapter occupies the slot after the direct entry
     pub stack_adapters: BTreeSet<RootPath>,
     /// Each input guard adds one failure address after the function and any stack adapter
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub input_guards: BTreeMap<RootPath, InputGuard>,
     /// Compiler items that start or resume every Rust panic, which have the remaining slots
     ///

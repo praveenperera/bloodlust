@@ -1384,6 +1384,10 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
         ("inner", "n: u8", "n > 0", "n", "ready"),
         ("narrow", "n: u8", "n == 93", "n", "ready"),
         ("math", "n: u8", "n + 1 > 1", "n", "ready"),
+        ("elided", "", "true", "0", "ready"),
+        ("unused", "_unused: bool", "true", "1", "ready"),
+        ("missing", "_unused: &[Void]", "true", "1", "no-witness"),
+        ("capped", "n: u8", "n * n == 9", "n", "no-witness"),
         ("signed", "n: i8", "n == - 7", "n as u8", "ready"),
         (
             "slice",
@@ -1438,7 +1442,7 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
             "clauses":clauses
         }));
     }
-    source.push_str("#[inline(always)] fn back(n: u8) -> u8 { cycle(n) }\nfn main() {\n    assert_eq!(narrow(93), 93);\n");
+    source.push_str("enum Void {}\n#[inline(always)] fn back(n: u8) -> u8 { cycle(n) }\nfn main() {\n    assert_eq!(narrow(93), 93);\n");
     consumer.edit(AGENT, "fn main() {\n", &source);
     consumer.write(EXPECT, &inventory.to_string());
     let summary = check_agent_status(&consumer, Profile::Release, 1);
@@ -1470,6 +1474,11 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
         }
     }
     assert_eq!(guards["crate::narrow"]["witness"], "(n = 93)");
+    assert_eq!(guards["crate::elided"]["witness"], "()");
+    assert_eq!(
+        guards["crate::unused"]["witness"],
+        "(_unused = Default::default())"
+    );
     assert_eq!(guards["crate::signed"]["witness"], "(n = -7)");
     assert_eq!(
         guards["crate::slice"]["witness"],

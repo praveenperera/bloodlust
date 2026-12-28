@@ -9,8 +9,14 @@ use super::{Evaluation, Node, Scalar, Scope, Term, scalar, ungroup};
 const ATTEMPTS: usize = 256;
 
 /// The driver reads the resulting string from the constant, including an empty result
-pub(super) fn search(tool: &Ident, scope: &Scope<'_>, term: &Term) -> TokenStream {
-    let search = candidates(scope, term).unwrap_or_else(|| quote!(""));
+pub(super) fn search(tool: &Ident, scope: &Scope<'_>, term: &Term, arity: usize) -> TokenStream {
+    // the expression scope skips receivers, but an example must cover every argument
+    let search = if scope.args.len() == arity {
+        candidates(scope, term)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| quote!(""));
     quote_spanned!(Span::mixed_site()=>
         #[#tool::witness]
         const __BLOODLUST_INPUT: &__bloodlust_std::primitive::str = #search;
@@ -39,6 +45,12 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
         let mut values = domain(ty, slice, &literals);
         if !scope.snapshots.contains_key(name) {
             values.truncate(1);
+            // only reads in the guard check a primitive name against its actual type.
+            // For an unused scalar the driver permits only bool and integers, even
+            // when a type alias hides which one, so its default is always available
+            if !slice {
+                values[0].0 = "Default::default()".into();
+            }
         }
         names.push(&arg.snapshot);
         domains.push((label, values));
