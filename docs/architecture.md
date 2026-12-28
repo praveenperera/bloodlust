@@ -325,7 +325,7 @@ Before a heap rule applies, the driver reads the bounds of the definition and ta
 
 ### Graph
 
-The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which returns one `RootReport` per root in the same order.
+The driver builds a graph with `GraphBuilder` and calls `graph::explain`, which returns one `RootReport` per root in the same order.
 
 | Node | Meaning |
 |---|---|
@@ -345,6 +345,8 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero, waiting only with `no_block` and variation only with `deterministic`. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
 
 The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
+
+After `graph::analyze` judges the full graph, `graph::explain` searches again without cleanup edges or paths through functions marked `#[cold]`. A call to a reviewed leaf remains eligible because it is the operation itself. A path from this search can replace the original only for the same fact and the same compiler place number. Unpositioned places keep their original paths. The preference is outside the proof of propagation.
 
 `Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding. `Fact::MayCopy` and `Fact::NewBudget` give the places for `BL104` and `BL106`, and only contracts that limit them search for these. See [counts and step coverage](#counts-and-step-coverage).
 

@@ -332,7 +332,7 @@ struct Reached<'a> {
 
 impl Checked {
     fn graph_reports(&self) -> Vec<bloodlust_checker::report::RootReport> {
-        Analysis::graph_reports(&self.0.graph, &self.0.callers)
+        Analysis::graph_reports(&self.0.graph, &self.0.callers, &self.0.input.cold)
     }
 
     fn root(&self, path: &str) -> Reached<'_> {

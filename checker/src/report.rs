@@ -318,7 +318,7 @@ pub struct WitnessStep {
     pub site: Option<SourceLocation>,
 }
 
-/// A shortest path through one place in the checked crate
+/// A path through one place in the checked crate
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(

@@ -216,3 +216,57 @@ fn marker(clauses: &str) -> String {
         r#"#[bloodlust_check_run_1::v2(schema=2,effects(),alloc="unlimited",clauses({clauses}))]"#
     )
 }
+
+#[test]
+fn a_longer_normal_path_wins_only_at_the_same_place() {
+    let workspace = Workspace::new();
+    workspace.dependency(
+        "library",
+        "library",
+        r#"
+        #[cold] pub fn first(a: &[u8]) { drop(a.to_vec()); }
+        fn second(a: &[u8]) { drop(a.to_vec()); }
+        fn longer(a: &[u8]) { second(a) }
+        pub fn both(a: &[u8], b: bool) {
+            if b { first(a); } else { longer(a); }
+        }
+    "#,
+    );
+    let text = format!(
+        r#"
+        {} fn calls(a: &[u8], b: bool) {{
+            library::both(a, b);
+            library::first(a);
+        }}
+    "#,
+        marker("copies=0")
+    );
+    let roots = reports(analyze_with(&workspace, &text, &["library"]));
+    let root = &roots[0];
+    assert_eq!(root.verdict(), Verdict::Fail);
+    let places = root.limit_places().copies.as_ref().unwrap();
+    let mut paths = places
+        .witnesses()
+        .iter()
+        .map(|w| {
+            (
+                w.at_place().1.unwrap().line.get(),
+                w.steps
+                    .iter()
+                    .map(|s| s.callee.as_str())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            (
+                3,
+                vec!["library::both", "library::longer", "library::second"]
+            ),
+            (4, vec!["library::first"]),
+        ]
+    );
+}

@@ -486,6 +486,7 @@ impl Recording {
 #[derive(Debug, Default)]
 pub(super) struct Input {
     pub(super) needs_steps: bool,
+    pub(super) cold: HashSet<NodeId>,
     pub(super) plans: HashMap<NodeId, charges::Plan>,
     boundaries: HashMap<NodeId, Vec<work::Boundary>>,
     operations: HashMap<NodeId, Vec<copies::Operation>>,
@@ -665,7 +666,7 @@ impl Input {
         let index = namespace.builder.finish().expect("all ids described");
         let program = Program::new(&index, self.bodies)?;
         let analysis = bounds::analyze(&program);
-        super::Analysis::graph_reports(graph, scope)
+        super::Analysis::graph_reports(graph, scope, &self.cold)
             .into_iter()
             .zip(graph.roots())
             .map(|(report, root)| {

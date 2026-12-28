@@ -372,3 +372,33 @@ impl TryFrom<Root> for RootReport {
         Ok(report)
     }
 }
+
+#[cfg(not(verus_only))]
+impl RootReport {
+    /// Allows display to choose another path for a fact without changing the list of places
+    pub(crate) fn revise_paths(
+        &mut self,
+        mut revise: impl FnMut(crate::graph::Fact, &mut [Witness]),
+    ) {
+        use crate::graph::Fact;
+        for finding in &mut self.findings {
+            let fact = match finding.violation {
+                Violation::ForbiddenService { service } => Fact::Service(service),
+                Violation::PotentialAllocation {} => Fact::MayAllocate,
+                Violation::PotentialWait {} => Fact::MayWait,
+                Violation::PotentialVariation {} => Fact::MayVary,
+                Violation::Unknown { unknown } => Fact::Unknown(unknown),
+            };
+            revise(fact, &mut finding.evidence.witnesses);
+        }
+        for (fact, places) in [
+            (Fact::MayExhaust, &mut self.exhaustion),
+            (Fact::MayCopy, &mut self.limits.copies),
+            (Fact::NewBudget, &mut self.limits.budgets),
+        ] {
+            if let Some(places) = places {
+                revise(fact, &mut places.witnesses);
+            }
+        }
+    }
+}

@@ -14,7 +14,7 @@ use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
-        UnknownReason, Variation, Waiting, analyze,
+        UnknownReason, Variation, Waiting, analyze, explain,
     },
     policy::{
         AllocationLimits, AllocationPolicy, Conditions, Contract, PanicMode, Predicates, RuleId,
@@ -1740,5 +1740,56 @@ fn generated_graphs_agree_with_the_reference() {
             DiagnosticCode::UnresolvedCall,
             DiagnosticCode::UnsupportedForm
         ]
+    );
+}
+
+#[test]
+fn a_cleanup_shortcut_does_not_replace_the_direct_explanation() {
+    let mut sketch = Sketch::default();
+    let root = sketch.node("root");
+    let [outer, inner, sink] =
+        ["outer", "inner", "sink"].map(|name| sketch.0.intern(name, Owner::Dependency));
+    sketch.analyzed(
+        root,
+        vec![],
+        vec![Edge {
+            site: Some(site(9, 4)),
+            ..call(outer)
+        }],
+    );
+    sketch.analyzed(
+        outer,
+        vec![],
+        vec![
+            Edge {
+                path: EdgePath::Cleanup,
+                ..call(sink)
+            },
+            call(inner),
+        ],
+    );
+    sketch.calls(inner, &[sink]);
+    sketch.analyzed(sink, vec![clock("read")], vec![]);
+    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+    let graph = sketch.0.finish().unwrap();
+    let original = analyze(&graph);
+    let reports = explain(&graph, &Default::default());
+    assert_eq!(original[0].verdict(), reports[0].verdict());
+    assert_eq!(
+        callees(&original[0].findings()[0].witnesses()[0]),
+        ["outer", "sink"]
+    );
+    assert_eq!(
+        to_value(reports[0].findings()[0].evidence()).unwrap(),
+        serde_json::json!({
+            "sources":1, "omitted":0, "witnesses":[{
+                "place":0, "operation":"read", "site":null, "rule":"clock::instant-now",
+                "steps":[
+                    {"callee":"outer","owner":"dependency","kind":"call","path":"normal","site":{"file":"src/main.rs","line":9,"column":4}},
+                    {"callee":"inner","owner":"dependency","kind":"call","path":"normal","site":null},
+                    {"callee":"sink","owner":"dependency","kind":"call","path":"normal","site":null}
+                ]
+            }]
+        })
     );
 }

@@ -508,7 +508,7 @@ result: fail, 1 of 3 contracts violated, 0 could not be decided
 
 Each place is a call in the checked crate or an operation in one of its functions. For example, if a library calls your closure and that closure reads the clock, the checker points to the clock read. Two calls on different lines count twice. A helper reached by two paths still needs only one edit.
 
-Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. When the same drop occurs on both a normal path and an equally short cleanup path, the checker shows the normal one.
+Different calls can share one position. A `for` loop can call both `into_iter` and `next`. At a closing brace, drops of different types count separately. Two drops of the same type there count once. For the same finding at the same place, the checker prefers a path without cleanup or paths through functions marked `#[cold]`, even if the direct path is longer. A reviewed operation can itself be cold. If all paths use cleanup or cold calls, it shows a shortest one. An ordinary error branch without either marker can still appear.
 
 When a helper crate does the work, the next line names the operation. If the place or the operation has no source position, `last known call` gives the nearest call with a position on the way to it. Here `scene` calls `palette`, which reads the clock.
 

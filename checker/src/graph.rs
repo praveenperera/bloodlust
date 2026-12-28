@@ -26,7 +26,11 @@ use crate::{
     },
 };
 
+#[cfg(not(verus_only))]
+mod direct;
 pub mod duty;
+#[cfg(not(verus_only))]
+pub use direct::explain;
 #[cfg(verus_only)]
 pub mod proof;
 
