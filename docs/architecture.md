@@ -512,7 +512,7 @@ For `no_panic`, the table of the executable also has the addresses of four funct
 
 **A pass does not rely on these addresses.** A panic ends in the unwinder, the panic hook, an abort or a trap. The reader knows none of them, so a panic that starts in another way, or a table with wrong addresses, leaves the answer unknown. The addresses only turn an unknown answer into a finding.
 
-The reader follows each function once and keeps a summary: whether it returns, and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. The code after a call that never returns is only reached when the program catches a panic, which already is a finding.
+The reader keeps a summary of each function. It records whether the function can return and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. When the reader loses track of a path that could return, it reports the gap and looks for panics both inside the function and after the call.
 
 These things can end a path without a gap:
 

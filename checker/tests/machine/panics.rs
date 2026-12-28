@@ -36,6 +36,7 @@ fn import(name: &str) -> Expected {
 
 fn controls() -> Vec<(&'static str, Expected)> {
     vec![
+        ("kernel", At("inside raw")),
         ("twice", At("panic!(\"helper\")")),
         ("located", At("called from {at}")),
         ("located_known", At("called from {at}")),
@@ -205,6 +206,13 @@ fn pairs_with_and_without_a_panic() {
     assert!(
         matches!(twice, PanicAnswer::Possible { total: 1, sites, .. } if sites.len() == 1),
         "{twice:?}"
+    );
+    let kernel = &answers["kernel"].answer;
+    require_line(kernel, &text, "after raw");
+    assert!(
+        matches!(kernel, PanicAnswer::Possible { total: 2, gap: Some(gap), .. }
+        if gap.reason == GapReason::Instruction("syscall".into())),
+        "{kernel:?}"
     );
     let started = require_no_wrong_pass(&built, &answers);
     // each function that is expected to panic does, so none of the controls is empty

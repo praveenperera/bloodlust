@@ -179,7 +179,7 @@ pub struct PanicReader<'image, 'data> {
 /// Function of the file, with the result of its last visit
 #[derive(Debug)]
 struct Function {
-    /// Whether some path returns. A function that calls itself starts without one, and each path
+    /// Whether some path may return. A function that calls itself starts without one, and each path
     /// that is found makes its callers wait for another visit
     returns: bool,
     /// Registers of the caller that every return gives back
@@ -265,6 +265,13 @@ impl Function {
     }
 
     fn note(&mut self, address: u64, reason: GapReason) {
+        // unfinished paths can return without giving back any known register values
+        self.returns = true;
+        self.preserved.clear();
+        self.gap_at(address, reason);
+    }
+
+    fn gap_at(&mut self, address: u64, reason: GapReason) {
         if self.gap.as_ref().is_none_or(|(known, _)| address < *known) {
             self.gap = Some((address, reason));
         }
@@ -419,7 +426,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             }
             Exit::Outside(outside) => {
                 if !outside.import.as_ref().is_some_and(is_known) {
-                    found.note(address, outside.reason());
+                    found.gap_at(address, outside.reason());
                 }
                 let import = outside.import.as_ref();
                 if import.is_some_and(|import| FINAL.contains(&&*import.name)) {
@@ -445,7 +452,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 walk.resume(next, state);
             }
             Exit::Return(state) => found.give_back(&state),
-            Exit::Stop => found.note(address, GapReason::Trap),
+            Exit::Stop => found.gap_at(address, GapReason::Trap),
         }
     }
 

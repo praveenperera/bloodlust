@@ -531,9 +531,30 @@ fn twice(n: u64) -> u64 {
     helper(a)
 }
 
+#[inline(never)]
+fn raw(n: u64) -> u64 {
+    if n == 4 {
+        panic!("inside raw")
+    }
+    // SAFETY: Linux x86-64 getpid takes no arguments and clobbers rax, rcx and r11
+    unsafe { asm!("syscall", inout("rax") 39u64 => _, out("rcx") _, out("r11") _) };
+    n
+}
+
+#[entry]
+#[inline(never)]
+fn kernel(n: u64) -> u64 {
+    let a = raw(n);
+    if a == 5 {
+        panic!("after raw")
+    }
+    a
+}
+
 /// Runs one function, or prints the names of all without an argument
 fn main() {
-    const FUNCTIONS: [(&str, fn(u64) -> u64); 55] = [
+    const FUNCTIONS: [(&str, fn(u64) -> u64); 56] = [
+        ("kernel", kernel),
         ("twice", twice),
         ("located", located),
         ("located_known", located_known),
