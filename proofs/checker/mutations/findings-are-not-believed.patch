@@ -3,10 +3,12 @@ fails in: is_kept
 
 --- a/checker/src/report/duties.rs
 +++ b/checker/src/report/duties.rs
-@@ -221,5 +221,5 @@
-     #[cfg_attr(verus_only, verus_spec(kept => ensures kept == self.keeps_all()))]
+@@ -225,7 +225,7 @@ impl Obligations {
+     /// Returns whether no place can lose a value, which also holds without any owner
+     #[cfg_attr(verus_only, verus_spec(kept => ensures kept == self.keeps_all(), !kept ==> self.judged()))]
      pub const fn is_kept(&self) -> bool {
 -        self.findings.is_empty()
 +        self.findings.is_empty() || self.owners == 0
      }
  
+     /// Returns whether the crate holds such a value or can lose one

@@ -152,7 +152,7 @@ For libraries the checker cannot inspect, such as procedural macros and librarie
 
 The checker builds the selection together, then writes `schema` and a `targets` array. Each element has `package`, `target` and `outcome`. The outcome is a [single result](#result-file) or `{"result":"no-contracts"}`. The last line counts judged targets, targets without contracts, targets with errors, and contracts that passed or failed.
 
-A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If no contract was judged, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
+A reviewed target without contracts does not count as a pass or change the status. For example, a workspace with one passing contract and two reviewed empty libraries exits 0. If nothing was judged in any target, the command exits 2. Status 2 takes precedence over 1, and 1 over 0. If the shared build fails, every target gets a tool failure. Errors before the checker can match the selection and expectation file produce a single tool failure.
 
 ## `inventory`
 
@@ -244,7 +244,7 @@ The file can list targets of other executables too. If one with a stack limit or
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
 
-A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the source line and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
+A function with `no_panic` that can reach a panic is a **`FAIL`** with `BL110`. The output lists up to 16 places with the known source lines and the calls that lead there. No call has to take that path. An `UNKNOWN` with `BL201` means that no panic was found, but some code could not be followed. Both give status 1.
 
 ## `verify`
 
@@ -260,9 +260,9 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits and all `no_panic` hold, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
-| 1 | Every expected contract was judged and at least one failed |
-| 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
+| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits and all `no_panic` hold, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 1 | Everything was judged, and at least one contract failed or a value can be lost |
+| 2 | A tool failed, the inventory differs or nothing was judged. That is a crate that holds no value to finish and has no contract, or only conditions that the running program checks. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -402,6 +402,7 @@ A result from an earlier run is removed before a new check starts, so an interru
   "limit": 256,
   "outcome": "pass",
   "code": null,
+  "via": "direct",
   "bound": {
     "kind": "within",
     "bytes": 80,
@@ -437,7 +438,7 @@ An entry of `panics` has the `path`, an `outcome` of `pass`, `finding` or `unkno
 }
 ```
 
-`total` counts all places, also those that `sites` leaves out. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
+`total` counts all places, also those that `sites` leaves out. Each instruction and its target count once. The list gives a shortest path to each place and the known source lines. `gap` names code that could not be followed next to them. The kind is `absent` for a pass, and `unknown` with the fields of a missing bound when nothing but such code was found.
 
 `not_built` lists reviewed targets with a stack limit or `no_panic` that Cargo did not build for this program.
 

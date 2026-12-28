@@ -370,9 +370,10 @@ impl Totals {
             print_error(&format!("{name} has no contracts, not judged\n"));
             return;
         };
+        // a target counts here when a check of it alone would judge it
+        self.judged += usize::from(CheckStatus::from(report.as_ref()) != CheckStatus::ToolFailure);
         match report.as_ref() {
             CheckReport::Complete { report, .. } => {
-                self.judged += usize::from(report.verdict() != Verdict::RunTimeOnly);
                 self.unjudged.add(report);
                 for root in report.roots() {
                     match root.verdict() {

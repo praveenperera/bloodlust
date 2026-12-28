@@ -3,10 +3,12 @@ fails in: verdict
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -965,5 +965,5 @@
-             Some(obligations) => obligations.is_kept(),
+@@ -985,7 +985,7 @@ impl DriverReport {
+             None => (true, false),
+             Some(obligations) => (obligations.is_kept(), obligations.is_judged()),
          };
--        if is_kept && self.failed_roots() == 0 {
-+        if self.failed_roots() == 0 {
+-        if !is_kept || self.failed_roots() != 0 {
++        if self.failed_roots() != 0 {
+             Verdict::Fail
+         } else if has_owner || self.has_source() {
              Verdict::Pass
-         } else {

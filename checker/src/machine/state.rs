@@ -341,6 +341,13 @@ impl State {
         }
         if may_be_local || self.is_exposed || self.leaked {
             self.forget_numbers();
+        } else {
+            // a caller's pointer may name storage above the return address
+            self.slots.retain(|address, slot| {
+                address.bounds().1 < 0
+                    || slot.value.is_local()
+                    || matches!(slot.value, Value::Saved(_))
+            });
         }
     }
 
@@ -356,6 +363,12 @@ impl State {
 
     /// Applies what any function can change that follows the ABI
     pub fn call(&mut self, address: u64, preserved: impl Fn(Register) -> bool) {
+        self.forget_numbers();
+        self.call_registers_only(address, preserved);
+    }
+
+    /// Applies a call whose body cannot read or write memory
+    pub fn call_registers_only(&mut self, address: u64, preserved: impl Fn(Register) -> bool) {
         for number in (0..16).filter(|&number| number != RSP) {
             let register = Register::RAX + number as u32;
             if CALLEE_SAVED.contains(&register) && preserved(register) {
@@ -367,7 +380,6 @@ impl State {
         }
         self.comparison = None;
         self.is_exposed = true;
-        self.forget_numbers();
         if let Some(stack_pointer) = self.stack_pointer() {
             let floor = stack_pointer.bounds().1;
             self.slots.retain(|slot, _| {
