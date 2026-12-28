@@ -413,7 +413,7 @@ Cargo can replace a compiler's environment with values from a build script. The 
 
 The launcher checks only `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST`, `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` and `BLOODLUST_DRIVER_LIB`. A conflict stops the build and names the variable. By then Cargo has chosen the compiler, wrappers, arguments and output directories. The driver gets the compiler from its arguments and the sysroot from the verified toolchain. A script can set the crate's copies of those variables.
 
-The launcher puts the verified compiler libraries first and replaces itself with the driver. It omits empty search entries because the loader treats each as the current directory. The driver restores the crate's original value before rustc starts. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
+The launcher puts the verified compiler libraries first and replaces itself with the driver. It splits the search path at both `:` and `;`, as glibc does. It omits empty entries because the loader treats each as the current directory. The driver restores the crate's original value before rustc starts. This preserves an empty value, an absent value and every byte of a supplied value. The driver version probe and automatic diagnostics use the same startup code. The driver asks `rustc -vV` for its commit without the crate’s library path, so this separate query uses the compiler’s own libraries.
 
 | Variable | Value |
 |---|---|

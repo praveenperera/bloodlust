@@ -226,8 +226,11 @@ pub struct WrappedCompiler {
 impl WrappedCompiler {
     /// Asks the wrapped compiler, because a linked compiler only exposes a short hash
     pub fn query(rustc: &OsString) -> Result<Self, WrapperError> {
+        // this private probe needs only rustc's own libraries. The crate's restored
+        // path can contain an empty entry that would load from the working directory
         let output = Command::new(rustc)
             .arg("-vV")
+            .env_remove("LD_LIBRARY_PATH")
             .output()
             .map_err(WrapperError::Version)?;
         let text = String::from_utf8_lossy(&output.stdout);

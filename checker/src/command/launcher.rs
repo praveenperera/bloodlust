@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs, io,
-    os::unix::{fs::symlink, process::CommandExt},
+    os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -110,9 +110,14 @@ pub(super) fn driver(mut command: Command, sysroot: &Path, inherited: Option<&Os
     let mut libraries = sysroot.join("lib").into_os_string();
     let mut saved = OsString::new();
     if let Some(inherited) = inherited {
-        for entry in env::split_paths(inherited).filter(|dir| !dir.as_os_str().is_empty()) {
+        // glibc accepts both delimiters, even in a non-UTF-8 path
+        for entry in inherited
+            .as_bytes()
+            .split(|byte| matches!(byte, b':' | b';'))
+            .filter(|dir| !dir.is_empty())
+        {
             libraries.push(":");
-            libraries.push(entry);
+            libraries.push(OsStr::from_bytes(entry));
         }
         saved.push("=");
         saved.push(inherited);

@@ -80,6 +80,19 @@ for origin in script config; do
     rm -f .cargo/config.toml
 done
 rm original
+cp build.rs saved-build
+cp src/main.rs saved-main
+echo "not a library" >libz.so.1
+for path in '/caller/lib;' ';' ';;' 'a;:b'; do
+    printf 'fn main() { println!("cargo::rustc-env=LD_LIBRARY_PATH=%s"); }\n' "$path" >build.rs
+    sed "s|/script lib::/other|$path|g" saved-main >src/main.rs
+    "${check[@]}" >log 2>&1 || { echo "loader failed for $path" >&2; cat log >&2; exit 1; }
+    jq -e '.result == "complete" and .report.verdict == "pass"' check.json
+    echo "loader preserved $path"
+done
+rm libz.so.1
+mv saved-build build.rs
+mv saved-main src/main.rs
 compare_builds
 [[ $(cat plain) == '/script lib::/other' ]]
 cargo bloodlust inventory "${unit[@]}" --out found.json
