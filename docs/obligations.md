@@ -213,7 +213,8 @@ A pass means that no function of the crate has a normal path that drops an open 
 | Operation | Use instead |
 |---|---|
 | `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` to a different type | Move the value itself |
-| `transmute_copy`, `ptr::copy_nonoverlapping` or a raw pointer read of the value | Move it. The checker cannot tell which copy owns it (`BL202`) |
+| `transmute_copy`, `ptr::copy_nonoverlapping`, `ptr::replace` or a raw pointer read of the value | Move it. The checker cannot follow ownership through the raw access (`BL202`) |
+| A raw read, copy or write through storage such as `MaybeUninit<Upload>` or `ManuallyDrop<Upload>` | Keep the owned type. Raw access can copy or overwrite an open value even when the storage has no destructor (`BL201` or `BL202`) |
 | `Rc::new`, `Arc::new` | One owner, for example a `Queue` between scoped threads. A cycle would keep the value forever |
 | `Box<dyn Trait>` around a value or around a closure that holds one | A generic parameter or an enum |
 | `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
@@ -280,7 +281,7 @@ By the check:
 
 - A process exit and an endless loop
 - The initializer of a generic constant used only in a pattern, such as a match arm or a range bound. The compiler has already replaced the constant with its value
-- A read or copy through a pointer cast to bytes. After a cast to `*const u8` or `*mut u8`, the checker sees only bytes
+- A raw read, copy or write uses the type at that operation. A cast or `transmute` of a pointer or reference can hide the value behind bytes or a struct with the same layout that does not contain the value. The checker also trusts the type of a reference made from a cast pointer. It can miss a loss through assignment, `mem::replace` or `mem::swap` on that reference
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
 - What a dependency does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost

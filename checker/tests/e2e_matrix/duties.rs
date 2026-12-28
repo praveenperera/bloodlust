@@ -708,3 +708,191 @@ fn pattern_constants_leave_no_operand_to_follow() {
         check_losses(&project, &format!("use matrix_helper::*;{calls}"), &[]);
     }
 }
+
+#[test]
+fn raw_access_checks_storage_even_without_a_destructor() {
+    let project = Consumer::new("raw-storage");
+    check_losses(
+        &project,
+        r#"
+        use std::{mem::{ManuallyDrop, MaybeUninit}, ptr};
+        pub fn uninit_copy(dst: &mut Up, src: &Up) {
+            unsafe { ptr::copy_nonoverlapping(ptr::from_ref(src).cast::<MaybeUninit<Up>>(), ptr::from_mut(dst).cast(), 1) }
+        }
+        pub fn overwrite(dst: &mut Up, src: Up) {
+            unsafe { ptr::copy_nonoverlapping((&raw const src).cast::<MaybeUninit<Up>>(), ptr::from_mut(dst).cast(), 1) }
+            src.abort()
+        }
+        pub fn manual_read(u: &Up) -> Up {
+            unsafe { ManuallyDrop::into_inner(ptr::read(ptr::from_ref(u).cast::<ManuallyDrop<Up>>())) }
+        }
+        pub fn uninit_read(u: &Up) -> Up {
+            unsafe { ptr::read(ptr::from_ref(u).cast::<MaybeUninit<Up>>()).assume_init() }
+        }
+        union Slot { empty: (), full: ManuallyDrop<Up> }
+        unsafe fn union_read(p: *const Slot) -> Slot { unsafe { ptr::read(p) } }
+        pub unsafe fn assign(p: *mut MaybeUninit<Up>) {
+            unsafe { *p = MaybeUninit::uninit() }
+        }
+        pub fn write(dst: &mut Up) {
+            unsafe { ptr::write(ptr::from_mut(dst).cast::<MaybeUninit<Up>>(), MaybeUninit::uninit()) }
+        }
+        pub unsafe fn move_owner(p: *mut Up, u: Up) { unsafe { ptr::write(p, u) } }
+    "#,
+        &[
+            ("::uninit_copy", "BL202"),
+            ("::overwrite", "BL202"),
+            ("::manual_read", "BL202"),
+            ("::uninit_read", "BL202"),
+            ("::union_read", "BL202"),
+            ("::assign", "BL202"),
+            ("::write", "BL202"),
+            ("::move_owner", "BL103"),
+        ],
+    );
+    check_losses(
+        &project,
+        r#"
+        use std::{ptr::{self, NonNull}, slice::Iter};
+        pub fn non_null(p: &NonNull<Up>) -> NonNull<Up> { unsafe { ptr::read(p) } }
+        pub fn iter<'a>(p: &Iter<'a, Up>) -> Iter<'a, Up> { unsafe { ptr::read(p) } }
+        pub fn borrow<'a>(p: &&'a Up) -> &'a Up { unsafe { ptr::read(p) } }
+        pub fn pointer(p: &*mut Up) -> *mut Up { unsafe { ptr::read(p) } }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+}
+
+#[test]
+fn raw_storage_follows_fields_and_owned_buffers() {
+    check_losses(
+        &Consumer::new("nested-storage"),
+        r#"
+        use std::{mem::{ManuallyDrop, MaybeUninit}, ptr};
+        #[repr(transparent)]
+        pub struct Slot(MaybeUninit<Up>);
+        impl Drop for Slot { fn drop(&mut self) {} }
+        pub struct Wrapper<T>(T);
+        impl<T> Drop for Wrapper<T> { fn drop(&mut self) {} }
+        pub struct Owner<T>(MaybeUninit<T>);
+        impl<T> Drop for Owner<T> { fn drop(&mut self) {} }
+
+        pub fn overwrite(dst: &mut Up, src: Up) {
+            unsafe { ptr::copy_nonoverlapping((&raw const src).cast::<Slot>(), ptr::from_mut(dst).cast(), 1) }
+            src.abort()
+        }
+        macro_rules! access {
+            ($copy:ident, $write:ident, $ty:ty) => {
+                pub unsafe fn $copy(a: *const $ty, b: *mut $ty) {
+                    unsafe { ptr::copy_nonoverlapping(a, b, 1) }
+                }
+                pub unsafe fn $write(b: *mut $ty, a: $ty) { unsafe { ptr::write(b, a) } }
+            }
+        }
+        access!(copy_slot, write_slot, Slot);
+        access!(copy_generic, write_generic, Wrapper<MaybeUninit<Up>>);
+        access!(copy_owner, write_owner, Owner<Up>);
+        access!(copy_vec, write_vec, Vec<MaybeUninit<Up>>);
+        access!(copy_box, write_box, Box<ManuallyDrop<Up>>);
+        access!(copy_tuple, write_tuple, (MaybeUninit<Up>, String));
+        access!(copy_array, write_array, [MaybeUninit<Up>; 2]);
+    "#,
+        &[
+            ("::overwrite", "BL202"),
+            ("::copy_slot", "BL202"),
+            ("::write_slot", "BL202"),
+            ("::copy_generic", "BL202"),
+            ("::write_generic", "BL202"),
+            ("::copy_owner", "BL202"),
+            ("::write_owner", "BL103"),
+            ("::copy_vec", "BL202"),
+            ("::write_vec", "BL202"),
+            ("::copy_box", "BL202"),
+            ("::write_box", "BL202"),
+            ("::copy_tuple", "BL202"),
+            ("::write_tuple", "BL202"),
+            ("::copy_array", "BL202"),
+            ("::write_array", "BL202"),
+        ],
+    );
+}
+
+#[test]
+fn pointer_arguments_do_not_imply_owned_storage() {
+    check_losses(
+        &Consumer::new("pointer-arguments"),
+        r#"
+        use std::{ptr::{self, NonNull}, marker::PhantomData};
+        pub struct Token(PhantomData<Up>);
+        impl Drop for Token { fn drop(&mut self) {} }
+        pub unsafe fn markers(p: &Token) -> Token { unsafe { ptr::read(p) } }
+        pub unsafe fn refs<'a>(p: &Vec<&'a Up>) -> Vec<&'a Up> { unsafe { ptr::read(p) } }
+        pub unsafe fn pointers(p: &Vec<NonNull<Up>>) -> Vec<NonNull<Up>> { unsafe { ptr::read(p) } }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+}
+
+#[test]
+fn raw_replacement_and_related_operations_are_unknown() {
+    check_losses(
+        &Consumer::new("raw-replacement"),
+        r#"
+        use std::{cell::UnsafeCell, mem::MaybeUninit, ptr::{self, NonNull}};
+        type Slot = MaybeUninit<Up>;
+        pub unsafe fn unaligned(p: *mut Slot) { unsafe { ptr::write_unaligned(p, Slot::uninit()) } }
+        pub unsafe fn volatile(p: *mut Slot) { unsafe { ptr::write_volatile(p, Slot::uninit()) } }
+        pub unsafe fn bytes(p: *mut Slot) { unsafe { ptr::write_bytes(p, 0, 1) } }
+        pub unsafe fn copy(src: *const Slot, dst: *mut Slot) { unsafe { ptr::copy(src, dst, 1) } }
+        pub unsafe fn swap(a: *mut Slot, b: *mut Slot) { unsafe { ptr::swap(a, b) } }
+        pub unsafe fn replace(p: *mut Slot, x: Slot) -> Slot { unsafe { ptr::replace(p, x) } }
+        pub unsafe fn method(p: *mut Slot, x: Slot) -> Slot { unsafe { p.replace(x) } }
+        pub unsafe fn non_null(p: NonNull<Slot>, x: Slot) -> Slot { unsafe { p.replace(x) } }
+        pub unsafe fn cell(p: &UnsafeCell<Slot>, x: Slot) -> Slot { unsafe { p.replace(x) } }
+        pub unsafe fn direct(p: *mut Up, x: Up) -> Up { unsafe { ptr::replace(p, x) } }
+        pub unsafe fn exchange(a: *mut Up, b: *mut Up) { unsafe { ptr::swap(a, b) } }
+    "#,
+        &[
+            ("::unaligned", "BL202"),
+            ("::volatile", "BL201"),
+            ("::bytes", "BL201"),
+            ("::copy", "BL201"),
+            ("::swap", "BL202"),
+            ("::replace", "BL202"),
+            ("::method", "BL202"),
+            ("::non_null", "BL202"),
+            ("::cell", "BL202"),
+            ("::direct", "BL202"),
+            ("::exchange", "BL202"),
+        ],
+    );
+}
+
+#[test]
+fn replacement_through_a_reference_trusts_its_type() {
+    check_losses(
+        &Consumer::new("reference-replacement"),
+        r#"
+        use std::{cell::{Cell, RefCell}, mem::{self, MaybeUninit}, ptr};
+        pub fn cell(c: &Cell<Up>, x: Up) -> Up { c.replace(x) }
+        pub fn ref_cell(c: &RefCell<Up>, x: Up) -> Up { c.replace(x) }
+        pub fn option(c: &mut Option<Up>, x: Up) -> Option<Up> { c.replace(x) }
+        // the checker cannot tell how the caller made the reference
+        pub unsafe fn assign(u: &mut Up, initialized: MaybeUninit<Up>) {
+            let r = unsafe { &mut *ptr::from_mut(u).cast::<MaybeUninit<Up>>() };
+            *r = initialized;
+        }
+        pub unsafe fn replace(u: &mut Up, initialized: MaybeUninit<Up>) {
+            let r = unsafe { &mut *ptr::from_mut(u).cast::<MaybeUninit<Up>>() };
+            let _ = mem::replace(r, initialized);
+        }
+        pub unsafe fn swap(u: &mut Up, initialized: &mut MaybeUninit<Up>) {
+            let r = unsafe { &mut *ptr::from_mut(u).cast::<MaybeUninit<Up>>() };
+            mem::swap(r, initialized);
+        }
+    "#,
+        &[],
+    );
+}

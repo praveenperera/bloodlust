@@ -14,8 +14,10 @@ use rustc_span::def_id::DefId;
 pub enum Summary {
     /// It returns, stores or visibly drops each of them, also where its body uses raw memory
     Keeps,
-    /// A bitwise copy does not say which copy owns the value
+    /// The checker cannot follow ownership across a raw read or copy
     CopiesStorage,
+    /// A raw write can replace an owner even if the written type drops nothing
+    WritesStorage,
     /// The library can dismantle one of its own types without invoking its drop glue
     Unreviewed,
     /// It gives them away without an end
@@ -96,7 +98,9 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
         "alloc::vec::Vec::into_raw_parts",
         Summary::Escapes(Escape::RawOwnership),
     ),
-    ("core::ptr::write", Summary::Escapes(Escape::RawOwnership)),
+    ("core::ptr::write", Summary::WritesStorage),
+    // replace reads and writes a raw pointer through a reference in its body
+    ("core::ptr::replace", Summary::CopiesStorage),
     ("core::mem::transmute_copy", Summary::CopiesStorage),
     ("core::ptr::copy_nonoverlapping", Summary::CopiesStorage),
     (

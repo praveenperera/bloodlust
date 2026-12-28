@@ -591,7 +591,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                             // MIR gives both pointers the same element type
                             let src = copy.src.ty(&body.local_decls, self.walk.tcx);
                             if trust == Trust::Checked && src.builtin_deref(true)
-                                .is_none_or(|ty| self.asks(ty, View::Holds))
+                                .is_none_or(|ty| self.asks(ty, View::Storage))
                             {
                                 let point = self.point(body, span, passage, Operation::Constant(src), copy.src.place());
                                 self.lose(LossReason::Unknown(UnknownReason::UnsupportedOperation),
@@ -803,13 +803,22 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 && base.ty(&body.local_decls, tcx).ty.is_raw_ptr()
                 && !is_box_pointer(body, base.local)
         });
-        let ty = place.ty(&body.local_decls, tcx).ty;
-        if is_raw && self.asks(ty, View::Holds) {
+        if is_raw {
+            let ty = place.ty(&body.local_decls, tcx).ty;
             let point = self.point(body, span, passage, Operation::Constant(ty), None);
-            self.escape(
-                Escape::RawOwnership,
-                "write through a raw pointer".to_owned(),
-                point,
+            self.raw_write(self.instantiate(ty), "write through a raw pointer", &point);
+        }
+    }
+
+    /// An owner escapes on a move. A write of storage alone can overwrite a live owner
+    fn raw_write(&mut self, ty: Option<Ty<'tcx>>, operation: &str, point: &Point) {
+        if ty.is_some_and(|ty| self.asks_directly(ty, View::Holds)) {
+            self.escape(Escape::RawOwnership, operation.to_owned(), point.clone());
+        } else if ty.is_none_or(|ty| self.asks_directly(ty, View::Storage)) {
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                operation.to_owned(),
+                point.clone(),
             );
         }
     }
@@ -1469,13 +1478,19 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                     && instance
                         .args
                         .types()
-                        .any(|ty| self.asks_directly(ty, View::Holds))
+                        .any(|ty| self.asks_directly(ty, View::Storage))
                 {
                     self.lose(
                         LossReason::Unknown(UnknownReason::UnsupportedOperation),
                         key,
                         point.clone(),
                     );
+                }
+                Applied::Done
+            }
+            Some(Summary::WritesStorage) => {
+                if trust == Trust::Checked {
+                    self.raw_write(instance.args.types().next(), &key, point);
                 }
                 Applied::Done
             }

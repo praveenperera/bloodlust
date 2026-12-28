@@ -23,6 +23,10 @@ pub enum View {
     Hands,
     /// Whether the end of the value ends such a value as well
     Holds,
+    /// Whether raw access can copy or overwrite such a value
+    ///
+    /// This includes every type selected by `Holds`, even inside another type
+    Storage,
 }
 
 /// Returns the types that a future captured or keeps while it waits
@@ -243,9 +247,11 @@ impl<'tcx> Inspection<'_, 'tcx> {
             ty::Ref(_, target, mutability) => match self.view {
                 View::Names => self.visit(target, false),
                 View::Hands => self.visit(target, is_shared || mutability.is_not()),
-                View::Holds => false,
+                View::Holds | View::Storage => false,
             },
-            ty::RawPtr(target, _) => self.view != View::Holds && self.visit(target, is_shared),
+            ty::RawPtr(target, _) => {
+                matches!(self.view, View::Names | View::Hands) && self.visit(target, is_shared)
+            }
             ty::FnDef(id, args) => {
                 self.view == View::Names
                     && (args.skip_binder().types().any(|ty| self.visit(ty, false)) || {
@@ -330,13 +336,16 @@ impl<'tcx> Inspection<'_, 'tcx> {
         }
         // a mutable borrow of the content is possible from here on
         let is_shared = is_shared && !tcx.is_lang_item(adt.did(), LangItem::UnsafeCell);
-        // storage behind a raw pointer only shows in the arguments
-        if args.types().any(|arg| self.visit(arg, is_shared)) {
-            return true;
-        }
-        // the parts of a closed library type, such as the buffer behind `Stdout`, end inside it
-        if args.types().next().is_none() && self.types.libraries.contains(&adt.did().krate) {
-            return false;
+        // without a destructor only fields count as storage. NonNull<T> names T but stores a pointer
+        if self.view != View::Storage || ty.needs_drop(tcx, self.env) {
+            // storage behind a raw pointer only shows in the arguments
+            if args.types().any(|arg| self.visit(arg, is_shared)) {
+                return true;
+            }
+            // the parts of a closed library type, such as the buffer behind `Stdout`, end inside it
+            if args.types().next().is_none() && self.types.libraries.contains(&adt.did().krate) {
+                return false;
+            }
         }
         adt.all_fields()
             .any(|field| self.normalized(field.ty(tcx, args), is_shared))
