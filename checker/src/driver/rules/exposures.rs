@@ -100,6 +100,7 @@ const ADDRESS: &[Exposure] = &[Exposure::Address];
 const ORDER: &[Exposure] = &[Exposure::Order];
 const BYTES: &[Exposure] = &[Exposure::Bytes];
 const INTRINSIC: &[Exposure] = &[Exposure::Intrinsic];
+const SHARED: &[Exposure] = &[Exposure::Shared];
 
 /// A position in a sequence, or how many elements without a size are left, kept as an address
 const POSITION: &[Exposure] = &[Exposure::Address, Exposure::Order, Exposure::Bytes];
@@ -171,11 +172,19 @@ const KEEPS: &[(&str, &[Exposure])] = reviews! {
         // the compiler picks one of two ways to write the same value
         "<[] as core::slice::specialize::SpecFill>": spec_fill;
     }
+    // the caller owns the atomic, so no other thread can reach it
+    SHARED => {
+        "core::sync::atomic::Atomic": get_mut;
+    }
     BYTES => {
         // elements move through storage that may be empty, and no byte is read as a number
         "core::ptr::swap_nonoverlapping": runtime;
         "core::slice::rotate": ptr_rotate, ptr_rotate_memmove;
         "core::slice::sort::stable::AlignedStorage": as_uninit_slice_mut;
+        // these build or give up an atomic that the caller owns. A shared one from a pointer is
+        // judged where it is read
+        "core::sync::atomic::Atomic":
+            from_mut, from_mut_slice, from_ptr, get_mut_slice, into_inner, new;
         // the storage of a collection holds only elements of its own type. It loses that type for
         // the allocator, whose implementation is judged where it is called
         "<alloc::boxed::Box as core::clone::Clone>": clone;
@@ -251,6 +260,11 @@ const PASSES_ON: &[(&str, &[Exposure])] = reviews! {
         "core::ptr::mut_ptr::_":
             byte_add, byte_sub, cast, with_metadata_of, wrapping_byte_add, wrapping_byte_sub;
         "core::ptr::non_null::NonNull": as_ptr, cast, new_unchecked;
+    }
+    SHARED => {
+        // the library ships with this inlined into the next one
+        "core::cell::UnsafeCell": get;
+        "core::sync::atomic::Atomic": as_ptr;
     }
     INTRINSIC => {
         "core::ptr::const_ptr::_":

@@ -558,7 +558,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &[],
-                "core::intrinsics::atomic_xsub",
+                "storage of an atomic",
                 (VARIATION, "thread::current().id()"),
             ),
             finding(
@@ -655,17 +655,47 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::load"],
-            "core::intrinsics::atomic_load",
+            "storage of an atomic",
             (VARIATION, "value.load(Ordering::Relaxed)"),
         )],
     ),
     holds("crate::atomic_owned", Area::Variation),
     breaks(
+        "crate::atomic_pointer",
+        Area::Variation,
+        &[varies(
+            &["::as_ptr"],
+            "storage of an atomic",
+            (VARIATION, "unsafe { *value.as_ptr() }"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_pointer_item",
+        Area::Variation,
+        &[varies(
+            &["::map", "::as_ptr"],
+            "storage of an atomic",
+            (VARIATION, "value.map(AtomicU32::as_ptr).is_some()"),
+        )],
+    ),
+    breaks(
+        "crate::atomic_view",
+        Area::Variation,
+        &[finding(
+            "BL202",
+            "unsupported-operation (variation)",
+            &["::cast"],
+            "`*const core::sync::atomic::Atomic<u32>` seen as `*const u32`",
+            (VARIATION, "std::ptr::from_ref(value).cast::<u32>()"),
+        )],
+    ),
+    holds("crate::atomic_taken", Area::Variation),
+    breaks(
         "crate::lock",
         Area::Variation,
         &[varies(
             &["::lock"],
-            "std::sys::sync::mutex::futex::Mutex::lock_contended",
+            "storage of an atomic",
             (VARIATION, "value.lock().map_or(0, |value| *value)"),
         )],
     ),
@@ -674,7 +704,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::try_read"],
-            "core::intrinsics::atomic_load",
+            "storage of an atomic",
             (VARIATION, "value.try_read().is_ok()"),
         )],
     ),
@@ -683,7 +713,7 @@ pub const ROOTS: &[Root] = &[
         Area::Variation,
         &[varies(
             &["::strong_count"],
-            "core::intrinsics::atomic_load",
+            "storage of an atomic",
             (VARIATION, "Arc::strong_count(value)"),
         )],
     ),
@@ -693,7 +723,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::drop"],
-                "core::intrinsics::atomic_xsub",
+                "storage of an atomic",
                 (VARIATION, "drop(value);"),
             ),
             finding(
@@ -711,7 +741,7 @@ pub const ROOTS: &[Root] = &[
         &[
             varies(
                 &["::upgrade"],
-                "core::intrinsics::atomic_load",
+                "storage of an atomic",
                 (VARIATION, "value.upgrade().is_some()"),
             ),
             finding(

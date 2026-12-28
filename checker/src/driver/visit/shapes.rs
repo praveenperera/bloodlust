@@ -6,6 +6,7 @@
 use rustc_abi::{BackendRepr, Primitive, Scalar};
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypingEnv};
+use rustc_span::sym;
 
 /// Nesting at which a type is only compared with itself
 const MAX_DEPTH: usize = 16;
@@ -41,6 +42,12 @@ impl<'tcx> Shape<'tcx> {
     }
 }
 
+/// Returns whether a type is an atomic of the standard library
+pub(super) fn is_atomic<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    ty.ty_adt_def()
+        .is_some_and(|adt| tcx.is_diagnostic_item(sym::Atomic, adt.did()))
+}
+
 struct Shapes<'tcx> {
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -72,6 +79,8 @@ impl<'tcx> Shapes<'tcx> {
                 ty::Adt(adt, args) if self.tcx.is_lang_item(adt.did(), LangItem::MaybeUninit) => {
                     args.type_at(0)
                 }
+                // another thread can change it, so it is never the same as a plain number
+                _ if is_atomic(self.tcx, ty) => return ty,
                 ty::Adt(adt, args) if adt.is_struct() => match self.only_field(ty, adt, args) {
                     Some(field) => field,
                     None => return ty,
@@ -123,6 +132,9 @@ impl<'tcx> Shapes<'tcx> {
         if ty.is_str() {
             return true;
         }
+        if is_atomic(self.tcx, ty) {
+            return false;
+        }
         let Ok(layout) = self.tcx.layout_of(self.env.as_query_input(ty)) else {
             return false;
         };
@@ -138,8 +150,11 @@ impl<'tcx> Shapes<'tcx> {
                 }
             )
         };
-        // an enum without other bytes than its tag or niche is such a scalar too
-        if let BackendRepr::Scalar(scalar) = layout.backend_repr
+        // an enum without other bytes than its tag or niche is such a scalar too. One around an
+        // atomic has the same layout
+        let is_plain = !ty.is_enum() || ty.is_freeze(self.tcx, self.env);
+        if is_plain
+            && let BackendRepr::Scalar(scalar) = layout.backend_repr
             && is_number(scalar)
             && scalar.size(&self.tcx) == layout.size
         {

@@ -21,7 +21,10 @@ use rustc_middle::{
 };
 use rustc_span::Span;
 
-use super::{BodyVisit, Operation, Uses, printed, printed_path, shapes::Shape};
+use super::{
+    BodyVisit, Operation, Uses, printed, printed_path,
+    shapes::{Shape, is_atomic},
+};
 use crate::driver::{
     rules::exposures::{Exposure, Exposures, Frame},
     walk::Walker,
@@ -215,6 +218,10 @@ impl<'tcx> Visitor<'tcx> for Operands<'_, '_, 'tcx> {
             let tcx = self.visit.walker.tcx;
             let owner = place.ty(&self.body.local_decls, tcx).ty;
             let owner = self.visit.instantiate(owner).unwrap_or(owner);
+            // a plain read of this storage finds what another thread left there
+            if is_atomic(tcx, owner) {
+                self.show(Exposure::Shared, "storage of an atomic");
+            }
             if let ty::Adt(adt, args) = *owner.kind()
                 && adt.is_union()
                 && !tcx.is_lang_item(adt.did(), LangItem::MaybeUninit)

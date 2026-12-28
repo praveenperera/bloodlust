@@ -137,7 +137,8 @@ fn a_review_of_the_library_covers_no_crate_with_the_same_paths() {
 fn only_bytes_with_a_value_may_change_their_type() {
     let checked = super::analyze(&marked(
         r#"
-        use std::{mem::{MaybeUninit, transmute}, num::NonZeroU32, ptr::NonNull};
+        use std::{mem::{ManuallyDrop, MaybeUninit, transmute}, num::NonZeroU32, ptr::NonNull};
+        use std::sync::atomic::AtomicU32;
         #[repr(C)] pub struct Full { a: u16, b: u16, c: u32 }
         #[repr(transparent)] pub struct Wrapped(u32);
         #[repr(C)] pub union Same { a: u32, b: u32 }
@@ -152,23 +153,54 @@ fn only_bytes_with_a_value_may_change_their_type() {
             unsafe { &*(x as *const (u8, u32)).cast() }
         }
         #[root] fn pointer(x: NonNull<u8>) -> usize { unsafe { transmute(x) } }
+        #[repr(C)] pub union Either { atomic: ManuallyDrop<AtomicU32>, plain: u32 }
+        #[repr(C)] pub struct Counted { count: AtomicU32, size: u32 }
+        pub enum Only { One(AtomicU32) }
+        #[root] fn atomic(x: &AtomicU32) -> &u32 { unsafe { transmute(x) } }
+        #[root] fn atomics(x: &[AtomicU32]) -> &[u32] { unsafe { &*(x as *const [_] as *const _) } }
+        #[root] fn atomic_union(x: &Either) -> u32 { unsafe { x.plain } }
+        #[root] fn atomic_field(x: &Counted) -> &[u32; 2] { unsafe { transmute(x) } }
+        #[root] fn atomic_enum(x: &Only) -> &u32 { unsafe { transmute(x) } }
+        #[root] fn atomic_pointer(x: &AtomicU32) -> *mut u32 { x.as_ptr() }
+        #[root] fn atomic_owned(x: &mut AtomicU32) -> u32 { *x.get_mut() }
+        #[root] fn atomic_moved(x: AtomicU32) -> AtomicU32 { AtomicU32::new(x.into_inner()) }
         "#,
     ));
     let varies = |path: &str| sources(&checked.root(path));
-    for path in ["words", "fields", "wrapped", "niche", "union", "view"] {
+    for path in [
+        "words",
+        "fields",
+        "wrapped",
+        "niche",
+        "union",
+        "view",
+        "atomic_owned",
+        "atomic_moved",
+    ] {
         assert_eq!(
             varies(&format!("crate::{path}")),
             (vec![], vec![]),
             "{path}"
         );
     }
-    for path in ["option", "tuple"] {
+    for path in [
+        "option",
+        "tuple",
+        "atomic",
+        "atomics",
+        "atomic_union",
+        "atomic_field",
+        "atomic_enum",
+    ] {
         let (known, unknown) = varies(&format!("crate::{path}"));
         assert_eq!((known.len(), unknown.len()), (0, 1), "{path}: {unknown:?}");
-        assert!(unknown[0].contains(" seen as "), "{path}: {unknown:?}");
+        let is_named =
+            unknown[0].contains(" seen as ") || unknown[0].starts_with("field of the union");
+        assert!(is_named, "{path}: {unknown:?}");
     }
     assert_eq!(
         varies("crate::pointer").0,
         ["address of a pointer as a number"]
     );
+    assert_eq!(varies("crate::atomic_pointer").0, ["storage of an atomic"]);
 }

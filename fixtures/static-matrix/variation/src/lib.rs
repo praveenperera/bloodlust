@@ -201,6 +201,32 @@ pub fn atomic_owned(value: &mut AtomicU32) -> u32 {
     *value.get_mut()
 }
 
+/// Reads a shared atomic value like an ordinary number
+#[contract(effects(), deterministic)]
+pub fn atomic_pointer(value: &AtomicU32) -> u32 {
+    // SAFETY: nobody writes the value
+    unsafe { *value.as_ptr() }
+}
+
+/// Hands the pointer function to a library function
+#[contract(effects(), deterministic)]
+pub fn atomic_pointer_item(value: Option<&AtomicU32>) -> bool {
+    value.map(AtomicU32::as_ptr).is_some()
+}
+
+/// Sees a shared atomic value as an ordinary number
+#[contract(effects(), deterministic)]
+pub fn atomic_view(value: &AtomicU32) -> u32 {
+    // SAFETY: both types have the same layout, and nobody writes the value
+    unsafe { *std::ptr::from_ref(value).cast::<u32>() }
+}
+
+/// Gives up an atomic value that no other thread can reach
+#[contract(effects(), deterministic)]
+pub fn atomic_taken(value: AtomicU32) -> u32 {
+    value.into_inner()
+}
+
 /// Takes a lock
 #[contract(effects(), deterministic)]
 pub fn lock(value: &Mutex<u32>) -> u32 {
