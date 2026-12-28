@@ -18,7 +18,10 @@ use bloodlust_checker::{
 };
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
-    mir::{Body, Local, interpret::ErrorHandled},
+    mir::{
+        Body, Local,
+        interpret::{AllocId, ErrorHandled},
+    },
     traits::{ImplSource, specialization_graph::Node as ImplNode},
     ty::{
         self, CallerBoundsIterator, EarlyBinder, GenericArgs, Instance, InstanceKind, ShimKind, Ty,
@@ -33,8 +36,11 @@ use super::{
     Analysis,
     caller::{Caller, Context},
     marker::{MarkedItem, RootForm},
-    rules::{Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
-    visit::BodyVisit,
+    rules::{
+        Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION,
+        exposures::{Exposure, Exposures},
+    },
+    visit::{BodyVisit, variation::Storage},
 };
 
 /// Size at which a run stops expanding instances
@@ -69,6 +75,8 @@ pub struct Walker<'tcx> {
     callers: HashMap<DefId, Caller<'tcx>>,
     assumptions_by_branch: Vec<Vec<ty::Clause<'tcx>>>,
     places: HashMap<(Span, Operation<'tcx>), PlaceId>,
+    /// What each constant refers to, because many bodies name the same one
+    pub(super) storages: HashMap<AllocId, Storage>,
     nodes: HashMap<Invocation<'tcx>, NodeId>,
     queue: VecDeque<(Invocation<'tcx>, NodeId)>,
     edges: usize,
@@ -101,6 +109,8 @@ pub struct Inputs<'tcx> {
     pub object: Option<Binding<'tcx>>,
     /// A constant or unchanged parameter of the table's private Fallibility type
     pub failure: Option<(Local, Failure)>,
+    /// What the callee shows to its caller, and a reviewed caller keeps to itself
+    pub(super) accounted: Exposures,
 }
 
 /// The same helper may also be reached with different or unknown inputs
@@ -131,6 +141,8 @@ pub enum Operation<'tcx> {
     Intrinsic(DefId),
     /// Suspension of a coroutine
     Suspension,
+    /// Source of variation in a statement
+    Source(Exposure),
     /// Inline assembly block
     Assembly,
 }
@@ -187,6 +199,7 @@ impl<'tcx> Walker<'tcx> {
             callers: HashMap::new(),
             assumptions_by_branch: Vec::new(),
             places: HashMap::new(),
+            storages: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
             edges: 0,
@@ -390,6 +403,11 @@ impl<'tcx> Walker<'tcx> {
         {
             rule.may_exhaust = false;
             rule.assumptions = &[];
+        }
+        if call.inputs.accounted.contains(Exposure::Intrinsic)
+            && let Some(rule) = &mut rule
+        {
+            rule.variation = Variation::Never;
         }
         rule
     }

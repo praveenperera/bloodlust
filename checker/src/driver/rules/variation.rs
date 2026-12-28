@@ -94,7 +94,6 @@ pub(super) fn intrinsic<'tcx>(tcx: TyCtxt<'tcx>, name: &str, args: GenericArgs<'
         // values and storage that move under their own type, and positions inside one object. The
         // visitor judges a cast to another type where it is written
         "aggregate_raw_ptr"
-        | "arith_offset"
         | "copy"
         | "copy_nonoverlapping"
         | "discriminant_value"
@@ -109,6 +108,7 @@ pub(super) fn intrinsic<'tcx>(tcx: TyCtxt<'tcx>, name: &str, args: GenericArgs<'
         | "typed_swap_nonoverlapping"
         | "write_bytes"
         | "write_via_move" => Variation::Never,
+        // `arith_offset` can move a pointer to the address zero, which a check for null shows.
         // `compare_bytes` promises only the sign of its result, `is_val_statically_known` can
         // answer differently in two copies of one function, and `raw_eq` and the transmutes
         // compare or show the bytes of any type
@@ -213,5 +213,24 @@ fn is_index_table<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>) -> bool {
             is_index_table(tcx, field.ty(tcx, args).skip_norm_wip())
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lanes, Variation, vector};
+
+    #[test]
+    fn a_vector_operation_is_judged_by_its_lanes() {
+        assert_eq!(vector("simd_add", Lanes::Integers), Variation::Never);
+        assert_eq!(vector("simd_add", Lanes::Floats), Variation::Possible);
+        assert_eq!(vector("simd_eq", Lanes::Floats), Variation::Never);
+        assert_eq!(vector("simd_eq", Lanes::Other), Variation::Unreviewed);
+        assert_eq!(
+            vector("simd_gather", Lanes::Integers),
+            Variation::Unreviewed
+        );
+        let expose = vector("simd_expose_provenance", Lanes::Other);
+        assert_eq!(expose, Variation::Possible);
     }
 }

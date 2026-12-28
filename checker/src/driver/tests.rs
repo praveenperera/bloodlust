@@ -3280,6 +3280,9 @@ fn borrowed_lazy_values_keep_their_own_initializers() {
 #[path = "tests/maps.rs"]
 mod maps;
 
+#[path = "tests/variation.rs"]
+mod variation;
+
 #[test]
 fn generic_object_helpers_keep_the_receiver_and_the_root_bounds() {
     let checked = analyze(&marked(

@@ -4,6 +4,8 @@
 //! reviewed library loaded from the compiler's own sysroot, or a verified build of the reviewed
 //! runtime. A user function, module or crate with the same name never matches
 
+#[path = "rules/exposures.rs"]
+pub(super) mod exposures;
 #[path = "rules/facts.rs"]
 pub mod facts;
 #[path = "rules/intrinsics.rs"]
@@ -860,6 +862,8 @@ pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
         .chain(handles)
         .chain(HEAPS.iter().copied())
         .chain([ALLOCATOR])
+        // the library itself is not a part of the sysroot
+        .chain(exposures::reviewed_paths().filter(|path| !path.contains("bloodlust::")))
         .filter(|path| !keys.contains(*path))
         .collect()
 }

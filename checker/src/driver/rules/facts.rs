@@ -314,6 +314,13 @@ pub(super) fn variation(id: &str, operation: &str, services: ServiceSet) -> Vari
         // some use the address of their input to pick a word at a time, which changes the speed
         // and not the result
         "support::text-scan" => Variation::Never,
+        "support::buffer-data" if operation == "core::slice::memchr::memrchr_aligned" => {
+            Variation::Never
+        }
+        // a path is plain text, and these never ask the system about it
+        "support::path-data" | "alloc::path-copy" if operation.starts_with("std::path::") => {
+            Variation::Never
+        }
         // the answer comes from the processor that runs the build
         "support::cpu-features" => Variation::Possible,
         // storage has contents only after a write, and its address is judged where it is read. A
@@ -365,7 +372,9 @@ pub(super) fn variation(id: &str, operation: &str, services: ServiceSet) -> Vari
 mod tests {
     use bloodlust_checker::graph::Waiting;
 
-    use super::{Loops, Requests, Reviewed, RuleMatch, Transfers};
+    use super::{
+        Loops, Requests, Reviewed, RuleMatch, ServiceSet, Transfers, Variation, variation,
+    };
     use crate::driver::rules::{Coverage, NONE, Service, matched, rule};
 
     fn found(id: &'static str, operation: &str, may_allocate: bool) -> RuleMatch {
@@ -444,5 +453,33 @@ mod tests {
         assert_eq!(found("tls::register", set, false).waiting(), Waiting::Never);
         let registers = found("tls::register", set, true);
         assert_eq!(registers.waiting(), Waiting::Unreviewed);
+    }
+
+    #[test]
+    fn a_rule_without_a_review_of_variation_gives_no_pass() {
+        let varies = |id: &str, operation: &str| variation(id, operation, ServiceSet::EMPTY);
+
+        // a service is a source, whatever the rule is called
+        let clock = ServiceSet::from_iter([Service::Clock]);
+        assert_eq!(variation("alloc::vec-push", "", clock), Variation::Possible);
+        let push = "alloc::vec::Vec::push";
+        assert_eq!(varies("alloc::vec-push", push), Variation::Never);
+
+        // one rule covers the text of a number and the text of an address
+        let number = "core::fmt::rt::Argument::new_lower_hex";
+        assert_eq!(varies("format::argument", number), Variation::Never);
+        let pointer = "core::fmt::rt::Argument::new_pointer";
+        assert_eq!(varies("format::argument", pointer), Variation::Possible);
+
+        // a path is text, and the other operations of the rule look at more
+        let join = "std::path::Path::file_name";
+        assert_eq!(varies("support::path-data", join), Variation::Never);
+        let other = "std::ffi::os_str::OsStr::to_str";
+        assert_eq!(varies("support::path-data", other), Variation::Unreviewed);
+
+        let end = "support::process-termination";
+        assert_eq!(varies(end, "std::process::abort"), Variation::Never);
+        assert_eq!(varies(end, "std::process::exit"), Variation::Unreviewed);
+        assert_eq!(varies("unreviewed", "core::new"), Variation::Unreviewed);
     }
 }
