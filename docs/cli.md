@@ -71,11 +71,22 @@ The command adds `build.rustc-workspace-wrapper` to the local `.cargo/config.tom
 
 The mode starts off. If `disable` cannot find `.cargo/bloodlust.json`, it reports that checks are not enabled here and exits with status 2.
 
-Before enabling, remove any `rustc-wrapper` or `rustc-workspace-wrapper` setting, including sccache in `~/.cargo/config.toml`, or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. `cargo fix` skips automatic checks. If it changes no file, the next `cargo check` can reuse its build and pass without a check. Run `cargo bloodlust check` after `cargo fix`. Automatic checks start again when a source file of the target changes. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. When `cargo check` requests the selected target's test harness, Bloodlust checks that compilation too. Use the compiler host and standard Cargo profiles.
+Before enabling, remove any `rustc-wrapper` or `rustc-workspace-wrapper` setting, including sccache in `~/.cargo/config.toml`, or use the explicit check. Linked builds and tests go to the ordinary compiler without contract checks. Cargo includes the wrapper path in workspace artifact names, so toggling it can rebuild workspace crates once. When `cargo check` requests the selected target's test harness, Bloodlust checks that compilation too. Use the compiler host and standard Cargo profiles.
 
 A violation or an unknown is an **error**. Rustc reports a separate error at each of the first eight places to change, with the exact total and the number omitted. For a generated call it uses the last known local caller when available. Generated code may have no source position. A change to the inventory, a missing driver or an unsupported compiler also fails the check. The editor can read the same diagnostics with `cargo check --message-format=json`. A passing check gives no runtime measurement of positive budgets.
 
 If the analysis alone detects a compiler error, such as a failed constant assertion in a generic function, the editor receives the compiler's code, message and source position.
+
+### After `cargo fix`
+
+`cargo fix` skips automatic checks. If it changes no file, the next `cargo check` can reuse its build and pass without a check. To prevent that, turn the wrapper off for this one command.
+
+```sh
+cargo fix --config 'build.rustc-workspace-wrapper=""'
+cargo check
+```
+
+Cargo then keeps the two builds apart, and `cargo check` checks the contracts. If you already ran `cargo fix` without the option, `cargo bloodlust check` still gives the right result. To make `cargo check` right again, run `cargo bloodlust disable` and then the same `cargo bloodlust enable` command as before.
 
 ### Cost
 
