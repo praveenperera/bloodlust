@@ -486,24 +486,40 @@ impl Conditions {
             let message = format!("bloodlust: {} requires({text})", sig.ident);
             pre = quote_spanned!(span=> __bloodlust_std::assert!(#predicate,#message););
             if let Some(name) = helper {
-                let params = sig.inputs.iter().filter_map(|arg| {
-                    let FnArg::Typed(p) = arg else { return None };
-                    let Pat::Ident(pat) = &*p.pat else {
-                        return None;
-                    };
-                    let id = &pat.ident;
-                    let ty = match ungroup(&p.ty) {
-                        Type::Reference(_) => quote!(&[impl ::std::marker::Sized]),
-                        ty => quote!(#ty),
-                    };
-                    scope
-                        .snapshots
-                        .contains_key(&id.unraw().to_string())
-                        .then(|| quote!(#id: #ty))
-                });
+                // the crate may import std under another name. Each slice only needs a
+                // length, so its element type can be independent of the original generics
+                let mut elements = Vec::new();
+                let params = sig
+                    .inputs
+                    .iter()
+                    .filter_map(|arg| {
+                        let FnArg::Typed(p) = arg else { return None };
+                        let Pat::Ident(pat) = &*p.pat else {
+                            return None;
+                        };
+                        let id = &pat.ident;
+                        if !scope.snapshots.contains_key(&id.unraw().to_string()) {
+                            return None;
+                        }
+                        let ty = match ungroup(&p.ty) {
+                            Type::Reference(_) => {
+                                let element = format_ident!(
+                                    "__BloodlustElement{}",
+                                    elements.len(),
+                                    span = span
+                                );
+                                elements.push(element.clone());
+                                quote!(&[#element])
+                            }
+                            ty => quote!(#ty),
+                        };
+                        Some(quote!(#id: #ty))
+                    })
+                    .collect::<Vec<_>>();
+                let generics = (!elements.is_empty()).then(|| quote!(<#(#elements),*>));
                 let snapshots = scope.snapshots.values();
                 definition = quote_spanned!(span=>
-                    fn #name(#(#params),*) -> ::std::primitive::bool {
+                    fn #name #generics(#(#params),*) -> bool {
                         extern crate std as __bloodlust_std;
                         #(#snapshots)*
                         #predicate

@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- `#[requires_fn]` works when a `#![no_std]` crate imports `std` under another name
 - Conditions accept the smallest signed integer of each type, including `-128i8`
 - Conditions accept primitive and slice types passed through a macro’s `$t:ty` argument
 - Generated checks compile with `#![deny(unused_qualifications)]`

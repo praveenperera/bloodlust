@@ -62,6 +62,21 @@ impl Workspace {
             workspace.write(&format!("reject/src/bin/{name}.rs"), &source);
         }
 
+        for edition in ["2015", "2018", "2021", "2024"] {
+            let package = format!("host-{edition}");
+            workspace.package(&package, edition, &runtime, "");
+            for (kind, prefix) in [
+                ("implicit", ""),
+                ("explicit", "#![no_std]\nextern crate std;"),
+                ("alias", "#![no_std]\nextern crate std as host;"),
+            ] {
+                workspace.write(
+                    &format!("{package}/src/bin/{kind}.rs"),
+                    &format!("{prefix}\n{}", source("condition_host.rs")),
+                );
+            }
+        }
+
         workspace.package("literal", "2024", &runtime, "");
         workspace.write(
             "literal/src/main.rs",
@@ -388,6 +403,16 @@ fn accepted_contracts_build_cleanly_in_both_editions() {
     for package in ["accept-2021", "accept-2024"] {
         let build = WORKSPACE.cargo(package, &["build"], None);
         for executable in build.expect_clean(ACCEPTED_CASES).into_values() {
+            run(executable);
+        }
+    }
+}
+
+#[test]
+fn predicate_helpers_work_with_each_standard_library_import() {
+    for edition in ["2015", "2018", "2021", "2024"] {
+        let build = WORKSPACE.cargo(&format!("host-{edition}"), &["build"], None);
+        for executable in build.expect_clean(3).into_values() {
             run(executable);
         }
     }
