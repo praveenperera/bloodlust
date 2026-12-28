@@ -908,6 +908,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             Callee::Alternatives(targets) => {
                 for target in targets {
                     let context = self.walker.branch(self.context, target.assumptions);
+                    self.boundary(target.instance, site.clone());
                     let callee =
                         self.walker
                             .connect(context, target.instance, Inputs::default())?;

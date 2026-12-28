@@ -17,6 +17,36 @@ const fn varies(
 }
 
 pub const ROOTS: &[Root] = &[
+    holds("crate::write_bytes", Area::Variation),
+    breaks(
+        "crate::read_bytes",
+        Area::Variation,
+        &[varies(
+            &["::read_to_end"],
+            "storage that is left, from `alloc::vec::Vec::try_reserve`",
+            (VARIATION, "std::io::Read::read_to_end(&mut bytes, to)"),
+        )],
+    ),
+    breaks(
+        "crate::read_cursor",
+        Area::Variation,
+        &[varies(
+            &["::read_to_end"],
+            "storage that is left, from `alloc::vec::Vec::try_reserve`",
+            (VARIATION, "std::io::Read::read_to_end(from, to)"),
+        )],
+    ),
+    breaks(
+        "crate::read_unknown",
+        Area::Variation,
+        &[finding(
+            "BL201",
+            "dynamic-dispatch",
+            &[],
+            "dynamic call of <dyn alloc::io::read::Read as alloc::io::read::Read>::read_to_end",
+            (VARIATION, "from.read_to_end(to)"),
+        )],
+    ),
     breaks(
         "crate::hidden::mix",
         Area::Variation,

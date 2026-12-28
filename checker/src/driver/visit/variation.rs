@@ -487,12 +487,13 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             let operation = format!("storage without its type, for the allocator `{name}`");
             self.missing_source(UnknownReason::UnsupportedOperation, operation, site.clone());
         }
-        let caller = self.frames.first().copied().unwrap_or(self.instance);
-        if self.walker.rules.is_trusted_item(caller) {
-            return;
-        }
         let env = self.walker.env(self.context);
         if let Some(operation) = self.walker.rules.returns_failure(env, callee) {
+            let caller = self.frames.first().copied().unwrap_or(self.instance);
+            // a library function that reports the failure is judged in turn at its own call
+            if self.walker.rules.returns_failure(env, caller).is_some() {
+                return;
+            }
             self.expose(Exposure::Failure, operation, site);
         }
     }

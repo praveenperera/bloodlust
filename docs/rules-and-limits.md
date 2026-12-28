@@ -360,7 +360,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Atomics, locks, a plain read of an atomic through `as_ptr`, a copy of a whole atomic through `ptr::read`, `OnceLock`, `LazyLock`, channels, cloning, counting and dropping an `Arc` | `BL108` |
 | A `static mut`, a static with a cell or an atomic, a thread-local value, the current thread, starting a thread | `BL108` |
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
-| Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
+| Asking whether storage is left: `try_reserve`, `read_to_end` even on a byte slice (it can return `OutOfMemory`), `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
 | Detecting processor features, volatile reads | `BL108` |
 | Reading a value as other bytes when its type has padding, a pointer, an atomic or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |

@@ -101,6 +101,7 @@ const ORDER: &[Exposure] = &[Exposure::Order];
 const BYTES: &[Exposure] = &[Exposure::Bytes];
 const INTRINSIC: &[Exposure] = &[Exposure::Intrinsic];
 const SHARED: &[Exposure] = &[Exposure::Shared];
+const FAILURE: &[Exposure] = &[Exposure::Failure];
 
 /// A position in a sequence, or how many elements without a size are left, kept as an address
 const POSITION: &[Exposure] = &[Exposure::Address, Exposure::Order, Exposure::Bytes];
@@ -117,6 +118,18 @@ macro_rules! reviews {
 /// None of them compares two elements itself. They use the function of the caller for that, or a
 /// trait method, and both get their own review
 const KEEPS: &[(&str, &[Exposure])] = reviews! {
+    FAILURE => {
+        // refusal goes to handle_error or handle_alloc_error, never to the caller
+        "alloc::raw_vec::RawVecInner": with_capacity_in, with_capacity_zeroed_in, grow_one, reserve_exact, shrink_to_fit;
+        "alloc::raw_vec::RawVecInner::reserve": do_reserve_and_handle;
+        "alloc::boxed::Box": new_uninit_in, clone_from_ref_in;
+        "alloc::vec::in_place_collect": from_iter_in_place;
+        // the closure maps AllocError to TryReserveError, which the caller still sees
+        "alloc::raw_vec::RawVecInner": finish_grow;
+        // only updates the cursor and peak, whose queries have their own findings
+        "bloodlust::scratch::Scratch": reset, retreat, return_from_ancestors;
+        "<bloodlust::scratch::Scratch as core::ops::drop::Drop>": drop;
+    }
     // both ends are in one sequence, so their distance is a number of elements
     POSITION => {
         "<core::slice::iter::Iter as core::iter::traits::double_ended::DoubleEndedIterator>":
@@ -402,14 +415,6 @@ impl<'tcx> RuleBook<'tcx> {
                 .trait_item_of(id)
                 .and_then(|method| self.trusted_key(method))
                 .is_some_and(|method| ERASED_STORAGE.contains(&method.as_str()))
-    }
-
-    /// Returns whether an instance is an ordinary function of a reviewed library
-    pub(in crate::driver) fn is_trusted_item(&self, instance: Instance<'tcx>) -> bool {
-        match instance.def {
-            InstanceKind::Item(id) => self.origin(id.krate) != Origin::Other,
-            _ => false,
-        }
     }
 
     /// Returns whether an instance belongs to the hash table of the standard library

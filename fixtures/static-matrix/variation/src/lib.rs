@@ -409,3 +409,30 @@ pub fn volatile(value: &u32) -> u32 {
 pub fn all_clauses(left: u32, right: u32) -> Option<u32> {
     left.checked_mul(right)?.checked_div(3)
 }
+
+/// Appends bytes or ends the process when the vector cannot grow
+#[contract(effects(), deterministic)]
+pub fn write_bytes(to: &mut Vec<u8>, bytes: &[u8]) -> std::io::Result<usize> {
+    std::io::Write::write(to, bytes)
+}
+
+/// Reports a refused reservation as an I/O error
+#[contract(effects(), deterministic)]
+pub fn read_bytes(mut bytes: &[u8], to: &mut Vec<u8>) -> std::io::Result<usize> {
+    std::io::Read::read_to_end(&mut bytes, to)
+}
+
+/// Reads from a cursor with the same failure mode
+#[contract(effects(), deterministic)]
+pub fn read_cursor(
+    from: &mut std::io::Cursor<Vec<u8>>,
+    to: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    std::io::Read::read_to_end(from, to)
+}
+
+/// Leaves the reader to dispatch at run time
+#[contract(effects(), deterministic)]
+pub fn read_unknown(from: &mut dyn std::io::Read, to: &mut Vec<u8>) -> std::io::Result<usize> {
+    from.read_to_end(to)
+}
