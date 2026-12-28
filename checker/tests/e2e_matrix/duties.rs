@@ -1617,6 +1617,11 @@ fn required_constants_still_fail_the_build() {
         r#"pub struct Host;
         impl Host { const BAD: fn() = panic!("required"); }
         pub fn run() -> fn() { Host::BAD }"#,
+        r#"pub struct Host;
+        impl Host {
+            pub const BAD: fn() = panic!("required");
+            pub const ALIAS: fn() = Self::BAD;
+        }"#,
     ] {
         let project = Consumer::new("constant-required");
         project.write("static-matrix/duties/src/lib.rs", source);
@@ -1754,5 +1759,100 @@ fn generic_transmutes_wait_for_the_source_type() {
         ]),
         "{}",
         checked.stderr
+    );
+}
+
+#[test]
+fn unused_tables_share_their_initializers() {
+    const ITEMS: &str = r#"
+        fn end(u: Up) { u.abort() }
+        pub struct Table { pub run: fn(Up), pub name: &'static str }
+        pub const BASE: Table = Table { run: end, name: "base" };
+        pub const FREE: fn(Up) = end;
+        pub static LIVE: fn(Up) = end;
+        impl Table {
+            pub const DEFAULT: Table = BASE;
+            pub const OTHER: Table = Table { name: "other", ..BASE };
+            pub const NAMED: Table = Table { name: "named", ..Self::DEFAULT };
+            pub const LIST: &'static [Table] = &[BASE, Self::DEFAULT];
+            pub const POINTER: fn(Up) = FREE;
+            pub const PLACE: &'static fn(Up) = &LIVE;
+            pub const PICK: Option<fn(Up)> = Some(Self::POINTER);
+        }
+        pub trait Act {
+            const RUN: fn(Up) = end;
+            const ALL: &'static [fn(Up)] = &[Self::RUN, FREE];
+            fn act(&self, u: Up) { (Self::RUN)(u) }
+        }
+        pub struct Host;
+        impl Act for Host { const RUN: fn(Up) = FREE; }
+    "#;
+    let project = Consumer::new("unused-tables");
+    let fine = check_findings(&project, ITEMS, &[]);
+    let losing = ITEMS
+        .replace("run: end,", "run: base::<Up>,")
+        .replace("FREE: fn(Up) = end", "FREE: fn(Up) = free::<Up>")
+        .replace("POINTER: fn(Up) = FREE", "POINTER: fn(Up) = pointer::<Up>");
+    let losses = check_findings(
+        &project,
+        &format!(
+            "{losing}
+            fn base<T>(_: T) {{}}
+            fn free<T>(_: T) {{}}
+            fn pointer<T>(_: T) {{}}"
+        ),
+        &[
+            ("::base::<", "BL103"),
+            ("::free::<", "BL103"),
+            ("::pointer::<", "BL103"),
+        ],
+    );
+    for checked in [fine, losses] {
+        let open = &checked.result["report"]["obligations"]["open"];
+        assert_eq!(open.as_array().unwrap().len(), 2, "{open:?}");
+        for name in ["ALL", "act"] {
+            assert!(
+                open.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["function"] == format!("matrix_duties::Act::{name}")),
+                "{open:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unused_tables_follow_the_dependency_instance() {
+    let project = Consumer::new("unused-dependency");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub struct External<T>(T);
+        fn lost<T>(_: T) {}
+        impl<T> External<T> {
+            pub const TABLE: [fn(T); 1] = [lost::<T>];
+        }
+        "#,
+    );
+    let checked = check_findings(
+        &project,
+        r#"
+        impl Up {
+            pub const TABLE: [fn(Up); 1] = matrix_helper::External::<Up>::TABLE;
+            pub const PLAIN: [fn(u8); 1] = matrix_helper::External::<u8>::TABLE;
+        }
+        "#,
+        &[("::TABLE", "BL103")],
+    );
+    let obligations = &checked.result["report"]["obligations"];
+    assert_eq!(obligations["open"], serde_json::json!([]));
+    assert_eq!(
+        obligations["findings"][0]["steps"],
+        serde_json::json!([
+            "matrix_helper::External::<matrix_duties::Up>::TABLE",
+            "matrix_helper::lost::<matrix_duties::Up>",
+            "drop of matrix_duties::Up"
+        ])
     );
 }

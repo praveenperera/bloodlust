@@ -590,18 +590,24 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     }
 
     /// Asking rustc for a value can issue a hard error even if the result is discarded
+    fn may_evaluate(&self, instance: Instance<'tcx>) -> bool {
+        if instance.args.has_non_region_param() {
+            return false;
+        }
+        match self.walk.tcx.def_kind(instance.def_id()) {
+            DefKind::AssocConst | DefKind::AnonConst => self.phase == Phase::Uses,
+            // rustc already evaluates closed free constants and statics
+            _ => true,
+        }
+    }
+
+    /// An initializer can only pass on code that its result can store
     fn initializer_pointers(&self, global: GlobalId<'tcx>, ty: Ty<'tcx>) -> Pointers {
         let tcx = self.walk.tcx;
         if !may_store_code(tcx, ty) {
             return Pointers::NoStorage;
         }
-        if global.instance.args.has_non_region_param()
-            || (self.phase == Phase::UnusedConstants
-                && matches!(
-                    tcx.def_kind(global.instance.def_id()),
-                    DefKind::AssocConst | DefKind::AnonConst
-                ))
-        {
+        if !self.may_evaluate(global.instance) {
             return Pointers::AllCasts;
         }
         let env = self.walk.walker.env(self.visit.context);
@@ -1204,13 +1210,28 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
 
     /// Visits an initializer with the same substitutions as its use, including trait defaults
     fn initializer(&mut self, constant: &ConstOperand<'tcx>) {
-        let (id, args) = match constant.const_ {
+        let Some(callee) = self.initializer_target(constant.const_) else {
+            return;
+        };
+        let point = Point {
+            site: self
+                .walk
+                .walker
+                .locate(constant.span, Operation::Constant(constant.const_.ty())),
+            origin: None,
+            passage: Passage::Same,
+        };
+        self.call(callee, &[], self.caller(), &point);
+    }
+
+    fn initializer_target(&self, raw: Const<'tcx>) -> Option<Callee<'tcx>> {
+        let (id, args) = match raw {
             Const::Unevaluated(value, _) if value.promoted.is_none() => {
                 (value.def, self.instantiate(value.args))
             }
             Const::Ty(_, value) => {
                 let ty::ConstKind::Alias(_, alias) = value.kind() else {
-                    return;
+                    return None;
                 };
                 match alias.kind {
                     ty::AliasConstKind::Projection { def_id }
@@ -1222,24 +1243,15 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 }
             }
             // the enclosing item schedules all its promotions, even without a surviving operand
-            Const::Unevaluated(..) | Const::Val(..) => return,
+            Const::Unevaluated(..) | Const::Val(..) => return None,
         };
-        let point = Point {
-            site: self
-                .walk
-                .walker
-                .locate(constant.span, Operation::Constant(constant.const_.ty())),
-            origin: None,
-            passage: Passage::Same,
-        };
-        let callee = match args {
+        Some(match args {
             Some(args) => self.walk.walker.resolve(self.visit.context, id, args),
             None => Callee::Unresolved(
                 UnknownReason::UnresolvedGeneric,
                 printed_path(self.walk.tcx, id),
             ),
-        };
-        self.call(callee, &[], self.caller(), &point);
+        })
     }
 
     fn constants(
@@ -1295,6 +1307,43 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         self.follow_stored_code(value, raw, caller, passage, span);
     }
 
+    /// Required constants are scheduled before the body reads its operands
+    fn operand_code(
+        &self,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+        span: Span,
+    ) -> Vec<StoredCode<'tcx>> {
+        let walker = &self.walk.walker;
+        let context = self.visit.context;
+        if matches!(value, Some(Const::Val(..))) {
+            return walker.stored_code(context, value, raw, span);
+        }
+        if value.has_non_region_param() {
+            return walker.unevaluated_code(context, value, raw);
+        }
+        match self.initializer_target(raw) {
+            Some(Callee::Known(instance)) if !self.may_evaluate(instance) => {
+                // a filtered or unresolved dependency cannot stand in for a checked initializer
+                let visit = Visit {
+                    instance,
+                    context: Context::Concrete,
+                    trust: Trust::Checked,
+                };
+                if self.walk.nodes.contains_key(&visit) {
+                    return Vec::new();
+                }
+            }
+            Some(Callee::Known(_)) => return walker.stored_code(context, value, raw, span),
+            _ if self.phase == Phase::Uses => return walker.stored_code(context, value, raw, span),
+            _ => {}
+        }
+        vec![StoredCode::Missing(format!(
+            "constant {raw} of type {}",
+            raw.ty()
+        ))]
+    }
+
     /// The review of a library operation covers the code that its constants select
     fn follow_stored_code(
         &mut self,
@@ -1318,15 +1367,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             passage: Passage::Thread,
             ..point.clone()
         };
-        let walker = &self.walk.walker;
-        let code = if !matches!(value, Some(Const::Val(..)))
-            && (value.has_non_region_param() || self.phase == Phase::UnusedConstants)
-        {
-            walker.unevaluated_code(self.visit.context, value, raw)
-        } else {
-            walker.stored_code(self.visit.context, value, raw, span)
-        };
-        for code in code {
+        for code in self.operand_code(value, raw, span) {
             match code {
                 StoredCode::Function(instance) | StoredCode::Destructor(instance) => {
                     self.enter(self.visit.context, instance, &[], caller, &later);
