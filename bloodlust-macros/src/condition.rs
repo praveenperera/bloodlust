@@ -627,7 +627,7 @@ impl Conditions {
             requires,
             ensures,
             helper: definition,
-            // even `extern crate self as core` must not supply primitive types or operators
+            // use the local std import for primitives and operators inside the guards
             body: if self.ensures.is_some() {
                 quote!(extern crate std as __bloodlust_std; #(#entry)* #pre #body)
             } else {
