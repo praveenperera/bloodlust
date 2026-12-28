@@ -752,7 +752,7 @@ impl TryFrom<ContractWire> for Contract {
     }
 }
 
-/// Writes the contract the way the attribute spells it
+/// Identifies clauses that need a finished executable
 impl Contract {
     /// Name of the first clause that only a finished executable can answer
     pub fn executable_clause(&self) -> Option<&'static str> {
@@ -766,6 +766,7 @@ impl Contract {
     }
 }
 
+/// Writes the contract the way the attribute spells it
 impl Display for Contract {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut budget = Vec::new();

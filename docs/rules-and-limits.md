@@ -73,7 +73,7 @@ The source rarely shows whether a check can fail. `packet[index & 31]` has a che
 | Result | Meaning |
 |---|---|
 | `pass` | Every instruction that a call can reach was followed, and none starts a panic |
-| `FAIL` with `BL110` | Some path leads to the start of a panic. The output names the source line where the file has it |
+| `FAIL` with `BL110` | Some path leads to the start of a panic. The output lists the source lines that the checker can trace |
 | `UNKNOWN` with `BL201` | Some code could not be followed. This never becomes a pass |
 
 **A pass is not a promise that the program keeps running.** It does not exclude an abort, a failed allocation that ends the process, an endless loop, a signal, too little stack, or a panic in another thread that the function started. With `panic = "abort"`, a path to a panic is still a finding.
@@ -83,7 +83,7 @@ What to expect in practice:
 - An index, a division, `unwrap`, `RefCell::borrow_mut` or `copy_from_slice` is a finding unless the compiler can show that it never fails. Use `get`, `checked_div`, `try_borrow_mut`, or a condition that the compiler understands
 - Allocation is judged by the code that is there. `Vec::push` can panic when the capacity overflows, and a failed allocation calls a hook that the program can replace. `try_reserve` and `pop` pass with the system allocator
 - `sort` and `sort_unstable` are findings, because they panic when an order contradicts itself. The machine code does not show that the order of integers never does
-- Formatting is unknown, because `write!` calls through function pointers. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
+- `format!` is a finding because it can panic when a formatter returns an error. `write!` through an unresolved trait object or function pointer is unknown. So are `Mutex::lock`, most trait objects, system calls and functions of other libraries
 - The C library is known for copying, comparing and filling memory, for `malloc` and its relatives, and for numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call a function of the program when they report an error
 - Recursion and long loops are fine, when all of their code is known
 - The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
