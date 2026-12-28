@@ -26,7 +26,7 @@ pub enum Flow {
     Call(Vec<u64>, State),
     /// The caller
     Return(State),
-    /// Nothing, because the instruction ends the program
+    /// Nothing, because the processor refuses the instruction each time
     Stop,
 }
 
@@ -113,7 +113,7 @@ impl<'image, 'data> Machine<'image, 'data> {
                 }
                 Flow::Return(state)
             }
-            FlowControl::Interrupt if instruction.mnemonic() == Mnemonic::Int3 => Flow::Stop,
+            // the processor refuses it again after a signal handler returns, unlike a breakpoint
             FlowControl::Exception => Flow::Stop,
             _ => return Err(unsupported(instruction)),
         };

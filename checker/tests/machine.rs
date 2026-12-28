@@ -171,6 +171,8 @@ fn unusual_machine_code() {
             ("call_leaves_half", instruction("leave")),
             ("call_returns_half", instruction("ret")),
             ("call_jumps_half", instruction("jmp")),
+            ("call_traps", instruction("int3")),
+            ("call_stops", Exact(0)),
             ("call_ignores_segment", Exact(100)),
             ("call_selects_bit", Above(128, 88)),
             ("call_wraps_around", Exact(16 + 64)),

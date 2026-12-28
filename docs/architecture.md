@@ -488,7 +488,7 @@ The reader starts at each function and follows every instruction that can run, i
 
 The bound is the largest distance from the stack pointer on entry down to any byte that is used or reserved. It includes return addresses, alignment, and the 128 bytes that a function can use below its stack pointer. The function's own return address does not count.
 
-There is no bound when a target or a change of the stack pointer is not known. This covers dynamic libraries, recursion, function pointers and trait objects that the machine code does not fix, system calls, frames with a run-time size, and jumps or returns that Intel and AMD processors execute differently. A path that can panic reaches the panic hook, so it has no bound either. LLVM can also add calls to `memset` and `memcpy` in the C library. Unoptimized code therefore rarely has a bound.
+There is no bound when a target or a change of the stack pointer is not known. This covers dynamic libraries, recursion, function pointers and trait objects that the machine code does not fix, system calls, breakpoints, frames with a run-time size, and jumps or returns that Intel and AMD processors execute differently. A path that can panic reaches the panic hook, so it has no bound either. LLVM can also add calls to `memset` and `memcpy` in the C library. Unoptimized code therefore rarely has a bound.
 
 LLVM's frame sizes are never used as a bound. They leave out the space below the stack pointer. If one is larger than what the instructions use, there is no bound.
 
@@ -498,6 +498,7 @@ LLVM's frame sizes are never used as a bound. They leave out the space below the
 - The recorded jump table sizes are right. An index beyond the table would already be undefined behavior
 - The loader applies the relocations and makes the protected data read-only before the program starts
 - Signal handlers and the kernel use other stack space, which is not counted
+- A signal handler does not change the registers of the code that it interrupted and does not jump out of it. An instruction that the processor always refuses, such as `ud2`, therefore ends the path
 
 ## Where to find each part
 

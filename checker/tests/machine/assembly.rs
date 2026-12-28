@@ -200,6 +200,13 @@ functions! {
     /// Keeps only 16 bits of the target on some processors
     jumps_half = call_jumps_half: [".byte 0x66, 0xeb, 0x00", "mov eax, 1", "ret"];
 
+    /// Continues after the trap, because the handler returns
+    traps = call_traps: [
+        "int3", "sub rsp, 512", "mov byte ptr [rsp], 1", "add rsp, 512", "mov eax, 1", "ret",
+    ];
+    /// Stops at an instruction that the processor refuses, on a path that no input takes
+    stops = call_stops: ["test rsp, rsp", "jne 2f", "ud2", "2:", "mov eax, 1", "ret"];
+
     /// Calculates an address in the stack with a segment prefix, which has no effect here
     ignores_segment = call_ignores_segment: [
         ".byte 0x64", "lea rcx, [rsp - 100]", "mov byte ptr [rcx], 1", "mov eax, 1", "ret",
@@ -216,7 +223,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 35] = [
+    let entries: [(&str, measure::Entry); 37] = [
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
@@ -251,6 +258,8 @@ fn main() {
         // the processor decides what these do
         ("call_returns_half", |n| n),
         ("call_jumps_half", |n| n),
+        ("call_traps", call_traps),
+        ("call_stops", call_stops),
         ("call_ignores_segment", call_ignores_segment),
         ("call_selects_bit", call_selects_bit),
         ("call_wraps_around", call_wraps_around),
