@@ -1,6 +1,14 @@
 # Design
 
-Shape the code so that most of it needs no service and little heap. Contracts then hold on the first run.
+## Design for the workload
+
+Choose algorithms, data structures, ownership and memory layout from the whole workload—input sizes, access patterns, data lifetimes, concurrency and failure modes—before annotating functions.
+
+- **Algorithm and data structure first.** Compare the cost of repeated work with the cost of doing it once. Prefer contiguous storage (`Vec`, slices, indices) over pointer-heavy structures when access is sequential or random by id, and pick maps or sets only when lookup by key is the real work.
+- **Ownership follows lifetime.** Borrow for the duration of an operation, and own only what outlives it. Copy a small result when keeping a view would pin a much larger buffer in memory.
+- **Weigh retained memory against allocation frequency.** Reusing a cleared buffer or a `Scratch` arena cuts allocation frequency in hot paths, but a retained buffer holds its peak capacity until it is shrunk or dropped. Cap or shrink reused buffers when a rare large input can inflate memory, and prefer per-call allocation over long-lived idle capacity when memory matters more than request count.
+- **Preserve guarantees.** Do not drop type invariants, typed error distinctions, `linear::run` completion, or contract bounds to chase a speedup. Fix the design instead of weakening the contract.
+- **Measure end to end.** Fewer allocations or copies do not prove lower latency, higher throughput, or lower peak memory. Measure wall time and memory on realistic inputs across the full path before and after a change.
 
 ## Types first
 
@@ -253,7 +261,7 @@ fn main() {
 ## Performance from the first pass
 
 - Reserve from a bound that you trust. Cap a size that comes from input before you reserve it
-- Create a buffer once, and `clear` it between batches
+- Create a buffer once, and `clear` it between batches. Cap or shrink it if a rare large input can inflate retained memory
 - Move setup such as compiling a pattern or building an index out of the loop
 - Write into a slice from the caller when a function must not allocate. An ordinary `Vec::push` can always grow, so the checker refuses it under `no_alloc` even after `reserve`. For several lists, see [Lists without the heap](#lists-without-the-heap)
 - Look up a borrowed key, and create an owned one only on a miss
@@ -296,4 +304,4 @@ fn main() {
 
 `no_alloc` on `count` would fail the check, because the code for a new word can allocate. To declare it, give each key an index while you parse, reserve one slot for each, and let the hot function update a slice of slots.
 
-Fewer requests don't prove a faster program. Measure time on a fixed input before you claim a speedup.
+Fewer requests don't prove a faster program or lower peak memory use. Measure end-to-end time and memory on realistic inputs before you claim an improvement.
