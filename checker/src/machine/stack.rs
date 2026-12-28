@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::{
     image::Image,
     state::{CALLEE_SAVED, State},
-    step::{Flow, Machine},
+    step::{Flow, Machine, unsupported},
     value::StackAddress,
 };
 
@@ -259,11 +259,17 @@ impl Explorer<'_, '_> {
                 .code(address)
                 .ok_or_else(|| self.gap(GapReason::InvalidCode, address))?;
             let mut decoder = Decoder::with_ip(64, code, address, DecoderOptions::NONE);
+            let mut other_decoder = Decoder::with_ip(64, code, address, DecoderOptions::AMD);
             loop {
                 let instruction = decoder.decode();
                 let ip = instruction.ip();
+                let elsewhere = other_decoder.decode();
                 if instruction.is_invalid() {
                     return Err(self.gap(GapReason::InvalidCode, ip));
+                }
+                // with a size prefix, AMD jumps and returns with 16 bits where Intel uses 64
+                if !instruction.eq_all_bits(&elsewhere) {
+                    return Err(self.gap(unsupported(&instruction), ip));
                 }
                 self.code.insert(ip);
                 let flow = machine

@@ -181,6 +181,24 @@ functions! {
         "sub rsp, 8", "call [rdx + rcx*8]", "add rsp, 8", "4:", "mov eax, 1", "ret",
     ] (table = sym TABLE);
 
+    leaves = call_leaves: [
+        "mov rcx, rsp", "mov rdx, rbp", "sub rsp, 128", "mov rbp, rsp", "leave",
+        "mov byte ptr [rsp - 200], 1", "mov rsp, rcx", "mov rbp, rdx", "mov eax, 1", "ret",
+    ];
+    /// Takes only two bytes from the stack
+    leaves_half = call_leaves_half: [
+        "mov rcx, rsp", "mov rdx, rbp", "sub rsp, 128", "mov rbp, rsp", ".byte 0x66", "leave",
+        "mov byte ptr [rsp - 200], 1", "mov rsp, rcx", "mov rbp, rdx", "mov eax, 1", "ret",
+    ];
+    /// Takes two bytes of the return address on some processors and all of them on others
+    returns_half = call_returns_half: ["mov eax, 1", ".byte 0x66", "ret"];
+    /// Keeps only 16 bits of the target on some processors
+    jumps_half = call_jumps_half: [".byte 0x66, 0xeb, 0x00", "mov eax, 1", "ret"];
+
+    /// Calculates an address in the stack with a segment prefix, which has no effect here
+    ignores_segment = call_ignores_segment: [
+        ".byte 0x64", "lea rcx, [rsp - 100]", "mov byte ptr [rcx], 1", "mov eax, 1", "ret",
+    ];
     /// Selects a bit far below the address that is in the instruction
     selects_bit = call_selects_bit: [
         "mov rax, -640", "bts [rsp - 8], rax", "mov eax, 1", "ret",
@@ -193,7 +211,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 29] = [
+    let entries: [(&str, measure::Entry); 34] = [
         ("call_4096", call_4096),
         ("call_fixed_frame", call_fixed_frame),
         ("call_variable_frame", call_variable_frame),
@@ -222,6 +240,12 @@ fn main() {
         ("call_joined_copies", call_joined_copies),
         // the other path would leave the table
         ("call_joined_unknown", |n| call_joined_unknown(n & 3)),
+        ("call_leaves", call_leaves),
+        ("call_leaves_half", call_leaves_half),
+        // the processor decides what these do
+        ("call_returns_half", |n| n),
+        ("call_jumps_half", |n| n),
+        ("call_ignores_segment", call_ignores_segment),
         ("call_selects_bit", call_selects_bit),
         ("call_wraps_around", call_wraps_around),
         // a trap on the other stack would end the measurement

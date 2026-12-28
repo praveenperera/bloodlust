@@ -170,8 +170,13 @@ impl<'image, 'data> Machine<'image, 'data> {
 
     /// Calculates the address of the explicit memory operand
     fn memory(&self, instruction: &Instruction, state: &State) -> Target {
+        // `lea` only calculates, so a segment has no effect
+        let segment = match instruction.mnemonic() {
+            Mnemonic::Lea => Register::None,
+            _ => instruction.segment_prefix(),
+        };
         let parts = Parts {
-            segment: instruction.segment_prefix(),
+            segment,
             base: instruction.memory_base(),
             index: instruction.memory_index(),
             scale: instruction.memory_index_scale(),
@@ -347,7 +352,7 @@ impl<'image, 'data> Machine<'image, 'data> {
         match instruction.mnemonic() {
             Mnemonic::Push => return self.push(instruction, state),
             Mnemonic::Pop => return self.pop(instruction, state),
-            Mnemonic::Leave => {
+            Mnemonic::Leave if instruction.code() == Code::Leaveq => {
                 let Value::Stack(frame) = state.register(Register::RBP) else {
                     return Err(GapReason::StackPointer);
                 };
@@ -501,10 +506,8 @@ impl<'image, 'data> Machine<'image, 'data> {
 
     /// Remembers what a following conditional jump tests
     fn compare(&self, instruction: &Instruction, state: &mut State) {
-        let one = || Value::number(1);
         let right = match instruction.mnemonic() {
             Mnemonic::Cmp | Mnemonic::Sub => self.operand(instruction, 1, state),
-            Mnemonic::Dec => one(),
             _ => {
                 if instruction.rflags_modified() != 0 {
                     state.comparison = None;
@@ -517,10 +520,7 @@ impl<'image, 'data> Machine<'image, 'data> {
             instruction.op_kind(index) != OpKind::Register
                 || instruction.op_register(index).is_gpr()
         };
-        // `dec` keeps the carry, which the unsigned relations read
-        let is_complete = instruction.mnemonic() != Mnemonic::Dec;
-        state.comparison =
-            (is_complete && is_general(0) && is_general(1)).then_some(Comparison { left, right });
+        state.comparison = (is_general(0) && is_general(1)).then_some(Comparison { left, right });
     }
 
     /// Writes the first operand
@@ -691,7 +691,8 @@ impl<'image, 'data> Machine<'image, 'data> {
     }
 }
 
-fn unsupported(instruction: &Instruction) -> GapReason {
+/// Refuses an instruction by its name
+pub fn unsupported(instruction: &Instruction) -> GapReason {
     GapReason::Instruction(format!("{:?}", instruction.mnemonic()).to_lowercase())
 }
 
