@@ -932,9 +932,19 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             {
                 let source = operand.ty(&body.local_decls, tcx);
                 // a different field can keep the target's destructor alive
-                let unchanged =
-                    matches!(self.instantiate((source, *target)), Some((from, to)) if from == to);
-                if !unchanged && self.asks(source, View::Holds) {
+                let loses_owner = match self.instantiate((source, *target)) {
+                    Some((from, to)) if from == to => false,
+                    Some((from, _)) => {
+                        if let Context::Generic(root, _) = self.visit.context
+                            && depends_on_caller(from)
+                        {
+                            self.leave_open(root, format!("transmute of {}", printed(from)));
+                        }
+                        self.asks_directly(from, View::Holds)
+                    }
+                    None => self.asks(source, View::Holds),
+                };
+                if loses_owner {
                     let point = self.point(
                         body,
                         span,
@@ -1748,16 +1758,25 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return Applied::Visit(Trust::Reviewed);
         }
         let mut review = summary(self.walk.tcx, id, &key, |ty| self.walk.types.is_seed(ty));
-        if review.is_none()
+        if matches!(review, None | Some(Summary::CopiesStorage))
             && trust == Trust::Checked
             && !rules.is_standard(caller.owner)
             && library::needs_review(self.walk.tcx, id, &key)
-            && instance
-                .args
-                .types()
-                .any(|ty| self.asks_directly(ty, View::Storage))
         {
-            review = Some(Summary::Unreviewed);
+            // an unsafe operation can copy the storage even through a shared reference
+            if let Context::Generic(root, _) = self.visit.context
+                && instance.args.types().any(|ty| ty.has_non_region_param())
+            {
+                self.leave_open(root, format!("call of {}", label(instance)));
+            }
+            if review.is_none()
+                && instance
+                    .args
+                    .types()
+                    .any(|ty| self.asks_directly(ty, View::Storage))
+            {
+                review = Some(Summary::Unreviewed);
+            }
         }
         match review {
             None => Applied::Visit(trust),

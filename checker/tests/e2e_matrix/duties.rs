@@ -1727,3 +1727,26 @@ fn raw_writes_continue_through_boxes() {
         ],
     );
 }
+
+#[test]
+fn generic_transmutes_wait_for_the_source_type() {
+    let checked = check_findings(
+        &Consumer::new("generic-transmutes"),
+        r#"
+        pub fn cast<T>(value: Box<T>) -> *mut T { unsafe { std::mem::transmute(value) } }
+        pub unsafe fn duplicate<T, U>(value: &T) -> U { unsafe { std::mem::transmute_copy(value) } }
+        pub fn size<T>(value: &T) -> usize { std::mem::size_of_val::<T>(value) }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+    assert_eq!(
+        checked.result["report"]["obligations"]["open"],
+        serde_json::json!([
+            {"function": "matrix_duties::cast", "operations": ["transmute of alloc::boxed::Box<T>"]},
+            {"function": "matrix_duties::duplicate", "operations": ["call of core::mem::transmute_copy::<T, U>"]}
+        ]),
+        "{}",
+        checked.stderr
+    );
+}
