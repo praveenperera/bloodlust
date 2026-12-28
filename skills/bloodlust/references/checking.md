@@ -149,6 +149,8 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
+In the JSON result these three codes are in `bound_findings`, and `findings` can be empty. Read `verdict` to decide whether a contract passed.
+
 ## Unknown and unsupported
 
 The checker follows a call through `dyn` when it can trace the reference to one concrete type in the same function, or to a direct argument from its caller. It can't trace a reference that comes from a list, a field, another function, or two places.

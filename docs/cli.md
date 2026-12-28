@@ -229,6 +229,30 @@ For a generic definition, `scope.through_caller` lists the calls and drops that 
 
 The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 
+A contract can fail in two fields. `findings` lists broken service and zero-allocation rules with a path for each. `bound_findings` lists the limits that only the checker enforces, with one code for each kind:
+
+```json
+{
+  "path": "crate::decode",
+  "findings": [],
+  "bound_findings": {"copies": "BL104", "steps": "BL105", "creation": null},
+  "verdict": "fail"
+}
+```
+
+| Field | Clause | Codes | Where to look |
+|---|---|---|---|
+| `copies` | `budget(copies = n)`, `no_copy` | `BL104`, `BL201`, `BL202` | `bounds.operations` lists the copy sites, `bounds.prefixes.copies` the count |
+| `steps` | `steps` | `BL105`, `BL201`, `BL202` | `bounds.steps.coverage` |
+| `creation` | `steps` | `BL106` | `bounds.steps.created` |
+
+The field is absent when all of these clauses hold. A script that reads only `findings` misses these failures, so use `verdict` to decide whether a contract passed. This prints the failed contracts of a single target with the codes from both fields:
+
+```sh
+jq -r '.report.roots[] | select(.verdict == "fail")
+  | .path + " " + ([.findings[].code, (.bound_findings // {} | .[] | values)] | unique | join(" "))' result.json
+```
+
 Judge a run by its exit status and `result`. The verdict inside an `inventory-mismatch` says nothing about the reviewed contracts. `message` is text for people and can change.
 
 When rustc reports errors, `diagnostics.errors` lists the first five in Cargo order. Each entry has `package_id`, `message`, `code` and `location`. The location gives `file`, `line` and `column` starting at one. A missing code or location is `null`. The number of other errors is `diagnostics.remaining`. The terminal still shows the full diagnostics.
@@ -241,6 +265,9 @@ A result from an earlier run is removed before a new check starts, so an interru
 |---|---|---|
 | `BL101` | The function can use a service that it does not declare | 1 |
 | `BL102` | The function declares a limit of zero and can allocate | 1 |
+| `BL104` | The function can make more logical copies than its limit, or repeat a copy without a bound | 1 |
+| `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
+| `BL106` | A `steps` contract creates its own step budget | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |

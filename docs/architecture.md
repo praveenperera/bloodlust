@@ -435,7 +435,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[].findings[]` | `code`, `violation`, `sources`, `omitted` and `witnesses` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
-| `roots[].bound_findings` | Failures of checker-only limits, absent when none apply. `BL104` reports a copy bound above the limit or a repeating copy |
+| `roots[].bound_findings` | Failures of checker-only limits as `copies`, `steps` and `creation`, each a code or `null`. Absent when none apply. See [Result file](cli.md#result-file) |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
 | `verdict` | `pass` when every root passes, otherwise `fail` |
