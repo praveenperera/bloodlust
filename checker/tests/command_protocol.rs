@@ -3180,3 +3180,76 @@ fn a_repeated_copy_shows_the_loop_once_and_keeps_every_step_in_json() {
         )
     );
 }
+
+#[test]
+fn steps_list_local_calls_and_keep_the_closed_walk_even_under_a_gap() {
+    let mut setup = Setup::new("cycle-places");
+    let zero = json!({"kind":"finite","maximum":0});
+    let counts = json!({"allocations":zero, "copies":zero, "relocations":zero});
+    let site = |line| json!({"file":"src/main.rs","line":line,"column":5});
+    let point = |line| json!({"function":"scene::spin","site":site(line)});
+    let cycles = json!([[point(22), point(23), point(22)]]);
+    let place = |line| {
+        json!({
+            "place":0, "operation":"scene::spin", "rule":null, "site":site(22),
+            "steps":[{"callee":"scene::draw","owner":"dependency","kind":"call","path":"normal","site":site(line)}]
+        })
+    };
+    let places = json!({"sources":2,"omitted":0,"witnesses":[place(13),place(14)]});
+    let clauses = json!([{"kind":"steps"}]);
+    setup.expect["roots"][0]["clauses"] = clauses.clone();
+    let root = &mut setup.report["roots"][0];
+    root["declared"]["clauses"] = clauses;
+    root["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(check("steps", "source", "finding"));
+    root["bounds"] = json!({
+        "kind":"checked","prefixes":counts,"returns":counts,"operations":[],
+        "steps":{"coverage":{"kind":"unticked","cycles":cycles,"places":places},"created":[],"library":[]}
+    });
+    let mut finding = places;
+    finding["code"] = json!("BL105");
+    finding["violation"] = json!({"kind":"unmetered-cycle"});
+    root["findings"] = json!([finding]);
+    root["verdict"] = json!("fail");
+    setup.report["stats"]["failed_roots"] = json!(1);
+    setup.report["verdict"] = json!("fail");
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(saved["report"]["roots"][0]["findings"], json!([finding]));
+    assert!(
+        outcome.stderr.contains(concat!(
+            "  BL105 loop or recursion can skip every successful tick, in 2 places\n",
+            "    calls scene::draw at src/main.rs:13:5\n",
+            "      reaches scene::spin at src/main.rs:22:5\n",
+            "    calls scene::draw at src/main.rs:14:5\n",
+            "      reaches scene::spin at src/main.rs:22:5\n",
+        )),
+        "{}",
+        outcome.stderr
+    );
+
+    let root = &mut setup.report["roots"][0];
+    let at = json!({"function":"crate::draw","site":site(18)});
+    root["bounds"]["steps"]["coverage"] =
+        json!({"kind":"unknown","cycles":cycles,"reason":"inline-assembly","at":at});
+    root["checks"][3]["outcome"] = json!("unsupported");
+    root["findings"] = json!([{"code":"BL202","violation":{"kind":"unknown-steps","reason":"inline-assembly"},"paths":[[at]]}]);
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(
+        saved["report"]["roots"][0]["bounds"]["steps"]["coverage"]["cycles"],
+        cycles
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("  known cycles without a charge: 1. Use `--json <path>` for the paths\n"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("BL105"));
+}

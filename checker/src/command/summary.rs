@@ -807,8 +807,15 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 Coverage::Metered {} => {
                     writeln!(out, "  steps: every cycle spends from the caller's budget")?
                 }
-                Coverage::Unticked { .. } => {}
-                Coverage::Unknown { reason, at, .. } => {
+                Coverage::Unticked { places, .. } => {
+                    let sources = describe_sources(places);
+                    writeln!(
+                        out,
+                        "  BL105 loop or recursion can skip every successful tick, in {sources}"
+                    )?;
+                    write_places(out, root, places, Detail::Reached)?;
+                }
+                Coverage::Unknown { reason, at, cycles } => {
                     writeln!(
                         out,
                         "  {} unknown step coverage ({})",
@@ -816,14 +823,14 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                         wire_name(reason)
                     )?;
                     write_path(out, std::slice::from_ref(at))?;
+                    if !cycles.is_empty() {
+                        writeln!(
+                            out,
+                            "  known cycles without a charge: {}. Use `--json <path>` for the paths",
+                            cycles.len()
+                        )?;
+                    }
                 }
-            }
-            for cycle in work.coverage.cycles() {
-                writeln!(
-                    out,
-                    "  BL105 loop or recursion can skip every successful tick"
-                )?;
-                write_path(out, cycle)?;
             }
             if let Some(budgets) = &root.limit_places().budgets {
                 let sources = describe_sources(budgets);

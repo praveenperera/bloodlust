@@ -163,6 +163,8 @@ pub enum Operation<'tcx> {
     Assembly,
     /// Copy that the compiler turned into a statement
     RawCopy,
+    /// A loop head without a call at its terminator
+    Cycle,
 }
 
 /// Calls and destructors that a recipient can run at one site

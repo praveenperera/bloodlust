@@ -362,6 +362,8 @@ A rule that replaces a body hides everything in it, so each fact has its own rev
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 
+For `BL105` the driver reads the regions that can skip every charge. Within each frame it lists the heads of back edges in a depth-first walk. It also lists recursive descents. For an external cycle it follows incoming calls back to every last local call. This search uses only reachable calls in the same budget context. It cannot affect the step decision.
+
 For a call to a closure with no arguments, a captured budget can also come from the caller. The driver matches the compiler’s call trait and the construction of the closure immediately before the call. It maps each field separately to its input through direct moves and reborrows. No call, write or escape can intervene. The closure used by `ensures` follows the same rule as user code. A helper that checks its result before returning cannot forward a charge to the loop. See [the limit on charge helpers](counts.md#check-every-loop).
 
 The driver also adds each recorded copy and each new budget to the graph as a fact of the body that contains the call. The search for places then works as for any other fact. These facts never decide a verdict, which follows from the counts and the step coverage alone. Relocations have no clause, so nothing looks for their places.
@@ -528,7 +530,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[]` | `path`, `declared`, `checks`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
 | `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
 | `roots[].checks[]` | `clause`, `evidence` and `outcome` for each request of the contract. See [Result file](cli.md#result-file) |
-| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit and a new budget. Unknown counts and cycles that skip the charge have only `paths` |
+| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit, a cycle that skips the charge and a new budget. Gaps in counts and step coverage have only `paths` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
 | `obligations` | Result of the [crate-wide check](#obligations): `must_finish`, `functions`, `owners`, `findings`, `open` and `outcome`, which is `pass`, `fail` or `no-owner`. Absent when the crate does not ask for it |

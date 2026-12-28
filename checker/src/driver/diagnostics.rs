@@ -99,19 +99,14 @@ impl Callbacks for Diagnostics {
                 Quantities::Unchecked {} => None,
             };
             if let Some(code) = failures.steps {
-                let site = work.and_then(|work| match &work.coverage {
-                    Coverage::Unknown { at, .. } => at.site.as_ref(),
-                    other => other
-                        .cycles()
-                        .iter()
-                        .flatten()
-                        .find_map(|point| point.site.as_ref()),
-                });
-                emit(
-                    code,
-                    "cannot prove a successful charge on every cycle",
-                    site,
-                );
+                let problem = "cannot prove a successful charge on every cycle";
+                match work.map(|work| &work.coverage) {
+                    Some(Coverage::Unticked { places, .. }) => {
+                        emit_places(tcx, root, code, problem, places)
+                    }
+                    Some(Coverage::Unknown { at, .. }) => emit(code, problem, at.site.as_ref()),
+                    _ => emit(code, problem, None),
+                }
             }
             let limits = root.limit_places();
             for (code, problem, places) in [

@@ -368,16 +368,17 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
-`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`), an unmetered cycle (`BL105`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
 
 The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
 
-The other findings come from the control flow. They have `paths` that repeat positions from `bounds`. These are examples without a count, so check again after a fix:
+For `unmetered-cycle`, `sources` counts local loop heads, recursive calls and calls into a dependency that can skip a charge. The finding repeats the `sources`, `omitted` and `witnesses` in `bounds.steps.coverage.places`. Each witness ends at the function and position of a loop head or recursive call. `bounds.steps.coverage.cycles` keeps one closed path per region. Nested loops can share a region. If coverage is unknown, `cycles` still lists the known paths. The finding then reports the gap.
+
+Findings about gaps in counts or step coverage have `paths` that repeat positions from `bounds`. These are examples without a count. Check again after a fix.
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
 | `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
-| `unmetered-cycle` | `BL105` | Loops or recursions that can skip the charge. Nested loops can share one path. For a loop in a dependency, the path is inside the dependency and does not name your call |
 | `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
 
 This prints the failed contracts of a single target with their codes:

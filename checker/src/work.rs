@@ -5,7 +5,11 @@ use vstd::prelude::*;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{graph::UnknownReason, quantities::Position, report::DiagnosticCode};
+use crate::{
+    graph::UnknownReason,
+    quantities::Position,
+    report::{DiagnosticCode, Evidence},
+};
 
 /// Reviewed library loop and the input that bounds it
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +45,8 @@ pub enum Coverage {
     Metered {},
     /// One or more cycles can skip every charge
     Unticked {
+        /// Every local loop, recursive call or call into an external cycle
+        places: Evidence,
         /// A closed path for each reachable region
         cycles: Vec<Vec<Position>>,
     },
@@ -60,7 +66,7 @@ impl Coverage {
     pub fn cycles(&self) -> &[Vec<Position>] {
         match self {
             Self::Acyclic {} | Self::Metered {} => &[],
-            Self::Unticked { cycles } | Self::Unknown { cycles, .. } => cycles,
+            Self::Unticked { cycles, .. } | Self::Unknown { cycles, .. } => cycles,
         }
     }
 }
