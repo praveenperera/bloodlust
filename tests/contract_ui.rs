@@ -17,7 +17,7 @@ use crate::json::Json;
 #[path = "ui/contract/json.rs"]
 mod json;
 
-const REJECTED_CASES: usize = 43;
+const REJECTED_CASES: usize = 44;
 const ACCEPTED_CASES: usize = 7;
 const MARKER_CASES: usize = 19;
 

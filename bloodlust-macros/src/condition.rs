@@ -1,11 +1,11 @@
 //! Closed expression language shared by entry checks, exit checks and proof inputs
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
-    BinOp, Error, Expr, FnArg, Lit, Pat, Result, ReturnType, Signature, Type, UnOp,
+    BinOp, Error, Expr, FnArg, Lit, Pat, Result, ReturnType, Signature, Type, UnOp, ext::IdentExt,
     spanned::Spanned,
 };
 
@@ -104,7 +104,7 @@ struct Argument<'a> {
 struct Scope<'a> {
     args: BTreeMap<String, Argument<'a>>,
     snapshots: BTreeMap<String, TokenStream>,
-    result: Option<(Ident, &'a Type)>,
+    result: Option<(String, &'a Type)>,
 }
 
 const INPUT: &str = "use a named integer or bool parameter, or `slice.len()` on a shared slice";
@@ -144,14 +144,18 @@ impl<'a> Scope<'a> {
             }
             let name = &pat.ident;
             let snapshot = format_ident!("__bloodlust_entry_{i}", span = Span::mixed_site());
-            args.insert(
-                name.to_string(),
-                Argument {
+            // macro hygiene can distinguish parameters that the condition text cannot
+            let Entry::Vacant(slot) = args.entry(name.unraw().to_string()) else {
+                return Err(Error::new_spanned(
                     name,
-                    ty: &arg.ty,
-                    snapshot,
-                },
-            );
+                    "repeated parameter name, give each parameter a distinct name for conditions",
+                ));
+            };
+            slot.insert(Argument {
+                name,
+                ty: &arg.ty,
+                snapshot,
+            });
         }
         Ok(Self {
             args,
@@ -162,8 +166,9 @@ impl<'a> Scope<'a> {
 
     fn read(&mut self, name: &Ident, length: bool) -> Result<Term> {
         let span = name.span();
+        let key = name.unraw().to_string();
         if let Some((result, ty)) = &self.result
-            && name == result
+            && &key == result
         {
             if !length && let Some(ty) = scalar(ty) {
                 return Ok(Term {
@@ -177,7 +182,6 @@ impl<'a> Scope<'a> {
                 "compare an integer or bool result, or test a Result with `is_ok()` or `is_err()`",
             ));
         }
-        let key = name.to_string();
         let Argument { name, ty, snapshot } =
             self.args.get(&key).ok_or_else(|| Error::new(span, INPUT))?;
         let (ty, value) = if length {
@@ -266,7 +270,7 @@ impl<'a> Scope<'a> {
                 if m.method == "len" {
                     return self.read(name, true);
                 }
-                if !matches!(&self.result, Some((result,_)) if result == name) {
+                if !matches!(&self.result, Some((result,_)) if name.unraw() == result.as_str()) {
                     return Err(unsupported());
                 }
                 // a by-value pattern cannot call Deref on a user-defined wrapper
@@ -467,7 +471,7 @@ impl Conditions {
                     };
                     scope
                         .snapshots
-                        .contains_key(&id.to_string())
+                        .contains_key(&id.unraw().to_string())
                         .then(|| quote!(#id: #ty))
                 });
                 let snapshots = scope.snapshots.values();
@@ -539,9 +543,9 @@ impl Conditions {
                         && p.by_ref.is_none()
                         && p.mutability.is_none()
                         && p.subpat.is_none()
-                        && !scope.args.contains_key(&p.ident.to_string()) =>
+                        && !scope.args.contains_key(&p.ident.unraw().to_string()) =>
                 {
-                    scope.result = Some((p.ident.clone(), output));
+                    scope.result = Some((p.ident.unraw().to_string(), output));
                 }
                 Pat::Wild(p) if p.attrs.is_empty() => {}
                 _ => return Err(invalid()),
