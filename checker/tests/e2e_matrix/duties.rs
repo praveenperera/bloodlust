@@ -1774,8 +1774,17 @@ fn generic_transmutes_wait_for_the_source_type() {
     let checked = check_findings(
         &Consumer::new("generic-transmutes"),
         r#"
+        use std::mem::{ManuallyDrop, MaybeUninit};
         pub fn cast<T>(value: Box<T>) -> *mut T { unsafe { std::mem::transmute(value) } }
         pub unsafe fn duplicate<T, U>(value: &T) -> U { unsafe { std::mem::transmute_copy(value) } }
+        pub unsafe fn read<T>(v: &MaybeUninit<T>) -> T { unsafe { v.assume_init_read() } }
+        pub unsafe fn take<T>(v: &mut ManuallyDrop<T>) -> T { unsafe { ManuallyDrop::take(v) } }
+        pub unsafe fn destroy<T>(v: &mut ManuallyDrop<T>) { unsafe { ManuallyDrop::drop(v) } }
+        pub unsafe fn single<T>(v: &mut MaybeUninit<T>) { unsafe { v.assume_init_drop() } }
+        pub unsafe fn slice<T>(v: &mut [MaybeUninit<T>]) { unsafe { v.assume_init_drop() } }
+        pub unsafe fn look<T>(v: &MaybeUninit<T>) -> &T { unsafe { v.assume_init_ref() } }
+        pub unsafe fn borrow<T>(v: &mut MaybeUninit<T>) -> &mut T { unsafe { v.assume_init_mut() } }
+        pub unsafe fn next<T>(v: *const T) -> *const T { unsafe { v.add(1) } }
         pub fn size<T>(value: &T) -> usize { std::mem::size_of_val::<T>(value) }
         pub fn end(u: Up) { u.abort() }
     "#,
@@ -1785,7 +1794,12 @@ fn generic_transmutes_wait_for_the_source_type() {
         checked.result["report"]["obligations"]["open"],
         serde_json::json!([
             {"function": "matrix_duties::cast", "operations": ["transmute of alloc::boxed::Box<T>"]},
-            {"function": "matrix_duties::duplicate", "operations": ["call of core::mem::transmute_copy::<T, U>"]}
+            {"function": "matrix_duties::destroy", "operations": ["call of core::mem::manually_drop::ManuallyDrop::<T>::drop"]},
+            {"function": "matrix_duties::duplicate", "operations": ["call of core::mem::transmute_copy::<T, U>"]},
+            {"function": "matrix_duties::read", "operations": ["call of core::mem::maybe_uninit::MaybeUninit::<T>::assume_init_read"]},
+            {"function": "matrix_duties::single", "operations": ["call of core::mem::maybe_uninit::MaybeUninit::<T>::assume_init_drop"]},
+            {"function": "matrix_duties::slice", "operations": ["call of <[core::mem::maybe_uninit::MaybeUninit<T>]>::assume_init_drop"]},
+            {"function": "matrix_duties::take", "operations": ["call of core::mem::manually_drop::ManuallyDrop::<T>::take"]}
         ]),
         "{}",
         checked.stderr
@@ -1850,6 +1864,31 @@ fn unused_tables_share_their_initializers() {
             );
         }
     }
+}
+
+#[test]
+fn a_dependency_checks_its_own_constant_without_type_arguments() {
+    let project = Consumer::new("dependency-constant");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub trait Make: Sized { const NEW: Self; }
+        pub fn lost<T: Make>() { std::mem::forget(T::NEW) }
+        pub struct Own(bl::linear::Duty);
+        impl Make for Own { const NEW: Self = Own(bl::linear::Duty::new()); }
+        pub const OWN_RUN: fn() = lost::<Own>;
+        "#,
+    );
+    check_losses(&project, "pub const F: fn() = matrix_helper::OWN_RUN;", &[]);
+    let checked = check_findings(
+        &project,
+        "pub const F: fn() = matrix_helper::lost::<matrix_helper::Own>;",
+        &[("matrix_duties::F", "BL201")],
+    );
+    assert_eq!(
+        checked.result["report"]["obligations"]["findings"][0]["steps"],
+        serde_json::json!(["matrix_helper::lost::<matrix_helper::Own>"])
+    );
 }
 
 #[test]

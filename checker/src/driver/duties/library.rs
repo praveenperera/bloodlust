@@ -56,17 +56,38 @@ pub fn needs_review(tcx: TyCtxt<'_>, id: DefId, key: &str) -> bool {
             .safety()
             .is_unsafe()
             || tcx.intrinsic(id).is_some())
-        && !REVIEWED.iter().any(|(path, _)| *path == key)
+        && review(key).is_none()
+}
+
+/// How a reviewed unsafe entry point uses its arguments
+#[derive(Clone, Copy)]
+pub enum Review {
+    /// Computes an address, reference or size without moving a value
+    Address,
+    /// Passes storage to a read, copy, replacement or write
+    Forward,
+    /// Returns an owner, updates its count or runs its destructor
+    Owner,
+    /// Provides access to thread-local storage inside the standard library
+    Internal,
+}
+
+/// Returns the review shared with the probes for the pinned library
+pub fn review(key: &str) -> Option<Review> {
+    REVIEWED
+        .iter()
+        .find(|(path, ..)| *path == key)
+        .map(|&(_, kind, _)| kind)
 }
 
 // one probe per stable definition, including methods with identical paths on different receivers
 macro_rules! reviewed {
     ($($group:ident $path:literal => $($probe:literal),+;)+ @internal { $($internal:literal,)* }) => {
-        &[$(($path, [$($probe),+].len())),+, $(($internal, 1)),*]
+        &[$(($path, Review::$group, [$($probe),+].len())),+, $(($internal, Review::Internal, 1)),*]
     };
 }
 
-const REVIEWED: &[(&str, usize)] = include!("reviewed.rs");
+const REVIEWED: &[(&str, Review, usize)] = include!("reviewed.rs");
 
 /// A generic move of `T` cannot take a handle apart. Check the declaration before substitution
 fn takes_seed<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, is_seed: impl Fn(Ty<'tcx>) -> bool) -> bool {
@@ -400,7 +421,7 @@ pub fn check_unsafe_calls(tcx: TyCtxt<'_>) {
             unknown.insert(key);
         }
     }
-    for &(path, expected) in REVIEWED {
+    for &(path, _, expected) in REVIEWED {
         assert_eq!(counts.remove(path), Some(expected), "{path}");
         assert!(!SUMMARIES.iter().any(|(key, _)| *key == path), "{path}");
     }

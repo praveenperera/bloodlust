@@ -47,7 +47,7 @@ use rustc_span::{
 };
 
 use self::{
-    library::{Summary, summary},
+    library::{Review, Summary, summary},
     types::{Types, View},
 };
 use super::{
@@ -1542,17 +1542,25 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         self.walk.open.entry(root).or_default().insert(operation);
     }
 
-    /// Whether a caller could supply a value that must be finished and that the callee then has
-    ///
-    /// A type parameter owns nothing itself, so the search does not follow such a call
-    fn supplies_value(&self, instance: Instance<'tcx>, inputs: &[Ty<'tcx>]) -> bool {
-        instance
-            .args
-            .types()
-            .any(|ty| ty.has_non_region_param())
+    /// Whether a call can act on a value whose type only the caller knows
+    fn depends_on_arguments(&self, instance: Instance<'tcx>, inputs: &[Ty<'tcx>]) -> bool {
+        if !instance.args.types().any(|ty| ty.has_non_region_param()) {
+            return false;
+        }
+        let rules = &self.walk.walker.rules;
+        let id = instance.def_id();
+        if !rules.is_standard(id) {
             // code outside of the library can also create the value itself
-            && (!self.walk.walker.rules.is_standard(instance.def_id())
-                || inputs.iter().any(|ty| depends_on_caller(*ty)))
+            return true;
+        }
+        match library::review(&rules.definition_key(id)) {
+            Some(Review::Address) => false,
+            // a forwarded read can copy storage even through a shared reference
+            Some(Review::Forward) => true,
+            Some(Review::Owner | Review::Internal) | None => {
+                inputs.iter().any(|ty| depends_on_caller(*ty))
+            }
+        }
     }
 
     fn enter(
@@ -1585,7 +1593,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             &declared
         };
         if let Context::Generic(root, _) = context
-            && self.supplies_value(instance, inputs)
+            && self.depends_on_arguments(instance, inputs)
         {
             let label = label(instance);
             let operation = match instance.def {
