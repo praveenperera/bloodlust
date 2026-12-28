@@ -11,6 +11,8 @@ mod charges;
 mod copies;
 #[path = "driver/diagnostics.rs"]
 mod diagnostics;
+#[path = "driver/entries.rs"]
+mod entries;
 #[path = "driver/extract.rs"]
 mod extract;
 #[path = "driver/guard.rs"]
@@ -104,6 +106,8 @@ enum DriverError {
     #[error("cannot record the runtime library identity")]
     Runtime(#[source] io::Error),
     #[error(transparent)]
+    Entries(#[from] entries::EntryError),
+    #[error(transparent)]
     Marker(#[from] MarkerFailure),
     #[error("the driver built an invalid graph")]
     Graph(#[from] GraphError),
@@ -152,6 +156,9 @@ fn run() -> Result<ExitCode, DriverError> {
         .is_some_and(|arg| arg == "--bloodlust-diagnostics")
     {
         return diagnostics::run();
+    }
+    if let Some(status) = entries::requested()? {
+        return Ok(status);
     }
     let (invocation, unit) = Invocation::from_process()?;
     let Unit::Target { request, runtime } = unit else {
