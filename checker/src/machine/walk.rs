@@ -1,6 +1,9 @@
 //! Follows the instructions of one function through all of its blocks
 
-use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map},
+    ops::Range,
+};
 
 use iced_x86::{Decoder, DecoderOptions};
 
@@ -34,6 +37,8 @@ pub struct Walk<'image, 'data> {
     limit: usize,
     /// Addresses of all instructions on the way
     pub code: BTreeSet<u64>,
+    /// Range that straight-line code outside it may not fall through into
+    forbid_entry: Option<Range<u64>>,
 }
 
 /// End of a straight piece of code
@@ -90,10 +95,16 @@ impl<'image, 'data> Walk<'image, 'data> {
             followed: 0,
             limit,
             code: BTreeSet::new(),
+            forbid_entry: None,
         };
         walk.enter(start, entry);
 
         walk
+    }
+
+    /// Refuses straight-line fallthrough from outside `range` into `range`
+    pub fn forbid_entry(&mut self, range: Range<u64>) {
+        self.forbid_entry = Some(range);
     }
 
     /// Most bytes below the entry address that the followed instructions can use or reserve
@@ -196,7 +207,15 @@ impl<'image, 'data> Walk<'image, 'data> {
             let fallthrough = (limit != Some(next)).then_some(next);
             let flow = self.machine.run(&instruction, state, fallthrough);
             match flow.map_err(|reason| stuck(address, reason))? {
-                Flow::Next(next) => state = next,
+                Flow::Next(next_state) => {
+                    if let Some(range) = &self.forbid_entry
+                        && !range.contains(&address)
+                        && range.contains(&next)
+                    {
+                        return Err(stuck(address, GapReason::Reentry));
+                    }
+                    state = next_state;
+                }
                 Flow::Leave(exit) => {
                     return Ok(End {
                         address,

@@ -304,3 +304,257 @@ fn if_valid_refuses_fixed_symbol_reentry_and_memcmp_inlining() {
     let (verified, text) = verify(&consumer, &built.program, &built.json);
     assert_eq!(verified, Some(1), "{text}");
 }
+
+#[test]
+fn if_valid_global_asm_reentry_is_refused() {
+    for (name, asm_body, rust_body) in [
+        (
+            "asm-call",
+            r#"
+            .globl memset
+            .type memset, @function
+            memset:
+                push rax
+                xor edi, edi
+                call {entry}
+                pop rax
+                ret
+            "#,
+            "let a = [n; 4096]; black_box(&a)[usize::from(n)]",
+        ),
+        (
+            "asm-jmp",
+            r#"
+            .globl memset
+            .type memset, @function
+            memset:
+                xor edi, edi
+                jmp {entry}
+            "#,
+            "let a = [n; 4096]; black_box(&a)[usize::from(n)]",
+        ),
+    ] {
+        let consumer = Consumer::new(&format!("if-valid-{name}"));
+        let mut inventory: Value =
+            serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+        inventory["targets"][0]["roots"] = json!([
+            {"path":"crate::trial","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+        ]);
+        consumer.write(EXPECT, &inventory.to_string());
+        consumer.write(
+            AGENT,
+            &format!(
+                r#"
+                use bloodlust::contract;
+                use std::arch::global_asm;
+                use std::hint::black_box;
+
+                global_asm!(
+                    "{asm}",
+                    entry = sym trial,
+                );
+
+                #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+                fn trial(n: u8) -> u8 {{
+                    {rust_body}
+                }}
+
+                fn main() {{
+                    black_box(trial(1));
+                }}
+                "#,
+                asm = asm_body.replace('\n', "\\n"),
+            ),
+        );
+        let built = Request::agent(Profile::Release, "asm.json").run(&consumer);
+        assert_eq!(built.status, Some(1), "{name}\n{}", built.stderr);
+        let (outcome, detail) = built.panic("packet-agent", "crate::trial");
+        assert_eq!(outcome, PanicJudgment::Unknown, "{name} {detail}");
+        assert!(detail.contains("Reentry"), "{name} {detail}");
+        let (verified, text) = verify(&consumer, &built.program, &built.json);
+        assert_eq!(verified, Some(1), "{name} {text}");
+    }
+}
+
+#[test]
+fn if_valid_program_rule_positive_and_negative_controls() {
+    // Positive controls: #[no_mangle] static and #[global_allocator] do NOT trigger FixedFunction
+    let pos = Consumer::new("if-valid-pos-controls");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(pos.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::ok","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    pos.write(EXPECT, &inventory.to_string());
+    pos.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::alloc::System;
+        use std::hint::black_box;
+
+        #[global_allocator]
+        static ALLOC: System = System;
+
+        #[unsafe(no_mangle)]
+        pub static MARKER: u8 = 42;
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn ok(n: u8) -> u8 { n }
+
+        fn main() {
+            black_box((ok(1), MARKER));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "pos.json").run(&pos);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let (outcome, detail) = built.panic("packet-agent", "crate::ok");
+    assert_eq!(outcome, PanicJudgment::Conditional, "{detail}");
+
+    // Negative controls: export_name, no_mangle in dependency, dev and lto = "fat"
+    let neg = Consumer::new("if-valid-neg-controls");
+    neg.edit(
+        "Cargo.toml",
+        "[workspace.package]",
+        "[profile.fat]\ninherits = \"release\"\nlto = \"fat\"\n\n[workspace.package]",
+    );
+    neg.write(EXPECT, &inventory.to_string());
+    neg.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[unsafe(export_name = "__udivti3")]
+        pub extern "C" fn custom_div(a: u128, b: u128) -> u128 { a.wrapping_add(b) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn ok(n: u8) -> u8 { n }
+
+        fn main() {
+            black_box((ok(1), custom_div(1, 1)));
+        }
+        "#,
+    );
+    for request in [
+        Request::agent(Profile::Dev, "dev.json"),
+        Request::agent(Profile::Release, "rel.json"),
+        Request {
+            profile: (&["--profile", "fat"], "fat"),
+            ..Request::agent(Profile::Release, "fat.json")
+        },
+    ] {
+        let built = request.run(&neg);
+        assert_eq!(built.status, Some(1), "{}", built.stderr);
+        let (outcome, detail) = built.panic("packet-agent", "crate::ok");
+        assert_eq!(outcome, PanicJudgment::Unknown, "{detail}");
+        assert!(detail.contains("FixedFunction("), "{detail}");
+        let (verified, text) = verify(&neg, &built.program, &built.json);
+        assert_eq!(verified, Some(1), "{text}");
+    }
+}
+
+#[test]
+fn if_valid_all_twelve_everyday_bodies_and_clause_matrix() {
+    let consumer = Consumer::new("if-valid-everyday");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    let pairs = [
+        "wrap", "checked", "sat", "rot", "ones", "lead", "min", "get", "for", "range", "fold",
+        "first",
+    ];
+    let mut roots = Vec::new();
+    for name in pairs {
+        roots.push(json!({
+            "path": format!("crate::v_{name}"),
+            "effects": [],
+            "allocation": {"kind": "unlimited"},
+            "clauses": [{"kind": "no-panic-if-valid"}, {"kind": "requires", "text": "n > 0"}]
+        }));
+        roots.push(json!({
+            "path": format!("crate::a_{name}"),
+            "effects": [],
+            "allocation": {"kind": "unlimited"},
+            "clauses": [{"kind": "no-panic"}]
+        }));
+    }
+    roots.push(json!({
+        "path": "crate::with_clauses",
+        "effects": [],
+        "allocation": {"kind": "none-static-only"},
+        "clauses": [
+            {"kind": "no-block"},
+            {"kind": "deterministic"},
+            {"kind": "no-panic-if-valid"},
+            {"kind": "requires", "text": "n > 0"},
+            {"kind": "ensures", "text": "| r | r > 0"}
+        ]
+    }));
+    roots.push(json!({
+        "path": "crate::tracked",
+        "effects": [],
+        "allocation": {"kind": "unlimited"},
+        "clauses": [{"kind": "no-panic-if-valid"}, {"kind": "requires", "text": "n > 0"}]
+    }));
+    inventory["targets"][0]["roots"] = json!(roots);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        #![deny(warnings)]
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        macro_rules! pair { ($($a:ident $b:ident ($($p:ident: $t:ty),*) $body:block)*) => { $(
+            #[contract(effects(), requires(n > 0), no_panic(if_valid))] fn $a($($p: $t),*) -> u32 $body
+            #[contract(effects(), no_panic)] fn $b($($p: $t),*) -> u32 $body
+        )* } }
+        pair! {
+            v_wrap a_wrap (n: u32) { n.wrapping_add(7) }
+            v_checked a_checked (n: u32) { n.checked_add(7).unwrap_or(0) }
+            v_sat a_sat (n: u32) { n.saturating_add(7) }
+            v_rot a_rot (n: u32) { n.rotate_left(3) }
+            v_ones a_ones (n: u32) { n.count_ones() }
+            v_lead a_lead (n: u32) { n.leading_zeros() }
+            v_min a_min (n: u32) { n.min(9) }
+            v_get a_get (xs: &[u32], n: u32) { xs.get(n as usize).copied().unwrap_or(0) }
+            v_for a_for (xs: &[u32], n: u32) { let mut s = n; for x in xs { s ^= x; } s }
+            v_range a_range (n: u32) { let mut s = n; for x in 0..n { s ^= x; } s }
+            v_fold a_fold (xs: &[u32], n: u32) { xs.iter().fold(n, |a, b| a ^ b) }
+            v_first a_first (xs: &[u32], n: u32) { xs.first().map_or(n, |x| x ^ n) }
+        }
+
+        #[contract(effects(), no_alloc(static), no_block, deterministic, requires(n > 0), ensures(|r| r > 0), no_panic(if_valid))]
+        fn with_clauses(n: u32) -> u32 { n }
+
+        #[track_caller]
+        #[contract(effects(), requires(n > 0), no_panic(if_valid))]
+        fn tracked(n: u32) -> u32 { n }
+
+        fn main() {
+            let n = black_box(3);
+            let xs = black_box(&[1u32, 2, 3][..]);
+            black_box(
+                v_wrap(n) ^ a_wrap(n) ^ v_checked(n) ^ a_checked(n) ^ v_sat(n) ^ a_sat(n)
+                ^ v_rot(n) ^ a_rot(n) ^ v_ones(n) ^ a_ones(n) ^ v_lead(n) ^ a_lead(n)
+                ^ v_min(n) ^ a_min(n) ^ v_get(xs, n) ^ a_get(xs, n) ^ v_for(xs, n) ^ a_for(xs, n)
+                ^ v_range(n) ^ a_range(n) ^ v_fold(xs, n) ^ a_fold(xs, n) ^ v_first(xs, n) ^ a_first(xs, n)
+                ^ with_clauses(n) ^ tracked(n)
+            );
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "everyday.json").run(&consumer);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    for name in pairs {
+        let (v_out, v_det) = built.panic("packet-agent", &format!("crate::v_{name}"));
+        assert_eq!(v_out, PanicJudgment::Conditional, "v_{name} {v_det}");
+        let (a_out, a_det) = built.panic("packet-agent", &format!("crate::a_{name}"));
+        assert_eq!(a_out, PanicJudgment::Pass, "a_{name} {a_det}");
+    }
+    for path in ["crate::with_clauses", "crate::tracked"] {
+        let (out, det) = built.panic("packet-agent", path);
+        assert_eq!(out, PanicJudgment::Conditional, "{path} {det}");
+    }
+}

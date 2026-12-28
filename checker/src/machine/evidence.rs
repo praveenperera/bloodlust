@@ -337,22 +337,17 @@ impl<'data> Artifact<'data> {
                             unknown(GapReason::SharedGuard)
                         }
                         InputGuard::Ready { witness } => {
-                            let Some(range) = self.image.entry_range(entry.address) else {
-                                return EntryPanic {
-                                    package: entry.package.clone(),
-                                    target: entry.target.clone(),
-                                    entry: entry.name.clone(),
-                                    answer: unknown(GapReason::EntryRange).0,
-                                    code: BTreeSet::new(),
-                                };
-                            };
-                            PanicReader::new(&self.image, &self.panic_starts).if_valid(
-                                range,
-                                entry.adapter,
-                                input.failure,
-                                input.requires.clone(),
-                                witness.clone(),
-                            )
+                            match self.image.entry_range(entry.address) {
+                                None => unknown(GapReason::EntryRange),
+                                Some(range) => PanicReader::new(&self.image, &self.panic_starts)
+                                    .if_valid(
+                                        range,
+                                        entry.adapter,
+                                        input.failure,
+                                        input.requires.clone(),
+                                        witness.clone(),
+                                    ),
+                            }
                         }
                     },
                 };

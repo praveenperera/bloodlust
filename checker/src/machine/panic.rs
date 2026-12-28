@@ -455,6 +455,9 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 .expect("above the return address");
         }
         let mut walk = Walk::from_state(self.image, start, MAX_FUNCTION, entry);
+        if let Some(excluded) = &self.excluded {
+            walk.forbid_entry(excluded.range.clone());
+        }
         while let Some(end) = walk.advance() {
             match end {
                 Ok(end) => self.end(start, &mut found, &mut walk, end),
@@ -1052,5 +1055,137 @@ mod tests {
         assert_eq!(small, first);
         assert!(matches!(&large.0, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Limit));
         assert_eq!(large, last);
+    }
+
+    #[test]
+    fn if_valid_address_rules_and_ranges() {
+        let req: super::Predicate = "n > 0".parse().unwrap();
+        let wit: super::InputExample = "(n = 1)".parse().unwrap();
+        let starts = BTreeMap::new();
+
+        // 1. jump inside range + failure from inside range -> conditional
+        #[rustfmt::skip]
+        let ok = framed(&[
+            0x74, 0x02,       // 0: je 4
+            0xeb, 0x03,       // 2: jmp 7 (failure)
+            0xeb, 0x00,       // 4: jmp 6 (inside range)
+            0xc3,             // 6: ret
+            0x0f, 0x0b,       // 7: ud2 (failure)
+        ], [(0, 7), (7, 9)]);
+        assert_eq!(ok.entry_range(0), Some(0..7));
+        let (ans, _) =
+            PanicReader::new(&ok, &starts).if_valid(0..7, None, 7, req.clone(), wit.clone());
+        assert!(matches!(ans, PanicAnswer::Conditional { .. }), "{ans:?}");
+
+        // 2. failure reached from outside range (tail jump to helper, then jmp failure) -> Reentry
+        #[rustfmt::skip]
+        let out_fail = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0xeb, 0x00,       // 3: jmp 5 (failure)
+            0x0f, 0x0b,       // 5: ud2 (failure)
+        ], [(0, 3), (3, 5), (5, 7)]);
+        let (ans, _) =
+            PanicReader::new(&out_fail, &starts).if_valid(0..3, None, 5, req.clone(), wit.clone());
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 3. call into range from outside -> Reentry
+        #[rustfmt::skip]
+        let call_out = framed(&[
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3,       // 0: push rax; call 8; pop rax; ret
+            0x50, 0xe8, 0xf2, 0xff, 0xff, 0xff, 0x58, 0xc3, // 8: push rax; call 0; pop rax; ret
+        ], [(0, 8), (8, 16)]);
+        let (ans, _) = PanicReader::new(&call_out, &starts).if_valid(
+            0..8,
+            None,
+            100,
+            req.clone(),
+            wit.clone(),
+        );
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 4. call into range from inside -> Reentry
+        #[rustfmt::skip]
+        let call_in = framed(&[
+            0x50, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0x58, 0xc3, // 0: push rax; call 0; pop rax; ret
+        ], [(0, 8)]);
+        let (ans, _) =
+            PanicReader::new(&call_in, &starts).if_valid(0..8, None, 100, req.clone(), wit.clone());
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 5a. unconditional jmp into range from outside -> Reentry
+        #[rustfmt::skip]
+        let jmp_out = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0xeb, 0xfb,       // 3: jmp 0 (entry)
+        ], [(0, 3), (3, 5)]);
+        let (ans, _) =
+            PanicReader::new(&jmp_out, &starts).if_valid(0..3, None, 100, req.clone(), wit.clone());
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 5b. conditional jcc into range from outside -> Reentry
+        #[rustfmt::skip]
+        let jcc_out = framed(&[
+            0xeb, 0x01,       // 0: jmp 3 (helper)
+            0xc3,             // 2: ret
+            0x74, 0xfb,       // 3: je 0 (entry)
+            0xc3,             // 5: ret
+        ], [(0, 3), (3, 6)]);
+        let (ans, _) =
+            PanicReader::new(&jcc_out, &starts).if_valid(0..3, None, 100, req.clone(), wit.clone());
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 6. transfer to stack adapter -> Reentry
+        #[rustfmt::skip]
+        let to_adapter = framed(&[
+            0x50, 0xe8, 2, 0, 0, 0, 0x58, 0xc3, // 0: push rax; call 8 (adapter); pop rax; ret
+            0xc3,                               // 8: ret
+        ], [(0, 8), (8, 9)]);
+        let (ans, _) = PanicReader::new(&to_adapter, &starts).if_valid(
+            0..8,
+            Some(8),
+            100,
+            req.clone(),
+            wit.clone(),
+        );
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 7. straight-line fallthrough across range border -> Reentry
+        #[rustfmt::skip]
+        let fallthrough = framed(&[
+            0x90, 0x90,       // 0: nop; nop (falls through into 2!)
+            0xeb, 0xfc,       // 2: jmp 0 (helper)
+            0xc3,             // 4: ret
+        ], [(0, 2), (2, 5)]);
+        let (ans, _) = PanicReader::new(&fallthrough, &starts).if_valid(2..5, None, 100, req, wit);
+        assert!(
+            matches!(&ans, PanicAnswer::Unknown(g) if g.reason == GapReason::Reentry),
+            "{ans:?}"
+        );
+
+        // 8. no exact range and overlapping ranges
+        let no_exact = framed(&[0x90, 0xc3], [(0, 2)]);
+        assert_eq!(no_exact.entry_range(1), None);
+        let overlap = framed(&[0x90, 0xc3], [(0, 2), (1, 2)]);
+        assert_eq!(overlap.entry_range(0), None);
     }
 }
