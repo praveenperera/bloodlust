@@ -575,3 +575,28 @@ pub async fn finished_in_helper() {
     complete();
     std::future::pending::<()>().await;
 }
+
+pub fn collect_bytes(v: Vec<u8>) -> Vec<Up> {
+    fn open(_: u8) -> Up {
+        up()
+    }
+    v.into_iter().map(open).collect()
+}
+
+pub fn collect_ids(v: Vec<u32>) -> Vec<Up> {
+    v.into_iter().map(|_| up()).collect()
+}
+
+pub fn collect_names(v: Vec<String>) -> Vec<Up> {
+    fn open(name: String) -> Up {
+        Up {
+            rows: name.into_bytes(),
+            duty: Duty::new(),
+        }
+    }
+    v.into_iter().map(open).collect()
+}
+
+pub fn collect_aligned(v: Vec<(usize, usize, usize, usize)>) -> Vec<Up> {
+    v.into_iter().map(|_| up()).collect()
+}

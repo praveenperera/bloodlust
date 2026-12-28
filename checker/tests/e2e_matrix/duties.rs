@@ -351,7 +351,6 @@ fn constant_borrows_end_or_keep_the_storage() {
         pub const NESTED: ((&Up, Option<Up>), usize) = ((&made(), None), 1);
         pub struct Pair { pub a: &'static Up, pub b: Option<Up> }
         pub const STRUCT: Pair = Pair { a: &made(), b: None };
-        pub const OBJECT: &'static dyn std::any::Any = &made();
         pub const CAST: *const () = &made() as *const Up as *const ();
         pub const TAIL: &Up = { let _n = 42; &made() };
         pub const FROM_A: &Up = &A;
@@ -366,7 +365,6 @@ fn constant_borrows_end_or_keep_the_storage() {
             ("::FIELD", "BL103"),
             ("::NESTED", "BL103"),
             ("::STRUCT", "BL103"),
-            ("::OBJECT", "BL103"),
             ("::CAST", "BL103"),
             ("::TAIL", "BL103"),
             ("::FROM_A", "BL103"),
@@ -1077,6 +1075,146 @@ fn raw_writes_reach_the_outermost_union() {
             ("::result", "BL202"),
             ("::output", "BL202"),
             ("::both", "BL202"),
+        ],
+    );
+}
+
+#[test]
+fn constant_trait_object_keeps_an_owner_and_exposes_its_destructor() {
+    let project = Consumer::new("constant-object");
+    project.write(
+        "static-matrix/duties/src/lib.rs",
+        "pub const OBJECT: &'static dyn std::any::Any = &bl::linear::Duty::new();",
+    );
+    let checked = project.check(DUTIES, Profile::Dev);
+    assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+    let findings = checked.result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(findings.len(), 2, "{}", checked.stderr);
+    for finding in findings {
+        assert_eq!(finding["function"], "matrix_duties::OBJECT");
+    }
+    assert!(findings.iter().any(|loss| fate(loss) == Fate::Escaped));
+    assert!(findings.iter().any(|loss| fate(loss) == Fate::Dropped));
+}
+
+#[test]
+fn constants_select_only_the_stored_functions() {
+    const ITEMS: &str = r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn lost<T: Make>() { std::mem::forget(T::NEW) }
+        fn keep() {}
+        pub struct Ops<T>(T);
+    "#;
+    let project = Consumer::new("constant-select");
+    // even without a use, the pointer leaves the crate
+    check_losses(
+        &project,
+        &format!(
+            "{ITEMS} pub const F: fn() = if size_of::<Up>() > 0 {{ lost::<Up> }} else {{ keep }};"
+        ),
+        &[("lost::<matrix_duties::Up>", "BL103")],
+    );
+    for (ty, body) in [
+        ("fn()", "PICK"),
+        ("*const ()", "{ let f: fn() = PICK; f as *const () }"),
+        ("[fn(); 2]", "[keep, PICK]"),
+        ("fn()", "Self::INNER"),
+        ("fn()", "const { PICK }"),
+    ] {
+        let item = if body.starts_with("const ") {
+            format!("pub fn get<T: Make>() -> {ty} {{ {body} }}")
+        } else {
+            let inner = if body == "Self::INNER" {
+                "const INNER: fn() = PICK;"
+            } else {
+                ""
+            };
+            format!(
+                "impl<T: Make> Ops<T> {{ {inner} pub const CODE: {ty} = {body}; }}
+                pub fn get<T: Make>() -> {ty} {{ Ops::<T>::CODE }}"
+            )
+        };
+        let selection = "if size_of::<T>() == size_of::<Up>() { lost::<T> } else { keep }";
+        let source = format!("{ITEMS} {}", item.replace("PICK", selection));
+        let used = format!("{source} pub fn chosen() -> {ty} {{ get::<Up>() }}");
+        check_findings(&project, &used, &[("lost::<matrix_duties::Up>", "BL103")]);
+        check_findings(&project, &used.replace(" == ", " != "), &[]);
+        let checked = check_findings(&project, &source, &[]);
+        let open = checked.result["report"]["obligations"]["open"]
+            .as_array()
+            .unwrap();
+        assert!(
+            open.iter()
+                .any(|item| item["function"] == "matrix_duties::get"
+                    && item["operations"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|op| op == "call of matrix_duties::lost::<T>")),
+            "{body}: {open:?}"
+        );
+    }
+}
+
+#[test]
+fn collecting_into_a_vector_keeps_the_selected_review() {
+    check_losses(
+        &Consumer::new("collect-owners"),
+        r#"
+        type Pair = (usize, usize);
+        fn open<T>(_: T) -> Up { made() }
+        pub fn bytes(v: Vec<u8>) -> Vec<Up> { v.into_iter().map(|_| made()).collect() }
+        pub fn ids(v: Vec<u32>) -> Vec<Up> { v.into_iter().map(open).collect() }
+        pub fn strings(v: Vec<String>) -> Vec<Up> { v.into_iter().map(|_| made()).collect() }
+        pub fn pairs(v: Vec<Pair>) -> Vec<Up> { v.into_iter().map(open).collect() }
+        pub fn closure(v: Vec<Pair>) -> Vec<Up> { v.into_iter().map(|_| made()).collect() }
+        pub fn fold(v: Vec<Pair>) -> Vec<Up> { v.into_iter().filter_map(|_| Some(made())).collect() }
+        pub fn owners(v: Vec<Up>) -> Vec<(u8, Up)> { v.into_iter().map(|u| (1, u)).collect() }
+    "#,
+        &[],
+    );
+}
+
+#[test]
+fn collecting_into_a_vector_checks_the_callers_code() {
+    let project = Consumer::new("collect-callbacks");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub fn leaking<T>(v: Vec<(usize, usize)>, new: fn() -> T) -> Vec<T> {
+            v.into_iter().map(|_| { std::mem::forget(new()); new() }).collect()
+        }
+    "#,
+    );
+    check_findings(
+        &project,
+        r#"
+        type Pair = (usize, usize);
+        pub fn discard(v: Vec<Pair>) -> Vec<Up> {
+            v.into_iter().map(|_| { std::mem::forget(made()); made() }).collect()
+        }
+        pub unsafe fn overwrite(v: Vec<Pair>, p: *mut Up) -> Vec<Up> {
+            v.into_iter().map(|_| { unsafe { p.write(made()) }; made() }).collect()
+        }
+        pub fn through_helper(v: Vec<Pair>) -> Vec<Up> { matrix_helper::leaking(v, made) }
+        pub struct Adapter<I>(I);
+        impl<I: Iterator<Item=Pair>> Iterator for Adapter<I> {
+            type Item = Up;
+            fn next(&mut self) -> Option<Up> { std::mem::forget(made()); self.0.next().map(|_| made()) }
+        }
+        pub fn custom(v: Vec<Pair>) -> Vec<Up> { Adapter(v.into_iter()).collect() }
+        pub fn into_raw(v: Vec<Box<Up>>) -> Vec<*mut Up> { v.into_iter().map(Box::into_raw).collect() }
+    "#,
+        &[
+            ("::discard::", "BL103"),
+            ("::overwrite::", "BL201"),
+            ("::through_helper", "BL201"),
+            ("Iterator>::next", "BL103"),
+            ("::into_raw", "BL103"),
+            ("::into_raw", "BL201"),
         ],
     );
 }

@@ -163,6 +163,16 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     ("alloc::vec::Vec::extend_desugared", Summary::Keeps),
     ("alloc::vec::Vec::extend_trusted", Summary::Keeps),
     ("alloc::vec::Vec::extend_trusted::{0}", Summary::Keeps),
+    // each yielded item is written once and counted in the new length. The guard is disarmed
+    // only after the last item, both in the indexed loop and in the fold
+    (
+        "<_ as alloc::vec::in_place_collect::SpecInPlaceCollect>::collect_in_place",
+        Summary::Keeps,
+    ),
+    (
+        "alloc::vec::in_place_collect::write_in_place_with_drop::{0}",
+        Summary::Keeps,
+    ),
     (
         "<alloc::vec::Vec as core::iter::traits::collect::IntoIterator>::into_iter",
         Summary::Keeps,
@@ -273,6 +283,9 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
     // the destructor of a box frees only the storage, after the content has ended
     ("core::intrinsics::align_of_val", Summary::Keeps),
     ("core::intrinsics::size_of_val", Summary::Keeps),
+    // the distance between addresses does not depend on their contents
+    ("core::intrinsics::ptr_offset_from", Summary::Keeps),
+    ("core::intrinsics::ptr_offset_from_unsigned", Summary::Keeps),
     // a flush error still owns the writer, and success takes it apart
     (
         "alloc::io::buffered::bufwriter::BufWriter::into_inner",
@@ -391,6 +404,10 @@ pub fn check_unsafe_calls(tcx: TyCtxt<'_>) {
         assert_eq!(counts.remove(path), Some(expected), "{path}");
         assert!(!SUMMARIES.iter().any(|(key, _)| *key == path), "{path}");
     }
+    assert_eq!(
+        counts.get("<_ as alloc::vec::in_place_collect::SpecInPlaceCollect>::collect_in_place"),
+        Some(&2)
+    );
 
     // the default is unknown even for operations outside this inventory
     let expected = [

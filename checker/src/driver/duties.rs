@@ -31,9 +31,10 @@ use bloodlust_checker::{
 use rustc_hir::def::{DefKind, Res};
 use rustc_middle::{
     mir::{
-        AggregateKind, Body, CastKind, Const, ConstOperand, Local, Location, NonDivergingIntrinsic,
-        Operand, Place, ProjectionElem, Rvalue, SourceScope, Statement, StatementKind, Terminator,
-        TerminatorKind, visit::Visitor,
+        AggregateKind, Body, CastKind, Const, ConstOperand, ConstValue, Local, Location,
+        NonDivergingIntrinsic, Operand, Place, ProjectionElem, Rvalue, SourceScope, Statement,
+        StatementKind, Terminator, TerminatorKind, UnevaluatedConst, interpret::GlobalId,
+        visit::Visitor,
     },
     ty::{
         self, GenericArgs, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TypeFoldable,
@@ -400,6 +401,8 @@ impl<'tcx> DutyWalk<'tcx> {
 struct BodyWalk<'a, 'tcx> {
     walk: &'a mut DutyWalk<'tcx>,
     visit: Visit<'tcx>,
+    /// Only the pointers in the result can run after an initializer has finished
+    evaluated: Option<ConstValue>,
     transfers: Vec<Transfer>,
     losses: Vec<Loss>,
     /// A scope can belong to blocks that unwind and to others, and only the others lose anything
@@ -441,9 +444,28 @@ struct Point {
 
 impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     fn new(walk: &'a mut DutyWalk<'tcx>, visit: Visit<'tcx>) -> Self {
+        let tcx = walk.tcx;
+        let instance = visit.instance;
+        let evaluated = match instance.def {
+            InstanceKind::Item(id)
+                if matches!(
+                    tcx.def_kind(id),
+                    DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+                ) =>
+            {
+                let env = walk.walker.env(visit.context);
+                let global = GlobalId {
+                    instance,
+                    promoted: None,
+                };
+                tcx.const_eval_global_id(env, global, tcx.def_span(id)).ok()
+            }
+            _ => None,
+        };
         Self {
             walk,
             visit,
+            evaluated,
             transfers: Vec::new(),
             losses: Vec::new(),
             scopes: HashMap::new(),
@@ -485,6 +507,17 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return;
         };
         self.hidden_owner(id, &body);
+        if let Some(result) = self.evaluated {
+            let ty = body.return_ty();
+            let raw = Const::Unevaluated(UnevaluatedConst::new(id, self.visit.instance.args), ty);
+            self.follow_stored_code(
+                Some(Const::Val(result, ty)),
+                raw,
+                self.caller(),
+                Passage::Same,
+                body.span,
+            );
+        }
         self.body(&body);
     }
 
@@ -891,6 +924,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         let context = self.visit.context;
         match coercion {
             PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_) => {
+                // constant evaluation cannot call a function pointer. With open parameters
+                // the result may still select any of the casts
+                if self.evaluated.is_some() {
+                    return;
+                }
                 match self.instantiate(source) {
                     Some(source) => {
                         let callee = self.walk.walker.reified(context, source);
@@ -1071,12 +1109,23 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if !selects && !self.asks(raw.ty(), View::Names) {
             return;
         }
+        self.follow_stored_code(value, raw, caller, passage, span);
+    }
+
+    /// The review of a library operation covers the code that its constants select
+    fn follow_stored_code(
+        &mut self,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+        caller: Caller,
+        passage: Passage,
+        span: Span,
+    ) {
         let point = Point {
             site: self.walk.walker.locate(span, Operation::Constant(raw.ty())),
             origin: None,
             passage,
         };
-        // a review of a library operation includes the helpers that the library selects itself
         let caller = match raw {
             Const::Unevaluated(value, _) if self.walk.walker.rules.is_standard(value.def) => caller,
             _ => caller.checked(),
