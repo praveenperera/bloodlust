@@ -577,11 +577,15 @@ LLVM's frame sizes are never used as a bound. They leave out the space below the
 
 ### Find the start of a panic
 
-For `no_panic`, the table of the executable also has the addresses of four functions that start or resume every Rust panic: the compiler items `panic_fmt` and the panic handler, and `panic_with_hook` and `rust_panic` of the reviewed standard library. The driver takes them from the compiler, so a function of the program with one of these names changes nothing, and stripping only removes names from the output.
+For `no_panic`, the table of the executable also has the addresses of four functions that start or resume every Rust panic: the compiler items `panic_fmt` and the panic handler, and `panic_with_hook` and `rust_panic` of the reviewed standard library. The driver takes them from the compiler, so a function of the program with one of these names changes nothing. Stripping symbols leaves these addresses in place.
 
 **A pass does not rely on these addresses.** A panic ends in the unwinder, the panic hook, an abort or a trap. The reader knows none of them, so a panic that starts in another way, or a table with wrong addresses, leaves the answer unknown. The addresses only turn an unknown answer into a finding.
 
-The reader keeps a summary of each function. It records whether the function can return and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. When the reader loses track of a path that could return, it reports the gap and looks for panics both inside the function and after the call.
+The reader keeps a summary of each function. It records whether it saw a return, could only assume one because of a gap, or found no way back. It also records which registers the function gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack.
+
+After an assumed return, the next bytes could belong to another function. The reader stops at the end of the range in the unwind table (`.eh_frame`). If the table has no range for the call, the reader uses the size of the function in the symbol table. With neither range, the search stops at the call but the function can still return. When the call ends a known range, there is no return on that path.
+
+A call or jump inside the range can lead to another function. The reader follows the target and uses its range if known. A return reached by a tail jump on this path is still an assumed return. The gap always rules out a pass. The reader reports a gap in the callee before a gap that follows from it in the caller. For example, a system call in the callee can leave the reader unable to follow the caller's stack pointer.
 
 Each entry starts with empty summaries and its own limit of 1,000,000 blocks. The reader charges a visit when it finishes. At the limit it starts no more visits. Up to 128 visits already in progress can finish, each with a limit of 20,000 blocks. A visit that cannot start leaves a gap.
 

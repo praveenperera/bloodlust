@@ -5,6 +5,7 @@ use std::{
     ops::Range,
 };
 
+use gimli::{BaseAddresses, CieOrFde, EhFrame, UnwindSection};
 use object::{
     LittleEndian, elf,
     read::elf::{FileHeader, ProgramHeader, Rela, SectionHeader, SectionTable, Sym},
@@ -95,6 +96,8 @@ pub struct Image<'data> {
     /// Ways for a library function to call back into this program
     pub callbacks: Callbacks,
     functions: BTreeMap<u64, Function>,
+    /// Ends of code ranges from the unwind table, even when symbols are stripped
+    frames: BTreeMap<u64, u64>,
     stack_records: BTreeMap<u64, u64>,
     jump_tables: BTreeMap<u64, u64>,
     /// Position and size of the section with the entry tables
@@ -195,6 +198,7 @@ impl<'data> Image<'data> {
             relocations: relocations(&sections, data)?,
             callbacks: callbacks(&sections, data)?,
             functions: functions(&sections, data)?,
+            frames: BTreeMap::new(),
             stack_records: BTreeMap::new(),
             jump_tables: BTreeMap::new(),
             entries: None,
@@ -213,6 +217,11 @@ impl<'data> Image<'data> {
                 let range = start..start.saturating_add(section.sh_size(LE));
                 if image.entries.replace(range).is_some() {
                     return Err(ImageError::Invalid("two sections with entries".into()));
+                }
+            } else if name == b".eh_frame" {
+                // these ranges only help find more panics after a gap
+                if let Ok(bytes) = section.data(LE, data) {
+                    image.frames = frames(section.sh_addr(LE), bytes).unwrap_or_default();
                 }
             } else if name == b".stack_sizes" {
                 image.stack_records = stack_records(section.data(LE, data)?)?;
@@ -315,6 +324,18 @@ impl<'data> Image<'data> {
         (address - start < function.size).then_some(&function.name)
     }
 
+    /// End of the unwind range, or of the function symbol when unwind tables are off
+    pub fn code_end(&self, address: u64) -> Option<u64> {
+        if let Some((_, &end)) = self.frames.range(..=address).next_back()
+            && address < end
+        {
+            return Some(end);
+        }
+        let (start, function) = self.functions.range(..=address).next_back()?;
+        let end = start.checked_add(function.size)?;
+        (address < end).then_some(end)
+    }
+
     /// Frame size that LLVM recorded for a function
     pub fn stack_record(&self, function: u64) -> Option<u64> {
         self.stack_records.get(&function).copied()
@@ -324,6 +345,21 @@ impl<'data> Image<'data> {
     pub fn jump_table(&self, address: u64) -> Option<u64> {
         self.jump_tables.get(&address).copied()
     }
+}
+
+fn frames(address: u64, bytes: &[u8]) -> gimli::Result<BTreeMap<u64, u64>> {
+    let bases = BaseAddresses::default().set_eh_frame(address);
+    let mut section = EhFrame::new(bytes, gimli::LittleEndian);
+    section.set_address_size(8);
+    let mut entries = section.entries(&bases);
+    let mut ranges = BTreeMap::new();
+    while let Some(entry) = entries.next()? {
+        if let CieOrFde::Fde(partial) = entry {
+            let frame = partial.parse(EhFrame::cie_from_offset)?;
+            ranges.insert(frame.initial_address(), frame.end_address());
+        }
+    }
+    Ok(ranges)
 }
 
 fn relocations<'data>(
@@ -471,6 +507,12 @@ fn jump_tables(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
 pub(super) mod test_support {
     use super::{Image, Segment};
 
+    pub fn framed(bytes: &[u8], frames: impl IntoIterator<Item = (u64, u64)>) -> Image<'_> {
+        let mut image = executable(bytes);
+        image.frames.extend(frames);
+        image
+    }
+
     pub fn executable(bytes: &[u8]) -> Image<'_> {
         Image {
             is_fixed: true,
@@ -484,6 +526,7 @@ pub(super) mod test_support {
             relocations: Default::default(),
             callbacks: Default::default(),
             functions: Default::default(),
+            frames: Default::default(),
             stack_records: Default::default(),
             jump_tables: Default::default(),
             entries: None,

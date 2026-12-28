@@ -73,6 +73,7 @@ dependencies = [
  "blake3",
  "cargo_metadata",
  "color-eyre",
+ "gimli",
  "iced-x86",
  "object",
  "rustc-demangle",
