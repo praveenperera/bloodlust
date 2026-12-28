@@ -256,10 +256,21 @@ functions! {
         "mov eax, 0xffffffff", "lea rcx, [eax + 2]", "shl ecx, 3", "lea rax, [rip + {table}]",
         "sub rsp, 8", "call [rax + rcx]", "add rsp, 8", "ret",
     ] (table = sym TABLE);
+    /// Changes the highest bit of an address, which makes it the larger one
+    highest_bit = call_highest_bit: [
+        "movabs rax, 0x8000000000000000", "add rax, rsp", "cmp rax, rsp", "ja 2f",
+        "mov eax, 1", "ret", "2:", "sub rsp, 512", "mov byte ptr [rsp], 1", "add rsp, 512",
+        "mov eax, 1", "ret",
+    ];
+    /// Uses the address as an index, after a comparison that holds for every address in a stack
+    address_as_index = call_address_as_index: [
+        "mov rcx, rsp", "or rcx, 0", "movabs rax, 0x800000000000", "cmp rcx, rax", "jae 2f",
+        "mov rax, -100", "mov byte ptr [rax + rcx], 1", "2:", "mov eax, 1", "ret",
+    ];
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 46] = [
+    let entries: [(&str, measure::Entry); 48] = [
         ("call_16", call_16),
         ("call_64", call_64),
         ("call_256", call_256),
@@ -308,6 +319,8 @@ fn main() {
         ("call_ignores_segment", call_ignores_segment),
         ("call_selects_bit", call_selects_bit),
         ("call_wraps_around", call_wraps_around),
+        ("call_highest_bit", call_highest_bit),
+        ("call_address_as_index", call_address_as_index),
         // a trap on the other stack would end the measurement
         ("call_switched", |n| n),
     ];

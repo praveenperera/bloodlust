@@ -285,6 +285,8 @@ impl<'image, 'data> Machine<'image, 'data> {
             && !matches!(address, Value::Stack(_))
             && parts.base.is_gpr64()
             && parts.index.is_gpr64()
+            // the index can also be the address, and its limits then say nothing about the depth
+            && !state.register(parts.index).is_local()
         {
             let (low, high) = state.limits(&state.register(parts.index));
             let scale = u64::from(parts.scale);
@@ -370,14 +372,21 @@ impl<'image, 'data> Machine<'image, 'data> {
         let Some(places) = self.image.places(&target.address) else {
             return Loaded::Value(state.hidden(&target.address));
         };
+        // a name leads out of this file only when no other place can be read
+        if let &[place] = places
+            && let Some(Word::Import(import)) = self.image.constant(place, size as usize)
+        {
+            return Loaded::Import(import);
+        }
         let mut numbers = Vec::new();
         let mut addresses = Vec::new();
         for &place in places {
             match self.image.constant(place, size as usize) {
                 Some(Word::Number(number)) => numbers.push(number),
                 Some(Word::Address(address)) => addresses.push(address),
-                Some(Word::Import(import)) => return Loaded::Import(import),
-                Some(Word::Unknown) | None => return Loaded::Value(state.hidden(&target.address)),
+                Some(Word::Import(_) | Word::Unknown) | None => {
+                    return Loaded::Value(state.hidden(&target.address));
+                }
             }
         }
         let value = match (numbers.is_empty(), addresses.is_empty()) {

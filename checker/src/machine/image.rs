@@ -413,7 +413,10 @@ fn relocations<'data>(
                 for relocation in relocations {
                     let word = match relocation.r_type(LE, false) {
                         elf::R_X86_64_RELATIVE => Word::Address(relocation.r_addend(LE) as u64),
-                        _ => {
+                        // only these store the address of the name itself
+                        elf::R_X86_64_64 | elf::R_X86_64_GLOB_DAT | elf::R_X86_64_JUMP_SLOT
+                            if relocation.r_addend(LE) == 0 =>
+                        {
                             // the definition can come from another file even when this one has one
                             let import = relocation.symbol(LE, false).and_then(|index| {
                                 let symbol = symbols.symbol(index).ok()?;
@@ -439,6 +442,7 @@ fn relocations<'data>(
                             });
                             import.map_or(Word::Unknown, Word::Import)
                         }
+                        _ => Word::Unknown,
                     };
                     if found.insert(relocation.r_offset(LE), word).is_some() {
                         return Err(ImageError::Invalid("two relocations of one word".into()));

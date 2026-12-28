@@ -84,6 +84,9 @@ fn controls() -> Vec<(&'static str, Expected)> {
         ("library_math_other", import("atan2")),
         ("pointer", Unknown(GapReason::IndirectCall)),
         ("pointer_and_panic", At("7 / unsafe")),
+        ("import_first", Unknown(GapReason::IndirectCall)),
+        ("import_second", Unknown(GapReason::IndirectCall)),
+        ("import_with_offset", Unknown(GapReason::IndirectCall)),
         ("stopped", import("abort")),
         ("illegal", Unknown(GapReason::Trap)),
         ("breakpoint", Unknown(GapReason::Instruction("int3".into()))),
@@ -222,8 +225,10 @@ fn pairs_with_and_without_a_panic() {
     let expected = controls
         .iter()
         .filter(|(_, expected)| matches!(expected, At(_) | Finding));
-    // a failed allocation and a missing capacity cannot be arranged
-    assert_eq!(started, expected.count() - 2);
+    // a failed allocation and a missing capacity cannot be arranged. Two functions panic behind a
+    // call that the reader cannot follow
+    let (not_arranged, behind_a_gap) = (2, 2);
+    assert_eq!(started, expected.count() - not_arranged + behind_a_gap);
 
     thread::scope(|scope| {
         for (index, flags) in BUILDS.iter().enumerate() {

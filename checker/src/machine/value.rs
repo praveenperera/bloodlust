@@ -42,7 +42,10 @@ impl StackAddress {
     /// Moves the address, unless the result is far outside of any stack
     pub fn add(self, bytes: i64) -> Option<Self> {
         let offset = self.offset.checked_add(bytes)?;
-        (offset.abs() <= MAX_OFFSET).then_some(Self { offset, ..self })
+        // the absolute value of the smallest number does not exist
+        (-MAX_OFFSET..=MAX_OFFSET)
+            .contains(&offset)
+            .then_some(Self { offset, ..self })
     }
 
     /// Rounds down to a power of two
