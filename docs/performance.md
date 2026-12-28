@@ -552,7 +552,11 @@ The results for one list differ most. `bump-scope` is 9% faster than the heap wi
 
 Against new lists on the heap with `try_reserve` before each value, the cache keys take the same time. Many lists take about 5% longer in `Scratch`, a known length 1.5 times as long, and one long list 1.8 to 1.9 times.
 
-The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`. A list that keeps its capacity costs almost the same with `try_push` as with `push`.
+The price buys two things. A full buffer is an error instead of an abort, and a single list uses no more than its own bytes. Reserve the space first if you know how many values will come, also when you add them with `try_push`.
+
+With one `try_reserve_exact` before the loop, one long list took 63% less time with `try_push` and 90% less with `try_extend` and an unknown length. 16 lists that grew in turn, with their average length reserved, took 64% and 21% less. For one to three values the call added up to 4 ns with `try_push`. These are 4-byte values on a busy machine, with the program linked in 12 random orders. Repeated runs of the same program were within 3%.
+
+A list that keeps its capacity costs almost the same with `try_push` as with `push`.
 
 ### What changed after 0.3.1
 

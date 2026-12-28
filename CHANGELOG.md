@@ -11,6 +11,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - Expectation files use schema 2, where `clauses` lists `copies`, `steps` and `no-block`. `review --accept` updates a file of schema 1
 - `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
 - Reports use schema 4 with rules version 10. Install the matching checker
+- The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first
 
 ## 0.3.3
 

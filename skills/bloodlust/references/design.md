@@ -245,7 +245,8 @@ fn main() {
 - Treat `ScratchFull` as an ordinary outcome, such as refusing one request. Never continue on the heap, because that breaks `no_alloc`
 - `push`, `extend`, `Vec::with_capacity_in` and `Box::new_in` end the program when the buffer is full. Use `try_push`, `try_extend`, `try_extend_from_slice`, `try_collect` and `try_box`. The checker notes every place that can still end the program
 - `scope_with_limit(bytes)` lends a part of the buffer to one step, so a bad input can't use up the rest
-- Choose the size from `peak()` after your largest input, and keep a test with one byte less. A list that grows with another one behind it moves, and needs room for both copies. Reserve first when you know a bound
+- Choose the size from `peak()` after your largest input on a generous buffer. Never search for the smallest size that works, because a slightly larger one can fail. A list that grows with another one behind it moves, and needs room for both copies
+- Call `try_reserve_exact(count)?` before a loop when you know the count or a good guess. A list with enough room never moves, and long loops get much faster, also `try_extend` with a `filter`. Skip it for lists of one to three values
 - Use `sort_unstable`. `sort` takes a buffer from the heap for long lists
 
 **Proven:** nothing in the buffer outlives it or a `reset`. **Not proven:** that the buffer is large enough.
