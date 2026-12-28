@@ -46,6 +46,17 @@ diff proofs/checker/trusted.txt "$work/trusted" || {
     exit 1
 }
 
+# a defect that no longer fits the code tests nothing, and finding out takes no proof
+patches=(proofs/checker/mutations/*.patch)
+stale=0
+for patch in "${patches[@]}"; do
+    if ! patch --dry-run --quiet --force --fuzz=0 -p1 < "$patch" > /dev/null 2>&1; then
+        echo "error: $patch does not apply" >&2
+        stale=1
+    fi
+done
+[[ "$stale" == 0 ]] || exit 1
+
 # prints the summary line of the prover, which is missing when the code did not even compile
 verify() { # package directory, target directory, threads, log
     # the breadth-first search invariant can exceed the default solver budget
@@ -122,7 +133,6 @@ mutant() { # patch, lane
     fi
 }
 
-patches=(proofs/checker/mutations/*.patch)
 echo "breaking the analysis in ${#patches[@]} ways"
 for ((lane = 0; lane < lanes; lane++)); do
     (
