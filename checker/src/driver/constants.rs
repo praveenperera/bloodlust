@@ -9,7 +9,7 @@ use rustc_middle::{
         interpret::{AllocId, GlobalAlloc, Scalar},
         visit::Visitor,
     },
-    ty::{self, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv},
+    ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TypingEnv},
 };
 use rustc_span::Span;
 
@@ -64,8 +64,16 @@ impl<'tcx> Constants<'tcx> {
     }
 }
 
+/// Code that a constant or a static stores
+pub(in crate::driver) enum StoredCode<'tcx> {
+    Function(Instance<'tcx>),
+    /// Destructor behind a function pointer or in the table of a trait object
+    Destructor(Instance<'tcx>),
+    /// What cannot be followed, as shown to a user
+    Missing(String),
+}
+
 impl<'tcx> Walker<'tcx> {
-    /// A scalar pointer and a pointer in an aggregate must reach the same check
     pub(in crate::driver) fn stored_constant(
         &self,
         context: Context,
@@ -73,6 +81,49 @@ impl<'tcx> Walker<'tcx> {
         raw: Const<'tcx>,
         span: Span,
     ) -> Links<'tcx> {
+        self.links(context, self.stored_code(context, value, raw, span))
+    }
+
+    pub(super) fn allocation(&self, context: Context, first: AllocId) -> Links<'tcx> {
+        self.links(context, self.allocated_code(first))
+    }
+
+    /// Whoever reads the stored pointer can call it and drop what it returns
+    fn links(&self, context: Context, code: Vec<StoredCode<'tcx>>) -> Links<'tcx> {
+        let tcx = self.tcx;
+        let env = self.env(context);
+        let mut links = Vec::new();
+        for code in code {
+            match code {
+                StoredCode::Function(instance) => {
+                    let ty = instance.ty(tcx, env);
+                    let signature = match *ty.kind() {
+                        ty::Closure(_, args) => Some(args.as_closure().sig()),
+                        ty::FnDef(..) | ty::FnPtr(..) => tcx
+                            .try_normalize_erasing_regions(env, ty.unnormalized_fn_sig(tcx))
+                            .ok(),
+                        _ => None,
+                    };
+                    links.extend(self.callback_result(context, signature, Some(instance.def)));
+                    links.push((EdgeKind::Call, Callee::Known(instance)));
+                }
+                StoredCode::Destructor(instance) => {
+                    links.push((EdgeKind::Drop, Callee::Known(instance)));
+                }
+                StoredCode::Missing(operation) => links.push(missing(operation)),
+            }
+        }
+        links
+    }
+
+    /// A scalar pointer and a pointer in an aggregate must reach the same check
+    pub(in crate::driver) fn stored_code(
+        &self,
+        context: Context,
+        value: Option<Const<'tcx>>,
+        raw: Const<'tcx>,
+        span: Span,
+    ) -> Vec<StoredCode<'tcx>> {
         let tcx = self.tcx;
         let env = self.env(context);
         let evaluated = value.and_then(|constant| match constant {
@@ -81,10 +132,10 @@ impl<'tcx> Walker<'tcx> {
         });
         match evaluated {
             Some(ConstValue::Scalar(Scalar::Ptr(ptr, _))) => {
-                self.allocation(context, ptr.provenance.alloc_id())
+                self.allocated_code(ptr.provenance.alloc_id())
             }
             Some(ConstValue::Indirect { alloc_id, .. } | ConstValue::Slice { alloc_id, .. }) => {
-                self.allocation(context, alloc_id)
+                self.allocated_code(alloc_id)
             }
             // no pointer provenance. The interface checks methods and drops separately
             Some(ConstValue::ZeroSized | ConstValue::Scalar(Scalar::Int(_))) => Vec::new(),
@@ -93,21 +144,10 @@ impl<'tcx> Walker<'tcx> {
                 if let Some(value) = value
                     && let Some(targets) = self.constant_returns(context, value)
                 {
-                    let mut links = vec![];
-                    for target in targets {
-                        let signature = tcx
-                            .try_normalize_erasing_regions(
-                                env,
-                                target.ty(tcx, env).unnormalized_fn_sig(tcx),
-                            )
-                            .ok();
-                        links.extend(self.callback_result(context, signature, Some(target.def)));
-                        links.push((EdgeKind::Call, Callee::Known(target)));
-                    }
-                    return links;
+                    return targets.into_iter().map(StoredCode::Function).collect();
                 }
                 if can_hold_code(tcx, env, ty) {
-                    vec![missing(format!("constant {raw} of type {ty}"))]
+                    vec![StoredCode::Missing(format!("constant {raw} of type {ty}"))]
                 } else {
                     Vec::new()
                 }
@@ -116,9 +156,9 @@ impl<'tcx> Walker<'tcx> {
     }
 
     /// Follows provenance rather than interpreting addresses. Statics may refer to each other
-    pub(super) fn allocation(&self, context: Context, first: AllocId) -> Links<'tcx> {
+    fn allocated_code(&self, first: AllocId) -> Vec<StoredCode<'tcx>> {
         let tcx = self.tcx;
-        let mut links = Vec::new();
+        let mut code = Vec::new();
         let mut seen = HashSet::new();
         let mut pending = vec![first];
         while let Some(id) = pending.pop() {
@@ -127,23 +167,12 @@ impl<'tcx> Walker<'tcx> {
             }
             let memory = match tcx.global_alloc(id) {
                 GlobalAlloc::Function { instance } => {
-                    let kind = if matches!(instance.def, InstanceKind::Shim(ShimKind::DropGlue(..)))
-                    {
-                        EdgeKind::Drop
-                    } else {
-                        let env = self.env(context);
-                        let ty = instance.ty(tcx, env);
-                        let signature = match *ty.kind() {
-                            ty::Closure(_, args) => Some(args.as_closure().sig()),
-                            ty::FnDef(..) | ty::FnPtr(..) => tcx
-                                .try_normalize_erasing_regions(env, ty.unnormalized_fn_sig(tcx))
-                                .ok(),
-                            _ => None,
-                        };
-                        links.extend(self.callback_result(context, signature, Some(instance.def)));
-                        EdgeKind::Call
-                    };
-                    links.push((kind, Callee::Known(instance)));
+                    code.push(match instance.def {
+                        InstanceKind::Shim(ShimKind::DropGlue(..)) => {
+                            StoredCode::Destructor(instance)
+                        }
+                        _ => StoredCode::Function(instance),
+                    });
                     continue;
                 }
                 GlobalAlloc::VTable(ty, predicates) => {
@@ -159,11 +188,14 @@ impl<'tcx> Walker<'tcx> {
                 GlobalAlloc::Memory(allocation) => allocation,
                 GlobalAlloc::Static(def) => {
                     if tcx.is_foreign_item(def) {
-                        links.push(missing(format!("static {}", printed_path(tcx, def))));
+                        code.push(StoredCode::Missing(format!(
+                            "static {}",
+                            printed_path(tcx, def)
+                        )));
                         continue;
                     }
                     let Ok(memory) = tcx.eval_static_initializer(def) else {
-                        links.push(missing(format!(
+                        code.push(StoredCode::Missing(format!(
                             "initializer of {}",
                             printed_path(tcx, def)
                         )));
@@ -175,7 +207,7 @@ impl<'tcx> Walker<'tcx> {
                         if matches!(tcx.def_kind(def), DefKind::Static { nested: true, .. })
                             || can_hold_code(tcx, env, ty::Instance::mono(tcx, def).ty(tcx, env))
                         {
-                            links.push(missing(format!(
+                            code.push(StoredCode::Missing(format!(
                                 "mutable static {}",
                                 printed_path(tcx, def)
                             )));
@@ -193,7 +225,7 @@ impl<'tcx> Walker<'tcx> {
                     .map(|p| p.alloc_id()),
             );
         }
-        links
+        code
     }
 
     /// A recipient can discard or replace the result of a pointer or vtable call

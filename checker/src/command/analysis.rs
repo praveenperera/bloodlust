@@ -23,7 +23,7 @@ use super::{
     unit::{Requests, UnitOptions},
 };
 use crate::{
-    policy::{FeatureSet, PackageName, Profile, Target, TargetKind},
+    policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
     report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
 
@@ -163,6 +163,7 @@ pub(super) fn analyze(
             target: unit.target.clone(),
             host: toolchain.pin.host.clone(),
             profile: selection.profile,
+            must_finish: unit.must_finish.clone(),
         })
         .collect::<Vec<_>>();
     let batch = if requests.len() == 1 {
@@ -326,11 +327,18 @@ pub(super) fn analyze(
     Ok(analysis)
 }
 
+fn join(names: &BTreeSet<MustFinish>) -> String {
+    let names = names.iter().map(|name| name.path()).collect::<Vec<_>>();
+
+    format!("[{}]", names.join(", "))
+}
+
 fn read_report(
     request: DriverRequest,
     features: FeatureSet,
     toolchain: &Toolchain,
 ) -> Result<DriverReport, AnalysisError> {
+    let must_finish = request.must_finish;
     let report_path = request.report_path;
     let content = match fs::read(&report_path) {
         Ok(content) => content,
@@ -355,6 +363,18 @@ fn read_report(
         profile: request.profile,
     };
     verify_identity(&expected, report.build())?;
+    let followed = report
+        .obligations()
+        .map(|obligations| obligations.watch().must_finish().clone())
+        .unwrap_or_default();
+    if followed != must_finish {
+        return Err(AnalysisError::ForeignReport {
+            field: "must-finish types",
+            expected: join(&must_finish),
+            found: join(&followed),
+        });
+    }
+
     Ok(report)
 }
 

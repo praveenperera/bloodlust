@@ -149,6 +149,20 @@ This protocol needs no unsafe code and no panicking destructor. [`tests/linear_u
 
 [`tests/linear_duty.rs`](../tests/linear_duty.rs) runs all of this, also under Miri.
 
+The driver looks for lost values in the whole crate, in `checker/src/driver/duties.rs` and `checker/src/graph/duty.rs`. This walk is separate from the one of the contracts.
+
+| Decision | Reason |
+|---|---|
+| The result is a field of the report and never a root | A root is a promise in the source. Nobody wrote one here |
+| It exists only when an expression of the crate has a type that leads to a `Duty`, or the manifest asks for another type | `linear` is a default feature, so most crates that can name a `Duty` never use one. They get no output and no walk |
+| The type is found by its definition in the verified runtime, with its one destructor that is not generic | Any crate can spell a type `Duty` |
+| Every function of the crate is a start, also one that nothing calls | A loss is a mistake where it is written. A library has callers that the check cannot see |
+| A state is a function with the moment in which it runs, `Normal` or `Unwinding` | A duty stays silent while the thread unwinds. A caught panic returns to the moment of the caller, and a new thread starts in `Normal` |
+| A drop of a type counts, whatever its value is | The compiler has no proof that a vector is empty. `drain`, `Queue` and destructuring have no such drop |
+| Library code is followed like other code, and raw memory in it is unknown until somebody read the operation | [`library.rs`](../checker/src/driver/duties/library.rs) lists the reviewed ones. The review ends where a closure or a trait method of the caller runs |
+| A finding points into the crate, with the shortest way to the loss behind it | The last call of the crate is the place to change |
+| Known losses and gaps never hide each other | A gap is not fixed by fixing a loss at the same call |
+
 ## Marker attribute, schema 2
 
 The macro emits a marker only when `BLOODLUST_EMIT_MARKERS` is exactly `1` in its process environment. The driver adds the request path to rustc’s tracked environment inputs of the selected unit. Each invocation has a different request, so Cargo checks that unit again. An ordinary build never contains a marker.
@@ -344,6 +358,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 |---|---|---|
 | `BL101` | The root can use a service it does not declare | 1 |
 | `BL102` | The root has a zero limit and can allocate | 1 |
+| `BL103` | A normal path of the crate can lose a value that must be finished. No root is involved | 1 |
 | `BL104` | The logical copy count exceeds the limit, repeats or overflows | 1 |
 | `BL105` | A cycle can skip every successful step charge | 1 |
 | `BL106` | A call creates a step budget inside a `steps` contract | 1 |
@@ -354,6 +369,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL301` | An expected root was not found | 2 |
 | `BL302` | A root was found that is not in the expectation file | 2 |
 | `BL303` | A root has another policy than the reviewed one | 2 |
+| `BL304` | The crate-wide check follows other types than the reviewed ones, or none | 2 |
 
 | Unknown reasons | Code |
 |---|---|
@@ -364,7 +380,7 @@ An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or
 
 ### Expectation file, schema 2
 
-[`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
+[`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. The optional `must_finish` lists the types of the crate-wide check, and a file with it can have no root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
@@ -453,9 +469,10 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting and variation or only `paths` for copies and steps |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
+| `obligations` | Result of the [crate-wide check](#obligations): `must_finish`, `functions`, `owners`, `findings`, `open` and `outcome`, which is `pass`, `fail` or `no-owner`. Absent when the crate does not ask for it |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
-| `verdict` | `pass` when every root passes, otherwise `fail` |
+| `verdict` | `pass` when every root passes and `obligations` has no finding, otherwise `fail` |
 
 For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 

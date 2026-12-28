@@ -834,7 +834,11 @@ pub(super) fn definitions(book: &RuleBook<'_>) -> impl Iterator<Item = (DefId, S
         .filter(move |def_id| {
             matches!(
                 tcx.def_kind(*def_id),
-                DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Trait
+                DefKind::Fn
+                    | DefKind::AssocFn
+                    | DefKind::Struct
+                    | DefKind::Trait
+                    | DefKind::Closure
             )
         })
         .map(|def_id| (def_id, book.definition_key(def_id)))
@@ -897,6 +901,7 @@ pub fn panics_of_alloc(tcx: TyCtxt<'_>) -> Vec<String> {
     let mut paths = definitions(&book)
         .filter(|(def_id, key)| {
             tcx.crate_name(def_id.krate).as_str() == "alloc"
+                && !tcx.is_closure_like(*def_id)
                 && !book.standard.contains_key(key.as_str())
         })
         .filter_map(|(def_id, key)| book.find_panic(def_id, key))

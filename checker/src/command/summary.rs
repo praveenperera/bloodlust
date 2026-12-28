@@ -5,7 +5,10 @@ use std::fmt::{self, Write};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::analysis::{describe_features, describe_target, profile_name};
+use super::{
+    analysis::{describe_features, describe_target, profile_name},
+    obligations::{self, describe_watch},
+};
 use crate::{
     graph::{
         EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT,
@@ -15,7 +18,8 @@ use crate::{
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
-        InventoryMismatch, Outcome, RootReport, Verdict, Violation, Witness, WitnessStep,
+        InventoryMismatch, ObligationOutcome, Obligations, Outcome, RootReport, Verdict, Violation,
+        Witness, WitnessStep,
     },
     work::Coverage,
 };
@@ -59,6 +63,9 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         writeln!(out, "{label} {}", root.path())?;
         write_root(out, root)?;
     }
+    if let Some(result) = report.obligations() {
+        obligations::write(out, result)?;
+    }
 
     let assumptions = report
         .assumptions()
@@ -92,6 +99,9 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         out,
         "scope: contracts only. Run `cargo build` to check code generation and linking."
     )?;
+    if let Some(result) = report.obligations() {
+        return write_result(out, report, result, violated, undecided);
+    }
     let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
         Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
@@ -101,6 +111,42 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
     }
+}
+
+/// Judges the contracts and the whole crate in one line
+fn write_result(
+    out: &mut String,
+    report: &DriverReport,
+    result: &Obligations,
+    violated: usize,
+    undecided: usize,
+) -> fmt::Result {
+    let roots = report.roots().len();
+    let verdict = match report.verdict() {
+        Verdict::Pass if roots == 0 && result.outcome() == ObligationOutcome::NoOwner => {
+            "nothing was judged"
+        }
+        Verdict::Pass => "pass",
+        Verdict::Fail => "fail",
+    };
+    let contracts = match (roots, violated + undecided) {
+        (0, _) => "no contracts".to_owned(),
+        (1, 0) => "1 contract holds".to_owned(),
+        (_, 0) => format!("all {roots} contracts hold"),
+        _ => format!(
+            "{violated} of {roots} {} violated, {undecided} could not be decided",
+            if roots == 1 { "contract" } else { "contracts" }
+        ),
+    };
+    let places = result.findings().len();
+    let crate_wide = match result.outcome() {
+        ObligationOutcome::Pass => "every value is finished".to_owned(),
+        ObligationOutcome::NoOwner => "no value to finish".to_owned(),
+        ObligationOutcome::Fail if places == 1 => "1 place can lose a value".to_owned(),
+        ObligationOutcome::Fail => format!("{places} places can lose a value"),
+    };
+
+    writeln!(out, "result: {verdict}, {contracts}, {crate_wide}")
 }
 
 fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
@@ -539,11 +585,11 @@ fn short_name(name: &str) -> String {
     name.to_owned()
 }
 
-fn describe_site(site: Option<&SourceLocation>) -> String {
+pub(super) fn describe_site(site: Option<&SourceLocation>) -> String {
     site.map_or_else(|| " in generated code".to_owned(), position)
 }
 
-fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
+pub(super) fn position(SourceLocation { file, line, column }: &SourceLocation) -> String {
     format!(" at {file}:{line}:{column}")
 }
 
@@ -574,6 +620,12 @@ fn write_mismatches(
                 describe_contract(expected),
                 describe_contract(found),
             )?,
+            InventoryMismatch::Watch { expected, found } => writeln!(
+                out,
+                "{code}: the crate-wide check follows other values than the reviewed ones\n  reviewed: {}\n  found:    {}",
+                describe_watch(expected.as_ref()),
+                describe_watch(found.as_ref()),
+            )?,
         }
     }
 
@@ -598,7 +650,7 @@ pub(super) fn describe_contract(contract: &Contract) -> String {
 }
 
 /// Returns the name that a plain enum has in the JSON report
-fn wire_name(value: &impl Serialize) -> String {
+pub(super) fn wire_name(value: &impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(Value::String(name)) => name,
         _ => "unnamed".to_owned(),

@@ -6,6 +6,7 @@ use cargo_metadata::{
     CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
     semver::Version,
 };
+use serde::Deserialize;
 use thiserror::Error;
 
 use super::{
@@ -16,8 +17,8 @@ use super::{
     toolchain::Toolchain,
 };
 use crate::policy::{
-    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Target, TargetKind,
-    TargetName,
+    DuplicateFeature, FeatureName, FeatureSet, InvalidValue, MustFinish, PackageName, Target,
+    TargetKind, TargetName, parse_must_finish,
 };
 
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -89,6 +90,19 @@ pub enum SelectionError {
     /// Cargo returned an invalid feature list
     #[error(transparent)]
     Features(#[from] FeatureListError),
+    /// The manifest of a selected package asks for something else than this release can check
+    #[error("`[package.metadata.bloodlust]` of `{package}` is invalid")]
+    Manifest {
+        /// Selected package
+        package: PackageName,
+        /// Cause
+        source: serde_json::Error,
+    },
+    /// A table that nothing reads would look like a request that holds
+    #[error(
+        "`[workspace.metadata.bloodlust]` is not supported. Use `[package.metadata.bloodlust]` in each package"
+    )]
+    WorkspaceManifest,
 }
 
 /// Feature list of Cargo that is malformed
@@ -114,6 +128,45 @@ pub(super) struct SelectedUnit {
     /// Workspace features for early rejection of impossible single-target expectations only
     pub(super) resolved_features: FeatureSet,
     pub(super) requirement: Requirement,
+    pub(super) must_finish: BTreeSet<MustFinish>,
+}
+
+/// Table `[package.metadata.bloodlust]` of a manifest
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Settings {
+    #[serde(deserialize_with = "must_finish")]
+    must_finish: BTreeSet<MustFinish>,
+}
+
+fn must_finish<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<MustFinish>, D::Error> {
+    use serde::de::Error as _;
+
+    let names = Vec::<MustFinish>::deserialize(deserializer)?;
+    if names.is_empty() {
+        return Err(D::Error::custom("`must-finish` needs at least one type"));
+    }
+
+    parse_must_finish(names).map_err(D::Error::custom)
+}
+
+/// Reads what the manifest of a package asks for
+fn requested(
+    package: &cargo_metadata::Package,
+    name: &PackageName,
+) -> Result<BTreeSet<MustFinish>, SelectionError> {
+    let Some(table) = package.metadata.get("bloodlust") else {
+        return Ok(BTreeSet::new());
+    };
+
+    Settings::deserialize(table)
+        .map(|settings| settings.must_finish)
+        .map_err(|source| SelectionError::Manifest {
+            package: name.clone(),
+            source,
+        })
 }
 
 /// Only Cargo knows which dependency features enable a default binary
@@ -130,7 +183,8 @@ pub(super) struct UnsupportedLibrary {
     pub(super) contracts: ContractAccess,
 }
 
-/// Whether a library that the driver cannot inspect can declare a contract
+/// Whether a library that the driver cannot inspect can declare a contract or ask for the crate-wide
+/// check
 pub(super) enum ContractAccess {
     Absent,
     Possible,
@@ -227,6 +281,9 @@ impl BuildPlan {
         process::run("cargo metadata", &mut command, &output, deadline)
             .map_err(SelectionError::Metadata)?;
         let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
+        if metadata.workspace_metadata.get("bloodlust").is_some() {
+            return Err(SelectionError::WorkspaceManifest);
+        }
         let members = metadata.workspace_packages();
         let names = match &selection.packages {
             Packages::Workspace => members
@@ -252,6 +309,7 @@ impl BuildPlan {
                 return Err(SelectionError::AmbiguousPackage(name.clone()));
             }
             packages.push(package.id.clone());
+            let must_finish = requested(package, name)?;
             let mut seen = BTreeSet::new();
             for target in &package.targets {
                 let selector = if TargetSelector::Lib.selects(target) {
@@ -289,15 +347,20 @@ impl BuildPlan {
                     target,
                     selector.kind(),
                     requirement,
+                    must_finish.clone(),
                 ) {
                     Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
                         other_libraries.push((package.id.clone(), target.clone()));
-                        unsupported.push(UnsupportedLibrary::resolve(
+                        let mut library = UnsupportedLibrary::resolve(
                             &metadata,
                             &package.id,
                             name,
                             TargetName::try_from(target.name.clone())?,
-                        )?);
+                        )?;
+                        if !must_finish.is_empty() {
+                            library.contracts = ContractAccess::Possible;
+                        }
+                        unsupported.push(library);
                         continue;
                     }
                     other => other?,
@@ -336,6 +399,7 @@ impl SelectedUnit {
         cargo_target: &cargo_metadata::Target,
         kind: TargetKind,
         requirement: Requirement,
+        must_finish: BTreeSet<MustFinish>,
     ) -> Result<Self, SelectionError> {
         let is_rust_library = cargo_target
             .crate_types
@@ -376,6 +440,7 @@ impl SelectedUnit {
         Ok(Self {
             package_id: package.id.clone(),
             requirement,
+            must_finish,
             package: name.clone(),
             target: Target {
                 kind,

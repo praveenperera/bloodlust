@@ -26,6 +26,7 @@ mod config;
 mod diagnostics;
 mod environment;
 mod messages;
+mod obligations;
 mod output;
 mod process;
 mod review;
@@ -55,10 +56,10 @@ use self::{
     toolchain::Toolchain,
 };
 use crate::{
-    policy::{ExpectationError, ExpectationFile, ExpectedRoot},
+    policy::{ExpectationError, ExpectationFile, ExpectedRoot, Watch},
     report::{
         CheckReport, DriverReport, InventoryMismatch, InventoryMismatches, NoMismatch,
-        ReportSchema, Verdict, Witness,
+        ObligationOutcome, Obligations, ReportSchema, Verdict, Witness,
     },
 };
 
@@ -73,6 +74,7 @@ pub use self::{
     analysis::AnalysisError,
     arguments::UsageError,
     environment::EnvironmentError,
+    obligations::{Loss, describe_loss},
     process::ProcessError,
     run_directory::RunDirectoryError,
     selection::{FeatureListError, SelectionError},
@@ -82,11 +84,11 @@ pub use self::{
 /// Exit status of the command, separate from the status of any compiler it runs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
-    /// Every expected root was judged and passed, or a request other than `check` succeeded
+    /// Everything expected was judged and passed, or a request other than `check` succeeded
     Pass,
-    /// Every expected root was judged and at least one failed
+    /// Everything expected was judged, and a contract or the crate-wide check failed
     Findings,
-    /// The run had an error, differed from review or judged no contracts
+    /// The run had an error, differed from review or judged nothing
     ToolFailure,
 }
 
@@ -104,6 +106,15 @@ impl CheckStatus {
 impl From<&CheckReport> for CheckStatus {
     fn from(report: &CheckReport) -> Self {
         match report {
+            // a crate that only asks for the crate-wide check and has nothing to check judged nothing
+            CheckReport::Complete { report, .. }
+                if report.roots().is_empty()
+                    && report
+                        .obligations()
+                        .is_none_or(|result| result.outcome() == ObligationOutcome::NoOwner) =>
+            {
+                Self::ToolFailure
+            }
             CheckReport::Complete { report, .. } => match report.verdict() {
                 Verdict::Pass => Self::Pass,
                 Verdict::Fail => Self::Findings,
@@ -286,7 +297,7 @@ fn judge(
         return Err(foreign_features(reviewed, describe_features(built)));
     }
 
-    Ok(reconcile(reviewed.roots(), report))
+    Ok(reconcile(reviewed.roots(), reviewed.must_finish(), report))
 }
 
 fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandError> {
@@ -316,6 +327,8 @@ fn run_inventory(arguments: &InventoryArguments) -> Result<CheckStatus, CommandE
 }
 
 /// Builds the selection, and returns its expectation file and the number of contracts in it
+///
+/// A target that is only listed for its crate-wide check adds no contract
 fn list_contracts(selection: &Selection) -> Result<(Vec<u8>, usize), CommandError> {
     let session = Session::open(selection)?;
     let reports = session.analyze()?.reports;
@@ -422,8 +435,12 @@ fn foreign_features(reviewed: &ExpectationFile, selected: String) -> CommandErro
     }
 }
 
-/// Compares the reviewed roots with the discovered ones, and judges only when they are the same
-fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
+/// Compares the reviewed inventory with the discovered one, and judges only when they are the same
+fn reconcile(
+    reviewed: &[ExpectedRoot],
+    must_finish: Option<&Watch>,
+    report: DriverReport,
+) -> CheckReport {
     let mut discovered = report
         .roots()
         .iter()
@@ -446,6 +463,13 @@ fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
             .into_keys()
             .map(|path| InventoryMismatch::Unexpected { path: path.clone() }),
     );
+    let found = report.obligations().map(Obligations::watch);
+    if must_finish != found {
+        mismatches.push(InventoryMismatch::Watch {
+            expected: must_finish.cloned(),
+            found: found.cloned(),
+        });
+    }
 
     match InventoryMismatches::try_from(mismatches) {
         Ok(mismatches) => CheckReport::InventoryMismatch {
@@ -541,6 +565,7 @@ fn inventory(report: &DriverReport) -> Result<ExpectationFile, CommandError> {
         build.target.clone(),
         build.features.clone(),
         roots,
+        report.obligations().map(|result| result.watch().clone()),
     )
     .map_err(|error| {
         CommandError::NothingToList(

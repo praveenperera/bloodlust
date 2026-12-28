@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+pub mod duty;
 #[cfg(verus_only)]
 pub mod proof;
 

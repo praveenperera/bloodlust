@@ -13,6 +13,8 @@ mod charges;
 mod copies;
 #[path = "driver/diagnostics.rs"]
 mod diagnostics;
+#[path = "driver/duties.rs"]
+mod duties;
 #[path = "driver/entries.rs"]
 mod entries;
 #[path = "driver/extract.rs"]
@@ -115,6 +117,8 @@ enum DriverError {
     Graph(#[from] GraphError),
     #[error("invalid compiler control flow")]
     Bounds(#[from] bloodlust_checker::bounds::InputError),
+    #[error("the standard library has no type `{0}`")]
+    MissingType(&'static str),
     #[error("the compiler reported an invalid feature")]
     Feature(#[from] InvalidValue),
     #[error("the compiler repeated a feature")]
@@ -297,6 +301,7 @@ impl SelectedUnit {
             analysis.input.reports(&analysis.graph, &analysis.callers)?,
             analysis.assumptions,
             graph_size(&analysis.graph),
+            duties::check(tcx, &self.request.must_finish)?,
         )?;
 
         write_report(&self.request.report_path, &report)

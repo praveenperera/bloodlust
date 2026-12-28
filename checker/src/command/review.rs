@@ -14,14 +14,15 @@ use super::{
     CheckStatus, CommandError,
     arguments::ReviewArguments,
     batch::{Entry, UnjudgedRoots, UnjudgedTarget, label, parse_entries},
-    describe_features, describe_target, list_contracts, output, print_error, print_output,
-    read_expectation, require_same,
+    describe_features, describe_target, list_contracts,
+    obligations::describe_watch,
+    output, print_error, print_output, read_expectation, require_same,
     summary::describe_contract,
     write_error,
 };
 use crate::policy::{
     AllocationPolicy, Contract, EXPECTATION_SCHEMA, ExpectationFile, ExpectedRoot, FeatureSet,
-    PackageName, RootPath, ServiceSet, Target,
+    PackageName, RootPath, ServiceSet, Target, Watch,
 };
 
 pub(super) fn run(arguments: &ReviewArguments) -> Result<CheckStatus, CommandError> {
@@ -214,7 +215,8 @@ impl FirstEntry {
             })
             .collect();
 
-        ExpectationFile::new(package, target, features, roots)
+        // the first format had no crate-wide check either
+        ExpectationFile::new(package, target, features, roots, None)
             .map(Entry::Reviewed)
             .map_err(serde_json::Error::custom)
     }
@@ -244,7 +246,8 @@ fn write_review(
                     "+ {name}, features {}",
                     describe_features(new.entry.features())
                 )?;
-                1 + write_contracts(out, Some(&[]), new.entry.roots())?
+                1 + write_watch(out, None, new.entry.must_finish())?
+                    + write_contracts(out, Some(&[]), new.entry.roots())?
             }
         };
     }
@@ -252,7 +255,9 @@ fn write_review(
         let identity = old.entry.identity();
         if !found.iter().any(|new| new.entry.identity() == identity) {
             writeln!(out, "- {}", label(identity.0, identity.1))?;
-            differences += 1 + write_contracts(out, old.entry.roots(), Some(&[]))?;
+            differences += 1
+                + write_watch(out, old.entry.must_finish(), None)?
+                + write_contracts(out, old.entry.roots(), Some(&[]))?;
         }
     }
 
@@ -278,7 +283,27 @@ fn write_target(out: &mut String, old: &Listed, new: &Entry) -> Result<usize, fm
         differences += 1;
     }
 
-    Ok(differences + write_contracts(out, old.entry.roots(), new.roots())?)
+    Ok(differences
+        + write_watch(out, old.entry.must_finish(), new.must_finish())?
+        + write_contracts(out, old.entry.roots(), new.roots())?)
+}
+
+fn write_watch(
+    out: &mut String,
+    old: Option<&Watch>,
+    new: Option<&Watch>,
+) -> Result<usize, fmt::Error> {
+    if old == new {
+        return Ok(0);
+    }
+    writeln!(
+        out,
+        "  must finish: {} becomes {}",
+        describe_watch(old),
+        describe_watch(new)
+    )?;
+
+    Ok(1)
 }
 
 /// Compares two lists, where a missing one means that the checker could not look for contracts

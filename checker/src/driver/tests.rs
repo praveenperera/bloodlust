@@ -30,7 +30,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 
 use super::{
-    Analysis, DriverError, build_graph, marker, rules, runtime,
+    Analysis, DriverError, build_graph, duties, marker, rules, runtime,
     walk::ExpansionLimits,
     wrapper::{CargoUnit, Invocation, Unit, UnitOptions},
 };
@@ -542,7 +542,11 @@ fn every_rule_names_a_definition_of_the_pinned_library() {
         dependencies: &[],
         is_inlined: false,
     };
-    let unbound = Workspace::new().compile(&source, rules::unbound_paths);
+    let unbound = Workspace::new().compile(&source, |tcx| {
+        let mut paths = rules::unbound_paths(tcx);
+        paths.extend(duties::library::unbound_paths(tcx));
+        paths
+    });
 
     assert_eq!(unbound, Vec::<&str>::new());
 }
@@ -1665,6 +1669,7 @@ fn request(kind: TargetKind, report_path: PathBuf) -> DriverRequest {
         },
         host: "x86_64-unknown-linux-gnu".parse().unwrap(),
         profile: Profile::Dev,
+        must_finish: BTreeSet::new(),
     }
 }
 
@@ -1801,7 +1806,7 @@ fn a_second_report_is_refused() {
         profile: request.profile,
     };
     let size = GraphSize::default();
-    let report = DriverReport::new(build, Vec::new(), BTreeSet::new(), size).unwrap();
+    let report = DriverReport::new(build, Vec::new(), BTreeSet::new(), size, None).unwrap();
 
     super::write_report(&path, &report).unwrap();
     let written = fs::read(&path).unwrap();

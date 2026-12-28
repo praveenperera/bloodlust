@@ -1,6 +1,9 @@
 //! One reviewed entry and one named outcome for each target of a shared build
 
-use serde::{Deserialize, Serialize, de::Error as _};
+use serde::{
+    Deserialize, Serialize,
+    de::{Error as _, IgnoredAny},
+};
 use serde_json::{Value, value::RawValue};
 
 use super::{
@@ -10,8 +13,10 @@ use super::{
     summary, write_result,
 };
 use crate::{
-    policy::{ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target},
-    report::{CheckReport, DriverReport, ReportSchema, Verdict},
+    policy::{
+        ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target, Watch,
+    },
+    report::{CheckReport, DriverReport, ObligationOutcome, Obligations, ReportSchema, Verdict},
 };
 
 #[derive(Serialize)]
@@ -121,6 +126,7 @@ impl Entry {
             #[serde(default, rename = "schema")]
             _schema: ExpectationSchema,
             roots: Value,
+            must_finish: Option<IgnoredAny>,
         }
 
         // keep the original object so the single-target parser still sees duplicate fields
@@ -129,8 +135,12 @@ impl Entry {
             target,
             features,
             roots,
+            must_finish,
             ..
         } = serde_json::from_slice(raw)?;
+        if must_finish.is_some() {
+            return serde_json::from_slice(raw).map(Self::Reviewed);
+        }
         let roots = match roots {
             Value::Null => UnjudgedRoots::Unknown(()),
             Value::Array(roots) if roots.is_empty() => UnjudgedRoots::Empty([]),
@@ -174,6 +184,14 @@ impl Entry {
         }
     }
 
+    /// Returns the values of the crate-wide check, which an entry without one cannot have
+    pub(super) fn must_finish(&self) -> Option<&Watch> {
+        match self {
+            Self::Reviewed(file) => file.must_finish(),
+            Self::Unjudged(_) => None,
+        }
+    }
+
     fn judge(&self, report: DriverReport) -> Outcome {
         let features = self.features();
         if features != &report.build().features {
@@ -187,13 +205,15 @@ impl Entry {
             Self::Reviewed(file) => file.roots(),
             Self::Unjudged(entry) => match entry.roots {
                 UnjudgedRoots::Unknown(()) => return self.changed(),
-                UnjudgedRoots::Empty([]) if report.roots().is_empty() => {
+                UnjudgedRoots::Empty([])
+                    if report.roots().is_empty() && report.obligations().is_none() =>
+                {
                     return Outcome::NoContracts;
                 }
                 UnjudgedRoots::Empty([]) => &[],
             },
         };
-        Outcome::Report(Box::new(reconcile(roots, report)))
+        Outcome::Report(Box::new(reconcile(roots, self.must_finish(), report)))
     }
 
     fn uninspected(&self, library: &UnsupportedLibrary) -> Outcome {
@@ -233,7 +253,7 @@ pub(super) fn list(
     let mut targets = Vec::new();
     for report in reports {
         let build = report.build();
-        if report.roots().is_empty() {
+        if report.roots().is_empty() && report.obligations().is_none() {
             targets.push(Entry::Unjudged(UnjudgedTarget {
                 package: build.package.clone(),
                 target: build.target.clone(),
@@ -306,6 +326,8 @@ struct Totals {
     errors: usize,
     passed: usize,
     failed: usize,
+    crates_passed: usize,
+    crates_failed: usize,
 }
 
 impl Totals {
@@ -325,6 +347,11 @@ impl Totals {
                         Verdict::Fail => self.failed += 1,
                     }
                 }
+                match report.obligations().map(Obligations::outcome) {
+                    Some(ObligationOutcome::Pass) => self.crates_passed += 1,
+                    Some(ObligationOutcome::Fail) => self.crates_failed += 1,
+                    Some(ObligationOutcome::NoOwner) | None => {}
+                }
             }
             CheckReport::InventoryMismatch { .. } => self.errors += 1,
             CheckReport::ToolFailure { message, .. } => {
@@ -343,18 +370,26 @@ impl Totals {
             errors,
             passed,
             failed,
+            crates_passed,
+            crates_failed,
         } = self;
-        let contracts = if passed + failed == 0 {
+        let crates = crates_passed + crates_failed;
+        let mut contracts = if passed + failed == 0 {
             "no contracts were judged".to_owned()
         } else {
             format!("contracts passed {passed}, failed {failed}")
         };
+        if crates > 0 {
+            contracts.push_str(&format!(
+                ", crate-wide checks passed {crates_passed}, failed {crates_failed}"
+            ));
+        }
         print_error(&format!(
             "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}\n"
         ));
-        if errors > 0 || passed + failed == 0 {
+        if errors > 0 || passed + failed + crates == 0 {
             CheckStatus::ToolFailure
-        } else if failed > 0 {
+        } else if failed + crates_failed > 0 {
             CheckStatus::Findings
         } else {
             CheckStatus::Pass

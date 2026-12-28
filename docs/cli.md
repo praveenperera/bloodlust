@@ -223,7 +223,8 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 
 - `target.kind` is `lib` or `bin`, and `target.name` is the Cargo target name
 - `features` lists exactly the features that are enabled in the package, including `default`
-- `roots` lists every function with a contract, at least one
+- `roots` lists every function with a contract. It can be empty only with `must_finish`
+- `must_finish` lists the types that the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) follows, such as `["bloodlust::linear::Duty"]`. A crate without such a check leaves the field out, and an empty list is an error
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}` and `no_block` is `{"kind": "no-block"}`
 
@@ -324,6 +325,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 |---|---|---|
 | `BL101` | The function can use a service that it does not declare | 1 |
 | `BL102` | The function declares a limit of zero and can allocate | 1 |
+| `BL103` | A value that [must be finished](obligations.md#find-lost-values-before-the-program-runs) can be dropped or given away on a normal path. This belongs to the whole crate and not to a contract | 1 |
 | `BL104` | The function can make more logical copies than its limit, or repeat a copy without a bound | 1 |
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
@@ -334,6 +336,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `BL301` | An expected contract was not found | 2 |
 | `BL302` | A contract is not in the expectation file | 2 |
 | `BL303` | A contract differs from the reviewed one | 2 |
+| `BL304` | The crate-wide check follows other types than the reviewed ones, or none | 2 |
 
 `BL201` and `BL202` mean unknown, not proven wrong.
 

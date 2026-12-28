@@ -22,17 +22,19 @@ use crate::{
 use crate::{
     graph::{EdgeKind, EdgePath, Owner, SourceLocation, Unknown, UnknownDimension},
     policy::{
-        CompilerCommit, Contract, FeatureSet, HostTriple, PackageName, Profile, RootPath, RuleId,
-        RunId, Service, ServiceSet, Target,
+        CompilerCommit, Contract, FeatureSet, HostTriple, MustFinish, PackageName, Profile,
+        RootPath, RuleId, RunId, Service, ServiceSet, Target, Watch, present,
     },
 };
 
 mod checks;
+mod duties;
 #[cfg(verus_only)]
 pub mod proof;
 mod stored;
 
 pub use checks::{Basis, Check, Clause, Outcome};
+pub use duties::{LostValue, ObligationOutcome, Obligations, OpenObligation};
 
 #[cfg(verus_only)]
 verus! {
@@ -76,6 +78,9 @@ pub enum DiagnosticCode {
     /// A root with a zero limit can reach an allocation
     #[serde(rename = "BL102")]
     PotentialAllocation,
+    /// A value that must be finished can be dropped or given away for good
+    #[serde(rename = "BL103")]
+    LostObligation,
     /// A copy limit can be exceeded
     #[serde(rename = "BL104")]
     CopyLimit,
@@ -106,6 +111,9 @@ pub enum DiagnosticCode {
     /// A root carries another policy than the reviewed one
     #[serde(rename = "BL303")]
     ChangedPolicy,
+    /// The crate-wide check follows other values than the reviewed ones
+    #[serde(rename = "BL304")]
+    ChangedWatch,
 }
 
 impl DiagnosticCode {
@@ -114,6 +122,7 @@ impl DiagnosticCode {
         match self {
             Self::ForbiddenService => "BL101",
             Self::PotentialAllocation => "BL102",
+            Self::LostObligation => "BL103",
             Self::CopyLimit => "BL104",
             Self::UnmeteredCycle => "BL105",
             Self::FreshBudget => "BL106",
@@ -124,6 +133,7 @@ impl DiagnosticCode {
             Self::MissingCoverage => "BL301",
             Self::UnexpectedRoot => "BL302",
             Self::ChangedPolicy => "BL303",
+            Self::ChangedWatch => "BL304",
         }
     }
 }
@@ -815,6 +825,7 @@ pub struct DriverReport {
     roots: Vec<RootReport>,
     assumptions: BTreeSet<Assumption>,
     size: GraphSize,
+    obligations: Option<Obligations>,
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -825,12 +836,16 @@ impl DriverReport {
     ///
     /// Fails when two roots share a path
     #[cfg_attr(verus_only, verus_spec(built =>
-        ensures built matches Ok(report) ==> report.all_roots() == roots@))]
+        ensures built matches Ok(report) ==> {
+            &&& report.all_roots() == roots@
+            &&& report.crate_wide() == obligations
+        }))]
     pub fn new(
         build: BuildIdentity,
         roots: Vec<RootReport>,
         assumptions: BTreeSet<Assumption>,
         size: GraphSize,
+        obligations: Option<Obligations>,
     ) -> Result<Self, ReportError> {
         let mut paths = BTreeSet::new();
         for root in &roots {
@@ -845,6 +860,7 @@ impl DriverReport {
             roots,
             assumptions,
             size,
+            obligations,
         })
     }
 
@@ -868,17 +884,29 @@ impl DriverReport {
         self.size
     }
 
-    /// Returns whether every root passes, which also holds without any root
+    /// Returns the result of the crate-wide check, or `None` when nothing asks for it
+    pub const fn obligations(&self) -> Option<&Obligations> {
+        self.obligations.as_ref()
+    }
+
+    /// Returns whether every root passes and the crate loses no value that must be finished
+    ///
+    /// This also holds without any root
     #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
     pub fn verdict(&self) -> Verdict {
-        if self.failed_roots() == 0 {
+        let is_kept = match &self.obligations {
+            None => true,
+            Some(obligations) => obligations.is_kept(),
+        };
+        if is_kept && self.failed_roots() == 0 {
             Verdict::Pass
         } else {
             Verdict::Fail
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(failed => ensures failed == 0 <==> self.passes()))]
+    #[cfg_attr(verus_only, verus_spec(failed => ensures
+        failed == 0 <==> proof::all_pass(self.all_roots(), self.all_roots().len() as int),))]
     fn failed_roots(&self) -> usize {
         let mut failed = 0;
         #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -926,6 +954,12 @@ struct DriverReportWire {
     roots: Vec<RootReport>,
     assumptions: BTreeSet<Assumption>,
     stats: StatsWire,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    obligations: Option<Obligations>,
     verdict: Verdict,
 }
 
@@ -963,6 +997,7 @@ impl From<DriverReport> for DriverReportWire {
             roots: report.roots,
             assumptions: report.assumptions,
             stats,
+            obligations: report.obligations,
             verdict,
         }
     }
@@ -998,7 +1033,7 @@ impl TryFrom<DriverReportWire> for DriverReport {
             instances: wire.stats.instances,
             edges: wire.stats.edges,
         };
-        let report = Self::new(build, wire.roots, wire.assumptions, size)?;
+        let report = Self::new(build, wire.roots, wire.assumptions, size, wire.obligations)?;
         if wire.stats != report.stats() || wire.verdict != report.verdict() {
             return Err(ReportError::DerivedFieldMismatch);
         }
@@ -1068,6 +1103,8 @@ pub struct DriverRequest {
     pub host: HostTriple,
     /// Selected profile
     pub profile: Profile,
+    /// Types of the standard library that the manifest wants to have finished
+    pub must_finish: BTreeSet<MustFinish>,
 }
 
 /// Request that a driver cannot follow
@@ -1091,6 +1128,8 @@ struct DriverRequestWire {
     target: Target,
     host: HostTriple,
     profile: Profile,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    must_finish: BTreeSet<MustFinish>,
 }
 
 impl From<DriverRequest> for DriverRequestWire {
@@ -1103,6 +1142,7 @@ impl From<DriverRequest> for DriverRequestWire {
             target: request.target,
             host: request.host,
             profile: request.profile,
+            must_finish: request.must_finish,
         }
     }
 }
@@ -1125,11 +1165,12 @@ impl TryFrom<DriverRequestWire> for DriverRequest {
             target: wire.target,
             host: wire.host,
             profile: wire.profile,
+            must_finish: wire.must_finish,
         })
     }
 }
 
-/// Difference between the reviewed roots and the discovered ones
+/// Difference between the reviewed inventory and the discovered one
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", deny_unknown_fields)]
 pub enum InventoryMismatch {
@@ -1155,6 +1196,14 @@ pub enum InventoryMismatch {
         /// Policy in the source
         found: Contract,
     },
+    /// The crate-wide check follows other values, or none at all
+    #[serde(rename = "BL304")]
+    Watch {
+        /// Reviewed values, or `None` without the check
+        expected: Option<Watch>,
+        /// Values that this build follows, or `None` without the check
+        found: Option<Watch>,
+    },
 }
 
 impl InventoryMismatch {
@@ -1164,11 +1213,12 @@ impl InventoryMismatch {
             Self::Missing { .. } => DiagnosticCode::MissingCoverage,
             Self::Unexpected { .. } => DiagnosticCode::UnexpectedRoot,
             Self::Changed { .. } => DiagnosticCode::ChangedPolicy,
+            Self::Watch { .. } => DiagnosticCode::ChangedWatch,
         }
     }
 }
 
-/// One or more differences between the reviewed roots and the discovered ones
+/// One or more differences between the reviewed inventory and the discovered one
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<InventoryMismatch>", into = "Vec<InventoryMismatch>")]
 pub struct InventoryMismatches(Vec<InventoryMismatch>);
