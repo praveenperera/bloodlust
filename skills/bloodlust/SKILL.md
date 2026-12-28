@@ -8,7 +8,7 @@ license: Apache-2.0
 
 Written for Bloodlust 0.3.3. First read the version of `bloodlust` in `Cargo.lock`. For any other version, follow [docs.rs](https://docs.rs/bloodlust) and that version's tag on [GitHub](https://github.com/praveenperera/bloodlust/tags).
 
-Choose algorithms, data structures and ownership for the full workload before placing contracts. Compare allocation frequency with retained memory. Parse inputs once into types. Keep I/O in the caller. Measure end-to-end time and peak memory.
+Choose algorithms, data structures and ownership for the full workload before placing contracts. Compare allocation frequency with retained memory. Parse input once into types. Do I/O in the caller, and pass times, bytes and buffers as arguments. Measure end-to-end time and peak memory.
 
 Open only the guide you need.
 

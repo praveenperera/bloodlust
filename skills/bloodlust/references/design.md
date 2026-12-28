@@ -1,14 +1,16 @@
 # Design
 
+Shape the code so that most of it needs no service and little heap. Contracts then hold on the first run.
+
 ## Design for the workload
 
-Choose algorithms, data structures, ownership and memory layout from the whole workload—input sizes, access patterns, data lifetimes, concurrency and failure modes—before annotating functions.
+Before you add a contract, look at the whole workload: input sizes, access patterns, how long data lives, concurrency and failures.
 
-- **Algorithm and data structure first.** Compare the cost of repeated work with the cost of doing it once. Prefer contiguous storage (`Vec`, slices, indices) over pointer-heavy structures when access is sequential or random by id, and pick maps or sets only when lookup by key is the real work.
-- **Ownership follows lifetime.** Borrow for the duration of an operation, and own only what outlives it. Copy a small result when keeping a view would pin a much larger buffer in memory.
-- **Weigh retained memory against allocation frequency.** Reusing a cleared buffer or a `Scratch` arena cuts allocation frequency in hot paths, but a retained buffer holds its peak capacity until it is shrunk or dropped. Cap or shrink reused buffers when a rare large input can inflate memory, and prefer per-call allocation over long-lived idle capacity when memory matters more than request count.
-- **Preserve guarantees.** Do not drop type invariants, typed error distinctions, `linear::run` completion, or contract bounds to chase a speedup. Fix the design instead of weakening the contract.
-- **Measure end to end.** Fewer allocations or copies do not prove lower latency, higher throughput, or lower peak memory. Measure wall time and memory on realistic inputs across the full path before and after a change.
+- Choose the algorithm and the data structure first. Compare the cost of repeated work with the cost of doing it once, such as one sort at the end instead of a sorted map that is updated for every row
+- Prefer `Vec`, slices and indices when access is sequential or by index. Use a map or set when lookup by key is the real work
+- Copy a small result when a borrowed view would keep a much larger buffer alive
+- Weigh retained memory against the number of allocations. A reused buffer keeps its largest capacity until you shrink or drop it. When memory matters more than the number of requests, allocate per call
+- Don't weaken types, error variants, `linear::run` or a limit to gain speed. Change the design instead
 
 ## Types first
 
