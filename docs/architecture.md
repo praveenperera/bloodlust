@@ -397,9 +397,9 @@ An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or
 ### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. The optional `must_finish` lists the types of the crate-wide check, and a file with it can have no root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
-The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
+The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. `{"kind": "no-panic"}` excludes every start of a panic in the finished executable. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
-Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause. A stack limit always needs a service declaration. The executable verdict can only be `pass` or `fail`, even if another function in the same file has only run-time checks.
+Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause. A stack limit and `no_panic` always need a service declaration. The executable verdict can only be `pass` or `fail`, even if another function in the same file has only run-time checks.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -544,7 +544,7 @@ The driver refuses functions without a single body, coverage and profiling build
 
 ### Follow the code
 
-For a stack limit on a function that tracks its caller, the next slot after the function holds its function pointer adapter. An untracked trait method with a tracked implementation uses the same adapter. The record names the functions with this second slot. The reader follows both entries, keeps the larger bound and reports an unknown if either has no bound. The adapter supplies a caller location and adds no panic path of its own.
+For a stack limit on a function that tracks its caller, the next slot after the function holds its function pointer adapter. An untracked trait method with a tracked implementation uses the same adapter. The adapters of `dyn Fn`, `dyn FnMut` and `dyn FnOnce` have no slot and count as code of the caller. The record names the functions with this second slot. The reader follows both entries, keeps the larger bound and reports an unknown if either has no bound. The adapter supplies a caller location and adds no panic path of its own.
 
 The reader starts at each function and follows every instruction that can run, including all functions that it calls. For each path it tracks the stack pointer, saved registers, addresses in the frame, addresses in the file and small sets of numbers. The loader decides where the file is in memory, so an address in it counts as a number only when the file has a fixed place. Otherwise the distance between two addresses is known, but no comparison of an address with a number. A loop that moves the stack pointer, such as a stack probe, is followed round by round.
 
@@ -573,7 +573,7 @@ A function with `#[track_caller]` gets the source line of its caller as an argum
 
 A program without the reviewed standard library has its own panic handler. The compiler can copy a short one, such as an endless loop, into any function, where nothing marks it as a handler. Every `no_panic` in such a program is therefore unknown.
 
-A condition on the inputs of a contract would belong to one call in one summary: the call that starts the panic of its own check. No contract can have one today.
+The check of a `requires` or `ensures` of the same function is part of its code. If the compiler did not remove its panic, that call is a finding like any other.
 
 ### From the build to the shipped file
 
