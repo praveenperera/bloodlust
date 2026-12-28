@@ -7,11 +7,8 @@ use color_eyre::{
     config::{HookBuilder, Theme},
     eyre::Report,
 };
-use mimalloc::MiMalloc;
 
-#[global_allocator]
-static HEAP: MiMalloc = MiMalloc;
-
+// use the system allocator because a huge-page arena adds startup time to every compiler call
 fn main() -> ExitCode {
     // a panic would otherwise end with status 101, which is not part of the command's contract
     let status = panic::catch_unwind(run).unwrap_or(CheckStatus::ToolFailure);

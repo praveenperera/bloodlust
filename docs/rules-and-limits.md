@@ -766,10 +766,10 @@ Bloodlust itself is licensed under [Apache-2.0](../LICENSE). `bloodlust`, `blood
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |  | transitive |  | transitive |
 | `libc` | 0.2.192 | MIT OR Apache-2.0 |  | transitive |  | transitive |
-| `libmimalloc-sys` | 0.1.49 | MIT | transitive | transitive | transitive | transitive |
+| `libmimalloc-sys` | 0.1.49 | MIT | transitive |  | transitive | transitive |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |  |  | transitive |
 | `memchr` | 2.8.4 | Unlicense OR MIT | transitive | transitive | transitive | transitive |
-| `mimalloc` | 0.1.52 | MIT | direct | direct | direct | direct |
+| `mimalloc` | 0.1.52 | MIT | direct |  | direct | direct |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  | transitive |  | transitive |
 | `object` | 0.40.0 | Apache-2.0 OR MIT |  | direct |  | transitive |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | transitive | transitive | transitive |

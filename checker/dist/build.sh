@@ -57,9 +57,6 @@ while IFS=$'\t' read -r name release path; do
         cp "checker/dist/licenses/$name-$release/"* "$dir/"
     fi
     [[ -n "$(ls -A "$dir")" ]] || { echo "missing license for $name" >&2; exit 1; }
-    if [[ "$name" == libmimalloc-sys ]]; then
-        find "$(dirname "$path")" -mindepth 2 -name LICENSE -exec cp {} "$dir/mimalloc-LICENSE" \;
-    fi
 done < "$stage/packages"
 rm "$stage/packages"
 for binary in "$stage"/bin/*; do
