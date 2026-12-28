@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{
     Control,
     controls::Area,
-    harness::{Checked, Profile, Selection, Target, check_fixture, fixtures},
+    harness::{Checked, Consumer, Profile, Selection, Target, check_fixture, fixtures},
 };
 
 const DUTIES: Selection = Selection {
@@ -272,4 +272,84 @@ fn functions(directory: &str, fate: Fate) -> Vec<String> {
     assert!(!names.is_empty(), "no control in {module}");
 
     names
+}
+
+/// Compares all losses, so an unrelated drop or a second copy cannot hide a missing finding
+fn check_losses(project: &Consumer, source: &str, expected: &[(&str, &str)]) {
+    const DEFINITIONS: &str = r#"
+        use bl::linear::Duty;
+        pub struct Up(Duty);
+        impl Up {
+            pub fn abort(self) { self.0.fulfil() }
+            pub const fn mark(&mut self) {}
+            pub const fn look(&self) -> usize { 3 }
+        }
+        pub const fn made() -> Up { Up(Duty::new()) }
+    "#;
+    project.write(
+        "static-matrix/duties/src/lib.rs",
+        &format!("{DEFINITIONS}\n{source}"),
+    );
+    let checked = project.check(DUTIES, Profile::Dev);
+    let obligations = &checked.result["report"]["obligations"];
+    let status = i32::from(!expected.is_empty());
+    assert_eq!(checked.status, Some(status), "{}", checked.stderr);
+    let findings = obligations["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), expected.len(), "{}", checked.stderr);
+    for &(name, code) in expected {
+        let matches = findings.iter().filter(|loss| {
+            loss["function"].as_str().unwrap().contains(name) && loss["code"] == code
+        });
+        assert_eq!(matches.count(), 1, "{name} {code}\n{}", checked.stderr);
+    }
+}
+
+#[test]
+fn constant_borrows_end_or_keep_the_storage() {
+    let project = Consumer::new("constant-storage");
+    check_losses(
+        &project,
+        r#"
+        pub fn marked() { const U: Up = { let mut u = made(); u.mark(); u }; U.abort() }
+        pub fn looked() { const U: (usize, Up) = { let u = made(); (u.look(), u) }; U.1.abort() }
+        pub fn inline() { const { let mut u = made(); u.mark(); u }.abort() }
+        pub const N: usize = { let u = Duty::new(); let _r = &u; u.fulfil(); 1 };
+        pub const EMPTY: &Option<Up> = &None;
+        pub const MIXED: (&Option<Up>, Option<Up>) = (&None, None);
+    "#,
+        &[],
+    );
+    check_losses(
+        &project,
+        r#"
+        const A: Up = made();
+        pub const DIRECT: &Up = &made();
+        pub const RAW: *const Up = &raw const *&made();
+        pub const FIELD: &Duty = &made().0;
+        pub const NESTED: ((&Up, Option<Up>), usize) = ((&made(), None), 1);
+        pub struct Pair { pub a: &'static Up, pub b: Option<Up> }
+        pub const STRUCT: Pair = Pair { a: &made(), b: None };
+        pub const OBJECT: &'static dyn std::any::Any = &made();
+        pub const CAST: *const () = &made() as *const Up as *const ();
+        pub const TAIL: &Up = { let _n = 42; &made() };
+        pub const FROM_A: &Up = &A;
+        pub const fn borrow(arg: &Up) -> &Up { arg }
+        pub const INDIRECT: &Up = borrow(DIRECT);
+        pub const INLINE: &Up = const { &made() };
+        pub static STATIC: &Up = &made();
+    "#,
+        &[
+            ("::DIRECT", "BL103"),
+            ("::RAW", "BL103"),
+            ("::FIELD", "BL103"),
+            ("::NESTED", "BL103"),
+            ("::STRUCT", "BL103"),
+            ("::OBJECT", "BL103"),
+            ("::CAST", "BL103"),
+            ("::TAIL", "BL103"),
+            ("::FROM_A", "BL103"),
+            ("::INLINE::", "BL103"),
+            ("::STATIC", "BL103"),
+        ],
+    );
 }

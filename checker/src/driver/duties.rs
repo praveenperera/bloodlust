@@ -457,44 +457,54 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     /// A constant or static can keep a value behind a type that does not mention it
     fn hidden_owner(&mut self, id: DefId, body: &Body<'tcx>) {
         let tcx = self.walk.tcx;
+        // AnonConst includes inline const blocks on the pinned compiler
         if !matches!(
             tcx.def_kind(id),
             DefKind::Static { .. } | DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
         ) {
             return;
         }
-        let ty = tcx.type_of(id).instantiate_identity().skip_norm_wip();
-        // a pointer can keep one temporary alive even when another field transfers ownership
-        let borrowed = body
-            .basic_blocks
-            .iter()
-            .flat_map(|block| &block.statements)
-            .any(|statement| {
+        // only an extended temporary survives initialization. Normal moves and calls in the
+        // initializer are judged by the same walk as in a function
+        let mut loss = None;
+        'blocks: for (block, data) in body.basic_blocks.iter_enumerated() {
+            if data.is_cleanup {
+                continue;
+            }
+            for (statement_index, statement) in data.statements.iter().enumerate() {
                 let StatementKind::Assign(assignment) = &statement.kind else {
-                    return false;
+                    continue;
                 };
-                match &assignment.1 {
+                let place = match &assignment.1 {
                     Rvalue::Ref(_, _, place)
                     | Rvalue::RawPtr(_, place)
-                    | Rvalue::Reborrow(_, _, place) => {
-                        self.asks(body.local_decls[place.local].ty, View::Holds)
-                    }
-                    _ => false,
+                    | Rvalue::Reborrow(_, _, place) => place,
+                    _ => continue,
+                };
+                let ty = self.instantiate(body.local_decls[place.local].ty);
+                if ty.is_some_and(|ty| !self.asks_directly(ty, View::Holds)) {
+                    continue;
                 }
-            });
-        let is_hidden = borrowed
-            || (!self.asks(ty, View::Hands)
-                && body
-                    .local_decls
-                    .iter()
-                    .any(|local| self.asks(local.ty, View::Holds)));
-        if is_hidden {
+                let borrowed = Location {
+                    block,
+                    statement_index,
+                };
+                if storage_survives(body, place.local, borrowed) {
+                    if ty.is_some() {
+                        loss = Some(LossReason::Escaped(Escape::Static));
+                        break 'blocks;
+                    }
+                    loss = Some(LossReason::Unknown(UnknownReason::UnsupportedOperation));
+                }
+            }
+        }
+        if let Some(reason) = loss {
             let site = self
                 .walk
                 .walker
                 .locate(tcx.def_span(id), Operation::ThreadLocal(id));
             self.lose(
-                LossReason::Escaped(Escape::Static),
+                reason,
                 format!("constant {}", printed_path(tcx, id)),
                 Point {
                     site,
@@ -1499,6 +1509,33 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             value,
         )
     }
+}
+
+/// Whether a normal return can still point into this allocation
+fn storage_survives(body: &Body<'_>, local: Local, borrowed: Location) -> bool {
+    let mut pending = vec![borrowed];
+    let mut seen = HashSet::new();
+    while let Some(location) = pending.pop() {
+        let block = &body.basic_blocks[location.block];
+        if block.is_cleanup || !seen.insert(location) {
+            continue;
+        }
+        // a new StorageLive starts a different allocation, even in a loop
+        if block.statements[location.statement_index..].iter().any(|s| {
+            matches!(s.kind, StatementKind::StorageDead(id) | StatementKind::StorageLive(id) if id == local)
+        }) {
+            continue;
+        }
+        let end = block.terminator();
+        if matches!(end.kind, TerminatorKind::Return) {
+            return true;
+        }
+        pending.extend(end.successors().map(|block| Location {
+            block,
+            statement_index: 0,
+        }));
+    }
+    false
 }
 
 /// Whether a body still has to be visited after its review was applied

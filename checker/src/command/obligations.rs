@@ -68,7 +68,7 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
                     "a shared value can live forever. Give it one owner, such as a scoped thread or a `bloodlust::linear::Queue`"
                 }
                 Escape::Static => {
-                    "a static is never dropped. Create the value in the function that finishes it"
+                    "a static or a pointer in a constant can keep the value forever. Create it in the function that finishes it"
                 }
             },
         ),

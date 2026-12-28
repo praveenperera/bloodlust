@@ -4,7 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
-- [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
+- [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. An initializer can borrow the value briefly or finish it. This needs no contract. Without the checker, dropping an open duty panics
 - `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
 - [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`. A raw thread ID from `into_pthread_t` does not count as a join
 - An expectation file can list the followed types in `must_finish`. The new code `BL304` means that a build follows others. Such a file needs no contract. One `bloodlust::linear::Duty` entry covers every runtime version. An unreviewed version can give `BL201`. Each finding names its type in `subject`
