@@ -14,6 +14,9 @@ pub mod bounds;
 // tested instead of proven, and the package with the proofs has no crates for these two
 #[cfg(not(verus_only))]
 pub mod command;
+// built from facts that the proofs cover, and tested itself
+#[cfg(not(verus_only))]
+pub mod facts;
 pub mod graph;
 #[cfg(not(verus_only))]
 pub mod machine;

@@ -1,0 +1,221 @@
+//! What every function of one target can do, without asking for a contract
+//!
+//! A [`FactsReport`] lists each body of the checked crate once, with the places in its own source
+//! and the bodies that it runs. Everything that a body can do comes from one of its places or from a
+//! body that it runs, so no list of places has to be repeated or cut
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    graph::{SourceLocation, Unknown},
+    policy::{
+        CompilerCommit, FeatureSet, HostTriple, PackageName, Profile, RootPath, RuleId, RunId,
+        Service, Target,
+    },
+    quantities::Count,
+    report::{Assumption, CheckScope, Inferred},
+};
+
+#[path = "facts/stored.rs"]
+mod stored;
+
+pub use stored::FactsError;
+
+/// Version of the saved format, separate from the one of a check result
+pub const FACTS_SCHEMA: u32 = 1;
+
+/// Build that the facts hold for
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactsBuild {
+    /// Selected package
+    pub package: PackageName,
+    /// Selected target
+    pub target: Target,
+    /// Commit of the compiler that ran the analysis
+    pub compiler_commit: CompilerCommit,
+    /// Triple of the analyzed unit
+    pub host: HostTriple,
+    /// Features the compiler was given for the selected package
+    pub features: FeatureSet,
+    /// Cargo profile
+    pub profile: Profile,
+    /// Version of the rules that classified the operations
+    pub rules_version: u32,
+}
+
+/// Name of one body, which stays the same when other code moves around it
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyKey {
+    /// Function that the body belongs to
+    pub path: RootPath,
+    /// Numbers of the nested closures that lead to this body, empty for the function itself
+    pub closures: Vec<u32>,
+    /// Concrete type and constant arguments, empty for the function as it is written
+    pub arguments: Vec<String>,
+}
+
+/// Something that one place in the source can do
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PlaceFact {
+    /// It can use a service
+    Service {
+        /// Service that it can use
+        service: Service,
+    },
+    /// It can request heap storage
+    Allocation {},
+    /// It can wait for a lock, another thread, a timer or I/O
+    Wait {},
+    /// It is a listed source of variation
+    Variation {},
+    /// It counts as a logical copy
+    Copy {},
+    /// It can do something that was not established
+    Unknown {
+        /// Missing fact
+        unknown: Unknown,
+    },
+}
+
+/// Place in the source of the checked crate where a fact starts
+///
+/// Code of a dependency counts at the call that leaves the checked crate
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// What can happen here
+    pub fact: PlaceFact,
+    /// Operation that does it, such as `std::time::Instant::now`
+    pub operation: String,
+    /// Rule that classified the operation, when one did
+    pub rule: Option<RuleId>,
+    /// Position, or `None` in generated code without one
+    pub source: Option<SourceLocation>,
+    /// Names of the functions outside of the crate between the place and the operation
+    pub through: Vec<String>,
+}
+
+/// Upper bounds for any execution, also one that unwinds or never returns
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyCounts {
+    /// Heap requests, including requests for growth
+    pub allocations: Count,
+    /// Logical copies of buffers
+    pub copies: Count,
+}
+
+/// What one body can do
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyFacts {
+    /// Name of the body, unique in a report
+    pub key: BodyKey,
+    /// Position of its definition, or `None` in generated code without one
+    pub source: Option<SourceLocation>,
+    /// Whether some operations depend on the caller of a generic function
+    pub scope: CheckScope,
+    /// Everything that it can do, itself or through a body that it runs
+    pub inferred: Inferred,
+    /// Bounds with the bodies that it runs, the same kind of result as for a contract
+    pub counts: BodyCounts,
+    /// Places in its own source
+    pub places: Vec<Place>,
+    /// Positions in [`FactsReport::bodies`] of the bodies that it can run next
+    ///
+    /// Code of a dependency between the two bodies is left out
+    pub runs: BTreeSet<usize>,
+}
+
+/// Why a body has no facts
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GapReason {
+    /// Body of an `async` function, block or closure
+    Async,
+    /// Closure that no function in the report runs
+    UnusedClosure,
+    /// The analysis stopped at its limit of instances or edges
+    ExpansionCap,
+    /// Form that cannot have a contract either
+    UnsupportedForm,
+}
+
+/// Body that the report names without facts
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gap {
+    /// Name for a reader
+    pub name: String,
+    /// Position of its definition, or `None` in generated code without one
+    pub source: Option<SourceLocation>,
+    /// Why it has no facts
+    pub reason: GapReason,
+}
+
+/// Facts of every body in one target, which agree with their places
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "stored::Report", into = "stored::Report")]
+pub struct FactsReport {
+    run_id: RunId,
+    build: FactsBuild,
+    bodies: Vec<BodyFacts>,
+    gaps: Vec<Gap>,
+    assumptions: BTreeSet<Assumption>,
+}
+
+impl FactsReport {
+    /// Builds a report with bodies in the order of their keys
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bodies are not sorted or repeat a key, or when one names a body that is not in
+    /// the list
+    pub fn new(
+        run_id: RunId,
+        build: FactsBuild,
+        bodies: Vec<BodyFacts>,
+        gaps: Vec<Gap>,
+        assumptions: BTreeSet<Assumption>,
+    ) -> Result<Self, FactsError> {
+        stored::verify(&bodies)?;
+
+        Ok(Self {
+            run_id,
+            build,
+            bodies,
+            gaps,
+            assumptions,
+        })
+    }
+
+    /// Returns the run that the report belongs to
+    pub const fn run_id(&self) -> &RunId {
+        &self.run_id
+    }
+
+    /// Returns the build that the facts hold for
+    pub const fn build(&self) -> &FactsBuild {
+        &self.build
+    }
+
+    /// Returns every body with facts, in the order of their keys
+    pub fn bodies(&self) -> &[BodyFacts] {
+        &self.bodies
+    }
+
+    /// Returns every body without facts
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    /// Returns the boundaries that the facts depend on
+    pub const fn assumptions(&self) -> &BTreeSet<Assumption> {
+        &self.assumptions
+    }
+}
