@@ -1343,3 +1343,149 @@ fn batch_errors_name_the_entry_and_keep_the_policy_error() {
     entry.insert("rootz".into(), roots);
     assert_error(&review, "rootz");
 }
+
+/// A dependency uses the runtime, but the only local loss is a standard handle
+#[test]
+fn received_duty_does_not_hide_a_lost_handle() {
+    let project = Consumer::new("received-handle");
+    let root = project.fixtures().join("static-matrix/received");
+    project.edit(
+        "static-matrix/received/Cargo.toml",
+        "[lints]",
+        "[package.metadata.bloodlust]\nmust-finish=['std::thread::JoinHandle']\n[lints]",
+    );
+    let selected = ["-p", "matrix-received", "--bin", "matrix-received"];
+    let (inventory, _) = batch_command(&root, "inventory", &selected, 0);
+    let handle = "std::thread::JoinHandle";
+    assert_eq!(inventory["must_finish"], serde_json::json!([handle]));
+    project.write(
+        "static-matrix/received/src/main.rs",
+        "use matrix_helper as _; fn main() { std::thread::spawn(|| 1); }",
+    );
+    let (result, text) = batch_command(&root, "check", &selected, 1);
+    let losses = result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(losses.len(), 1, "{text}");
+    assert_eq!(losses[0]["subject"], handle);
+    assert_eq!(losses[0]["code"], "BL103");
+    assert!(text.contains("nobody joined"), "{text}");
+
+    // a gap at a call that receives only a handle belongs to the handle check
+    project.write(
+        "static-matrix/received/src/main.rs",
+        r#"use matrix_helper as _;
+        unsafe extern "C" { fn give(h: Box<std::thread::JoinHandle<()>>); }
+        fn main() { unsafe { give(Box::new(std::thread::spawn(|| ()))) } }"#,
+    );
+    let (result, text) = batch_command(&root, "check", &selected, 1);
+    let gap = &result["report"]["obligations"]["findings"][0];
+    assert_eq!(gap["subject"], handle, "{text}");
+    assert_eq!(gap["code"], "BL201");
+}
+
+/// A second runtime supplies a different type to an implementation that accepts every type
+#[test]
+fn received_duty_from_another_runtime_is_never_silent() {
+    let project = Consumer::new("two-runtimes");
+    let root = project.path("app");
+    let write = |name: &str, package: &str, body: &str| {
+        let path = project.path(name);
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(
+            path.join("Cargo.toml"),
+            format!("[workspace]\n[package]\nedition='2024'\nversion='0.0.1'\n{package}\n"),
+        )
+        .unwrap();
+        fs::write(path.join("src/lib.rs"), body).unwrap();
+    };
+    write(
+        "other",
+        "name='bloodlust'",
+        r#"
+        pub mod linear {
+            pub struct Duty;
+            impl Drop for Duty { fn drop(&mut self) { panic!() } }
+        }
+    "#,
+    );
+    write(
+        "bridge",
+        "name='bridge'\n[dependencies]\nbloodlust={path='../other'}",
+        r#"
+        use bloodlust::linear::Duty;
+        pub trait Takes<T> { fn take(&self, value: T); }
+        pub fn give(sink: &impl Takes<Duty>) { sink.take(Duty) }
+    "#,
+    );
+    write(
+        "app",
+        "name='app'\n[dependencies]\nbloodlust={path='../consumer'}\nbridge={path='../bridge'}",
+        r#"
+        pub fn finish() { bloodlust::linear::Duty::new().fulfil() }
+        struct Discard;
+        impl<T> bridge::Takes<T> for Discard { fn take(&self, _: T) {} }
+        pub fn receive() { bridge::give(&Discard) }
+    "#,
+    );
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let selected = ["-p", "app", "--lib"];
+    let (inventory, _) = batch_command(&root, "inventory", &selected, 0);
+    let duty = "bloodlust::linear::Duty";
+    assert_eq!(inventory["must_finish"], serde_json::json!([duty]));
+    let (result, text) = batch_command(&root, "check", &selected, 1);
+    let findings = result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap();
+    for code in ["BL103", "BL201"] {
+        assert!(
+            findings
+                .iter()
+                .any(|lost| lost["code"] == code && lost["subject"] == duty),
+            "{text}"
+        );
+    }
+    assert!(text.contains("unreviewed build"), "{text}");
+
+    // the unreviewed runtime is still present when the crate never names a duty
+    fs::write(root.join("src/lib.rs"), "use bridge as _;").unwrap();
+    let (_, text) = batch_command(&root, "check", &selected, 1);
+    assert!(text.contains("unreviewed build"), "{text}");
+    // removing the bridge from the loaded code leaves only the reviewed definition
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn finish() { bloodlust::linear::Duty::new().fulfil() }",
+    )
+    .unwrap();
+    let (result, _) = batch_command(&root, "check", &selected, 0);
+    assert_eq!(result["report"]["obligations"]["outcome"], "pass");
+}
+
+#[test]
+fn one_place_can_lose_two_types() {
+    let project = Consumer::new("two-types");
+    let root = project.fixtures().join("static-matrix/handles");
+    project.write(
+        "static-matrix/handles/src/lib.rs",
+        r#"
+        use std::{io::BufWriter, thread::JoinHandle};
+        pub fn lose(pair: (JoinHandle<()>, BufWriter<Vec<u8>>)) { drop(pair) }
+    "#,
+    );
+    let selected = ["-p", "matrix-handles", "--lib"];
+    let (inventory, _) = batch_command(&root, "inventory", &selected, 0);
+    let (report, text) = batch_command(&root, "check", &selected, 1);
+    let result = &report["report"]["obligations"];
+    assert_eq!(result["owners"], 1, "{text}");
+    let subjects: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|loss| &loss["subject"])
+        .collect();
+    assert_eq!(
+        serde_json::json!(subjects),
+        inventory["must_finish"],
+        "{text}"
+    );
+}

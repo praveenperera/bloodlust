@@ -12,7 +12,7 @@ use vstd::prelude::*;
 use super::{DiagnosticCode, ReportError};
 use crate::{
     graph::{SourceLocation, duty::LossReason},
-    policy::Watch,
+    policy::{Followed, Watch},
 };
 
 /// One place in the checked crate where a value can be lost, with the way there
@@ -25,6 +25,8 @@ use crate::{
     verifier::external_derive(Deserialize)
 )]
 pub struct LostValue {
+    /// Type followed in the search that found this loss or gap
+    pub subject: Followed,
     /// What happens to the value
     pub reason: LossReason,
     /// Function that the finding points into
@@ -48,13 +50,20 @@ impl LostValue {
             .site
             .as_ref()
             .map(|site| (&site.file, site.line, site.column));
-        (site, &self.function, self.reason, &self.operation)
+        (
+            site,
+            &self.function,
+            self.subject,
+            self.reason,
+            &self.operation,
+        )
     }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LostValueWire {
+    subject: Followed,
     code: DiagnosticCode,
     reason: LossReason,
     function: String,
@@ -68,6 +77,7 @@ struct LostValueWire {
 impl From<LostValue> for LostValueWire {
     fn from(lost: LostValue) -> Self {
         Self {
+            subject: lost.subject,
             code: lost.reason.code(),
             reason: lost.reason,
             function: lost.function,
@@ -89,6 +99,7 @@ impl TryFrom<LostValueWire> for LostValue {
         }
 
         Ok(Self {
+            subject: wire.subject,
             reason: wire.reason,
             function: wire.function,
             site: wire.site,
@@ -175,23 +186,30 @@ impl Obligations {
     /// Collects a result
     ///
     /// `functions` counts everything that was judged, `owners` the ones that hold such a value
+    ///
+    /// # Errors
+    ///
+    /// Refuses a finding about a type outside the inventory
     pub fn new(
         watch: Watch,
         functions: u64,
         owners: u64,
         mut findings: Vec<LostValue>,
         open: Vec<OpenObligation>,
-    ) -> Self {
+    ) -> Result<Self, ReportError> {
+        if findings.iter().any(|lost| !watch.contains(lost.subject)) {
+            return Err(ReportError::DerivedFieldMismatch);
+        }
         // a report must not depend on the order of the search
         findings.sort_by(|a, b| a.order().cmp(&b.order()));
 
-        Self {
+        Ok(Self {
             watch,
             functions,
             owners,
             findings,
             open,
-        }
+        })
     }
 }
 
@@ -280,7 +298,7 @@ impl TryFrom<ObligationsWire> for Obligations {
             wire.owners,
             wire.findings,
             wire.open,
-        );
+        )?;
         if result.outcome() != wire.outcome {
             return Err(ReportError::DerivedFieldMismatch);
         }

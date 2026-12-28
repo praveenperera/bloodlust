@@ -28,7 +28,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sources=(checker/src/lib.rs checker/src/graph.rs checker/src/policy.rs checker/src/report.rs
-    checker/src/{quantities,work}.rs checker/src/graph/duty.rs checker/src/report/duties.rs
+    checker/src/{quantities,work}.rs checker/src/graph/duty.rs checker/src/report/duties.rs checker/src/policy/watch.rs
     checker/src/{graph,graph/duty,policy,report,quantities}/proof.rs)
 
 # everything that is believed instead of proven, so a new entry needs a decision here and in the docs

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     graph::duty::{Escape, LossReason},
-    policy::Watch,
+    policy::{Followed, MustFinish, Watch},
     report::{LostValue, ObligationOutcome, Obligations},
 };
 
@@ -43,11 +43,11 @@ pub fn describe_loss(lost: &LostValue) -> Loss {
             format!("can drop a collection with an unfinished value ({operation})"),
             "a collection drops what is left in it, also after a loop took everything out. Empty a vector with `bloodlust::linear::drain`, or keep the values in a `bloodlust::linear::Queue`",
         ),
-        LossReason::Dropped if operation.contains("BufWriter") => (
+        LossReason::Dropped if lost.subject == Followed::Library(MustFinish::BufWriter) => (
             format!("can drop a writer and hide the error of its last write ({operation})"),
             "end it with `bloodlust::linear::finish_writer`, or handle the error of `into_inner` with `into_parts`",
         ),
-        LossReason::Dropped if operation.contains("JoinHandle") => (
+        LossReason::Dropped if lost.subject == Followed::Library(MustFinish::JoinHandle) => (
             format!("can drop the handle of a thread that nobody joined ({operation})"),
             "call `join` on every path, or return the handle to the caller",
         ),

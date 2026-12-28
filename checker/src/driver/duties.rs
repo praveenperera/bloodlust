@@ -22,7 +22,7 @@ use bloodlust_checker::{
         MAX_INSTANCES, NodeId, Owner, Site, SourceLocation, UnknownReason,
         duty::{Custody, CustodyBuilder, Escape, Loss, LossReason, Passage, Transfer},
     },
-    policy::{MustFinish, Watch},
+    policy::{Followed, MustFinish, Watch},
     report::{LostValue, Obligations, OpenObligation},
 };
 use rustc_hir::def::{DefKind, Res};
@@ -66,19 +66,26 @@ pub fn check(
     can_receive_duty: bool,
 ) -> Result<Option<Obligations>, DriverError> {
     let walker = Walker::new(tcx, ExpansionLimits::DEFAULT);
-    let runtime = tcx
+    let mut judged = Judged::default();
+    let mut follow_duty = false;
+    // each definition gets a separate walk. A shorter route to another type must not hide a loss
+    for duty in tcx
         .crates(())
         .iter()
-        .find_map(|&krate| find_duty(&walker, krate));
-    let is_named = runtime
-        .as_ref()
-        .is_some_and(|duty| Types::new(tcx, vec![duty.id], &walker.rules).occur());
-    let runtime = runtime.filter(|duty| is_named || (can_receive_duty && duty.is_reviewed));
-    if runtime.is_none() && must_finish.is_empty() {
-        return Ok(None);
+        .filter_map(|&krate| find_duty(&walker, krate))
+    {
+        let types = Types::new(tcx, duty.id, &walker.rules);
+        let named = types.occur();
+        if !named && !can_receive_duty {
+            continue;
+        }
+        let mut walk = DutyWalk::new(tcx, types);
+        if !duty.is_reviewed {
+            walk.refuse_runtime(duty.id)?;
+        }
+        follow_duty |= walk.run(Followed::Duty, named, &mut judged)?;
     }
-    let is_received = runtime.is_some() && !is_named;
-    let library = must_finish.iter().map(|name| {
+    for &name in must_finish {
         let id = tcx
             .crates(())
             .iter()
@@ -86,54 +93,43 @@ pub fn check(
             .filter(|krate| walker.rules.is_standard(krate.as_def_id()))
             .find_map(|&krate| find_export(tcx, krate, name.path()))
             .ok_or(DriverError::MissingType(name.path()))?;
-        Ok(id)
-    });
-    let seeds = library
-        .collect::<Result<Vec<_>, DriverError>>()?
-        .into_iter()
-        .chain(runtime.as_ref().map(|duty| duty.id))
-        .collect();
-    let is_reviewed = runtime.is_none_or(|duty| duty.is_reviewed);
+        let types = Types::new(tcx, id, &walker.rules);
+        DutyWalk::new(tcx, types).run(Followed::Library(name), true, &mut judged)?;
+    }
 
-    let types = Types::new(tcx, seeds, &walker.rules);
-    let walk = DutyWalk {
-        tcx,
-        walker,
-        types,
-        builder: CustodyBuilder::default(),
-        nodes: HashMap::new(),
-        queue: VecDeque::new(),
-        open: HashMap::new(),
-        used: HashSet::new(),
-        closed: HashSet::new(),
-        refusals: HashMap::new(),
-        functions: 0,
-        owners: HashSet::new(),
+    let Some(watch) = Watch::new(follow_duty, must_finish.clone()) else {
+        return Ok(None);
     };
-
-    let judged = walk.run(is_reviewed)?;
-    let watch = Watch::new(
-        is_named || (is_received && !judged.findings.is_empty()),
-        must_finish.clone(),
-    );
-
-    Ok(watch.map(|watch| {
-        Obligations::new(
-            watch,
-            judged.functions,
-            judged.owners,
-            judged.findings,
-            judged.open,
-        )
-    }))
+    let open = judged
+        .open
+        .into_iter()
+        .filter(|(id, _)| !judged.used.contains(id))
+        .map(|(id, operations)| OpenObligation {
+            function: printed_path(tcx, id),
+            operations,
+        })
+        .collect::<BTreeSet<_>>();
+    let functions = tcx
+        .mir_keys(())
+        .iter()
+        .filter(|id| !matches!(tcx.def_kind(**id), DefKind::Ctor(..)))
+        .count();
+    Ok(Some(Obligations::new(
+        watch,
+        functions as u64,
+        judged.owners.len() as u64,
+        judged.findings,
+        open.into_iter().collect(),
+    )?))
 }
 
-/// What the search says about the crate
+/// The union of the searches counts each function once, even if it holds several types
+#[derive(Default)]
 struct Judged {
-    functions: u64,
-    owners: u64,
+    owners: HashSet<DefId>,
     findings: Vec<LostValue>,
-    open: Vec<OpenObligation>,
+    open: HashMap<DefId, BTreeSet<String>>,
+    used: HashSet<DefId>,
 }
 
 /// The type behind `bloodlust::linear::Duty`
@@ -149,9 +145,19 @@ fn find_duty(walker: &Walker<'_>, krate: CrateNum) -> Option<DutyType> {
     if tcx.crate_name(krate).as_str() != "bloodlust" {
         return None;
     }
-    let id = find_export(tcx, krate, "bloodlust::linear::Duty")?;
+    let export = find_export(tcx, krate, "bloodlust::linear::Duty")?;
+    let id = if tcx.def_kind(export) == DefKind::TyAlias {
+        tcx.type_of(export)
+            .skip_binder()
+            .ty_adt_def()
+            .map_or(export, |adt| adt.did())
+    } else {
+        export
+    };
     // a generic destructor could be a different one for each argument
-    let has_one_destructor = tcx.adt_destructor(id).is_some() && tcx.generics_of(id).is_empty();
+    let has_one_destructor = tcx.def_kind(export) == DefKind::Struct
+        && tcx.adt_destructor(id).is_some()
+        && tcx.generics_of(id).is_empty();
 
     Some(DutyType {
         id,
@@ -162,19 +168,27 @@ fn find_duty(walker: &Walker<'_>, krate: CrateNum) -> Option<DutyType> {
 
 /// Follows a public path from the root of a crate, including reexports
 fn find_export(tcx: TyCtxt<'_>, krate: CrateNum, path: &str) -> Option<DefId> {
-    path.split("::")
+    let (modules, name) = path.rsplit_once("::")?;
+    let parent = modules
+        .split("::")
         .skip(1)
-        .try_fold(krate.as_def_id(), |module, name| {
+        .try_fold(krate.as_def_id(), |module, part| {
             tcx.module_children(module)
                 .iter()
                 .find_map(|child| match child.res {
-                    Res::Def(DefKind::Mod | DefKind::Struct, id)
-                        if child.ident.name.as_str() == name =>
-                    {
-                        Some(id)
-                    }
+                    Res::Def(DefKind::Mod, id) if child.ident.name.as_str() == part => Some(id),
                     _ => None,
                 })
+        })?;
+    tcx.module_children(parent)
+        .iter()
+        .find_map(|child| match child.res {
+            Res::Def(DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias, id)
+                if child.ident.name.as_str() == name =>
+            {
+                Some(id)
+            }
+            _ => None,
         })
 }
 
@@ -212,16 +226,34 @@ struct DutyWalk<'tcx> {
     closed: HashSet<DefId>,
     /// What the failed start of a thread does to each closure
     refusals: HashMap<(Context, Ty<'tcx>), NodeId>,
-    functions: u64,
     /// Functions that hold a value, also when that depends on a type argument
     owners: HashSet<DefId>,
 }
 
 impl<'tcx> DutyWalk<'tcx> {
-    fn run(mut self, is_reviewed: bool) -> Result<Judged, DriverError> {
-        if !is_reviewed {
-            self.refuse_runtime()?;
+    fn new(tcx: TyCtxt<'tcx>, types: Types<'tcx>) -> Self {
+        Self {
+            tcx,
+            walker: Walker::new(tcx, ExpansionLimits::DEFAULT),
+            types,
+            builder: CustodyBuilder::default(),
+            nodes: HashMap::new(),
+            queue: VecDeque::new(),
+            open: HashMap::new(),
+            used: HashSet::new(),
+            closed: HashSet::new(),
+            refusals: HashMap::new(),
+            owners: HashSet::new(),
         }
+    }
+
+    /// A search requested only by a dependency contributes nothing unless it finds a loss or gap
+    fn run(
+        mut self,
+        subject: Followed,
+        requested: bool,
+        judged: &mut Judged,
+    ) -> Result<bool, DriverError> {
         for id in self.tcx.mir_keys(()) {
             self.add_root(*id)?;
         }
@@ -233,34 +265,31 @@ impl<'tcx> DutyWalk<'tcx> {
         }
 
         let custody: Custody = self.builder.finish()?;
-        let used = self.used;
-        let open = self
-            .open
-            .into_iter()
-            .filter(|(id, _)| !used.contains(id))
-            .map(|(id, operations)| OpenObligation {
-                function: printed_path(self.tcx, id),
-                operations,
-            })
-            .collect::<BTreeSet<_>>();
-
-        Ok(Judged {
-            functions: self.functions,
-            owners: self.owners.len() as u64,
-            findings: custody.findings(),
-            open: open.into_iter().collect(),
-        })
+        let findings = custody.findings(subject);
+        if !requested && findings.is_empty() {
+            return Ok(false);
+        }
+        judged.owners.extend(self.owners);
+        judged.findings.extend(findings);
+        judged.used.extend(self.used);
+        for (id, operations) in self.open {
+            judged.open.entry(id).or_default().extend(operations);
+        }
+        Ok(true)
     }
 
     /// A changed runtime can have any destructor, so nothing about its duty is known
-    fn refuse_runtime(&mut self) -> Result<(), DriverError> {
+    fn refuse_runtime(&mut self, id: DefId) -> Result<(), DriverError> {
         let node = self
             .builder
             .intern("the runtime library".to_owned(), Owner::Local);
         self.builder.add_root(node);
         let loss = Loss {
             reason: LossReason::Unknown(UnknownReason::OpaqueDependency),
-            operation: "an unreviewed build of the bloodlust library".to_owned(),
+            operation: format!(
+                "an unreviewed build of the bloodlust library ({:016x})",
+                self.tcx.stable_crate_id(id.krate).as_u64()
+            ),
             site: None,
             origin: None,
         };
@@ -277,7 +306,6 @@ impl<'tcx> DutyWalk<'tcx> {
         if matches!(kind, DefKind::Ctor(..)) {
             return Ok(());
         }
-        self.functions += 1;
 
         let owner = tcx.typeck_root_def_id(def_id);
         let is_open = tcx.generics_of(owner).requires_monomorphization(tcx);

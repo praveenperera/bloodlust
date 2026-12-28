@@ -55,8 +55,8 @@ const MAX_PARTS: usize = 2_000;
 /// Answers about types, remembered for the whole crate
 pub struct Types<'tcx> {
     tcx: TyCtxt<'tcx>,
-    /// Types whose own destructor is the loss
-    seeds: Vec<DefId>,
+    /// Type whose own destructor is the loss
+    seed: DefId,
     /// Crates of the reviewed standard library
     libraries: HashSet<CrateNum>,
     answers: HashMap<(Context, Ty<'tcx>, View), bool>,
@@ -65,10 +65,10 @@ pub struct Types<'tcx> {
 }
 
 impl<'tcx> Types<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, seeds: Vec<DefId>, rules: &RuleBook<'tcx>) -> Self {
+    pub fn new(tcx: TyCtxt<'tcx>, seed: DefId, rules: &RuleBook<'tcx>) -> Self {
         Self {
             tcx,
-            seeds,
+            seed,
             libraries: tcx
                 .crates(())
                 .iter()
@@ -84,7 +84,7 @@ impl<'tcx> Types<'tcx> {
     ///
     /// The types are known since the crate was type-checked, and a function can only hold a value that
     /// one of its expressions or patterns has
-    pub fn occur(self) -> bool {
+    pub fn occur(&self) -> bool {
         let tcx = self.tcx;
         let known = RefCell::new(HashMap::new());
         tcx.hir_body_owners()
@@ -109,8 +109,7 @@ impl<'tcx> Types<'tcx> {
 
     /// Returns whether dropping the type itself is the loss
     pub fn is_seed(&self, ty: Ty<'tcx>) -> bool {
-        ty.ty_adt_def()
-            .is_some_and(|adt| self.seeds.contains(&adt.did()))
+        ty.ty_adt_def().is_some_and(|adt| self.seed == adt.did())
     }
 
     /// Answers a question about one type
@@ -309,7 +308,7 @@ impl<'tcx> Inspection<'_, 'tcx> {
         is_shared: bool,
     ) -> bool {
         let tcx = self.types.tcx;
-        if self.types.seeds.contains(&adt.did()) {
+        if self.types.seed == adt.did() {
             return !is_shared;
         }
         if self.view != View::Names && adt.is_phantom_data() {

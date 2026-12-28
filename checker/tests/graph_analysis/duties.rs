@@ -10,6 +10,7 @@ use bloodlust_checker::{
         NodeId, Owner, Site, UnknownReason,
         duty::{Body, Custody, CustodyBuilder, Escape, Loss, LossReason, Passage, Transfer},
     },
+    policy::Followed,
     report::{DiagnosticCode, LostValue},
 };
 
@@ -118,7 +119,7 @@ fn distances(bodies: &[Body], starts: &[State], enters_local: bool) -> BTreeMap<
 }
 
 fn check(custody: &Custody, roots: &[NodeId]) -> Vec<LostValue> {
-    let findings = custody.findings();
+    let findings = custody.findings(Followed::Duty);
     let mut found = findings
         .iter()
         .map(|lost| {

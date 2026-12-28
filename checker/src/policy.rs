@@ -15,7 +15,7 @@ use vstd::prelude::*;
 pub mod proof;
 pub mod watch;
 
-pub use watch::{MustFinish, Watch, parse_must_finish};
+pub use watch::{Followed, MustFinish, Watch, parse_must_finish};
 
 #[cfg(verus_only)]
 verus! {
