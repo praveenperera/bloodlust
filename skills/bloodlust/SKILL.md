@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Bloodlust
 
-Written for Bloodlust 0.3.2. First read the version of `bloodlust` in `Cargo.lock`. For any other version, follow [docs.rs](https://docs.rs/bloodlust) and that version's tag on [GitHub](https://github.com/praveenperera/bloodlust/tags).
+Written for Bloodlust 0.3.3. First read the version of `bloodlust` in `Cargo.lock`. For any other version, follow [docs.rs](https://docs.rs/bloodlust) and that version's tag on [GitHub](https://github.com/praveenperera/bloodlust/tags).
 
 Parse input once into types. Do I/O in the caller, and pass times, bytes and buffers as arguments. From the first pass, reuse buffers, reserve capacity, and keep allocation out of hot loops.
 
