@@ -21,8 +21,8 @@ use crate::{
 use crate::{
     policy::{Contract, RootPath, RuleId, Service, ServiceSet},
     report::{
-        DiagnosticCode, Evidence, Finding, Inferred, MAX_WITNESSES, RootReport, Violation, Witness,
-        WitnessStep,
+        DiagnosticCode, Evidence, Finding, Inferred, LimitPlaces, MAX_WITNESSES, RootReport,
+        Violation, Witness, WitnessStep,
     },
 };
 
@@ -98,6 +98,8 @@ pub enum UnknownDimension {
     Allocation,
     /// Only waiting
     Waiting,
+    /// Only sources of variation
+    Variation,
     /// Everything that a contract can ask about the reachable operations
     All,
 }
@@ -208,6 +210,14 @@ pub enum Fact {
     MayExhaust,
     /// The operation can wait for a lock, another thread, a timer or I/O
     MayWait,
+    /// The operation is a listed source of variation
+    MayVary,
+    /// The operation counts as a logical copy
+    ///
+    /// Control flow decides how often it runs, the graph only knows where it is
+    MayCopy,
+    /// The operation creates a step budget
+    NewBudget,
     /// The operation can do something that was not established
     Unknown(Unknown),
 }
@@ -296,6 +306,26 @@ pub const UNREVIEWED_WAIT: Unknown = Unknown {
     dimension: UnknownDimension::Waiting,
 };
 
+/// Whether an operation is a source of variation, for one that a rule describes in place of its body
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, derive(StructuralEq))]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Variation {
+    /// It shows nothing but its inputs
+    Never,
+    /// It is a listed source, whether or not a result depends on it
+    Possible,
+    /// Nobody reviewed it for this fact
+    Unreviewed,
+}
+
+/// Fact that is missing when a rule hides a body and says nothing about variation
+#[cfg_attr(verus_only, verus_verify)]
+pub const UNREVIEWED_VARIATION: Unknown = Unknown {
+    reason: UnknownReason::OpaqueDependency,
+    dimension: UnknownDimension::Variation,
+};
+
 /// Facts of a reviewed operation, complete for services and allocation
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify)]
@@ -310,6 +340,8 @@ pub struct ReviewedLeaf {
     pub may_exhaust: bool,
     /// Whether the operation can wait
     pub waiting: Waiting,
+    /// Whether the operation is a source of variation
+    pub variation: Variation,
 }
 
 /// How the behavior of an instance is known
@@ -500,7 +532,22 @@ impl Node {
                     proof! { proof::lemma_last_is_listed(sources@); }
                 }
                 #[cfg(verus_only)]
-                proof! { proof::lemma_still_listed(with_exhaustion, sources@); }
+                proof_decl! {
+                    proof::lemma_still_listed(with_exhaustion, sources@);
+                    let ghost with_waiting = sources@;
+                }
+                let variation = match leaf.variation {
+                    Variation::Never => None,
+                    Variation::Possible => Some(Fact::MayVary),
+                    Variation::Unreviewed => Some(Fact::Unknown(UNREVIEWED_VARIATION)),
+                };
+                if let Some(fact) = variation {
+                    sources.push(self.as_source(fact, Some(&leaf.rule)));
+                    #[cfg(verus_only)]
+                    proof! { proof::lemma_last_is_listed(sources@); }
+                }
+                #[cfg(verus_only)]
+                proof! { proof::lemma_still_listed(with_waiting, sources@); }
             }
             NodeBody::Opaque { missing, .. } => {
                 sources.push(self.as_source(Fact::Unknown(*missing), None));
@@ -1039,6 +1086,7 @@ fn local_facts(node: &Node) -> Inferred {
         effects: ServiceSet::EMPTY,
         may_allocate: false,
         may_wait: false,
+        may_vary: false,
         unknowns: BTreeSet::new(),
     };
     #[cfg(verus_only)]
@@ -1047,7 +1095,7 @@ fn local_facts(node: &Node) -> Inferred {
     #[cfg_attr(verus_only, verus_spec(iter => invariant
         proof::is_sound(facts),
         proof::iterates(iter.seq(), sources@),
-        forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> fact != Fact::MayExhaust
+        forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> proof::is_summarized(fact)
             && proof::is_listed(sources@.take(iter.index() as int), fact),
     ))]
     for source in &sources {
@@ -1061,8 +1109,9 @@ fn local_facts(node: &Node) -> Inferred {
             }
             Fact::MayAllocate => facts.may_allocate = true,
             Fact::MayWait => facts.may_wait = true,
-            // no contract depends on it, so `judge` looks for it from each root instead
-            Fact::MayExhaust => {}
+            Fact::MayVary => facts.may_vary = true,
+            // no verdict follows from these alone, so `judge` looks for them from each root instead
+            Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => {}
             Fact::Unknown(unknown) => {
                 facts.unknowns.insert(unknown);
                 #[cfg(verus_only)]
@@ -1073,7 +1122,7 @@ fn local_facts(node: &Node) -> Inferred {
         proof! {
             assert(*source == sources@[iter.index() as int]);
             assert forall|fact: Fact| #[trigger] proof::holds(facts, fact) <==> proof::holds(before, fact)
-                || fact == source.fact && fact != Fact::MayExhaust by {
+                || fact == source.fact && proof::is_summarized(fact) by {
                 match fact {
                     Fact::Unknown(u) => {
                         assert(facts.unknowns@.contains(u) <==> before.unknowns@.contains(u)
@@ -1106,13 +1155,16 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
     let effects = caller.effects.union(callee.effects);
     let may_allocate = caller.may_allocate || callee.may_allocate;
     let may_wait = caller.may_wait || callee.may_wait;
+    let may_vary = caller.may_vary || callee.may_vary;
 
     let mut has_grown = effects != caller.effects
         || may_allocate != caller.may_allocate
-        || may_wait != caller.may_wait;
+        || may_wait != caller.may_wait
+        || may_vary != caller.may_vary;
     caller.effects = effects;
     caller.may_allocate = may_allocate;
     caller.may_wait = may_wait;
+    caller.may_vary = may_vary;
     let unknowns = callee.unknowns.iter();
     #[cfg(verus_only)]
     proof! { proof::lemma_visits_set(unknowns.remaining(), callee.unknowns@); }
@@ -1121,13 +1173,15 @@ fn absorb(caller: &mut Inferred, callee: &Inferred) -> bool {
         caller.effects == effects,
         caller.may_allocate == may_allocate,
         caller.may_wait == may_wait,
+        caller.may_vary == may_vary,
         proof::visits_set(iter.seq(), callee.unknowns@),
         forall|u: Unknown| #[trigger] caller.unknowns@.contains(u)
             <==> old(caller).unknowns@.contains(u) || proof::comes_before(iter.seq(), iter.index() as int, u),
         !has_grown ==> effects == old(caller).effects && may_allocate == old(caller).may_allocate
-            && may_wait == old(caller).may_wait && caller.unknowns@ == old(caller).unknowns@,
+            && may_wait == old(caller).may_wait && may_vary == old(caller).may_vary
+            && caller.unknowns@ == old(caller).unknowns@,
         has_grown ==> effects != old(caller).effects || may_allocate != old(caller).may_allocate
-            || may_wait != old(caller).may_wait
+            || may_wait != old(caller).may_wait || may_vary != old(caller).may_vary
             || exists|u: Unknown| #[trigger] caller.unknowns@.contains(u) && !old(caller).unknowns@.contains(u),
     ))]
     for unknown in unknowns {
@@ -1207,8 +1261,19 @@ fn judge(
         #[cfg(verus_only)]
         proof! { lemma_found_longer(before, findings@); }
     }
-    let index = Routes::index(nodes, callers, cache, Fact::MayExhaust);
-    let exhaustion = reach.evidence(&cache[index]);
+    let exhaustion = reach.look_up(Fact::MayExhaust, callers, cache);
+    let limits = LimitPlaces {
+        copies: if root.contract.copies.is_some() {
+            reach.look_up(Fact::MayCopy, callers, cache)
+        } else {
+            None
+        },
+        budgets: if root.contract.steps {
+            reach.look_up(Fact::NewBudget, callers, cache)
+        } else {
+            None
+        },
+    };
     #[cfg(verus_only)]
     proof! {
         assert forall|v: Violation| #[trigger] is_violation(root.contract, inferred, v) implies
@@ -1224,6 +1289,7 @@ fn judge(
         reach.rule_hits(),
         findings,
         exhaustion,
+        limits,
     )
     .expect("there is one finding for each violation of the same facts");
     #[cfg(verus_only)]
@@ -1551,14 +1617,33 @@ impl<'a> Reach<'a> {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
             Violation::PotentialWait {} => Fact::MayWait,
+            Violation::PotentialVariation {} => Fact::MayVary,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         };
-        let index = Routes::index(self.nodes, callers, cache, fact);
         let evidence = self
-            .evidence(&cache[index])
+            .look_up(fact, callers, cache)
             .expect("a propagated fact has a reachable source");
 
         Finding::new(violation, evidence)
+    }
+
+    /// Finds every place for a fact, or nothing when the root cannot reach it
+    #[cfg_attr(verus_only, verus_spec(found =>
+        requires
+            proof::is_finished(*self),
+            self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
+            proof::is_caller_list(self.nodes@, callers@), proof::cache_ok(self.nodes@, old(cache)@),
+        ensures
+            proof::cache_ok(self.nodes@, final(cache)@),
+            proof::is_answer(self.nodes@, self.visits@[0].node as int, fact, found),))]
+    fn look_up(
+        &self,
+        fact: Fact,
+        callers: &[Vec<usize>],
+        cache: &mut Vec<Routes>,
+    ) -> Option<Evidence> {
+        let index = Routes::index(self.nodes, callers, cache, fact);
+        self.evidence(&cache[index])
     }
 
     /// Counts each place once even when reached through different concrete instances
@@ -1859,6 +1944,7 @@ mod tests {
                 copies: None,
                 steps: false,
                 no_block: false,
+                deterministic: false,
                 stack: None,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,

@@ -88,6 +88,9 @@ pub enum DiagnosticCode {
     /// A root that must not block can wait
     #[serde(rename = "BL107")]
     PotentialWait,
+    /// A deterministic root can reach a listed source of variation
+    #[serde(rename = "BL108")]
+    PotentialVariation,
     /// The bound of a function in the executable is larger than its stack limit
     #[serde(rename = "BL109")]
     StackLimit,
@@ -118,6 +121,7 @@ impl DiagnosticCode {
             Self::UnmeteredCycle => "BL105",
             Self::FreshBudget => "BL106",
             Self::PotentialWait => "BL107",
+            Self::PotentialVariation => "BL108",
             Self::StackLimit => "BL109",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
@@ -144,6 +148,8 @@ pub struct Inferred {
     pub may_allocate: bool,
     /// Whether the root can wait for a lock, another thread, a timer or I/O
     pub may_wait: bool,
+    /// Whether the root can reach a listed source of variation
+    pub may_vary: bool,
     /// Facts that are missing, whether or not the contract depends on them
     pub unknowns: BTreeSet<Unknown>,
 }
@@ -170,6 +176,8 @@ pub enum Violation {
     PotentialAllocation {},
     /// The root must not block and can wait
     PotentialWait {},
+    /// The root is declared deterministic and can reach a listed source of variation
+    PotentialVariation {},
     /// A fact that the contract depends on is missing
     Unknown {
         /// The missing fact
@@ -185,6 +193,7 @@ impl Violation {
             Self::ForbiddenService { .. } => DiagnosticCode::ForbiddenService,
             Self::PotentialAllocation {} => DiagnosticCode::PotentialAllocation,
             Self::PotentialWait {} => DiagnosticCode::PotentialWait,
+            Self::PotentialVariation {} => DiagnosticCode::PotentialVariation,
             Self::Unknown { unknown } => unknown.reason.code(),
         }
     }
@@ -192,8 +201,8 @@ impl Violation {
     /// Returns every reason `inferred` does not satisfy `declared`
     ///
     /// A missing service fact always counts because every contract declares its services. A
-    /// missing allocation fact only counts when a zero limit is checked statically, and one about
-    /// waiting only for `no_block`
+    /// missing allocation fact only counts when a zero limit is checked statically, one about
+    /// waiting only for `no_block`, and one about variation only for `deterministic`
     #[cfg_attr(verus_only, verus_spec(violations =>
         requires is_sound(*inferred),
         ensures
@@ -232,6 +241,9 @@ impl Violation {
         if declared.no_block && inferred.may_wait {
             violations.insert(Self::PotentialWait {});
         }
+        if declared.deterministic && inferred.may_vary {
+            violations.insert(Self::PotentialVariation {});
+        }
 
         let unknowns = inferred.unknowns.iter();
         #[cfg(verus_only)]
@@ -244,10 +256,12 @@ impl Violation {
                 Self::ForbiddenService { service } => policy::proof::lists(undeclared, service),
                 Self::PotentialAllocation {} => forbids_allocation && inferred.may_allocate,
                 Self::PotentialWait {} => declared.no_block && inferred.may_wait,
+                Self::PotentialVariation {} => declared.deterministic && inferred.may_vary,
                 Self::Unknown { unknown } => (match unknown.dimension {
                     UnknownDimension::Effects | UnknownDimension::All => true,
                     UnknownDimension::Allocation => forbids_allocation,
                     UnknownDimension::Waiting => declared.no_block,
+                    UnknownDimension::Variation => declared.deterministic,
                 }) && comes_before(iter.seq(), iter.index() as int, unknown),
             },
         ))]
@@ -258,6 +272,7 @@ impl Violation {
                 UnknownDimension::Effects | UnknownDimension::All => true,
                 UnknownDimension::Allocation => forbids_allocation,
                 UnknownDimension::Waiting => declared.no_block,
+                UnknownDimension::Variation => declared.deterministic,
             };
             if is_relevant {
                 violations.insert(Self::Unknown { unknown: *unknown });
@@ -499,6 +514,39 @@ pub enum CheckScope {
     },
 }
 
+/// Places behind the limits that control flow judges, looked up only for a contract that has them
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(verus_only, verus_verify, verifier::external_derive(Default))]
+pub struct LimitPlaces {
+    /// Where a logical copy can happen
+    pub copies: Option<Evidence>,
+    /// Where a step budget is created
+    pub budgets: Option<Evidence>,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl LimitPlaces {
+    /// Keeps what the findings need, or nothing when one of them would name no place
+    #[cfg_attr(verus_only, verus_spec(kept => ensures
+        kept is Some <==> self.explains(findings),
+        kept matches Some(places) ==> places == self.needed(findings),
+    ))]
+    fn keep(self, findings: crate::quantities::BoundFindings) -> Option<Self> {
+        let copies = if let Some(DiagnosticCode::CopyLimit) = findings.copies {
+            Some(self.copies?)
+        } else {
+            None
+        };
+        let budgets = if findings.creation.is_some() {
+            Some(self.budgets?)
+        } else {
+            None
+        };
+
+        Some(Self { copies, budgets })
+    }
+}
+
 /// Judged root
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "stored::Root", into = "stored::Root")]
@@ -517,22 +565,40 @@ pub struct RootReport {
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
     findings: Vec<Finding>,
     exhaustion: Option<Evidence>,
+    limits: LimitPlaces,
 }
 
 #[cfg_attr(verus_only, verus_verify)]
 impl RootReport {
     /// Attaches the control flow results for this instance
-    #[cfg_attr(verus_only, verus_spec(result => ensures
-        result.contract() == self.contract(),
-        result.facts() == self.facts(),
-        result.all_findings() == self.all_findings(),
-        result.exhausts() == self.exhausts(),
-        result.quantities() == bounds,
-        result.boundary() == self.boundary(),
+    ///
+    /// # Errors
+    ///
+    /// Fails when the counts break a limit and no place in the checked crate leads there. The
+    /// places explain a verdict and never decide it, so this is no result at all
+    #[cfg_attr(verus_only, verus_spec(attached => ensures
+        attached is Ok <==> self.behind_limits().explains(bounds.required_findings(self.contract())),
+        attached matches Ok(result) ==> {
+            &&& result.contract() == self.contract()
+            &&& result.facts() == self.facts()
+            &&& result.all_findings() == self.all_findings()
+            &&& result.exhausts() == self.exhausts()
+            &&& result.quantities() == bounds
+            &&& result.boundary() == self.boundary()
+            &&& result.behind_limits() == self.behind_limits().needed(
+                bounds.required_findings(self.contract()))
+        },
     ))]
-    pub fn with_bounds(mut self, bounds: crate::quantities::Quantities) -> Self {
+    pub fn with_bounds(
+        mut self,
+        bounds: crate::quantities::Quantities,
+    ) -> Result<Self, ReportError> {
+        let Some(limits) = self.limits.keep(bounds.findings(self.declared)) else {
+            return Err(ReportError::MissingPlaces(self.path));
+        };
+        self.limits = limits;
         self.bounds = bounds;
-        self
+        Ok(self)
     }
 
     /// Returns the static counts for this root
@@ -556,6 +622,7 @@ impl RootReport {
                 &&& report.facts() == inferred
                 &&& report.all_findings() == findings@
                 &&& report.exhausts() == exhaustion
+                &&& report.behind_limits() == limits
             },
             Err(_) => !proof::is_explained(declared, inferred, findings@),
         }))]
@@ -566,6 +633,7 @@ impl RootReport {
         rule_hits: BTreeMap<RuleId, NonZeroU64>,
         findings: Vec<Finding>,
         exhaustion: Option<Evidence>,
+        limits: LimitPlaces,
     ) -> Result<Self, ReportError> {
         let mut unexplained = Violation::all(declared, &inferred);
         #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -615,6 +683,7 @@ impl RootReport {
             rule_hits,
             findings,
             exhaustion,
+            limits,
         })
     }
 
@@ -667,6 +736,14 @@ impl RootReport {
         self.exhaustion.as_ref()
     }
 
+    /// Returns the places behind the findings of [`Self::bounds`]
+    ///
+    /// Each finding about a copy limit or a new budget has them once the bounds are attached.
+    /// Before that they are only candidates, which a stored report leaves out
+    pub const fn limit_places(&self) -> &LimitPlaces {
+        &self.limits
+    }
+
     /// Returns whether the root satisfies its contract
     #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
     pub const fn verdict(&self) -> Verdict {
@@ -690,6 +767,7 @@ struct RootReportWire {
     rule_hits: BTreeMap<RuleId, NonZeroU64>,
     findings: Vec<Finding>,
     exhaustion: Option<Evidence>,
+    limits: LimitPlaces,
     verdict: Verdict,
 }
 
@@ -702,6 +780,8 @@ impl TryFrom<RootReportWire> for RootReport {
             &&& report.is_consistent()
             &&& report.boundary() == wire.boundary()
             &&& wire.matches_bounds(report)
+            // a stored limit without any place to look at is refused
+            &&& report.behind_limits().explains(report.quantities().required_findings(report.contract()))
             &&& wire.claims_pass() <==> report.passes()
         }))]
     fn try_from(wire: RootReportWire) -> Result<Self, Self::Error> {
@@ -715,8 +795,9 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.rule_hits,
             wire.findings,
             wire.exhaustion,
+            wire.limits,
         )?
-        .with_bounds(wire.bounds);
+        .with_bounds(wire.bounds)?;
         if wire.bound_findings != report.bounds.findings(report.declared)
             || verdict != report.verdict()
         {
@@ -751,6 +832,10 @@ pub enum Assumption {
     /// `no_block` covers the waits that Rust code shows. It leaves out scheduling, page faults, the
     /// locks of the global allocator and of the C library, the panic hook and how long a loop runs
     UnseenWaits,
+    /// `deterministic` covers the listed sources of variation, for the same build and the same input.
+    /// It leaves out the end of the storage, the panic hook, unsafe code that breaks the rules of Rust
+    /// and every other source
+    UnlistedVariation,
 }
 
 /// Identity of one analyzed build
@@ -1019,6 +1104,9 @@ pub enum ReportError {
     /// The findings do not follow from the declared and inferred facts
     #[error("the findings of root `{0}` do not match its facts")]
     FindingsMismatch(RootPath),
+    /// A limit is broken without a place that leads to the cause
+    #[error("no place explains the broken limit of root `{0}`")]
+    MissingPlaces(RootPath),
     /// The evidence of a finding is missing or excessive
     #[error("invalid witness count {count} for a place count of {sources}")]
     WitnessCount {
@@ -1401,6 +1489,7 @@ mod tests {
         let none = json!({"kind": "finite", "maximum": 0});
         let counts = json!({"allocations": copies, "copies": copies, "relocations": none});
         let copy = |line| json!({"movement": {"kind": "copy", "buffer": "u8"}, "name": "alloc::slice::[]::to_vec", "path": [at(line)]});
+        let place = |line, operation| json!({"place": 0, "steps": [], "operation": operation, "rule": null, "site": at(line)["site"]});
         let mut value: Value = from_str(GOLDEN).unwrap();
         let root = &mut value["roots"][1];
         root["declared"]["clauses"] = json!([{"kind": "copies", "limit": 1}, {"kind": "steps"}]);
@@ -1421,16 +1510,18 @@ mod tests {
         root["findings"] = json!([
             {
                 "code": "BL104", "violation": {"kind": "copy-limit"},
-                "paths": [[at(8)], [at(9)]],
+                "sources": 2, "omitted": 0,
+                "witnesses": [place(8, "alloc::slice::[]::to_vec"), place(9, "alloc::slice::[]::to_vec")],
+            },
+            {
+                "code": "BL106", "violation": {"kind": "fresh-budget"},
+                "sources": 1, "omitted": 0,
+                "witnesses": [place(11, "bloodlust::steps::Steps::new")],
             },
             {
                 "code": "BL202",
                 "violation": {"kind": "unknown-steps", "reason": "inline-assembly"},
                 "paths": [[at(10)]],
-            },
-            {
-                "code": "BL106", "violation": {"kind": "fresh-budget"},
-                "paths": [[at(11)]],
             },
         ]);
         root["verdict"] = json!("fail");
@@ -1445,12 +1536,24 @@ mod tests {
         assert_eq!(report.roots()[1].verdict(), Verdict::Fail);
         assert_eq!(to_value(&report).unwrap(), original);
 
-        let edits: [Edit; 10] = [
-            (|root| root["findings"] = json!([]), "derived field"),
+        let edits: [Edit; 14] = [
+            // a broken limit without any place is no result
+            (|root| root["findings"] = json!([]), "no place explains"),
+            (
+                |root| {
+                    root["findings"].as_array_mut().unwrap().remove(2);
+                },
+                "derived field",
+            ),
             (
                 |root| {
                     root["findings"].as_array_mut().unwrap().remove(1);
                 },
+                "no place explains",
+            ),
+            (
+                // the counts are within the limit, so no place breaks it
+                |root| root["declared"]["clauses"][0]["limit"] = json!(2),
                 "derived field",
             ),
             (
@@ -1465,7 +1568,15 @@ mod tests {
             ),
             (|root| root["verdict"] = json!("pass"), "derived field"),
             (
-                |root| root["findings"][0]["paths"] = json!([]),
+                |root| root["findings"][0]["witnesses"] = json!([]),
+                "invalid witness count 0",
+            ),
+            (
+                |root| root["findings"][0]["sources"] = json!(3),
+                "invalid witness count 2",
+            ),
+            (
+                |root| root["findings"][2]["paths"] = json!([]),
                 "derived field",
             ),
             (
@@ -1485,7 +1596,7 @@ mod tests {
             ),
             (
                 // nobody counted the places
-                |root| root["findings"][0]["sources"] = json!(2),
+                |root| root["findings"][2]["sources"] = json!(1),
                 "did not match any variant",
             ),
         ];

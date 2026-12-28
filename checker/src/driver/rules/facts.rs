@@ -4,7 +4,10 @@
 //! says nothing about copies or loops, so every fact has a list of its own. A rule that is missing
 //! from a list is unreviewed for that fact, and a new rule starts unreviewed for all of them
 
-use bloodlust_checker::{graph::Waiting, policy::Service};
+use bloodlust_checker::{
+    graph::{Variation, Waiting},
+    policy::{Service, ServiceSet},
+};
 
 use super::RuleMatch;
 
@@ -279,11 +282,99 @@ impl RuleMatch {
     }
 }
 
+/// Returns the review of variation, in the words of the graph
+///
+/// A source of variation is an operation whose result can differ between two calls of the same
+/// build with the same input, whether or not anything depends on that result. Each host service is
+/// one, even for a write, because the host answers. Running out of storage and the end of the
+/// process are no results, and [`crate::driver::visit`] looks at the operations that report a
+/// failed request to their caller
+pub(super) fn variation(id: &str, operation: &str, services: ServiceSet) -> Variation {
+    if !services.is_empty() {
+        return Variation::Possible;
+    }
+    match id {
+        // shared state that other threads change, and results that depend on when they do
+        "support::lock" | "support::lock-wait" | "support::wake" | "support::once"
+        | "support::lazy" | "task::thread-spawn" | "task::thread-scope" | "task::sleep"
+        | "task::park" | "task::join" => Variation::Possible,
+        // a thread-local value belongs to the thread and keeps what earlier calls stored
+        "tls::register" | "tls::local-key" => Variation::Possible,
+        // the caller gets the failure of the allocator
+        "alloc::string-try-reserve" => Variation::Possible,
+        // stores the function that prints an address
+        "format::argument" if operation == "core::fmt::rt::Argument::new_pointer" => {
+            Variation::Possible
+        }
+        // exit runs the functions that others registered
+        "support::process-termination" => match operation {
+            "std::process::abort" | "core::intrinsics::abort_immediate" => Variation::Never,
+            _ => Variation::Unreviewed,
+        },
+        // some use the address of their input to pick a word at a time, which changes the speed
+        // and not the result
+        "support::text-scan" => Variation::Never,
+        "support::buffer-data" if operation == "core::slice::memchr::memrchr_aligned" => {
+            Variation::Never
+        }
+        // a path is plain text, and these never ask the system about it
+        "support::path-data" | "alloc::path-copy" if operation.starts_with("std::path::") => {
+            Variation::Never
+        }
+        // the answer comes from the processor that runs the build
+        "support::cpu-features" => Variation::Possible,
+        // storage has contents only after a write, and its address is judged where it is read. A
+        // failure ends the process or is judged where user code asks for the storage
+        "alloc::box-new"
+        | "alloc::format"
+        | "alloc::global-alloc"
+        | "alloc::global-alloc-zeroed"
+        | "alloc::global-grow"
+        | "alloc::global-realloc"
+        | "alloc::global-shrink"
+        | "alloc::lossy-text"
+        | "alloc::path-join"
+        | "alloc::raw-vec-allocate"
+        | "alloc::raw-vec-grow"
+        | "alloc::slice-to-vec"
+        | "alloc::string-clone"
+        | "alloc::string-format"
+        | "alloc::string-grow"
+        | "alloc::string-with-capacity"
+        | "alloc::system-alloc"
+        | "alloc::system-alloc-zeroed"
+        | "alloc::system-grow"
+        | "alloc::system-realloc"
+        | "alloc::vec-extend"
+        | "alloc::vec-push"
+        | "alloc::vec-reserve"
+        | "alloc::vec-with-capacity"
+        | "support::deallocate"
+        | "support::storage-exhaustion"
+        | "support::zero-sized" => Variation::Never,
+        // values that depend only on the arguments
+        "support::number-text"
+        | "support::integer-arithmetic"
+        | "support::time-arithmetic"
+        | "support::numeric-address"
+        | "support::error-kind"
+        | "format::argument" => Variation::Never,
+        // a panic carries its message and its place in the source. The payload and the callback
+        // have edges of their own, and the panic hook is outside of the clause
+        "support::panic-machinery" | "support::catch-unwind" => Variation::Never,
+        // a meter only panics, and compares its counts with fixed limits
+        "meter::enter-budget" | "meter::budget-guard-drop" => Variation::Never,
+        _ => Variation::Unreviewed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bloodlust_checker::graph::Waiting;
 
-    use super::{Loops, Requests, Reviewed, RuleMatch, Transfers};
+    use super::{
+        Loops, Requests, Reviewed, RuleMatch, ServiceSet, Transfers, Variation, variation,
+    };
     use crate::driver::rules::{Coverage, NONE, Service, matched, rule};
 
     fn found(id: &'static str, operation: &str, may_allocate: bool) -> RuleMatch {
@@ -362,5 +453,33 @@ mod tests {
         assert_eq!(found("tls::register", set, false).waiting(), Waiting::Never);
         let registers = found("tls::register", set, true);
         assert_eq!(registers.waiting(), Waiting::Unreviewed);
+    }
+
+    #[test]
+    fn a_rule_without_a_review_of_variation_gives_no_pass() {
+        let varies = |id: &str, operation: &str| variation(id, operation, ServiceSet::EMPTY);
+
+        // a service is a source, whatever the rule is called
+        let clock = ServiceSet::from_iter([Service::Clock]);
+        assert_eq!(variation("alloc::vec-push", "", clock), Variation::Possible);
+        let push = "alloc::vec::Vec::push";
+        assert_eq!(varies("alloc::vec-push", push), Variation::Never);
+
+        // one rule covers the text of a number and the text of an address
+        let number = "core::fmt::rt::Argument::new_lower_hex";
+        assert_eq!(varies("format::argument", number), Variation::Never);
+        let pointer = "core::fmt::rt::Argument::new_pointer";
+        assert_eq!(varies("format::argument", pointer), Variation::Possible);
+
+        // a path is text, and the other operations of the rule look at more
+        let join = "std::path::Path::file_name";
+        assert_eq!(varies("support::path-data", join), Variation::Never);
+        let other = "std::ffi::os_str::OsStr::to_str";
+        assert_eq!(varies("support::path-data", other), Variation::Unreviewed);
+
+        let end = "support::process-termination";
+        assert_eq!(varies(end, "std::process::abort"), Variation::Never);
+        assert_eq!(varies(end, "std::process::exit"), Variation::Unreviewed);
+        assert_eq!(varies("unreviewed", "core::new"), Variation::Unreviewed);
     }
 }

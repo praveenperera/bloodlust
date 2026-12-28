@@ -11,14 +11,17 @@ use bloodlust_checker::{
     graph::{
         EdgeKind, EdgePath, Fact, GraphBuilder, GraphError, MAX_EDGES, MAX_INSTANCES, NodeBody,
         NodeId, Observation, Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation,
-        UNREVIEWED_WAIT, Unknown, UnknownReason, Waiting,
+        UNREVIEWED_VARIATION, UNREVIEWED_WAIT, Unknown, UnknownReason, Variation, Waiting,
     },
     policy::RuleId,
     report::{Assumption, CallerOperation},
 };
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::{
-    mir::{Body, Local, interpret::ErrorHandled},
+    mir::{
+        Body, Local,
+        interpret::{AllocId, ErrorHandled},
+    },
     traits::{ImplSource, specialization_graph::Node as ImplNode},
     ty::{
         self, CallerBoundsIterator, EarlyBinder, GenericArgs, Instance, InstanceKind, ShimKind, Ty,
@@ -33,8 +36,11 @@ use super::{
     Analysis,
     caller::{Caller, Context},
     marker::{MarkedItem, RootForm},
-    rules::{Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION},
-    visit::BodyVisit,
+    rules::{
+        Callback, Coverage, RuleBook, RuleMatch, UNKNOWN_DIMENSION,
+        exposures::{Exposure, Exposures},
+    },
+    visit::{BodyVisit, variation::Storage},
 };
 
 /// Size at which a run stops expanding instances
@@ -69,6 +75,8 @@ pub struct Walker<'tcx> {
     callers: HashMap<DefId, Caller<'tcx>>,
     assumptions_by_branch: Vec<Vec<ty::Clause<'tcx>>>,
     places: HashMap<(Span, Operation<'tcx>), PlaceId>,
+    /// What each constant refers to, because many bodies name the same one
+    pub(super) storages: HashMap<AllocId, Storage>,
     nodes: HashMap<Invocation<'tcx>, NodeId>,
     queue: VecDeque<(Invocation<'tcx>, NodeId)>,
     edges: usize,
@@ -101,6 +109,8 @@ pub struct Inputs<'tcx> {
     pub object: Option<Binding<'tcx>>,
     /// A constant or unchanged parameter of the table's private Fallibility type
     pub failure: Option<(Local, Failure)>,
+    /// What the callee shows to its caller, and a reviewed caller keeps to itself
+    pub(super) accounted: Exposures,
 }
 
 /// The same helper may also be reached with different or unknown inputs
@@ -131,8 +141,12 @@ pub enum Operation<'tcx> {
     Intrinsic(DefId),
     /// Suspension of a coroutine
     Suspension,
+    /// Source of variation in a statement
+    Source(Exposure),
     /// Inline assembly block
     Assembly,
+    /// Copy that the compiler turned into a statement
+    RawCopy,
 }
 
 /// Calls and destructors that a recipient can run at one site
@@ -187,6 +201,7 @@ impl<'tcx> Walker<'tcx> {
             callers: HashMap::new(),
             assumptions_by_branch: Vec::new(),
             places: HashMap::new(),
+            storages: HashMap::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
             edges: 0,
@@ -220,6 +235,9 @@ impl<'tcx> Walker<'tcx> {
         if items.iter().any(|item| item.contract.no_block) {
             self.assumptions.insert(Assumption::UnseenWaits);
         }
+        if items.iter().any(|item| item.contract.deterministic) {
+            self.assumptions.insert(Assumption::UnlistedVariation);
+        }
         for item in items {
             let entry = match item.form {
                 RootForm::Concrete => {
@@ -252,7 +270,7 @@ impl<'tcx> Walker<'tcx> {
 
         let mut expanded = 0;
         while let Some((call, node)) = self.queue.pop_front() {
-            let (body, rule) =
+            let (mut body, rule) =
                 if expanded >= self.limits.instances || self.edges >= self.limits.edges {
                     (opaque(Vec::new(), UnknownReason::ExpansionCap), None)
                 } else {
@@ -261,6 +279,7 @@ impl<'tcx> Walker<'tcx> {
                 };
             expanded += 1;
             self.input.complete(node, &body, rule);
+            self.input.observe(node, &mut body);
             self.builder.describe(node, body)?;
         }
 
@@ -388,6 +407,11 @@ impl<'tcx> Walker<'tcx> {
             rule.may_exhaust = false;
             rule.assumptions = &[];
         }
+        if call.inputs.accounted.contains(Exposure::Intrinsic)
+            && let Some(rule) = &mut rule
+        {
+            rule.variation = Variation::Never;
+        }
         rule
     }
 
@@ -404,6 +428,7 @@ impl<'tcx> Walker<'tcx> {
                         may_allocate: rule.may_allocate,
                         may_exhaust: rule.may_exhaust,
                         waiting: rule.waiting(),
+                        variation: rule.variation,
                     });
                 }
                 Coverage::Invoke(callback) => {
@@ -865,6 +890,11 @@ pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
         Waiting::Unreviewed if hides_body => Some(Fact::Unknown(UNREVIEWED_WAIT)),
         Waiting::Never | Waiting::Unreviewed => None,
     };
+    let variation = match rule.variation {
+        Variation::Possible => Some(Fact::MayVary),
+        Variation::Unreviewed if hides_body => Some(Fact::Unknown(UNREVIEWED_VARIATION)),
+        Variation::Never | Variation::Unreviewed => None,
+    };
 
     rule.services
         .iter()
@@ -872,6 +902,7 @@ pub fn facts(rule: &RuleMatch, site: Option<Site>) -> Vec<Observation> {
         .chain(rule.may_allocate.then_some(Fact::MayAllocate))
         .chain(rule.may_exhaust.then_some(Fact::MayExhaust))
         .chain(waiting)
+        .chain(variation)
         .map(|fact| observe(fact, &rule.id))
         .collect()
 }

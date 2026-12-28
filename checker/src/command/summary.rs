@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
-    graph::{EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_WAIT, UnknownDimension},
+    graph::{
+        EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT,
+        UnknownDimension,
+    },
     machine::{
         BuildReport, ExecutableReport, Frame, Gap, GapReason, Judgment, RootStack, StackBound,
         TargetIdentity, TargetMismatch, TargetStacks, UnitBuild,
@@ -79,6 +82,17 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         writeln!(
             out,
             "no_block: not a time limit. Loops that spin, the allocator, page faults and the scheduler can still delay a call."
+        )?;
+    }
+    // the clause names its goal, so the line says what was in fact checked
+    if report
+        .roots()
+        .iter()
+        .any(|root| root.declared().deterministic)
+    {
+        writeln!(
+            out,
+            "deterministic: a pass means no listed sources of variation, for the same build and the same input. It does not prove equal results."
         )?;
     }
 
@@ -396,6 +410,7 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             &prefixes.copies,
         )?;
         write_count(out, "relocations on all paths", &prefixes.relocations)?;
+        let copied = root.limit_places().copies.as_ref();
         if let Some(limit) = root.declared().copies {
             let unit = if limit == 1 {
                 "logical copy"
@@ -403,11 +418,17 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 "logical copies"
             };
             if let Some(code) = root.bounds().findings(root.declared()).copies {
-                writeln!(
+                write!(
                     out,
                     "  {} cannot prove the limit of {limit} {unit}",
                     code.as_str()
                 )?;
+                if let Some(copies) = copied {
+                    writeln!(out, ", in {}", describe_sources(copies))?;
+                    write_places(out, root, copies, Detail::Reached)?;
+                } else {
+                    writeln!(out)?;
+                }
             } else {
                 writeln!(out, "  proven: within {limit} {unit}")?;
             }
@@ -436,9 +457,10 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 )?;
                 write_path(out, cycle)?;
             }
-            for path in &work.created {
-                writeln!(out, "  BL106 creates a new step budget")?;
-                write_path(out, path)?;
+            if let Some(budgets) = &root.limit_places().budgets {
+                let sources = describe_sources(budgets);
+                writeln!(out, "  BL106 creates a new step budget, in {sources}")?;
+                write_places(out, root, budgets, Detail::Reached)?;
             }
             for rule in &work.library {
                 writeln!(
@@ -452,6 +474,8 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         }
         for op in operations {
             match &op.movement {
+                // the finding already lists its places
+                Movement::Copy { .. } if copied.is_some() => continue,
                 Movement::Copy { buffer } => writeln!(out, "  copies {buffer} via {}", op.name)?,
                 Movement::Relocation => writeln!(out, "  can shift contents via {}", op.name)?,
             }
@@ -530,7 +554,7 @@ fn write_exhaustion(out: &mut String, root: &RootReport, exhaustion: &Evidence) 
         out,
         "  note: aborts when an allocator has no storage left, in {sources}"
     )?;
-    write_places(out, root, exhaustion, None)?;
+    write_places(out, root, exhaustion, Detail::None)?;
 
     writeln!(
         out,
@@ -581,19 +605,34 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
             "use an operation that returns at once, such as `try_lock`, or move the call to the caller"
                 .to_owned(),
         ),
+        Violation::PotentialVariation {} => (
+            "can reach a listed source of variation, but declares `deterministic`".to_owned(),
+            "read the value in the caller and pass it in, or use an operation that shows only its inputs, such as `BTreeMap` in place of a hash table"
+                .to_owned(),
+        ),
         Violation::Unknown { unknown } => {
             let affected = match unknown.dimension {
                 UnknownDimension::Effects => "services",
                 UnknownDimension::Allocation => "allocation",
                 UnknownDimension::Waiting => "waiting",
-                UnknownDimension::All if root.declared().no_block => {
-                    "services, allocation and waiting"
+                UnknownDimension::Variation => "variation",
+                UnknownDimension::All => {
+                    let declared = root.declared();
+                    match (declared.no_block, declared.deterministic) {
+                        (false, false) => "services and allocation",
+                        (true, false) => "services, allocation and waiting",
+                        (false, true) => "services, allocation and variation",
+                        (true, true) => "services, allocation, waiting and variation",
+                    }
                 }
-                UnknownDimension::All => "services and allocation",
             };
 
             let advice = if unknown == UNREVIEWED_WAIT {
                 "nobody has reviewed whether this operation can wait. Move it out of the contract"
+            } else if unknown == UNREVIEWED_VARIATION {
+                "nobody has reviewed whether this operation is a source of variation. Move it out of the contract"
+            } else if unknown.dimension == UnknownDimension::Variation {
+                "the operation shows the bytes or the address of a value. Read the value through its own type, or move the operation out of the contract"
             } else if finding.witnesses().iter().any(|witness| {
                 witness
                     .operation
@@ -616,17 +655,29 @@ fn write_finding(out: &mut String, root: &RootReport, finding: &Finding) -> fmt:
     let code = finding.violation().code().as_str();
     let sources = describe_sources(finding.evidence());
     writeln!(out, "  {code}: {problem}, in {sources}")?;
-    write_places(out, root, finding.evidence(), Some(finding.violation()))?;
+    let detail = match finding.violation() {
+        Violation::Unknown { .. } => Detail::Unknown,
+        _ => Detail::Reached,
+    };
+    write_places(out, root, finding.evidence(), detail)?;
 
     writeln!(out, "    help: {advice}")
 }
 
-/// Only findings need an explanation of the operation behind the call
+/// What to say about the operation behind a call
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    /// Only findings need an explanation
+    None,
+    Reached,
+    Unknown,
+}
+
 fn write_places(
     out: &mut String,
     root: &RootReport,
     evidence: &Evidence,
-    violation: Option<Violation>,
+    detail: Detail,
 ) -> fmt::Result {
     let places = evidence.witnesses().iter().take(super::DISPLAY_PLACES);
     let omitted = evidence.sources().get() - places.len() as u64;
@@ -663,8 +714,8 @@ fn write_places(
             }
         }
         writeln!(out)?;
-        if let (Some(violation), Some(step)) = (violation, step) {
-            write_operation(out, witness, step, violation)?;
+        if let Some(step) = step {
+            write_operation(out, witness, step, detail)?;
         }
         if let Some(help) = super::hash_seed_help(witness) {
             writeln!(out, "      note: {help}")?;
@@ -682,7 +733,7 @@ fn write_operation(
     out: &mut String,
     witness: &Witness,
     call: &WitnessStep,
-    violation: Violation,
+    detail: Detail,
 ) -> fmt::Result {
     let operation = &witness.operation;
     if witness.place + 1 == witness.steps.len()
@@ -694,10 +745,10 @@ fn write_operation(
     let dependency = witness.steps[witness.place..]
         .iter()
         .find(|step| step.owner == Owner::Dependency);
-    let verb = match violation {
-        Violation::Unknown { .. } => "cannot follow",
-        _ if dependency.is_none() => return Ok(()),
-        _ => "reaches",
+    let verb = match detail {
+        Detail::Unknown => "cannot follow",
+        Detail::Reached if dependency.is_some() => "reaches",
+        Detail::None | Detail::Reached => return Ok(()),
     };
     write!(out, "      {verb} {operation}")?;
     if call.owner == Owner::StandardLibrary

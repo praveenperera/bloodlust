@@ -98,6 +98,25 @@ printf '#[bloodlust::contract(effects(), no_copy, steps)]\npub fn run(b: &[u8]) 
 finding BL104
 finding BL105
 finding BL106
+# a change in a dependency can reach a contract through several calls. Each one is marked
+cp -p dep/src/lib.rs original-dep
+printf 'pub fn copy(b: &[u8]) { drop(b.to_vec()) }\npub fn fresh() { drop(bloodlust::Steps::new(1)) }\n' >dep/src/lib.rs
+cp -p dep/Cargo.toml original-dep.toml
+printf '[dependencies]\nbloodlust={path="%s"}\n' "$repo" >>dep/Cargo.toml
+printf '#[bloodlust::contract(effects(), no_copy, steps)]\npub fn run(b: &[u8]) {\n    helper::copy(b);\n    helper::copy(b); helper::copy(b);\n    helper::fresh();\n    helper::fresh();\n}\n' >src/lib.rs
+if cargo check --message-format=json >messages; then exit 1; fi
+places() {
+    jq -cs --arg code "$1" '[.[] | select(.reason=="compiler-message") | .message
+        | select(.message|contains($code)) | .spans[0] | [.line_start, .column_start]]' messages
+}
+[[ $(places BL104) == '[[3,5],[4,5],[4,22]]' ]]
+[[ $(places BL106) == '[[5,5],[6,5]]' ]]
+refuse 'BL104 cannot prove the limit of 0 logical copies, in 3 places' \
+    cargo bloodlust check --manifest-path Cargo.toml -p probe --lib --expect expect.json --json result.json
+[[ $(jq -c '[.report.roots[0].findings[] | [.code, .sources]]' result.json) == '[["BL104",3],["BL106",2]]' ]]
+mv original-dep dep/src/lib.rs
+mv original-dep.toml dep/Cargo.toml
+rm result.json
 mv original-expect expect.json
 printf '#[bloodlust::contract(effects())]\npub fn run(f: fn()) { f(); }\n' >src/lib.rs
 finding BL201

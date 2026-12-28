@@ -19,6 +19,8 @@ pub enum Clause {
     Steps,
     /// `no_block`
     NoBlock,
+    /// `deterministic`
+    Deterministic,
     /// `budget(stack = ...)`
     Stack,
 }
@@ -133,6 +135,9 @@ impl RootReport {
         if declared.no_block {
             checks.push(graph(Clause::NoBlock));
         }
+        if declared.deterministic {
+            checks.push(graph(Clause::Deterministic));
+        }
         if declared.stack.is_some() {
             checks.push(Check {
                 clause: Clause::Stack,
@@ -150,10 +155,12 @@ fn concerns(violation: Violation, clause: Clause) -> bool {
         Violation::ForbiddenService { .. } => clause == Clause::Services,
         Violation::PotentialAllocation {} => clause == Clause::Allocation,
         Violation::PotentialWait {} => clause == Clause::NoBlock,
+        Violation::PotentialVariation {} => clause == Clause::Deterministic,
         Violation::Unknown { unknown } => match unknown.dimension {
             UnknownDimension::Effects => clause == Clause::Services,
             UnknownDimension::Allocation => clause == Clause::Allocation,
             UnknownDimension::Waiting => clause == Clause::NoBlock,
+            UnknownDimension::Variation => clause == Clause::Deterministic,
             UnknownDimension::All => true,
         },
     }

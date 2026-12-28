@@ -652,6 +652,8 @@ pub struct Contract {
     pub steps: bool,
     /// Forbid every operation that can wait
     pub no_block: bool,
+    /// Forbid every listed source of variation
+    pub deterministic: bool,
     /// Maximum bytes of stack below a call, which only a finished executable can show
     pub stack: Option<u64>,
 }
@@ -671,6 +673,7 @@ enum ClauseWire {
     Copies { limit: u64 },
     Steps {},
     NoBlock {},
+    Deterministic {},
     Stack { limit: u64 },
 }
 
@@ -684,6 +687,9 @@ impl From<Contract> for ContractWire {
         let copies = contract.copies.map(|limit| ClauseWire::Copies { limit });
         let steps = contract.steps.then_some(ClauseWire::Steps {});
         let no_block = contract.no_block.then_some(ClauseWire::NoBlock {});
+        let deterministic = contract
+            .deterministic
+            .then_some(ClauseWire::Deterministic {});
         let stack = contract.stack.map(|limit| ClauseWire::Stack { limit });
 
         Self {
@@ -693,6 +699,7 @@ impl From<Contract> for ContractWire {
                 .into_iter()
                 .chain(steps)
                 .chain(no_block)
+                .chain(deterministic)
                 .chain(stack)
                 .collect(),
         }
@@ -709,6 +716,7 @@ impl TryFrom<ContractWire> for Contract {
             copies: None,
             steps: false,
             no_block: false,
+            deterministic: false,
             stack: None,
         };
         for clause in wire.clauses {
@@ -720,6 +728,10 @@ impl TryFrom<ContractWire> for Contract {
                 ClauseWire::NoBlock {} => {
                     ("no-block", std::mem::replace(&mut contract.no_block, true))
                 }
+                ClauseWire::Deterministic {} => (
+                    "deterministic",
+                    std::mem::replace(&mut contract.deterministic, true),
+                ),
                 ClauseWire::Stack { limit } => ("stack", contract.stack.replace(limit).is_some()),
             };
             if is_repeated {
@@ -761,6 +773,9 @@ impl Display for Contract {
         if self.no_block {
             f.write_str(", no_block")?;
         }
+        if self.deterministic {
+            f.write_str(", deterministic")?;
+        }
 
         Ok(())
     }
@@ -785,6 +800,8 @@ pub struct MarkerRecord {
     pub steps: bool,
     /// Presence of `no_block`
     pub no_block: bool,
+    /// Presence of `deterministic`
+    pub deterministic: bool,
     /// Value of `copies`, when present
     pub copies: Option<u64>,
     /// Value of `stack`, when present
@@ -849,6 +866,7 @@ impl TryFrom<MarkerRecord> for Contract {
             copies: record.copies,
             steps: record.steps,
             no_block: record.no_block,
+            deterministic: record.deterministic,
             stack: record.stack,
         })
     }
@@ -1289,6 +1307,7 @@ mod tests {
             copies: None,
             steps: false,
             no_block: false,
+            deterministic: false,
             stack: None,
         };
 
@@ -1298,6 +1317,7 @@ mod tests {
                 copies: None,
                 steps: false,
                 no_block: false,
+                deterministic: false,
                 stack: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
@@ -1334,6 +1354,7 @@ mod tests {
             copies: Some(1),
             steps: true,
             no_block: true,
+            deterministic: true,
             stack: Some(512),
         };
         let stored = json!({
@@ -1343,6 +1364,7 @@ mod tests {
                 {"kind": "copies", "limit": 1},
                 {"kind": "steps"},
                 {"kind": "no-block"},
+                {"kind": "deterministic"},
                 {"kind": "stack", "limit": 512},
             ],
         });
@@ -1351,7 +1373,7 @@ mod tests {
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block"
+            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block, deterministic"
         );
         let plain = Contract {
             effects: ServiceSet::EMPTY,
@@ -1359,6 +1381,7 @@ mod tests {
             copies: Some(0),
             steps: false,
             no_block: false,
+            deterministic: false,
             stack: None,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");

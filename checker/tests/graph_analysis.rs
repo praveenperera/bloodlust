@@ -14,13 +14,15 @@ use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
-        UnknownReason, Waiting, analyze,
+        UnknownReason, Variation, Waiting, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
+    quantities::{Count, Counts, Position, Quantities},
     report::{
-        DiagnosticCode, DriverReport, Evidence, GraphSize, MAX_WITNESSES, RootReport, Verdict,
-        Violation, Witness,
+        DiagnosticCode, DriverReport, Evidence, GraphSize, LimitPlaces, MAX_WITNESSES, ReportError,
+        RootReport, Verdict, Violation, Witness,
     },
+    work::{Coverage, Work},
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
@@ -40,10 +42,13 @@ mod oracle {
         pub services: BTreeSet<Service>,
         pub may_allocate: bool,
         pub may_wait: bool,
+        pub may_vary: bool,
         pub unknowns: BTreeSet<Unknown>,
         pub rule_hits: BTreeMap<String, u64>,
         pub findings: BTreeMap<Violation, Evidence>,
         pub exhaustion: Option<Evidence>,
+        pub copies: Option<Evidence>,
+        pub budgets: Option<Evidence>,
     }
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -157,10 +162,13 @@ mod oracle {
         let mut services = BTreeSet::new();
         let mut may_allocate = false;
         let mut may_wait = false;
+        let mut may_vary = false;
         let mut unknowns = BTreeSet::new();
         let mut rule_hits = BTreeMap::new();
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
         let mut exhaustion = None::<Evidence>;
+        let mut copies = None::<Evidence>;
+        let mut budgets = None::<Evidence>;
 
         for (node, _) in distances(graph, root.entry.index(), false) {
             let node = &graph.nodes()[node];
@@ -168,6 +176,19 @@ mod oracle {
                 let violation = match fact {
                     Fact::MayExhaust => {
                         exhaustion.get_or_insert_default();
+                        continue;
+                    }
+                    // only a contract with the clause needs to know where these are
+                    Fact::MayCopy => {
+                        if root.contract.copies.is_some() {
+                            copies.get_or_insert_default();
+                        }
+                        continue;
+                    }
+                    Fact::NewBudget => {
+                        if root.contract.steps {
+                            budgets.get_or_insert_default();
+                        }
                         continue;
                     }
                     Fact::Service(service) => {
@@ -181,6 +202,10 @@ mod oracle {
                     Fact::MayWait => {
                         may_wait = true;
                         Violation::PotentialWait {}
+                    }
+                    Fact::MayVary => {
+                        may_vary = true;
+                        Violation::PotentialVariation {}
                     }
                     Fact::Unknown(unknown) => {
                         unknowns.insert(unknown);
@@ -199,6 +224,8 @@ mod oracle {
             .iter_mut()
             .map(|(v, e)| (fact(*v), e))
             .chain(exhaustion.iter_mut().map(|e| (Fact::MayExhaust, e)))
+            .chain(copies.iter_mut().map(|e| (Fact::MayCopy, e)))
+            .chain(budgets.iter_mut().map(|e| (Fact::NewBudget, e)))
         {
             let places = places(graph, root.entry.index(), fact);
             entry.sources = places.len() as u64;
@@ -212,10 +239,13 @@ mod oracle {
             services,
             may_allocate,
             may_wait,
+            may_vary,
             unknowns,
             rule_hits,
             findings: evidence,
             exhaustion,
+            copies,
+            budgets,
         }
     }
 
@@ -253,10 +283,12 @@ mod oracle {
             Violation::ForbiddenService { service } => !contract.effects.contains(service),
             Violation::PotentialAllocation {} => is_zero,
             Violation::PotentialWait {} => contract.no_block,
+            Violation::PotentialVariation {} => contract.deterministic,
             Violation::Unknown { unknown } => match unknown.dimension {
                 UnknownDimension::Effects | UnknownDimension::All => true,
                 UnknownDimension::Allocation => is_zero,
                 UnknownDimension::Waiting => contract.no_block,
+                UnknownDimension::Variation => contract.deterministic,
             },
         }
     }
@@ -320,6 +352,17 @@ mod oracle {
                         facts.push((Fact::Unknown(missing), at_node(Some(&leaf.rule))));
                     }
                 }
+                match leaf.variation {
+                    Variation::Never => {}
+                    Variation::Possible => {
+                        facts.push((Fact::MayVary, at_node(Some(&leaf.rule))));
+                    }
+                    Variation::Unreviewed => {
+                        let missing =
+                            unknown(UnknownReason::OpaqueDependency, UnknownDimension::Variation);
+                        facts.push((Fact::Unknown(missing), at_node(Some(&leaf.rule))));
+                    }
+                }
                 facts
             }
             NodeBody::Opaque { known, missing } => {
@@ -350,6 +393,7 @@ mod oracle {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
             Violation::PotentialWait {} => Fact::MayWait,
+            Violation::PotentialVariation {} => Fact::MayVary,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         }
     }
@@ -403,6 +447,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
             services: report.inferred().effects.iter().collect(),
             may_allocate: report.inferred().may_allocate,
             may_wait: report.inferred().may_wait,
+            may_vary: report.inferred().may_vary,
             unknowns: report.inferred().unknowns.clone(),
             rule_hits: report
                 .rule_hits()
@@ -415,6 +460,8 @@ fn check(graph: &Graph) -> Vec<RootReport> {
                 .map(|finding| (finding.violation(), summary(finding.evidence())))
                 .collect(),
             exhaustion: report.exhaustion().map(summary),
+            copies: report.limit_places().copies.as_ref().map(summary),
+            budgets: report.limit_places().budgets.as_ref().map(summary),
         };
         assert_eq!(found, oracle::judge(graph, root), "{graph:#?}");
         assert!(
@@ -426,7 +473,21 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         let findings = report.findings().iter();
         let explained = findings
             .map(|finding| (oracle::fact(finding.violation()), finding.evidence()))
-            .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)));
+            .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)))
+            .chain(
+                report
+                    .limit_places()
+                    .copies
+                    .iter()
+                    .map(|found| (Fact::MayCopy, found)),
+            )
+            .chain(
+                report
+                    .limit_places()
+                    .budgets
+                    .iter()
+                    .map(|found| (Fact::NewBudget, found)),
+            );
         for (fact, evidence) in explained {
             oracle::check_places(graph, root.entry.index(), fact, evidence);
             for witness in evidence.witnesses() {
@@ -443,11 +504,85 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         instances: graph.nodes().len() as u64,
         edges: edges.sum::<usize>() as u64,
     };
+    let reports = reports
+        .into_iter()
+        .map(|report| {
+            let declared = report.declared();
+            if declared.copies.is_some() || declared.steps {
+                counted(report)
+            } else {
+                report
+            }
+        })
+        .collect::<Vec<_>>();
     let driver = driver_report(reports.clone(), size);
     let text = serde_json::to_string(&driver).unwrap();
     assert_eq!(from_str::<DriverReport>(&text).unwrap(), driver);
 
     reports
+}
+
+/// Attaches counts in which each place copies once, and checks what the report keeps of the places
+fn counted(report: RootReport) -> RootReport {
+    let places = report.limit_places().clone();
+    // without counts the places prove no finding, so the stored form leaves them out
+    let text = serde_json::to_string(&report).unwrap();
+    let stored = from_str::<RootReport>(&text).unwrap();
+    assert_eq!(stored.limit_places(), &LimitPlaces::default());
+    assert_eq!(stored.findings(), report.findings());
+    assert_eq!(stored.declared(), report.declared());
+    assert_eq!(stored.verdict(), Verdict::Fail);
+    let copies = places
+        .copies
+        .as_ref()
+        .map_or(0, |found| found.sources().get());
+    let count = |maximum| Count::Finite { maximum };
+    let counts = Counts {
+        allocations: count(0),
+        copies: count(copies),
+        relocations: count(0),
+    };
+    let at = Position {
+        function: report.path().to_string(),
+        site: None,
+    };
+    let declared = report.declared();
+    let bounds = |created| Quantities::Checked {
+        prefixes: Box::new(counts.clone()),
+        returns: Some(Box::new(counts.clone())),
+        operations: vec![],
+        steps: declared.steps.then(|| {
+            Box::new(Work {
+                coverage: Coverage::Acyclic {},
+                created: if created {
+                    vec![vec![at.clone()]]
+                } else {
+                    vec![]
+                },
+                library: vec![],
+            })
+        }),
+    };
+
+    let is_beyond = declared.copies.is_some_and(|limit| copies > limit);
+    let has_budget = places.budgets.is_some();
+    // the counts cannot claim a cause that no place explains
+    if declared.steps && !has_budget {
+        let error = report.clone().with_bounds(bounds(true)).unwrap_err();
+        assert!(matches!(error, ReportError::MissingPlaces(_)), "{error}");
+    }
+    let counted = report.clone().with_bounds(bounds(has_budget)).unwrap();
+    assert_eq!(
+        counted.limit_places().copies,
+        places.copies.filter(|_| is_beyond)
+    );
+    assert_eq!(counted.limit_places().budgets, places.budgets);
+    assert_eq!(
+        counted.verdict() == Verdict::Pass,
+        report.findings().is_empty() && !is_beyond && !has_budget
+    );
+
+    counted
 }
 
 /// Wraps judged roots in the build identity of the golden report
@@ -555,6 +690,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
         copies: None,
         steps: false,
         no_block: false,
+        deterministic: false,
         stack: None,
         effects: effects.iter().copied().collect(),
         allocation,
@@ -639,6 +775,7 @@ fn a_chain_reports_every_step_of_the_path() {
             may_allocate: true,
             may_exhaust: true,
             waiting: Waiting::Possible,
+            variation: Variation::Never,
         }),
     );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
@@ -1117,6 +1254,7 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
             may_allocate: false,
             may_exhaust: false,
             waiting,
+            variation: Variation::Never,
         })
     };
     let cases = [
@@ -1159,6 +1297,74 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
             assert_eq!(inferred.may_wait, waiting == Waiting::Possible, "{name}");
             let is_missing = inferred.unknowns.contains(&unreviewed);
             assert_eq!(is_missing, waiting == Waiting::Unreviewed, "{name}");
+        }
+    }
+}
+
+#[test]
+fn variation_only_matters_when_a_contract_forbids_it() {
+    let unreviewed = unknown(UnknownReason::OpaqueDependency, UnknownDimension::Variation);
+    let leaf = |variation| {
+        NodeBody::Reviewed(ReviewedLeaf {
+            rule: rule("support::memory-intrinsic"),
+            services: ServiceSet::default(),
+            may_allocate: false,
+            may_exhaust: false,
+            waiting: Waiting::Never,
+            variation,
+        })
+    };
+    let cases = [
+        ("size_of", Variation::Never, None),
+        (
+            "atomic_load",
+            Variation::Possible,
+            Some(Violation::PotentialVariation {}),
+        ),
+        (
+            "raw_eq",
+            Variation::Unreviewed,
+            Some(Violation::Unknown {
+                unknown: unreviewed,
+            }),
+        ),
+    ];
+
+    let mut sketch = Sketch::default();
+    for (name, variation, _) in cases {
+        let entry = sketch.node(name);
+        let operation = sketch
+            .0
+            .intern(format!("core::{name}"), Owner::StandardLibrary);
+        sketch.calls(entry, &[operation]);
+        sketch.describe(operation, leaf(variation));
+        let open = contract(&[], AllocationPolicy::None);
+        sketch.root(&format!("crate::{name}"), open, entry);
+        let strict = Contract {
+            deterministic: true,
+            ..open
+        };
+        sketch.root(&format!("crate::{name}_strict"), strict, entry);
+        // the other clause never judges this fact
+        let waits = Contract {
+            no_block: true,
+            ..open
+        };
+        sketch.root(&format!("crate::{name}_no_block"), waits, entry);
+    }
+
+    let reports = sketch.check();
+    for (reports, (name, variation, violation)) in reports.chunks(3).zip(cases) {
+        assert_eq!(reports[0].verdict(), Verdict::Pass, "{name}");
+        assert_eq!(reports[2].verdict(), Verdict::Pass, "{name}");
+        let found = reports[1].findings().iter().map(|found| found.violation());
+        assert_eq!(found.collect::<Vec<_>>(), Vec::from_iter(violation));
+        for report in reports {
+            let inferred = report.inferred();
+            let is_possible = variation == Variation::Possible;
+            assert_eq!(inferred.may_vary, is_possible, "{name}");
+            let is_missing = inferred.unknowns.contains(&unreviewed);
+            assert_eq!(is_missing, variation == Variation::Unreviewed, "{name}");
         }
     }
 }
@@ -1258,6 +1464,7 @@ fn the_golden_report_is_reproduced() {
             may_allocate: false,
             may_exhaust: true,
             waiting: Waiting::Never,
+            variation: Variation::Never,
         }),
     );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
@@ -1300,7 +1507,7 @@ fn derived_orders_are_lawful() {
         }
     }
 
-    let dimensions = every!(UnknownDimension: Effects, Allocation, Waiting, All);
+    let dimensions = every!(UnknownDimension: Effects, Allocation, Waiting, Variation, All);
     let reasons = every!(UnknownReason:
         FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric, HandedOver,
         UnmodeledIntrinsic, InlinedCallLoss, ExpansionCap, MissingDropGlue, InlineAssembly,
@@ -1316,6 +1523,7 @@ fn derived_orders_are_lawful() {
         .chain([
             Violation::PotentialAllocation {},
             Violation::PotentialWait {},
+            Violation::PotentialVariation {},
         ])
         .chain(
             unknowns
@@ -1324,7 +1532,7 @@ fn derived_orders_are_lawful() {
         )
         .collect::<Vec<_>>();
 
-    assert_eq!((unknowns.len(), violations.len()), (68, 76));
+    assert_eq!((unknowns.len(), violations.len()), (85, 94));
     check(&unknowns);
     check(&violations);
 }
@@ -1362,6 +1570,7 @@ impl Random {
                 UnknownDimension::Effects,
                 UnknownDimension::Allocation,
                 UnknownDimension::Waiting,
+                UnknownDimension::Variation,
                 UnknownDimension::All,
             ]),
         )
@@ -1376,11 +1585,14 @@ impl Random {
         let count = self.pick(&[0, 0, 0, 1, 1, 2, 4]);
         (0..count)
             .map(|_| Observation {
-                fact: match self.below(5) {
+                fact: match self.below(8) {
                     0 => Fact::Service(self.pick(&Service::ALL)),
                     1 => Fact::MayAllocate,
                     2 => Fact::MayExhaust,
                     3 => Fact::MayWait,
+                    4 => Fact::MayCopy,
+                    5 => Fact::NewBudget,
+                    6 => Fact::MayVary,
                     _ => Fact::Unknown(self.unknown()),
                 },
                 rule: (self.below(2) == 0).then(|| self.rule()),
@@ -1403,9 +1615,10 @@ impl Random {
         ]);
 
         Contract {
-            copies: None,
-            steps: false,
+            copies: self.pick(&[None, Some(0), Some(2)]),
+            steps: self.below(2) == 0,
             no_block: self.below(2) == 0,
+            deterministic: self.below(2) == 0,
             stack: None,
             effects,
             allocation,
@@ -1440,6 +1653,11 @@ impl Random {
                     may_allocate: self.below(2) == 0,
                     may_exhaust: self.below(3) == 0,
                     waiting: self.pick(&[Waiting::Never, Waiting::Possible, Waiting::Unreviewed]),
+                    variation: self.pick(&[
+                        Variation::Never,
+                        Variation::Possible,
+                        Variation::Unreviewed,
+                    ]),
                 }),
                 1 => NodeBody::Opaque {
                     known: self.observations(),
@@ -1475,6 +1693,7 @@ fn generated_graphs_agree_with_the_reference() {
     let mut many_places = 0;
     let mut distant = 0;
     let mut exhausted = 0;
+    let mut beyond_limits = 0;
     let mut seen = BTreeSet::new();
     for _ in 0..5_000 {
         for report in check(&random.graph()) {
@@ -1482,6 +1701,8 @@ fn generated_graphs_agree_with_the_reference() {
             seen.extend(codes(&report));
             let is_noted = report.exhaustion().is_some();
             exhausted += usize::from(is_noted && report.verdict() == Verdict::Pass);
+            let limits = report.limit_places();
+            beyond_limits += usize::from(limits.copies.is_some() && limits.budgets.is_some());
             for finding in report.findings() {
                 many_places += usize::from(finding.sources().get() > 3);
                 distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
@@ -1491,8 +1712,12 @@ fn generated_graphs_agree_with_the_reference() {
 
     // agreement means little if the generator stops producing these cases
     assert!(
-        passed > 100 && many_places > 100 && distant > 100 && exhausted > 100,
-        "{passed} {many_places} {distant} {exhausted}"
+        passed > 100
+            && many_places > 100
+            && distant > 100
+            && exhausted > 100
+            && beyond_limits > 100,
+        "{passed} {many_places} {distant} {exhausted} {beyond_limits}"
     );
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
@@ -1500,6 +1725,7 @@ fn generated_graphs_agree_with_the_reference() {
             DiagnosticCode::ForbiddenService,
             DiagnosticCode::PotentialAllocation,
             DiagnosticCode::PotentialWait,
+            DiagnosticCode::PotentialVariation,
             DiagnosticCode::UnresolvedCall,
             DiagnosticCode::UnsupportedForm
         ]

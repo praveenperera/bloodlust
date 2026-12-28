@@ -207,8 +207,9 @@ impl FirstEntry {
                     allocation: root.allocation,
                     copies: root.copies,
                     steps: root.steps,
-                    // the first format had neither clause
+                    // the first format had none of these clauses
                     no_block: false,
+                    deterministic: false,
                     stack: None,
                 },
             })

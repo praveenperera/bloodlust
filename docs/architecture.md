@@ -295,7 +295,7 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 | Node | Meaning |
 |---|---|
 | `Analyzed` | Every reachable operation was visited |
-| `Reviewed` | A rule is complete for services **and** allocation. It says separately whether the operation can wait, and an operation without that review adds an unknown |
+| `Reviewed` | A rule is complete for services **and** allocation. It says separately whether the operation can wait and whether its result can vary, and an operation without one of these reviews adds an unknown |
 | `Opaque` | Neither holds. The node has whatever is known and what is missing |
 
 - A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. For a direct field of a constant struct or tuple, it reads the pointer at the field offset in the compiler's layout. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
@@ -307,11 +307,11 @@ The driver builds a graph with `GraphBuilder` and calls `graph::analyze`, which 
 
 `GraphBuilder::finish` rejects nodes without a description, foreign handles and repeated root paths.
 
-The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero and waiting only with `no_block`. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
+The analysis adds the facts of each callee to its callers until nothing changes. Facts are only ever added, so a cycle ends too. It then subtracts the declared services, and judges allocation only under a limit of zero, waiting only with `no_block` and variation only with `deterministic`. A breadth-first search from each root gives a shortest path to each local function. For each fact, one reverse breadth-first search from the external operations that have it stops before entering a local function. All contracts share these routes.
 
 The places to change are the operations with that fact in reachable local functions and the calls from those functions into a marked external body. A shortest path through a call consists of the path to its caller, the call, and the shortest external route to the fact. When several instances or a partial rule and a call share a place number, the shortest complete path wins. A normal call or drop wins a tie with its copy on the cleanup path.
 
-`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding.
+`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding. `Fact::MayCopy` and `Fact::NewBudget` give the places for `BL104` and `BL106`, and only contracts that limit them search for these. See [counts and step coverage](#counts-and-step-coverage).
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
@@ -325,6 +325,8 @@ A rule that replaces a body hides everything in it, so each fact has its own rev
 
 For a `steps` root the checker tracks which arguments refer to its budget at each call. It treats a successful positive charge as a separate edge. It follows the charge through a helper only if the helper cannot return success without the charge. Each reviewed library loop in the result names the input that bounds its work.
 
+The driver also adds each recorded copy and each new budget to the graph as a fact of the body that contains the call. The search for places then works as for any other fact. These facts never decide a verdict, which follows from the counts and the step coverage alone. Relocations have no clause, so nothing looks for their places.
+
 The report keeps the counts for `returns` and `prefixes` in `bounds`, with `steps` present as a result only for a requested check. A broken limit appears in `findings` and in `checks`. Unresolved and unsupported operations can prevent a proof for one fact while leaving others intact.
 
 ### Diagnostics
@@ -337,6 +339,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL105` | A cycle can skip every successful step charge | 1 |
 | `BL106` | A call creates a step budget inside a `steps` contract | 1 |
 | `BL107` | A root with `no_block` can reach an operation that may wait | 1 |
+| `BL108` | A root with `deterministic` can reach a listed source of variation | 1 |
 | `BL109` | The bound in the executable is larger than the stack limit | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
@@ -349,12 +352,12 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `handed-over`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
 | `inline-assembly`, `unsupported-shim`, `coroutine`, `task-spawn`, `tls-init`, `unsupported-operation`, `unsupported-root` | `BL202` |
 
-An unknown has a dimension of `effects`, `allocation`, `waiting` or `all`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit, and one that affects only waiting only with `no_block`. Either way it is listed in `inferred.unknowns`.
+An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or `all`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit, one that affects only waiting only with `no_block`, and one that affects only variation only with `deterministic`. Either way it is listed in `inferred.unknowns`.
 
 ### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
-The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
+The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. `{"kind": "stack", "limit": 256}` limits the stack in bytes. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -439,7 +442,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[]` | `path`, `declared`, `checks`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
 | `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
 | `roots[].checks[]` | `clause`, `evidence` and `outcome` for each request of the contract. See [Result file](cli.md#result-file) |
-| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation and waiting or only `paths` for copies and steps |
+| `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit and a new budget. Unknown counts and cycles that skip the charge have only `paths` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
 | `assumptions` | Boundaries the result depends on |
@@ -452,7 +455,7 @@ Each witness has a sequence of `steps` with the callee, its `owner`, kind, contr
 
 The text shows up to eight places so that a finding and its advice fit on a small terminal. A report for four calls on a scratch buffer takes about 10 KB for paths of three to six steps. At this rate, 16 paths take about 35 KB per finding. The limit keeps repeated paths in large reports manageable. It does not limit the length of an individual path.
 
-A report is rejected when it contradicts itself. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
+A report is rejected when it contradicts itself, or when a broken copy limit or a new budget names no place. Findings must match exactly what the declared and inferred facts imply. Codes, checks, findings about copies and steps, verdicts and root counts are derived, then compared with the stored values.
 
 `evidence` has two values because two kinds of evidence exist today. A result for one entry of a finished executable and a result of a prover get their own values together with the tool that produces them. They never reuse `source`. A run-time check is `not-run` in every report of the command, since it runs no program.
 

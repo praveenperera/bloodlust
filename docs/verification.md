@@ -30,11 +30,11 @@ You need none of this to use the library or the command. The proofs add no depen
 | Checker | **Exactness.** Every reported problem exists. Its example path starts at the contract, each step is a call in the graph, and the last function does what the finding says. The note on running out of storage is just as exact. The graph judgment passes exactly when the graph satisfies the service and heap clauses | Verus |
 | Checker | **Combined verdict.** A root passes if and only if its graph judgment passes and the supplied evidence proves every requested copy and step clause. The reader checks the stored findings against the same evidence, even for a failed root | Verus |
 | Checker | **Real places.** Each path marks a call or operation in the checked crate. From that point to the fact the path never enters that crate again. This includes paths that reach a local closure through a library. Each step reports the owner of the callee in the graph | Verus |
-| Checker | **Complete places.** Before the display limit, every reachable local observation of the fact and every local call with a path to the fact through dependencies alone has a place. Combining instances with the same identity cannot lose a different identity | Verus |
+| Checker | **Complete places.** Before the display limit, every reachable local observation of the fact and every local call with a path to the fact through dependencies alone has a place. Combining instances with the same identity cannot lose a different identity. This covers copies and new budgets as well, when the contract limits them | Verus |
 | Checker | **Termination.** The analysis ends for every graph | Verus |
 | Checker | **Order.** Listing functions, calls or facts in another order, or listing some twice, changes neither the verdict nor the facts nor the set of findings | Verus |
 | Checker | **Incomplete graphs.** A graph is refused when it calls a function that was never added, or has a function that was never described. A function cannot be described twice. A part that the driver did not follow is an unknown, and a contract that reaches it does not pass | Verus |
-| Checker | **Stored reports.** The verdict always follows from the findings, and the findings always follow from the facts. The reader rejects a report when they disagree. It preserves the recorded scope and the operations left to the caller | Verus |
+| Checker | **Stored reports.** The verdict always follows from the findings, and the findings always follow from the facts. The reader rejects a report when they disagree, or when a broken copy limit or a new budget names no place. It preserves the recorded scope and the operations left to the caller | Verus |
 | Bounds | Adding, joining and comparing counts is right for all `u64` values. An overflow or an unknown never becomes a number | Kani |
 | Bounds | A count that satisfies the local rules is an upper bound for every finite execution. A cycle without a successful charge is always reported | Lean, on a model. [Tests](../checker/tests/bounds/README.md#reproduce) compare the solver with it |
 | Steps | [Each operation](steps.md#verify-the-accounting) spends exactly what it should, for every `u64` limit and balance. A loan cannot spend more than its parent has | Kani |
@@ -74,13 +74,13 @@ The model is a separate text, so it has to be tied to the code. A test records a
 
 ## The checker
 
-An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. A target without any contract passes, because there is nothing that could fail.
+An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. An unknown about variation works the same way with `deterministic`. A target without any contract passes, because there is nothing that could fail.
 
 The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
 
 ### How the checker finds the places
 
-The driver supplies the owner of each body and an identity for each positioned operation. It combines the original span with the operation in the generic body, before substituting concrete types. For example, a loop can call both `into_iter` and `next` at the same span. Without a position the analysis uses the visit and the index in the list of calls or operations.
+The driver supplies the owner of each body and an identity for each positioned operation. It combines the original span with the operation in the generic body, before substituting concrete types. A copy at a call has the identity of that call. For example, a loop can call both `into_iter` and `next` at the same span. Without a position the analysis uses the visit and the index in the list of calls or operations.
 
 For each fact a reverse search starts at the external bodies that have it. A mark means that a chain of real calls with strictly decreasing distances leads to the fact without entering local code. Every external caller of a marked node gets a mark. By induction over the length of a path, every external path to the fact starts at a marked node.
 
@@ -135,6 +135,6 @@ The scratch proofs build the library with only the feature `scratch`. The alloca
 A proof is worth little if it also accepts wrong code. So both runs put deliberate defects into copies of the real code, and each defect has to break the proof that is named for it.
 
 - **Scratch.** [45 defects](../proofs/scratch/properties.json), such as ignoring the address of the buffer, releasing the wrong scope or counting a value before it is there. For 17 of them, the recorded operations must also differ from the model
-- **Checker.** [57 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
+- **Checker.** [65 defects](../proofs/checker/mutations), such as an analysis that skips destructors. A few of them claim something false at the end of an important function, which shows that the assumptions do not contradict each other there
 
 The annotations in the source of the checker are only visible to Verus. An ordinary build ignores them and needs none of its crates.

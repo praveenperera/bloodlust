@@ -3,10 +3,10 @@ fails in: all
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -254,5 +254,5 @@
+@@ -268,5 +268,5 @@
                  UnknownDimension::Effects | UnknownDimension::All => true,
                  UnknownDimension::Allocation => forbids_allocation,
 -                UnknownDimension::Waiting => declared.no_block,
 +                UnknownDimension::Waiting => false,
+                 UnknownDimension::Variation => declared.deterministic,
              };
-             if is_relevant {

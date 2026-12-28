@@ -247,6 +247,7 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         copies: clauses.copies,
         steps: clauses.steps.is_some(),
         no_block: clauses.no_block.is_some(),
+        deterministic: clauses.deterministic.is_some(),
         stack: clauses.stack,
     };
 
@@ -259,6 +260,7 @@ struct Clauses {
     copies: Option<u64>,
     steps: Option<()>,
     no_block: Option<()>,
+    deterministic: Option<()>,
     stack: Option<u64>,
 }
 
@@ -325,6 +327,7 @@ impl<'a> Tokens<'a> {
                 "copies" => set(&mut clauses.copies, list.assigned(Tokens::integer)?),
                 "steps" => set(&mut clauses.steps, ()),
                 "no_block" => set(&mut clauses.no_block, ()),
+                "deterministic" => set(&mut clauses.deterministic, ()),
                 "stack" => set(&mut clauses.stack, list.assigned(Tokens::integer)?),
                 _ => return Err(MarkerProblem::UnknownClause(clause)),
             };

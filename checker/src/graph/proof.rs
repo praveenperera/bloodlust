@@ -93,8 +93,12 @@ pub open spec fn establishes(node: Node, fact: Fact) -> bool {
             Fact::Service(service) => lists(leaf.services, service),
             Fact::MayAllocate => leaf.may_allocate,
             Fact::MayExhaust => leaf.may_exhaust,
+            // a review has no list of copies, the driver puts them at the call
+            Fact::MayCopy | Fact::NewBudget => false,
             Fact::MayWait => leaf.waiting is Possible,
-            Fact::Unknown(unknown) => leaf.waiting is Unreviewed && unknown == super::UNREVIEWED_WAIT,
+            Fact::MayVary => leaf.variation is Possible,
+            Fact::Unknown(unknown) => leaf.waiting is Unreviewed && unknown == super::UNREVIEWED_WAIT
+                || leaf.variation is Unreviewed && unknown == super::UNREVIEWED_VARIATION,
         },
         NodeBody::Opaque { missing, .. } => fact == Fact::Unknown(missing),
     }
@@ -142,12 +146,14 @@ pub open spec fn is_forbidden(contract: Contract, fact: Fact) -> bool {
     match fact {
         Fact::Service(service) => !lists(contract.effects, service),
         Fact::MayAllocate => is_zero(contract.allocation),
-        Fact::MayExhaust => false,
+        Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => false,
         Fact::MayWait => contract.no_block,
+        Fact::MayVary => contract.deterministic,
         Fact::Unknown(unknown) => match unknown.dimension {
             super::UnknownDimension::Effects | super::UnknownDimension::All => true,
             super::UnknownDimension::Allocation => is_zero(contract.allocation),
             super::UnknownDimension::Waiting => contract.no_block,
+            super::UnknownDimension::Variation => contract.deterministic,
         },
     }
 }
@@ -164,10 +170,16 @@ pub open spec fn holds(facts: Inferred, fact: Fact) -> bool {
     match fact {
         Fact::Service(service) => lists(facts.effects, service),
         Fact::MayAllocate => facts.may_allocate,
-        Fact::MayExhaust => false,
+        Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => false,
         Fact::MayWait => facts.may_wait,
+        Fact::MayVary => facts.may_vary,
         Fact::Unknown(unknown) => facts.unknowns@.contains(unknown),
     }
+}
+
+/// Whether a summary lists a fact, the others are looked up from the roots that ask for them
+pub open spec fn is_summarized(fact: Fact) -> bool {
+    !(fact is MayExhaust || fact is MayCopy || fact is NewBudget)
 }
 
 /// Fact that a violation is about
@@ -176,6 +188,7 @@ pub open spec fn fact_of(violation: Violation) -> Fact {
         Violation::ForbiddenService { service } => Fact::Service(service),
         Violation::PotentialAllocation {} => Fact::MayAllocate,
         Violation::PotentialWait {} => Fact::MayWait,
+        Violation::PotentialVariation {} => Fact::MayVary,
         Violation::Unknown { unknown } => Fact::Unknown(unknown),
     }
 }
@@ -417,11 +430,11 @@ pub proof fn lemma_fact_moves_up(
     }
 }
 
-/// Whether a summary has exactly the facts that a node can reach, apart from exhaustion
+/// Whether a summary has exactly the facts that a node can reach, apart from those looked up later
 pub open spec fn is_exact(nodes: Seq<Node>, node: int, facts: Inferred) -> bool {
     &&& is_sound(facts)
     &&& forall|fact: Fact| #[trigger]
-        holds(facts, fact) <==> fact != Fact::MayExhaust && can(nodes, node, fact)
+        holds(facts, fact) <==> is_summarized(fact) && can(nodes, node, fact)
 }
 
 pub proof fn lemma_fixed_is_exact(nodes: Seq<Node>, summaries: Seq<Inferred>)
@@ -431,7 +444,7 @@ pub proof fn lemma_fixed_is_exact(nodes: Seq<Node>, summaries: Seq<Inferred>)
         is_fixed(nodes, summaries),
         forall|n: int| 0 <= n < nodes.len() ==> is_sound(#[trigger] summaries[n]),
         forall|n: int, fact: Fact|
-            0 <= n < nodes.len() && fact != Fact::MayExhaust && #[trigger] establishes(
+            0 <= n < nodes.len() && is_summarized(fact) && #[trigger] establishes(
                 nodes[n],
                 fact,
             ) ==> holds(summaries[n], fact),
@@ -441,7 +454,7 @@ pub proof fn lemma_fixed_is_exact(nodes: Seq<Node>, summaries: Seq<Inferred>)
         forall|n: int| 0 <= n < nodes.len() ==> is_exact(nodes, n, #[trigger] summaries[n]),
 {
     assert forall|n: int, fact: Fact|
-        0 <= n < nodes.len() && fact != Fact::MayExhaust && can(nodes, n, fact) implies #[trigger] holds(
+        0 <= n < nodes.len() && is_summarized(fact) && can(nodes, n, fact) implies #[trigger] holds(
         summaries[n],
         fact,
     ) by {
@@ -532,11 +545,11 @@ pub open spec fn is_same(facts: Inferred, others: Inferred) -> bool {
         holds(facts, fact) <==> holds(others, fact)
 }
 
-/// Whether a summary has exactly the facts of the node itself, apart from exhaustion
+/// Whether a summary has exactly the facts of the node itself, apart from those looked up later
 pub open spec fn is_own(node: Node, facts: Inferred) -> bool {
     &&& is_sound(facts)
     &&& forall|fact: Fact| #[trigger]
-        holds(facts, fact) <==> fact != Fact::MayExhaust && establishes(node, fact)
+        holds(facts, fact) <==> is_summarized(fact) && establishes(node, fact)
 }
 
 /// Whether the summaries have the facts of their nodes, and nothing that is out of reach
@@ -550,7 +563,7 @@ pub open spec fn is_growing(
         0 <= n < nodes.len() ==> is_sound(#[trigger] summaries[n])
             && summaries[n].unknowns@.subset_of(universe)
     &&& forall|n: int, fact: Fact|
-        0 <= n < nodes.len() && fact != Fact::MayExhaust && #[trigger] establishes(nodes[n], fact)
+        0 <= n < nodes.len() && is_summarized(fact) && #[trigger] establishes(nodes[n], fact)
             ==> holds(summaries[n], fact)
     &&& forall|n: int, fact: Fact|
         0 <= n < nodes.len() && #[trigger] holds(summaries[n], fact) ==> can(nodes, n, fact)
@@ -724,6 +737,7 @@ pub open spec fn gains(before: Inferred, after: Inferred) -> bool {
     ||| rank(before.effects) < rank(after.effects)
     ||| !before.may_allocate && after.may_allocate
     ||| !before.may_wait && after.may_wait
+    ||| !before.may_vary && after.may_vary
     ||| exists|u: Unknown| #[trigger]
         after.unknowns@.contains(u) && !before.unknowns@.contains(u)
 }
@@ -736,7 +750,7 @@ pub open spec fn one_if(condition: bool) -> nat {
 
 /// How much a summary can still gain, out of a finite set of unknowns
 pub open spec fn room(universe: Set<Unknown>, facts: Inferred) -> nat {
-    (255 - rank(facts.effects)) as nat + one_if(!facts.may_allocate) + one_if(!facts.may_wait) + universe.difference(
+    (255 - rank(facts.effects)) as nat + one_if(!facts.may_allocate) + one_if(!facts.may_wait) + one_if(!facts.may_vary) + universe.difference(
         facts.unknowns@,
     ).len()
 }
@@ -794,6 +808,12 @@ pub proof fn lemma_room_shrinks(universe: Set<Unknown>, before: Inferred, after:
         if before.may_wait {
             assert(holds(before, Fact::MayWait));
             assert(holds(after, Fact::MayWait));
+        }
+    }
+    assert(before.may_vary ==> after.may_vary) by {
+        if before.may_vary {
+            assert(holds(before, Fact::MayVary));
+            assert(holds(after, Fact::MayVary));
         }
     }
     let old_rest = universe.difference(before.unknowns@);
@@ -1072,6 +1092,8 @@ pub(super) proof fn lemma_all_listed(node: Node, sources: Seq<Source<'_>>, fact:
             &&& leaf.may_exhaust ==> is_listed(sources, Fact::MayExhaust)
             &&& leaf.waiting is Possible ==> is_listed(sources, Fact::MayWait)
             &&& leaf.waiting is Unreviewed ==> is_listed(sources, Fact::Unknown(super::UNREVIEWED_WAIT))
+            &&& leaf.variation is Possible ==> is_listed(sources, Fact::MayVary)
+            &&& leaf.variation is Unreviewed ==> is_listed(sources, Fact::Unknown(super::UNREVIEWED_VARIATION))
         },
         node.body matches NodeBody::Opaque { missing, .. } ==> is_listed(
             sources,
@@ -1800,19 +1822,28 @@ pub open spec fn is_judged(nodes: Seq<Node>, root: Root, report: RootReport) -> 
             fact_of(violation),
         ) ==> is_found(report.all_findings(), violation)
     // the note on storage exhaustion is there exactly when the handler is in reach
-    &&& match report.exhausts() {
-        Some(evidence) => is_evidence(nodes, entry, Fact::MayExhaust, evidence),
-        None => !can(nodes, entry, Fact::MayExhaust),
-    }
+    &&& is_answer(nodes, entry, Fact::MayExhaust, report.exhausts())
+    // so are the places behind the findings that control flow can add later
+    &&& root.contract.copies is Some ==> is_answer(nodes, entry, Fact::MayCopy, report.behind_limits().copies)
+    &&& root.contract.steps ==> is_answer(nodes, entry, Fact::NewBudget, report.behind_limits().budgets)
     &&& report.contract() == root.contract
+}
+
+/// Whether a search for a fact found every place, or nothing because there is none
+pub open spec fn is_answer(nodes: Seq<Node>, entry: int, fact: Fact, found: Option<Evidence>) -> bool {
+    match found {
+        Some(evidence) => is_evidence(nodes, entry, fact, evidence),
+        None => !can(nodes, entry, fact),
+    }
 }
 
 /// Violation that a forbidden fact amounts to
 pub open spec fn violation_of(fact: Fact) -> Violation {
     match fact {
         Fact::Service(service) => Violation::ForbiddenService { service },
-        Fact::MayAllocate | Fact::MayExhaust => Violation::PotentialAllocation {},
+        Fact::MayAllocate | Fact::MayExhaust | Fact::MayCopy | Fact::NewBudget => Violation::PotentialAllocation {},
         Fact::MayWait => Violation::PotentialWait {},
+        Fact::MayVary => Violation::PotentialVariation {},
         Fact::Unknown(unknown) => Violation::Unknown { unknown },
     }
 }
@@ -1828,10 +1859,9 @@ pub proof fn lemma_judged(nodes: Seq<Node>, root: Root, report: RootReport)
                 let finding = #[trigger] report.all_findings()[i];
                 is_evidence(nodes, root.entry.at(), fact_of(finding.about()), finding.proof())
             },
-        match report.exhausts() {
-            Some(evidence) => is_evidence(nodes, root.entry.at(), Fact::MayExhaust, evidence),
-            None => !can(nodes, root.entry.at(), Fact::MayExhaust),
-        },
+        is_answer(nodes, root.entry.at(), Fact::MayExhaust, report.exhausts()),
+        root.contract.copies is Some ==> is_answer(nodes, root.entry.at(), Fact::MayCopy, report.behind_limits().copies),
+        root.contract.steps ==> is_answer(nodes, root.entry.at(), Fact::NewBudget, report.behind_limits().budgets),
     ensures
         is_judged(nodes, root, report),
 {

@@ -37,11 +37,15 @@ impl Assembly {
     /// What the walk still does not know after the block
     ///
     /// Outputs that depend only on the inputs rule out a service and the heap. The compiler does
-    /// not rule out an instruction that stops the processor for a while, so waiting stays open
-    pub(super) const fn hidden(self) -> UnknownDimension {
+    /// not rule out an instruction that stops the processor for a while, so waiting stays open. An
+    /// input can be an address, and an instruction can name the processor that it runs on, so
+    /// variation stays open as well
+    pub(super) const fn hidden(self) -> &'static [UnknownDimension] {
         match self {
-            Self::Registers | Self::Pure => UnknownDimension::Waiting,
-            Self::Opaque => super::rules::UNKNOWN_DIMENSION,
+            Self::Registers | Self::Pure => {
+                &[UnknownDimension::Waiting, UnknownDimension::Variation]
+            }
+            Self::Opaque => &[super::rules::UNKNOWN_DIMENSION],
         }
     }
 
