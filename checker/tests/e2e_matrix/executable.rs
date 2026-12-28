@@ -1434,7 +1434,13 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
         ("math", "n: u8", "n + 1 > 1", "n", "ready"),
         ("elided", "", "true", "0", "ready"),
         ("unused", "_unused: bool", "true", "1", "ready"),
-        ("missing", "_unused: &[Void]", "true", "1", "no-witness"),
+        (
+            "missing",
+            "_unused: &[Void]",
+            "true",
+            "1",
+            "unsupported-parameter",
+        ),
         ("capped", "n: u8", "n * n == 9", "n", "no-witness"),
         ("signed", "n: i8", "n == - 7", "n as u8", "ready"),
         (
@@ -1459,7 +1465,7 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
             "n: u8",
             "n > 0",
             "black_box(indirect as fn(u8) -> u8)(0)",
-            "reentry",
+            "unresolved",
         ),
         ("post", "n: u8", "n > 0", "n", "ready"),
         ("body", "n: u8", "n > 0", "assert!(n != 7); n", "ready"),
@@ -1518,6 +1524,13 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
         match expected {
             "reentry" => assert!(detail.contains("Reentry"), "{detail}"),
             "no-witness" => assert!(detail.contains("NoWitness"), "{detail}"),
+            "unsupported-parameter" => {
+                assert!(
+                    detail.contains("UnsupportedParameter(\"_unused\")"),
+                    "{detail}"
+                )
+            }
+            "unresolved" => assert!(detail.contains("Unresolved("), "{detail}"),
             _ => {}
         }
     }
@@ -1530,7 +1543,7 @@ fn if_valid_checks_the_witness_and_the_origin_of_each_guard() {
     assert_eq!(guards["crate::signed"]["witness"], "(n = -7)");
     assert_eq!(
         guards["crate::slice"]["witness"],
-        "(flag = true, xs.len() = 11)"
+        "(xs.len() = 11, flag = true)"
     );
     let (status, text) = verify(&consumer, &built.program, &built.json);
     assert_eq!(status, Some(1), "{text}");

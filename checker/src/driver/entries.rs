@@ -501,6 +501,7 @@ fn unit_build<'tcx>(
     let panic_starts = panic_starts(tcx, &selected.unit)?;
     entries.extend(panic_starts.iter().map(|&id| Instance::mono(tcx, id)));
 
+    let fixed_function = input::fixed_function(tcx, library.is_none());
     let build = UnitBuild {
         package,
         target,
@@ -510,6 +511,7 @@ fn unit_build<'tcx>(
         contracts: contracts.collect(),
         stack_adapters,
         input_guards,
+        fixed_function,
         panic_starts: panic_starts
             .into_iter()
             .map(|id| defined_at(tcx, id))

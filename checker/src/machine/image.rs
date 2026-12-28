@@ -1,7 +1,7 @@
 //! ELF files as the loader maps them, limited to what cannot change while the program runs
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ops::Range,
 };
 
@@ -98,6 +98,8 @@ pub struct Image<'data> {
     functions: BTreeMap<u64, Function>,
     /// Ends of code ranges from the unwind table, even when symbols are stripped
     frames: BTreeMap<u64, u64>,
+    /// Exact extents, including aliases that disagree about the end
+    ranges: BTreeSet<(u64, u64)>,
     stack_records: BTreeMap<u64, u64>,
     jump_tables: BTreeMap<u64, u64>,
     /// Position and size of the section with the entry tables
@@ -191,13 +193,16 @@ impl<'data> Image<'data> {
         }
 
         let sections = header.sections(LE, data)?;
+        let mut ranges = BTreeSet::new();
+        let functions = functions(&sections, data, &mut ranges)?;
         let mut image = Self {
             is_fixed: header.e_type(LE) == elf::ET_EXEC,
             segments,
             protected,
             relocations: relocations(&sections, data)?,
             callbacks: callbacks(&sections, data)?,
-            functions: functions(&sections, data)?,
+            functions,
+            ranges,
             frames: BTreeMap::new(),
             stack_records: BTreeMap::new(),
             jump_tables: BTreeMap::new(),
@@ -219,9 +224,9 @@ impl<'data> Image<'data> {
                     return Err(ImageError::Invalid("two sections with entries".into()));
                 }
             } else if name == b".eh_frame" {
-                // these ranges only help find more panics after a gap
                 if let Ok(bytes) = section.data(LE, data) {
-                    image.frames = frames(section.sh_addr(LE), bytes).unwrap_or_default();
+                    image.frames =
+                        frames(section.sh_addr(LE), bytes, &mut image.ranges).unwrap_or_default();
                 }
             } else if name == b".stack_sizes" {
                 image.stack_records = stack_records(section.data(LE, data)?)?;
@@ -336,6 +341,20 @@ impl<'data> Image<'data> {
         (address < end).then_some(end)
     }
 
+    /// An exemption needs an exact start and agreement of all overlapping records
+    pub fn entry_range(&self, entry: u64) -> Option<Range<u64>> {
+        let end = self.code_end(entry)?;
+        if !self.ranges.contains(&(entry, end))
+            || self
+                .ranges
+                .range(..(end, 0))
+                .any(|&(a, b)| b > entry && (a, b) != (entry, end))
+        {
+            return None;
+        }
+        Some(entry..end)
+    }
+
     /// Frame size that LLVM recorded for a function
     pub fn stack_record(&self, function: u64) -> Option<u64> {
         self.stack_records.get(&function).copied()
@@ -347,7 +366,11 @@ impl<'data> Image<'data> {
     }
 }
 
-fn frames(address: u64, bytes: &[u8]) -> gimli::Result<BTreeMap<u64, u64>> {
+fn frames(
+    address: u64,
+    bytes: &[u8],
+    extents: &mut BTreeSet<(u64, u64)>,
+) -> gimli::Result<BTreeMap<u64, u64>> {
     let bases = BaseAddresses::default().set_eh_frame(address);
     let mut section = EhFrame::new(bytes, gimli::LittleEndian);
     section.set_address_size(8);
@@ -356,6 +379,9 @@ fn frames(address: u64, bytes: &[u8]) -> gimli::Result<BTreeMap<u64, u64>> {
     while let Some(entry) = entries.next()? {
         if let CieOrFde::Fde(partial) = entry {
             let frame = partial.parse(EhFrame::cie_from_offset)?;
+            if frame.initial_address() < frame.end_address() {
+                extents.insert((frame.initial_address(), frame.end_address()));
+            }
             ranges.insert(frame.initial_address(), frame.end_address());
         }
     }
@@ -429,11 +455,16 @@ fn relocations<'data>(
 fn functions<'data>(
     sections: &SectionTable<'data, Header>,
     data: &'data [u8],
+    ranges: &mut BTreeSet<(u64, u64)>,
 ) -> Result<BTreeMap<u64, Function>, ImageError> {
     let symbols = sections.symbols(LE, data, elf::SHT_SYMTAB)?;
     let mut found = BTreeMap::new();
     for symbol in symbols.iter() {
         if symbol.st_type() == elf::STT_FUNC && !symbol.is_undefined(LE) {
+            if symbol.st_size(LE) > 0 {
+                let start = symbol.st_value(LE);
+                ranges.insert((start, start.saturating_add(symbol.st_size(LE))));
+            }
             let name = String::from_utf8_lossy(symbol.name(LE, symbols.strings())?);
             found
                 .entry(symbol.st_value(LE))
@@ -509,7 +540,10 @@ pub(super) mod test_support {
 
     pub fn framed(bytes: &[u8], frames: impl IntoIterator<Item = (u64, u64)>) -> Image<'_> {
         let mut image = executable(bytes);
-        image.frames.extend(frames);
+        for record in frames {
+            image.frames.insert(record.0, record.1);
+            image.ranges.insert(record);
+        }
         image
     }
 
@@ -527,6 +561,7 @@ pub(super) mod test_support {
             callbacks: Default::default(),
             functions: Default::default(),
             frames: Default::default(),
+            ranges: Default::default(),
             stack_records: Default::default(),
             jump_tables: Default::default(),
             entries: None,

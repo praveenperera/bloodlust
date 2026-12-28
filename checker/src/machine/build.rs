@@ -210,6 +210,9 @@ pub struct UnitBuild {
     /// Each input guard adds one failure address after the function and any stack adapter
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub input_guards: BTreeMap<RootPath, InputGuard>,
+    /// Rust function that code generation can call by name and inline into any entry
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_function: Option<String>,
     /// Compiler items that start or resume every Rust panic, which have the remaining slots
     ///
     /// A library has none, and neither has a program with its own panic handler
@@ -231,6 +234,16 @@ pub enum InputGuard {
     },
     /// The bounded search did not find a valid input
     NoWitness {},
+    /// The search cannot construct this parameter
+    UnsupportedParameter {
+        /// Parameter in the function signature
+        name: String,
+    },
+    /// The compiler body does not establish that this operation cannot call back
+    Unresolved {
+        /// Operation and its enclosing function
+        operation: String,
+    },
     /// A nested invocation might reach the same failure address
     Reentry {},
 }

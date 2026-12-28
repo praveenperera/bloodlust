@@ -9,7 +9,7 @@ pub(super) mod exposures;
 #[path = "rules/facts.rs"]
 pub mod facts;
 #[path = "rules/intrinsics.rs"]
-mod intrinsics;
+pub(super) mod intrinsics;
 #[path = "rules/inventory.rs"]
 mod inventory;
 #[path = "rules/services.rs"]

@@ -33,7 +33,9 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
     if scope.args.len() > 8 {
         return None;
     }
-    for (name, arg) in &scope.args {
+    let mut ordered: Vec<_> = scope.args.iter().collect();
+    ordered.sort_by_key(|(_, arg)| arg.position);
+    for (name, arg) in ordered {
         let (label, ty, slice) = match arg.ty {
             Type::Reference(r)
                 if r.mutability.is_none() && matches!(ungroup(&r.elem), Type::Slice(_)) =>
@@ -55,15 +57,12 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
         names.push(&arg.snapshot);
         domains.push((label, values));
     }
-    let count = domains
-        .iter()
-        .fold(1, |count, (_, values)| (count * values.len()).min(ATTEMPTS));
-    let rows = (0..count).map(|mut index| {
+    let lengths: Vec<usize> = domains.iter().map(|(_, values)| values.len()).collect();
+    let rows = tuples(&lengths, ATTEMPTS).into_iter().map(|indexes| {
         let mut labels = Vec::new();
         let mut cells = Vec::new();
-        for (label, values) in &domains {
-            let (text, value) = &values[index % values.len()];
-            index /= values.len();
+        for ((label, values), index) in domains.iter().zip(indexes) {
+            let (text, value) = &values[index];
             labels.push(format!("{label} = {text}"));
             cells.push(value);
         }
@@ -82,6 +81,51 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
         }
         ""
     }))
+}
+
+fn tuples(lengths: &[usize], limit: usize) -> Vec<Vec<usize>> {
+    fn fill(
+        lengths: &[usize],
+        remaining: usize,
+        current: &mut Vec<usize>,
+        out: &mut Vec<Vec<usize>>,
+        limit: usize,
+    ) {
+        if out.len() >= limit {
+            return;
+        }
+        let Some((&first, rest)) = lengths.split_first() else {
+            if remaining == 0 {
+                out.push(current.clone());
+            }
+            return;
+        };
+        let max_rest: usize = rest.iter().map(|n| n.saturating_sub(1)).sum();
+        let start = remaining.saturating_sub(max_rest);
+        let end = remaining.min(first.saturating_sub(1));
+        for value in start..=end {
+            current.push(value);
+            fill(rest, remaining - value, current, out, limit);
+            current.pop();
+            if out.len() >= limit {
+                return;
+            }
+        }
+    }
+
+    if lengths.contains(&0) {
+        return Vec::new();
+    }
+    let max_sum: usize = lengths.iter().map(|n| n.saturating_sub(1)).sum();
+    let mut out = Vec::new();
+    let mut current = Vec::with_capacity(lengths.len());
+    for sum in 0..=max_sum {
+        fill(lengths, sum, &mut current, &mut out, limit);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 fn collect(term: &Term, values: &mut Vec<u128>) {

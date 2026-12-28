@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     num::NonZeroU32,
+    ops::Range,
 };
 
 use iced_x86::Register;
@@ -188,13 +189,30 @@ pub struct PanicReader<'image, 'data> {
     /// Compiler items that start a panic, by their address
     starts: &'image BTreeMap<u64, String>,
     /// Only the outer call can omit its private, diverging failure path
-    excluded: Option<(u64, u64)>,
+    excluded: Option<Excluded>,
     functions: BTreeMap<u64, Function>,
     /// Functions whose result relies on a summary that changed since
     outdated: BTreeSet<u64>,
     nested: usize,
     followed: usize,
     limit: usize,
+}
+
+/// Code range and failure target of the outer entry in an `if_valid` reading
+struct Excluded {
+    range: Range<u64>,
+    adapter: Option<u64>,
+    failure: u64,
+}
+
+impl Excluded {
+    fn in_entry(&self, address: u64) -> bool {
+        self.range.contains(&address)
+    }
+
+    fn is_entry(&self, address: u64) -> bool {
+        self.range.contains(&address) || self.adapter == Some(address)
+    }
 }
 
 /// Evidence that some path returns
@@ -368,12 +386,18 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     /// Consume the reader so a later entry cannot inherit the exclusion or its summaries
     pub(super) fn if_valid(
         mut self,
-        entry: u64,
+        range: Range<u64>,
+        adapter: Option<u64>,
         failure: u64,
         requires: Predicate,
         witness: InputExample,
     ) -> (PanicAnswer, BTreeSet<u64>) {
-        self.excluded = Some((entry, failure));
+        let entry = range.start;
+        self.excluded = Some(Excluded {
+            range,
+            adapter,
+            failure,
+        });
         let (answer, code) = self.answer(entry);
         let answer = match answer {
             PanicAnswer::Absent => PanicAnswer::Conditional {
@@ -485,8 +509,19 @@ impl<'image, 'data> PanicReader<'image, 'data> {
         match exit {
             Exit::Jump(targets) => {
                 for (target, state) in targets {
-                    if self.excluded == Some((start, target)) {
-                        continue;
+                    if let Some(excluded) = &self.excluded {
+                        if target == excluded.failure {
+                            if excluded.in_entry(address) {
+                                continue;
+                            }
+                            found.note(address, GapReason::Reentry, after_gap);
+                            continue;
+                        }
+                        if (!excluded.in_entry(address) && excluded.is_entry(target))
+                            || excluded.adapter == Some(target)
+                        {
+                            found.note(address, GapReason::Reentry, after_gap);
+                        }
                     }
                     if self.starts.contains_key(&target) {
                         let callee = target;
@@ -506,8 +541,17 @@ impl<'image, 'data> PanicReader<'image, 'data> {
                 let mut returns = Returns::Never;
                 let mut uses_memory = false;
                 for callee in callees {
-                    if self.excluded == Some((start, callee)) {
-                        continue;
+                    if let Some(excluded) = &self.excluded {
+                        if callee == excluded.failure {
+                            if excluded.in_entry(address) {
+                                continue;
+                            }
+                            found.note(address, GapReason::Reentry, after_gap);
+                            continue;
+                        }
+                        if excluded.is_entry(callee) {
+                            found.note(address, GapReason::Reentry, after_gap);
+                        }
                     }
                     found.call(Call { address, callee }, &arguments);
                     if self.starts.contains_key(&callee) {

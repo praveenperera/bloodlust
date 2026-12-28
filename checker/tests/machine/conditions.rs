@@ -149,3 +149,158 @@ fn if_valid_generated_calls_keep_the_guard_and_exclude_only_its_failure() {
         }
     }
 }
+
+#[test]
+fn if_valid_handles_clauses_everyday_methods_search_order_and_reentry() {
+    let consumer = Consumer::new("if-valid-followup");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::det_valid","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"deterministic"},{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::sat_add","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::rot_left","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::ones","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::lz","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::min_val","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::fold_sum","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::helped","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0 && xs.len() > 2 && i < 5"}]},
+        {"path":"crate::too_many","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"a > 0"}]},
+        {"path":"crate::{impl#0 Holder}::method","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        #[contract(effects(), deterministic, no_panic(if_valid), requires(n > 0))]
+        fn det_valid(n: u8) -> u8 { n }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn sat_add(n: u8) -> u8 { n.saturating_add(1) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn rot_left(n: u8) -> u8 { n.rotate_left(1) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn ones(n: u8) -> u32 { n.count_ones() }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn lz(n: u8) -> u32 { n.leading_zeros() }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn min_val(n: u8) -> u8 { n.min(10) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn fold_sum(n: u8) -> u8 { [n, 1, 2].iter().fold(0u8, |a, &b| a.wrapping_add(b)) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0 && xs.len() > 2 && i < 5))]
+        fn helped(n: u8, xs: &[u8], i: i128) -> u8 { n.wrapping_add(xs.len() as u8).wrapping_add(i as u8) }
+
+        #[contract(effects(), no_panic(if_valid), requires(a > 0))]
+        fn too_many(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8, ninth: u8) -> u8 {
+            a.wrapping_add(b).wrapping_add(c).wrapping_add(d).wrapping_add(e)
+                .wrapping_add(f).wrapping_add(g).wrapping_add(h).wrapping_add(ninth)
+        }
+
+        struct Holder(u8);
+        impl Holder {
+            #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+            fn method(&self, n: u8) -> u8 { self.0.wrapping_add(n) }
+        }
+
+        fn main() {
+            let h = Holder(1);
+            black_box((
+                det_valid(1), sat_add(1), rot_left(1), ones(1), lz(1),
+                min_val(1), fold_sum(1), helped(1, &[1, 2, 3], 0),
+                too_many(1, 0, 0, 0, 0, 0, 0, 0, 0), h.method(1),
+            ));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "followup.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    for path in [
+        "crate::det_valid",
+        "crate::sat_add",
+        "crate::rot_left",
+        "crate::ones",
+        "crate::lz",
+        "crate::min_val",
+        "crate::fold_sum",
+        "crate::helped",
+    ] {
+        let (outcome, detail) = built.panic("packet-agent", path);
+        assert_eq!(outcome, PanicJudgment::Conditional, "{path} {detail}");
+    }
+    let (outcome, detail) = built.panic("packet-agent", "crate::too_many");
+    assert_eq!(outcome, PanicJudgment::Unknown, "{detail}");
+    assert!(
+        detail.contains("UnsupportedParameter(\"ninth\")"),
+        "{detail}"
+    );
+    let (outcome, detail) = built.panic("packet-agent", "crate::{impl#0 Holder}::method");
+    assert_eq!(outcome, PanicJudgment::Unknown, "{detail}");
+    assert!(
+        detail.contains("UnsupportedParameter(\"self\")"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn if_valid_refuses_fixed_symbol_reentry_and_memcmp_inlining() {
+    let consumer = Consumer::new("if-valid-reentry");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::trial","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static ARMED: AtomicBool = AtomicBool::new(true);
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+            if n == 8 && ARMED.swap(false, Ordering::Relaxed) {
+                black_box(trial(black_box(0)));
+            }
+            let mut i = 0;
+            while i < n {
+                let x = unsafe { *a.add(i) };
+                let y = unsafe { *b.add(i) };
+                if x != y {
+                    return i32::from(x) - i32::from(y);
+                }
+                i += 1;
+            }
+            0
+        }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn trial(n: u8) -> u8 {
+            let a = [n; 8];
+            let b = [1u8; 8];
+            if black_box(&a[..]) == black_box(&b[..]) { n } else { 1 }
+        }
+
+        fn main() {
+            black_box(trial(1));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "reentry.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    let (outcome, detail) = built.panic("packet-agent", "crate::trial");
+    assert_eq!(outcome, PanicJudgment::Unknown, "{detail}");
+    assert!(detail.contains("FixedFunction("), "{detail}");
+    let (verified, text) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(verified, Some(1), "{text}");
+}

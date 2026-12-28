@@ -112,6 +112,7 @@ fn scalar(ty: &Type) -> Option<Scalar> {
 }
 
 struct Argument<'a> {
+    position: usize,
     name: &'a Ident,
     ty: &'a Type,
     snapshot: Ident,
@@ -168,7 +169,12 @@ impl<'a> Scope<'a> {
                     "repeated parameter name, give each parameter a distinct name for conditions",
                 ));
             };
-            slot.insert(Argument { name, ty, snapshot });
+            slot.insert(Argument {
+                position: i,
+                name,
+                ty,
+                snapshot,
+            });
         }
         Ok(Self {
             args,
@@ -195,8 +201,9 @@ impl<'a> Scope<'a> {
                 "compare an integer or bool result, or test a Result with `is_ok()` or `is_err()`",
             ));
         }
-        let Argument { name, ty, snapshot } =
-            self.args.get(&key).ok_or_else(|| Error::new(span, INPUT))?;
+        let Argument {
+            name, ty, snapshot, ..
+        } = self.args.get(&key).ok_or_else(|| Error::new(span, INPUT))?;
         let (ty, value) = if length {
             if !matches!(ty, Type::Reference(r) if r.mutability.is_none() && matches!(ungroup(&r.elem), Type::Slice(_)))
             {
@@ -515,16 +522,17 @@ impl Conditions {
             let message = format!("bloodlust: {} requires({text})", sig.ident);
             pre = if panic == Some(PanicMode::IfValid) {
                 let input = tool.map(|tool| witness::search(tool, &scope, &term, sig.inputs.len()));
-                // each cold path writes its own retained byte. The different relocation
-                // keeps the compiler and linker from folding equal failures together
+                // each cold path references its own retained static. The different relocation
+                // keeps the compiler and linker from folding equal failures together without
+                // introducing any mutable state or atomic operation
                 quote_spanned!(span=>
                     if !(#predicate) {
                         #[cold] #[inline(never)] #[track_caller]
                         fn __bloodlust_invalid() -> ! {
                             #input
                             #[used]
-                            static FAILED: __bloodlust_std::sync::atomic::AtomicBool = __bloodlust_std::sync::atomic::AtomicBool::new(false);
-                            FAILED.store(true, __bloodlust_std::sync::atomic::Ordering::Relaxed);
+                            static FAILED: __bloodlust_std::primitive::u8 = 0;
+                            __bloodlust_std::hint::black_box(&FAILED);
                             __bloodlust_std::panic!(#message)
                         }
                         __bloodlust_invalid()

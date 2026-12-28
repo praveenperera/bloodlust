@@ -3,7 +3,7 @@
 ///
 /// Everything else is unknown, in particular those that call back, start work on another device,
 /// trap into a debugger or read variadic arguments
-pub(super) const INTRINSICS: &[&str] = &[
+pub(in super::super) const INTRINSICS: &[&str] = &[
     "add_with_overflow",
     "aggregate_raw_ptr",
     "align_of",

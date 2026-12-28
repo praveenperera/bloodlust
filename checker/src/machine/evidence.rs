@@ -321,15 +321,34 @@ impl<'data> Artifact<'data> {
                 let (answer, code) = match &entry.input {
                     _ if has_own_handler => unknown(GapReason::PanicHandler),
                     None => reader.answer(entry.address),
+                    Some(_) if let Some(name) = &self.main.fixed_function => {
+                        unknown(GapReason::FixedFunction(name.clone()))
+                    }
                     Some(input) => match &input.guard {
                         InputGuard::NoWitness {} => unknown(GapReason::NoWitness),
+                        InputGuard::UnsupportedParameter { name } => {
+                            unknown(GapReason::UnsupportedParameter(name.clone()))
+                        }
+                        InputGuard::Unresolved { operation } => {
+                            unknown(GapReason::Unresolved(operation.clone()))
+                        }
                         InputGuard::Reentry {} => unknown(GapReason::Reentry),
                         InputGuard::Ready { .. } if shared.contains(&input.failure) => {
                             unknown(GapReason::SharedGuard)
                         }
                         InputGuard::Ready { witness } => {
+                            let Some(range) = self.image.entry_range(entry.address) else {
+                                return EntryPanic {
+                                    package: entry.package.clone(),
+                                    target: entry.target.clone(),
+                                    entry: entry.name.clone(),
+                                    answer: unknown(GapReason::EntryRange).0,
+                                    code: BTreeSet::new(),
+                                };
+                            };
                             PanicReader::new(&self.image, &self.panic_starts).if_valid(
-                                entry.address,
+                                range,
+                                entry.adapter,
                                 input.failure,
                                 input.requires.clone(),
                                 witness.clone(),
