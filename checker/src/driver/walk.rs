@@ -257,28 +257,9 @@ impl<'tcx> Walker<'tcx> {
             self.assumptions.insert(Assumption::UnlistedVariation);
         }
         for item in items {
-            let entry = match item.form {
-                RootForm::Concrete => {
-                    let instance = Instance::mono(self.tcx, item.def_id.to_def_id());
-                    self.intern(Invocation {
-                        context: Context::Concrete,
-                        instance,
-                        inputs: Inputs::root(self.tcx, instance),
-                    })
-                }
-                RootForm::Generic => {
-                    let root = item.def_id.to_def_id();
-                    let args = ty::GenericArgs::identity_for_item(self.tcx, root);
-                    let instance = Instance::new_raw(root, args);
-                    self.callers
-                        .insert(root, Caller::new(self.tcx, root, item.path.clone()));
-                    self.intern(Invocation {
-                        context: Context::Generic(root, None),
-                        instance,
-                        inputs: Inputs::root(self.tcx, instance),
-                    })
-                }
-                RootForm::Unsupported(form) => self.unsupported_root(&item, form)?,
+            let entry = match self.start(item.def_id.to_def_id(), &item.path, item.form) {
+                Ok(id) => id,
+                Err(form) => self.unsupported_root(&item, form)?,
             };
             self.builder.add_root(Root {
                 path: item.path,
@@ -287,6 +268,35 @@ impl<'tcx> Walker<'tcx> {
             });
         }
 
+        self.expand_all()?;
+        self.finish()
+    }
+
+    fn start(
+        &mut self,
+        root: DefId,
+        path: &RootPath,
+        form: RootForm,
+    ) -> Result<NodeId, &'static str> {
+        let (instance, context) = match form {
+            RootForm::Concrete => (Instance::mono(self.tcx, root), Context::Concrete),
+            RootForm::Generic => {
+                let args = ty::GenericArgs::identity_for_item(self.tcx, root);
+                (
+                    Instance::new_raw(root, args),
+                    self.open_root(root, path.clone()),
+                )
+            }
+            RootForm::Unsupported(reason) => return Err(reason),
+        };
+        Ok(self.intern(Invocation {
+            context,
+            instance,
+            inputs: Inputs::root(self.tcx, instance),
+        }))
+    }
+
+    fn expand_all(&mut self) -> Result<(), GraphError> {
         let mut expanded = 0;
         while let Some((call, node)) = self.queue.pop_front() {
             let (mut body, rule) =
@@ -302,6 +312,10 @@ impl<'tcx> Walker<'tcx> {
             self.builder.describe(node, body)?;
         }
 
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Analysis, GraphError> {
         Ok(Analysis {
             input: self.input,
             graph: self.builder.finish()?,

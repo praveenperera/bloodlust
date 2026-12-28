@@ -3,6 +3,7 @@
 #[path = "extract/cycles.rs"]
 mod cycles;
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -635,11 +636,7 @@ impl Input {
         );
     }
 
-    pub(super) fn reports(
-        mut self,
-        graph: &Graph,
-        scope: &super::Callers,
-    ) -> Result<Vec<RootReport>, DriverError> {
+    fn solve(&mut self, graph: &Graph) -> Result<Solved, DriverError> {
         let mut namespace = Namespace::new(graph);
         // an opaque call can also reach a path that bypasses the meter
         self.unmetered
@@ -669,7 +666,7 @@ impl Input {
                 }
             }
         }
-        let steps = charges::specialize(&mut self, graph, &mut namespace);
+        let steps = charges::specialize(self, graph, &mut namespace);
         let mut entries = HashMap::new();
         for &id in namespace.original.clone().iter() {
             let Some(guard) = self.guards.remove(&id) else {
@@ -684,23 +681,31 @@ impl Input {
             entries.insert(id, raw);
         }
         let index = namespace.builder.finish().expect("all ids described");
-        let program = Program::new(&index, self.bodies)?;
+        let program = Program::new(&index, std::mem::take(&mut self.bodies))?;
         let analysis = bounds::analyze(&program);
+        Ok(Solved {
+            index,
+            program,
+            analysis,
+            entries,
+            steps,
+            origins: namespace.origins,
+        })
+    }
+
+    pub(super) fn reports(
+        mut self,
+        graph: &Graph,
+        scope: &super::Callers,
+    ) -> Result<Vec<RootReport>, DriverError> {
+        let solved = self.solve(graph)?;
         super::Analysis::graph_reports(graph, scope, &self.cold)
             .into_iter()
             .zip(graph.roots())
             .map(|(report, root)| {
-                let entry = entries.get(&root.entry).copied().unwrap_or(root.entry);
-                let paths = Paths::new(graph, root.entry);
-                let source = Sources {
-                    cycle_sites: &self.cycle_sites,
-                    original: graph,
-                    origins: &namespace.origins,
-                    graph: &index,
-                    program: &program,
-                    paths: &paths,
-                };
-                let summary = analysis.summary(entry);
+                let entry = solved.entry(root.entry);
+                let source = solved.sources(&self, graph, root.entry);
+                let summary = solved.analysis.summary(entry);
                 report.with_bounds(Quantities::Checked {
                     steps: root
                         .contract
@@ -708,9 +713,9 @@ impl Input {
                         .then(|| {
                             source.work(
                                 root.entry,
-                                steps.get(&root.entry).copied().unwrap_or(entry),
+                                solved.steps.get(&root.entry).copied().unwrap_or(entry),
                                 &self.boundaries,
-                                &analysis,
+                                &solved.analysis,
                             )
                         })
                         .map(Box::new),
@@ -724,6 +729,33 @@ impl Input {
             })
             .collect::<Result<_, _>>()
             .map_err(DriverError::from)
+    }
+}
+
+struct Solved {
+    index: Graph,
+    program: Program,
+    analysis: bounds::Analysis,
+    entries: HashMap<NodeId, NodeId>,
+    steps: HashMap<NodeId, NodeId>,
+    origins: Vec<NodeId>,
+}
+
+impl Solved {
+    fn entry(&self, id: NodeId) -> NodeId {
+        self.entries.get(&id).copied().unwrap_or(id)
+    }
+
+    fn sources<'a>(&'a self, input: &'a Input, graph: &'a Graph, root: NodeId) -> Sources<'a> {
+        Sources {
+            cycle_sites: &input.cycle_sites,
+            original: graph,
+            origins: &self.origins,
+            graph: &self.index,
+            program: &self.program,
+            root,
+            paths: OnceCell::new(),
+        }
     }
 }
 
@@ -808,10 +840,16 @@ struct Sources<'a> {
     origins: &'a [NodeId],
     graph: &'a Graph,
     program: &'a Program,
-    paths: &'a Paths<'a>,
+    root: NodeId,
+    paths: OnceCell<Paths<'a>>,
 }
 
 impl Sources<'_> {
+    fn paths(&self) -> &Paths<'_> {
+        self.paths
+            .get_or_init(|| Paths::new(self.original, self.root))
+    }
+
     fn position(&self, at: BlockId) -> Position {
         Position {
             function: self.graph.nodes()[at.function.index()].label.clone(),
@@ -820,7 +858,7 @@ impl Sources<'_> {
                 .block(at)
                 .and_then(|block| block.site.clone())
                 .or_else(|| {
-                    self.paths
+                    self.paths()
                         .incoming
                         .get(&at.function)?
                         .1
@@ -836,7 +874,7 @@ impl Sources<'_> {
             function: self.graph.nodes()[id.index()].label.clone(),
             site: site.map(|site| site.location.clone()),
         }];
-        while let Some(&(caller, edge)) = self.paths.incoming.get(&id) {
+        while let Some(&(caller, edge)) = self.paths().incoming.get(&id) {
             path.push(Position {
                 function: self.graph.nodes()[caller.index()].label.clone(),
                 site: edge.site.as_ref().map(|s| s.location.clone()),
@@ -876,7 +914,7 @@ impl Sources<'_> {
         let mut created = vec![];
         let mut library = vec![];
         let mut owners = self
-            .paths
+            .paths()
             .incoming
             .keys()
             .copied()
@@ -926,7 +964,7 @@ impl Sources<'_> {
     ) -> Vec<quantities::Operation> {
         let mut result = Vec::new();
         let mut owners = self
-            .paths
+            .paths()
             .incoming
             .keys()
             .copied()
