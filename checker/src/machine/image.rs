@@ -18,7 +18,9 @@ use super::{build::ENTRY_SECTION, value::Value};
 const LE: LittleEndian = LittleEndian;
 
 /// The loader protects whole pages, so a page that is only partly read-only stays writable
-const PAGE: u64 = 4096;
+///
+/// The first page of a program is never in use
+pub const PAGE: u64 = 4096;
 
 type Header = elf::FileHeader64<LittleEndian>;
 
@@ -61,6 +63,46 @@ pub enum Word {
     Unknown,
 }
 
+/// Bytes that the loader changes before the program starts
+#[derive(Debug)]
+struct Relocation {
+    size: u64,
+    /// What the first eight bytes hold afterwards
+    word: Word,
+}
+
+/// Changes of the loader by address, none of which overlap
+#[derive(Debug, Default)]
+struct Relocations(BTreeMap<u64, Relocation>);
+
+impl Relocations {
+    fn new(changes: impl IntoIterator<Item = (u64, Relocation)>) -> Result<Self, ImageError> {
+        let mut found = Self::default();
+        for (address, relocation) in changes {
+            if found.0.insert(address, relocation).is_some() {
+                return Err(ImageError::Invalid("two relocations of one word".into()));
+            }
+        }
+        let mut last = 0;
+        for (&address, relocation) in &found.0 {
+            if address < last {
+                return Err(ImageError::Invalid("two relocations of one word".into()));
+            }
+            last = address
+                .checked_add(relocation.size)
+                .ok_or_else(|| ImageError::Invalid("relocation wraps around".into()))?;
+        }
+
+        Ok(found)
+    }
+
+    /// Finds the last change of any of these bytes
+    fn within(&self, address: u64, size: u64) -> Option<u64> {
+        let (&start, relocation) = self.0.range(..address.saturating_add(size)).next_back()?;
+        (start + relocation.size > address).then_some(start)
+    }
+}
+
 /// Name that the loader looks up in other files
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
@@ -92,7 +134,7 @@ pub struct Image<'data> {
     segments: Vec<Segment<'data>>,
     /// Memory that the loader protects before the program starts
     protected: Range<u64>,
-    relocations: BTreeMap<u64, Word>,
+    relocations: Relocations,
     /// Ways for a library function to call back into this program
     pub callbacks: Callbacks,
     functions: BTreeMap<u64, Function>,
@@ -208,10 +250,15 @@ impl<'data> Image<'data> {
             jump_tables: BTreeMap::new(),
             entries: None,
         };
-        if let Some(&address) = image
-            .relocations
-            .keys()
-            .find(|&&address| image.code(address).is_some())
+        if let Some(address) = image
+            .segments
+            .iter()
+            .filter(|segment| segment.is_executable)
+            .find_map(|code| {
+                image
+                    .relocations
+                    .within(code.address, code.bytes.len() as u64)
+            })
         {
             return Err(ImageError::RelocatedCode(address));
         }
@@ -277,10 +324,10 @@ impl<'data> Image<'data> {
 
     /// Reads one word before the program runs, which includes the work of the loader
     pub fn initial_word(&self, address: u64) -> Option<Word> {
-        if let Some(word) = self.relocations.get(&address) {
-            return Some(word.clone());
+        if let Some(relocation) = self.relocations.0.get(&address) {
+            return Some(relocation.word.clone());
         }
-        if self.is_relocated(address, 8) {
+        if self.relocations.within(address, 8).is_some() {
             return None;
         }
         let bytes = self.initial(address, 8)?;
@@ -299,19 +346,13 @@ impl<'data> Image<'data> {
         if size == 8 {
             return self.initial_word(address);
         }
-        if size > 8 || self.is_relocated(address, size as u64) {
+        if size > 8 || self.relocations.within(address, size as u64).is_some() {
             return None;
         }
         let mut word = [0; 8];
         word[..size].copy_from_slice(bytes.get(..size)?);
 
         Some(Word::Number(u64::from_le_bytes(word)))
-    }
-
-    /// Whether a relocation covers any of these bytes
-    fn is_relocated(&self, address: u64, size: u64) -> bool {
-        let range = address.saturating_sub(7)..address.saturating_add(size);
-        self.relocations.range(range).next().is_some()
     }
 
     /// Names a function for a person, by its address when the symbols are gone
@@ -391,8 +432,8 @@ fn frames(
 fn relocations<'data>(
     sections: &SectionTable<'data, Header>,
     data: &'data [u8],
-) -> Result<BTreeMap<u64, Word>, ImageError> {
-    let mut found = BTreeMap::new();
+) -> Result<Relocations, ImageError> {
+    let mut found = Vec::new();
     for section in sections.iter() {
         // the others only describe what the linker already did
         if !section.sh_flags(LE).contains(elf::SHF_ALLOC) {
@@ -444,16 +485,25 @@ fn relocations<'data>(
                         }
                         _ => Word::Unknown,
                     };
-                    if found.insert(relocation.r_offset(LE), word).is_some() {
-                        return Err(ImageError::Invalid("two relocations of one word".into()));
-                    }
+                    let size = match relocation.r_type(LE, false) {
+                        // the loader copies a variable of another file with the size in this one
+                        elf::R_X86_64_COPY => relocation
+                            .symbol(LE, false)
+                            .and_then(|index| symbols.symbol(index).ok())
+                            .map(|symbol| symbol.st_size(LE))
+                            .ok_or_else(|| ImageError::Invalid("copy without a name".into()))?,
+                        elf::R_X86_64_TLSDESC => 16,
+                        // no other type changes more
+                        _ => 8,
+                    };
+                    found.push((relocation.r_offset(LE), Relocation { size, word }));
                 }
             }
             _ => {}
         }
     }
 
-    Ok(found)
+    Relocations::new(found)
 }
 
 fn functions<'data>(
@@ -570,5 +620,77 @@ pub(super) mod test_support {
             jump_tables: Default::default(),
             entries: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command};
+
+    use object::{Object, ObjectSymbol};
+
+    use super::{Image, ImageError, Relocation, Relocations, Word};
+
+    fn unknown(size: u64) -> Relocation {
+        Relocation {
+            size,
+            word: Word::Unknown,
+        }
+    }
+
+    #[test]
+    fn relocations_cover_all_their_bytes() {
+        let found = Relocations::new([(64, unknown(16)), (80, unknown(8))]).unwrap();
+        for (address, size, expected) in [
+            (56, 8, None),
+            (57, 8, Some(64)),
+            (72, 8, Some(64)),
+            (79, 1, Some(64)),
+            (80, 1, Some(80)),
+            (72, 16, Some(80)),
+            (88, 8, None),
+        ] {
+            assert_eq!(found.within(address, size), expected, "{address} {size}");
+        }
+        assert!(matches!(
+            Relocations::new([(64, unknown(16)), (72, unknown(8))]),
+            Err(ImageError::Invalid(_))
+        ));
+    }
+
+    /// The loader copies this constant of the C library, whose last byte is one, into the program
+    #[test]
+    fn copied_constant_is_not_read_from_the_file() {
+        let directory = std::env::temp_dir().join(format!("bloodlust-copy-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let (source, program) = (directory.join("copy.c"), directory.join("copy"));
+        fs::write(
+            &source,
+            "extern const unsigned char in6addr_loopback[16];\n\
+             int main(void) { return in6addr_loopback[15] != 1; }\n",
+        )
+        .unwrap();
+        // this linker reserves the bytes in the file, where they are zero
+        let output = Command::new("cc")
+            .args(["-O1", "-fno-pic", "-no-pie", "-fuse-ld=bfd", "-o"])
+            .args([&program, &source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(Command::new(&program).status().unwrap().success());
+        let bytes = fs::read(&program).unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let copy = file
+            .dynamic_symbols()
+            .find(|symbol| symbol.name() == Ok("in6addr_loopback"))
+            .unwrap()
+            .address();
+
+        let image = Image::parse(&bytes).unwrap();
+        assert_eq!(image.initial(copy, 16), Some(&[0; 16][..]));
+        assert_eq!(image.constant(copy, 8), Some(Word::Unknown));
+        assert_eq!(image.constant(copy + 8, 8), None);
+        assert_eq!(image.constant(copy + 15, 1), None);
     }
 }

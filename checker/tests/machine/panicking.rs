@@ -414,14 +414,17 @@ fn import_second(n: u64) -> u64 {
     call_one_of(&IMPORT_SECOND[1], &IMPORT_SECOND[0], n)
 }
 
-/// Would continue inside of a reviewed import, which no input here does
+/// Would continue inside of a reviewed import, on a path that no input takes
 #[entry]
 #[inline(never)]
 fn import_with_offset(n: u64) -> u64 {
-    if n != 99 {
+    let stack: u64;
+    // SAFETY: this only reads the stack pointer, which is never zero
+    unsafe { asm!("mov {}, rsp", out(reg) stack, options(nomem, nostack, preserves_flags)) };
+    if stack != 0 {
         return n;
     }
-    // SAFETY: no caller supplies this number
+    // SAFETY: nothing gets here
     unsafe { INSIDE_IMPORT(&0, &0, 1) as u64 }
 }
 

@@ -267,10 +267,15 @@ functions! {
         "mov rcx, rsp", "or rcx, 0", "movabs rax, 0x800000000000", "cmp rcx, rax", "jae 2f",
         "mov rax, -100", "mov byte ptr [rax + rcx], 1", "2:", "mov eax, 1", "ret",
     ];
+    /// Uses it after a comparison that leaves one address, which the measured stack does not have
+    known_address_as_index = call_known_address_as_index: [
+        "mov rcx, rsp", "or rcx, 0", "movabs rax, 0x7fff000000a8", "cmp rcx, rax", "jne 2f",
+        "mov rax, -100", "mov byte ptr [rax + rcx], 1", "2:", "mov eax, 1", "ret",
+    ];
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 48] = [
+    let entries: [(&str, measure::Entry); 49] = [
         ("call_16", call_16),
         ("call_64", call_64),
         ("call_256", call_256),
@@ -321,6 +326,7 @@ fn main() {
         ("call_wraps_around", call_wraps_around),
         ("call_highest_bit", call_highest_bit),
         ("call_address_as_index", call_address_as_index),
+        ("call_known_address_as_index", call_known_address_as_index),
         // a trap on the other stack would end the measurement
         ("call_switched", |n| n),
     ];

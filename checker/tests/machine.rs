@@ -185,6 +185,7 @@ fn unusual_machine_code() {
             ("call_wraps_around", Exact(16 + 64)),
             ("call_highest_bit", Exact(512)),
             ("call_address_as_index", Above(128, 100)),
+            ("call_known_address_as_index", Above(128, 0)),
         ],
         // the second file is loaded where the linker laid it out
         &[&["-Copt-level=0"], &["-Crelocation-model=static"]],
