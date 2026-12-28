@@ -1774,7 +1774,7 @@ fn generic_transmutes_wait_for_the_source_type() {
     let checked = check_findings(
         &Consumer::new("generic-transmutes"),
         r#"
-        use std::mem::{ManuallyDrop, MaybeUninit};
+        use std::{mem::{ManuallyDrop, MaybeUninit}, pin::Pin};
         pub fn cast<T>(value: Box<T>) -> *mut T { unsafe { std::mem::transmute(value) } }
         pub unsafe fn duplicate<T, U>(value: &T) -> U { unsafe { std::mem::transmute_copy(value) } }
         pub unsafe fn read<T>(v: &MaybeUninit<T>) -> T { unsafe { v.assume_init_read() } }
@@ -1784,6 +1784,7 @@ fn generic_transmutes_wait_for_the_source_type() {
         pub unsafe fn slice<T>(v: &mut [MaybeUninit<T>]) { unsafe { v.assume_init_drop() } }
         pub unsafe fn look<T>(v: &MaybeUninit<T>) -> &T { unsafe { v.assume_init_ref() } }
         pub unsafe fn borrow<T>(v: &mut MaybeUninit<T>) -> &mut T { unsafe { v.assume_init_mut() } }
+        pub unsafe fn project<T, F: FnOnce(&T) -> &T>(v: Pin<&T>, f: F) -> Pin<&T> { unsafe { v.map_unchecked(f) } }
         pub unsafe fn next<T>(v: *const T) -> *const T { unsafe { v.add(1) } }
         pub fn size<T>(value: &T) -> usize { std::mem::size_of_val::<T>(value) }
         pub fn end(u: Up) { u.abort() }
@@ -1796,6 +1797,7 @@ fn generic_transmutes_wait_for_the_source_type() {
             {"function": "matrix_duties::cast", "operations": ["transmute of alloc::boxed::Box<T>"]},
             {"function": "matrix_duties::destroy", "operations": ["call of core::mem::manually_drop::ManuallyDrop::<T>::drop"]},
             {"function": "matrix_duties::duplicate", "operations": ["call of core::mem::transmute_copy::<T, U>"]},
+            {"function": "matrix_duties::project", "operations": ["call of core::pin::Pin::<&T>::map_unchecked::<T, F>"]},
             {"function": "matrix_duties::read", "operations": ["call of core::mem::maybe_uninit::MaybeUninit::<T>::assume_init_read"]},
             {"function": "matrix_duties::single", "operations": ["call of core::mem::maybe_uninit::MaybeUninit::<T>::assume_init_drop"]},
             {"function": "matrix_duties::slice", "operations": ["call of <[core::mem::maybe_uninit::MaybeUninit<T>]>::assume_init_drop"]},

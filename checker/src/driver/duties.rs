@@ -1554,7 +1554,10 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             return true;
         }
         match library::review(&rules.definition_key(id)) {
-            Some(Review::Address) => false,
+            // the storage stays in place, but a callback of the caller can do anything
+            Some(Review::Address) => inputs
+                .iter()
+                .any(|ty| matches!(ty.kind(), ty::Param(_) | ty::Alias(..))),
             // a forwarded read can copy storage even through a shared reference
             Some(Review::Forward) => true,
             Some(Review::Owner | Review::Internal) | None => {
