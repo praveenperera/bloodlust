@@ -10,8 +10,13 @@ mod constants;
 
 #[path = "visit/initializers.rs"]
 mod initializers;
+#[path = "visit/shapes.rs"]
+mod shapes;
 #[path = "visit/tables.rs"]
 mod tables;
+#[path = "visit/variation.rs"]
+pub(super) mod variation;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
@@ -69,6 +74,9 @@ pub struct BodyVisit<'a, 'tcx> {
     /// Rules reached without a body or a dedicated graph node
     substitutions: Vec<RuleMatch>,
     formatting: Formatting,
+    /// Scope of the current statement, and the inlined calls around it from the inside out
+    scope: Option<SourceScope>,
+    frames: Vec<Instance<'tcx>>,
     /// A caller-selected operation can use its arguments any number of times
     through_caller: bool,
 }
@@ -95,6 +103,8 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             substitutions: vec![],
             partial: vec![],
             formatting: Formatting::Ordinary,
+            scope: None,
+            frames: Vec::new(),
             through_caller: false,
         }
     }
@@ -130,6 +140,9 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         );
         let mut seen = HashSet::from([BasicBlock::from_u32(0)]);
         let mut pending = VecDeque::from([BasicBlock::from_u32(0)]);
+        if self.walker.rules.is_table(self.instance) {
+            self.expose_table(self.instance, None);
+        }
         let mut constants = Constants::default();
         while let Some(block) = pending.pop_front() {
             let start = self.observations.len();
@@ -146,14 +159,14 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     recording.inline(block, &rule);
                     indirect |= self.edges.len() != before;
                 } else {
+                    let location = Location {
+                        block,
+                        statement_index,
+                    };
+                    self.enter(body, statement.source_info.scope);
+                    self.statement_sources(body, statement, location);
                     if self.context != Context::Concrete {
-                        constants.visit_statement(
-                            statement,
-                            Location {
-                                block,
-                                statement_index,
-                            },
-                        );
+                        constants.visit_statement(statement, location);
                         constants.link(self, path)?;
                     }
                     self.statement(body, &statement.kind, statement.source_info, path)?;
@@ -163,15 +176,17 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             let before = self.edges.len();
             let review = self.is_reviewed(body, terminator.source_info.scope);
             indirect |= self.edges.len() != before;
+            let location = Location {
+                block,
+                statement_index: data.statements.len(),
+            };
+            if review.is_none() {
+                self.enter(body, terminator.source_info.scope);
+                self.terminator_sources(body, terminator, location);
+            }
             // a pointer stored in an operand is a possible service edge, not a call here
             if review.is_none() && self.context != Context::Concrete {
-                constants.visit_terminator(
-                    terminator,
-                    Location {
-                        block,
-                        statement_index: data.statements.len(),
-                    },
-                );
+                constants.visit_terminator(terminator, location);
                 constants.link(self, path)?;
             }
             let calls = self.edges.len();
@@ -250,8 +265,12 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         let is_reviewed = parent
             .and_then(|parent| self.is_reviewed(body, parent))
             .or_else(|| {
-                data.inlined
-                    .and_then(|(callee, span)| self.inlined_call(callee, span))
+                let (callee, span) = data.inlined?;
+                // the calling code decides what the inlined call may show
+                if let Some(parent) = parent {
+                    self.enter(body, parent);
+                }
+                self.inlined_call(callee, span)
             });
         self.scopes.insert(scope, is_reviewed.clone());
 
@@ -266,6 +285,10 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             self.unknown(UnknownReason::InlinedCallLoss, operation, site);
             return None;
         };
+        self.boundary(callee, site.clone());
+        if self.walker.rules.is_table(callee) {
+            self.expose_table(callee, site.clone());
+        }
         let rule = self.walker.rules.find(callee)?;
         self.walker.assumptions.extend(rule.assumptions);
         self.observations.extend(facts(&rule, site.clone()));
@@ -552,15 +575,17 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     Assembly::Opaque => {}
                 }
                 let site = self.walker.locate(span, Operation::Assembly);
-                self.observations.push(Observation {
-                    fact: Fact::Unknown(Unknown {
-                        reason: UnknownReason::InlineAssembly,
-                        dimension: assembly.hidden(),
-                    }),
-                    rule: None,
-                    operation: "inline assembly".to_owned(),
-                    site,
-                });
+                for &dimension in assembly.hidden() {
+                    self.observations.push(Observation {
+                        fact: Fact::Unknown(Unknown {
+                            reason: UnknownReason::InlineAssembly,
+                            dimension,
+                        }),
+                        rule: None,
+                        operation: "inline assembly".to_owned(),
+                        site: site.clone(),
+                    });
+                }
                 Ok(())
             }
             TerminatorKind::Assert { .. } | TerminatorKind::UnwindTerminate(_) => {
@@ -751,7 +776,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
             })
         });
         let failure = self.table_failure(body, id, args);
-        (object.is_some() || failure.is_some()).then_some(Inputs { object, failure })
+        (object.is_some() || failure.is_some()).then_some(Inputs {
+            object,
+            failure,
+            ..Inputs::default()
+        })
     }
 
     /// The unsizing cast creates the table. Read the same slot that code generation uses,
@@ -949,6 +978,11 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
         path: EdgePath,
         site: Option<Site>,
     ) -> Result<(), CapReached> {
+        self.boundary(instance, site.clone());
+        let inputs = Inputs {
+            accounted: self.accounted(instance),
+            ..inputs
+        };
         let callee = self.walker.connect(self.context, instance, inputs)?;
         self.edges.push(Edge {
             callee,

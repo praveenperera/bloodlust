@@ -2,6 +2,8 @@
 
 #[path = "maps.rs"]
 mod maps;
+#[path = "variation.rs"]
+mod variation;
 #[path = "waiting.rs"]
 mod waiting;
 
@@ -53,6 +55,9 @@ pub enum Area {
     Rust101,
     /// Construction, allocation failure and user callbacks in hash tables
     Maps,
+    /// Operations with a listed source of variation, their neighbors without, and those that nobody
+    /// reviewed
+    Variation,
     /// Operations that can wait, their neighbors that cannot, and those that nobody reviewed
     Waiting,
 }
@@ -113,7 +118,7 @@ enum Shortage {
 /// Problem that must be reported, with its shortest path
 pub struct Finding {
     code: &'static str,
-    /// Service, unknown reason, `allocation` or `waiting`
+    /// Service, unknown reason, `allocation`, `waiting` or `variation`
     subject: &'static str,
     path: Path,
 }
@@ -655,6 +660,15 @@ pub const WAITING: Case = case(
     waiting::ROOTS,
 );
 
+/// Contracts that forbid listed sources of variation
+pub const VARIATION: Case = case(
+    "matrix-variation",
+    Lib,
+    "",
+    "static-matrix/variation/expect.json",
+    variation::ROOTS,
+);
+
 /// Every check of the static matrix
 pub const CASES: &[Case] = &[
     case(
@@ -665,6 +679,7 @@ pub const CASES: &[Case] = &[
         maps::ROOTS,
     ),
     WAITING,
+    VARIATION,
     case(
         "matrix-rust-101",
         Lib,
@@ -1848,13 +1863,14 @@ impl Root {
             assert_eq!(report["verdict"], "pass", "{path}");
             // only a question that the contract does not ask can stay open
             let clauses = report["declared"]["clauses"].as_array().unwrap();
-            let may_wait = !clauses.contains(&json!({"kind": "no-block"}));
+            let is_open = |dimension: &Value| match dimension.as_str() {
+                Some("waiting") => !clauses.contains(&json!({"kind": "no-block"})),
+                Some("variation") => !clauses.contains(&json!({"kind": "deterministic"})),
+                _ => false,
+            };
             let unknowns = report["inferred"]["unknowns"].as_array().unwrap();
             let mut dimensions = unknowns.iter().map(|unknown| &unknown["dimension"]);
-            assert!(
-                dimensions.all(|dimension| may_wait && dimension == "waiting"),
-                "{path}: {unknowns:?}"
-            );
+            assert!(dimensions.all(is_open), "{path}: {unknowns:?}");
         } else {
             assert_eq!(report["verdict"], "fail", "{path}");
         }
@@ -2033,14 +2049,14 @@ fn subject(finding: &Value) -> String {
         "forbidden-service" => text(&violation["service"]),
         "potential-allocation" => "allocation".to_owned(),
         "potential-wait" => "waiting".to_owned(),
+        "potential-variation" => "variation".to_owned(),
         "unknown" => {
             let unknown = &violation["unknown"];
             let reason = text(&unknown["reason"]);
-            // the same reason can hide everything in one place and only the waits in another
-            if unknown["dimension"] == "waiting" {
-                format!("{reason} (waiting)")
-            } else {
-                reason
+            // the same reason can hide everything in one place and only one question in another
+            match unknown["dimension"].as_str() {
+                Some(dimension @ ("waiting" | "variation")) => format!("{reason} ({dimension})"),
+                _ => reason,
             }
         }
         kind => panic!("violation {kind}"),

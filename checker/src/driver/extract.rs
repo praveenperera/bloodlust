@@ -30,7 +30,8 @@ use super::{
 /// Counts and steps that a gap of the graph hides
 fn gap(missing: graph::Unknown) -> Vec<Event> {
     match missing.dimension {
-        UnknownDimension::Waiting => Vec::new(),
+        // neither fact is about a count or a step
+        UnknownDimension::Waiting | UnknownDimension::Variation => Vec::new(),
         UnknownDimension::Effects | UnknownDimension::Allocation | UnknownDimension::All => {
             unknown(missing.reason)
         }

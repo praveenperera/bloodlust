@@ -4,7 +4,7 @@ use std::{env, fs, io, process::ExitCode};
 
 use bloodlust_checker::{
     command::{DISPLAY_PLACES, hash_seed_help},
-    graph::{SourceLocation, UNREVIEWED_WAIT},
+    graph::{SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT, UnknownDimension},
     quantities::{Count, Quantities},
     report::{DiagnosticCode, DriverReport, Evidence, RootReport, Violation},
     work::Coverage,
@@ -141,8 +141,22 @@ impl Callbacks for Diagnostics {
                     Violation::PotentialWait {} => {
                         "can wait for a lock, a thread, a timer or I/O".to_owned()
                     }
+                    Violation::PotentialVariation {} => {
+                        "can reach a listed source of variation".to_owned()
+                    }
                     Violation::Unknown { unknown } if unknown == UNREVIEWED_WAIT => {
                         "uses an operation without a review of its waits".to_owned()
+                    }
+                    Violation::Unknown { unknown } if unknown == UNREVIEWED_VARIATION => {
+                        "uses an operation without a review of its variation".to_owned()
+                    }
+                    Violation::Unknown { unknown }
+                        if unknown.dimension == UnknownDimension::Variation =>
+                    {
+                        format!(
+                            "can reach a source of variation that cannot be ruled out ({:?})",
+                            unknown.reason
+                        )
                     }
                     Violation::Unknown { unknown } => {
                         format!("cannot be verified ({:?})", unknown.reason)

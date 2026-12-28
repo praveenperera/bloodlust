@@ -133,6 +133,8 @@ pub struct Policy {
     pub steps: bool,
     /// Forbid every operation that can wait
     pub no_block: bool,
+    /// Forbid every listed source of variation
+    pub deterministic: bool,
 }
 
 impl Parse for Policy {
@@ -141,6 +143,7 @@ impl Parse for Policy {
         let mut allocation = None;
         let mut steps = false;
         let mut no_block = false;
+        let mut deterministic = false;
         let mut budget_seen = false;
         let mut copies = None;
 
@@ -176,6 +179,13 @@ impl Parse for Policy {
                     ));
                 }
                 "no_block" => no_block = true,
+                "deterministic" if deterministic => {
+                    return Err(Error::new(
+                        clause.span(),
+                        "duplicate `deterministic`, keep one clause",
+                    ));
+                }
+                "deterministic" => deterministic = true,
                 "no_copy" => set_copies(&mut copies, &clause, 0)?,
                 "budget" => {
                     if budget_seen {
@@ -199,7 +209,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `steps` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -221,6 +231,7 @@ impl Parse for Policy {
             copies,
             steps,
             no_block,
+            deterministic,
         })
     }
 }
@@ -503,6 +514,11 @@ mod tests {
             ("effects(), steps, steps", "duplicate `steps`"),
             ("effects(), no_block, no_block", "duplicate `no_block`"),
             ("effects(), no_block()", "expected `,`"),
+            (
+                "effects(), deterministic, deterministic",
+                "duplicate `deterministic`",
+            ),
+            ("effects(), deterministic()", "expected `,`"),
             ("", "missing `effects(...)`"),
             ("effects", "`effects` needs parentheses"),
             ("effects[]", "`effects` needs parentheses"),

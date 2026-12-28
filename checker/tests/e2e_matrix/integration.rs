@@ -12,7 +12,8 @@ use serde_json::json;
 use crate::{
     Control,
     controls::{
-        Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED, WAITING,
+        Area, DEMO_WITH_CLOCK, DEPENDENCY_MIX, RENDERER, RENDERER_WITH_CLOCK, UNGUARDED, VARIATION,
+        WAITING,
     },
     harness::{
         Consumer, Profile, Selection, Target, TempDir, check_fixture, fixtures,
@@ -24,10 +25,11 @@ use crate::{
 type Sequence = fn(Profile) -> Vec<Control>;
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 10] = [
+pub const JOBS: [(&str, Sequence); 11] = [
     ("stable toolchain", stable_toolchain),
     ("edited palette", edited_palette),
     ("edited engine", edited_engine),
+    ("edited source of variation", edited_variation),
     ("edited example", edited_example),
     ("limit without a guard", limit_without_guard),
     ("another default profile", default_profile),
@@ -259,6 +261,47 @@ fn apply(transform: fn(u8) -> u8, value: u8) -> u8 {
         "renderer with a restored palette",
         "renderer with an edited direct dependency",
         "renderer with a restored direct dependency",
+    ]
+    .map(|name| control(profile, name))
+    .into()
+}
+
+/// Removes a source of variation from a dependency and brings it back
+fn edited_variation(profile: Profile) -> Vec<Control> {
+    const ENGINE: &str = "static-matrix/engine/src/lib.rs";
+    let consumer = Consumer::new("variation");
+    let judged = || {
+        let checked = consumer.check(VARIATION.selection, profile);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        // a pass must not read like a promise about equal results
+        for text in [
+            "assumes: ",
+            "unlisted-variation",
+            "\ndeterministic: a pass means no listed sources of variation",
+            "It does not prove equal results.",
+        ] {
+            assert!(checked.stderr.contains(text), "{}", checked.stderr);
+        }
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        [
+            "crate::hidden::helper_address",
+            "crate::memory::address_equal",
+        ]
+        .map(|path| {
+            let root = roots.iter().find(|root| root["path"] == path).unwrap();
+            root["verdict"].as_str().unwrap().to_owned()
+        })
+    };
+
+    let compared = "std::ptr::eq(left, right)";
+    let original = consumer.edit(ENGINE, compared, "size_of_val(left) == size_of_val(right)");
+    assert_eq!(judged(), ["pass", "fail"]);
+    consumer.write(ENGINE, &original);
+    assert_eq!(judged(), ["fail", "fail"]);
+
+    [
+        "engine without its comparison of addresses",
+        "engine with its comparison of addresses",
     ]
     .map(|name| control(profile, name))
     .into()

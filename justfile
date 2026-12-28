@@ -350,8 +350,34 @@ _checker-matrix:
         exit 1
     fi
 
+# unknowns of contracts that promise nothing about waits or variation, which still pass
+fixed_storage_unknowns := '''[
+    ["crate::boxed", "opaque-dependency", "variation"],
+    ["crate::boxed", "unsupported-operation", "variation"],
+    ["crate::consume", "unsupported-operation", "variation"],
+    ["crate::grow", "opaque-dependency", "variation"],
+    ["crate::grow", "unsupported-operation", "variation"],
+    ["crate::named_like_the_heap", "opaque-dependency", "variation"],
+    ["crate::named_like_the_heap", "unsupported-operation", "variation"],
+    ["crate::through_handle", "unsupported-operation", "variation"],
+    ["crate::through_reference", "opaque-dependency", "variation"],
+    ["crate::through_reference", "unsupported-operation", "variation"],
+    ["crate::try_append", "opaque-dependency", "variation"],
+    ["crate::try_append", "unsupported-operation", "variation"]
+]'''
+cache_key_unknowns := '''[
+    ["crate::batch_keys", "opaque-dependency", "variation"],
+    ["crate::batch_keys", "unsupported-operation", "variation"],
+    ["crate::cache_key", "opaque-dependency", "variation"]
+]'''
+clean_unknowns := '''[
+    ["crate::rotate_sum", "inline-assembly", "variation"],
+    ["crate::rotate_sum", "inline-assembly", "waiting"],
+    ["crate::rotate_sum", "opaque-dependency", "variation"]
+]'''
+
 [parallel]
-_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage") (_judge "cache-key" "--lib" "cache-key") (_judge "matrix-clean" "--lib" "static-matrix/clean" '[["crate::rotate_sum", "inline-assembly", "waiting"]]')
+_positive: (_judge "frame-demo" "--bin frame-demo" "frame-demo") (_judge "system-demo" "--bin system-demo" "system-demo") (_judge "frame-renderer" "--bin frame-renderer" "frame-renderer") (_judge "bounded-transform" "--lib" "bounded-transform") (_judge "scratch-memory" "--lib" "scratch-memory") (_judge "fixed-storage" "--lib" "fixed-storage" fixed_storage_unknowns) (_judge "cache-key" "--lib" "cache-key" cache_key_unknowns) (_judge "matrix-clean" "--lib" "static-matrix/clean" clean_unknowns)
 
 # require a pass with exactly the reviewed contracts and exactly the expected unknowns, each as
 # contract, reason and dimension

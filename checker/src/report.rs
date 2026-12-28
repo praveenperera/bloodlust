@@ -88,6 +88,9 @@ pub enum DiagnosticCode {
     /// A root that must not block can wait
     #[serde(rename = "BL107")]
     PotentialWait,
+    /// A deterministic root can reach a listed source of variation
+    #[serde(rename = "BL108")]
+    PotentialVariation,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -115,6 +118,7 @@ impl DiagnosticCode {
             Self::UnmeteredCycle => "BL105",
             Self::FreshBudget => "BL106",
             Self::PotentialWait => "BL107",
+            Self::PotentialVariation => "BL108",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",
@@ -140,6 +144,8 @@ pub struct Inferred {
     pub may_allocate: bool,
     /// Whether the root can wait for a lock, another thread, a timer or I/O
     pub may_wait: bool,
+    /// Whether the root can reach a listed source of variation
+    pub may_vary: bool,
     /// Facts that are missing, whether or not the contract depends on them
     pub unknowns: BTreeSet<Unknown>,
 }
@@ -166,6 +172,8 @@ pub enum Violation {
     PotentialAllocation {},
     /// The root must not block and can wait
     PotentialWait {},
+    /// The root is declared deterministic and can reach a listed source of variation
+    PotentialVariation {},
     /// A fact that the contract depends on is missing
     Unknown {
         /// The missing fact
@@ -181,6 +189,7 @@ impl Violation {
             Self::ForbiddenService { .. } => DiagnosticCode::ForbiddenService,
             Self::PotentialAllocation {} => DiagnosticCode::PotentialAllocation,
             Self::PotentialWait {} => DiagnosticCode::PotentialWait,
+            Self::PotentialVariation {} => DiagnosticCode::PotentialVariation,
             Self::Unknown { unknown } => unknown.reason.code(),
         }
     }
@@ -188,8 +197,8 @@ impl Violation {
     /// Returns every reason `inferred` does not satisfy `declared`
     ///
     /// A missing service fact always counts because every contract declares its services. A
-    /// missing allocation fact only counts when a zero limit is checked statically, and one about
-    /// waiting only for `no_block`
+    /// missing allocation fact only counts when a zero limit is checked statically, one about
+    /// waiting only for `no_block`, and one about variation only for `deterministic`
     #[cfg_attr(verus_only, verus_spec(violations =>
         requires is_sound(*inferred),
         ensures
@@ -228,6 +237,9 @@ impl Violation {
         if declared.no_block && inferred.may_wait {
             violations.insert(Self::PotentialWait {});
         }
+        if declared.deterministic && inferred.may_vary {
+            violations.insert(Self::PotentialVariation {});
+        }
 
         let unknowns = inferred.unknowns.iter();
         #[cfg(verus_only)]
@@ -240,10 +252,12 @@ impl Violation {
                 Self::ForbiddenService { service } => policy::proof::lists(undeclared, service),
                 Self::PotentialAllocation {} => forbids_allocation && inferred.may_allocate,
                 Self::PotentialWait {} => declared.no_block && inferred.may_wait,
+                Self::PotentialVariation {} => declared.deterministic && inferred.may_vary,
                 Self::Unknown { unknown } => (match unknown.dimension {
                     UnknownDimension::Effects | UnknownDimension::All => true,
                     UnknownDimension::Allocation => forbids_allocation,
                     UnknownDimension::Waiting => declared.no_block,
+                    UnknownDimension::Variation => declared.deterministic,
                 }) && comes_before(iter.seq(), iter.index() as int, unknown),
             },
         ))]
@@ -254,6 +268,7 @@ impl Violation {
                 UnknownDimension::Effects | UnknownDimension::All => true,
                 UnknownDimension::Allocation => forbids_allocation,
                 UnknownDimension::Waiting => declared.no_block,
+                UnknownDimension::Variation => declared.deterministic,
             };
             if is_relevant {
                 violations.insert(Self::Unknown { unknown: *unknown });
@@ -813,6 +828,10 @@ pub enum Assumption {
     /// `no_block` covers the waits that Rust code shows. It leaves out scheduling, page faults, the
     /// locks of the global allocator and of the C library, the panic hook and how long a loop runs
     UnseenWaits,
+    /// `deterministic` covers the listed sources of variation, for the same build and the same input.
+    /// It leaves out the end of the storage, the panic hook, unsafe code that breaks the rules of Rust
+    /// and every other source
+    UnlistedVariation,
 }
 
 /// Identity of one analyzed build

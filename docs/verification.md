@@ -72,7 +72,7 @@ The model is a separate text, so it has to be tied to the code. A test records a
 
 ## The checker
 
-An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. A target without any contract passes, because there is nothing that could fail.
+An unknown about allocation alone does not fail a contract that sets no limit of zero, because such a contract does not promise anything about it at compile time. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. An unknown about variation works the same way with `deterministic`. A target without any contract passes, because there is nothing that could fail.
 
 The proofs cover both forms of `no_alloc`. They check that each selects a limit of zero for the analysis, and that only `no_alloc(static)` selects the mode without a guard at run time. Tests cover the macro expansion and the text and JSON that name the mode.
 

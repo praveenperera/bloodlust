@@ -4,6 +4,8 @@
 //! reviewed library loaded from the compiler's own sysroot, or a verified build of the reviewed
 //! runtime. A user function, module or crate with the same name never matches
 
+#[path = "rules/exposures.rs"]
+pub(super) mod exposures;
 #[path = "rules/facts.rs"]
 pub mod facts;
 #[path = "rules/intrinsics.rs"]
@@ -12,6 +14,8 @@ mod intrinsics;
 mod inventory;
 #[path = "rules/services.rs"]
 mod services;
+#[path = "rules/variation.rs"]
+mod variation;
 use services::SERVICES;
 
 use self::{
@@ -25,7 +29,7 @@ use self::{
 use std::{cell::RefCell, collections::HashMap};
 
 use bloodlust_checker::{
-    graph::{UnknownDimension, UnknownReason},
+    graph::{UnknownDimension, UnknownReason, Variation},
     policy::{RuleId, Service, ServiceSet},
     report::Assumption,
 };
@@ -118,6 +122,8 @@ pub struct RuleMatch {
     pub may_allocate: bool,
     /// Whether the operation can end in the allocation error handler
     pub may_exhaust: bool,
+    /// Whether the operation is a source of variation
+    pub variation: Variation,
     /// What the rule accounts for
     pub coverage: Coverage,
     /// Boundaries that the rule relies on
@@ -178,7 +184,7 @@ impl<'tcx> RuleBook<'tcx> {
     pub fn find(&self, instance: Instance<'tcx>) -> Option<RuleMatch> {
         match instance.def {
             InstanceKind::Item(def_id) => self.find_item(def_id, instance),
-            InstanceKind::Intrinsic(def_id) => self.find_intrinsic(def_id),
+            InstanceKind::Intrinsic(def_id) => self.find_intrinsic(def_id, instance),
             InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => self.find_drop(ty),
             InstanceKind::LlvmIntrinsic(id) if self.origin(id.krate) == Origin::Standard => {
                 let symbol = self.tcx.codegen_fn_attrs(id).symbol_name?;
@@ -241,6 +247,8 @@ impl<'tcx> RuleBook<'tcx> {
                 services: ServiceSet::from_iter([services.next()??, services.next()??]),
                 may_allocate: false,
                 may_exhaust: false,
+                // both handles belong to a host service
+                variation: Variation::Possible,
                 coverage: Coverage::Complete,
                 assumptions: &[],
             });
@@ -539,6 +547,7 @@ impl<'tcx> RuleBook<'tcx> {
             services: ServiceSet::from_iter([service]),
             may_allocate: *may_allocate,
             may_exhaust: *may_allocate,
+            variation: Variation::Possible,
             coverage: *coverage,
             assumptions: &[],
         })
@@ -565,7 +574,7 @@ impl<'tcx> RuleBook<'tcx> {
             .then(|| matched(&inert("", PANIC_RULE), key, &[Assumption::PanicMachinery]))
     }
 
-    fn find_intrinsic(&self, def_id: DefId) -> Option<RuleMatch> {
+    fn find_intrinsic(&self, def_id: DefId, instance: Instance<'tcx>) -> Option<RuleMatch> {
         // an unstable crate can declare its own, with any fallback body
         if self.origin(def_id.krate) != Origin::Standard {
             return None;
@@ -577,9 +586,10 @@ impl<'tcx> RuleBook<'tcx> {
             return Some(matched(&inert("", EXIT_RULE), operation, assumptions));
         }
 
-        INTRINSICS
-            .contains(&name.as_str())
-            .then(|| matched(&inert("", INTRINSIC_RULE), operation, &[]))
+        INTRINSICS.contains(&name.as_str()).then(|| RuleMatch {
+            variation: variation::intrinsic(self.tcx, name.as_str(), instance.args),
+            ..matched(&inert("", INTRINSIC_RULE), operation, &[])
+        })
     }
 
     /// States the service of closing a handle
@@ -600,6 +610,7 @@ impl<'tcx> RuleBook<'tcx> {
             services: ServiceSet::from_iter([service]),
             may_allocate: false,
             may_exhaust: false,
+            variation: Variation::Possible,
             coverage: Coverage::Complete,
             assumptions: &[],
         })
@@ -788,10 +799,12 @@ fn matched(rule: &Rule, operation: String, assumptions: &'static [Assumption]) -
         ) => false,
     };
 
+    let services = rule.services.iter().copied().collect();
     RuleMatch {
         id: rule_id(rule.id),
+        variation: facts::variation(rule.id, &operation, services),
         operation,
-        services: rule.services.iter().copied().collect(),
+        services,
         may_allocate: rule.may_allocate,
         may_exhaust,
         coverage: rule.coverage,
@@ -849,6 +862,8 @@ pub fn unbound_paths(tcx: TyCtxt<'_>) -> Vec<&'static str> {
         .chain(handles)
         .chain(HEAPS.iter().copied())
         .chain([ALLOCATOR])
+        // the library itself is not a part of the sysroot
+        .chain(exposures::reviewed_paths().filter(|path| !path.contains("bloodlust::")))
         .filter(|path| !keys.contains(*path))
         .collect()
 }

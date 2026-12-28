@@ -278,8 +278,9 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
 | `no-block` | `no_block` |
+| `deterministic` | `deterministic` |
 
-`inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
+`inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting`, `variation` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. The same holds for `variation` and a contract without `deterministic`. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
 
 `evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`.
 
@@ -294,7 +295,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
 
-`findings` has all reasons for a failure. A finding about services, allocation, waiting, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each of the first 16. If two of your calls reach the same copy in a library, both are places.
 
 The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
 
@@ -329,6 +330,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
 | `BL107` | A `no_block` contract can [wait](rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O | 1 |
+| `BL108` | A `deterministic` contract can reach a listed [source of variation](rules-and-limits.md#sources-of-variation) | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |

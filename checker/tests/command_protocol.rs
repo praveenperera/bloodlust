@@ -398,7 +398,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, checks: &[Value]) -> Va
         "scope": {"kind": "concrete"},
         "declared": {"effects": effects, "allocation": allocation, "clauses": []},
         "checks": checks,
-        "inferred": {"effects": [], "may_allocate": false, "may_wait": false, "unknowns": []},
+        "inferred": {"effects": [], "may_allocate": false, "may_wait": false, "may_vary": false, "unknowns": []},
         "rule_hits": {},
         "findings": [],
       "bounds": {"kind": "unchecked"},
@@ -559,7 +559,7 @@ fn cargo_gets_the_exact_settings_of_the_protocol() {
 #[test]
 fn findings_are_a_complete_run_with_status_1() {
     let unknown = |reason: &str| json!({"reason": reason, "dimension": "all"});
-    let inferred = |effects: Value, may_allocate: bool, unknowns: Value| json!({"effects": effects, "may_allocate": may_allocate, "may_wait": false, "unknowns": unknowns});
+    let inferred = |effects: Value, may_allocate: bool, unknowns: Value| json!({"effects": effects, "may_allocate": may_allocate, "may_wait": false, "may_vary": false, "unknowns": unknowns});
     let cases = [
         (
             DiagnosticCode::ForbiddenService,
@@ -634,7 +634,7 @@ fn only_hash_seeds_explain_random_state() {
         &mut setup.report,
         "BL101",
         json!({"kind": "forbidden-service", "service": "fs"}),
-        json!({"effects": ["fs"], "may_allocate": false, "may_wait": false, "unknowns": []}),
+        json!({"effects": ["fs"], "may_allocate": false, "may_wait": false, "may_vary": false, "unknowns": []}),
     );
     for (rule, seed) in [("fs::hash-seed", true), ("fs::read", false)] {
         setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
@@ -664,7 +664,7 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
             &mut setup.report,
             DiagnosticCode::PotentialAllocation.as_str(),
             json!({"kind": "potential-allocation"}),
-            json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
+            json!({"effects": [], "may_allocate": true, "may_wait": false, "may_vary": false, "unknowns": []}),
         );
         setup.report["roots"][0]["findings"][0]["witnesses"][0]["rule"] = json!(rule);
         let outcome = setup.check();
@@ -695,7 +695,7 @@ fn findings_explain_empty_storage_and_erased_panic_payloads() {
         &mut setup.report,
         DiagnosticCode::UnresolvedCall.as_str(),
         json!({"kind": "unknown", "unknown": unknown}),
-        json!({"effects": [], "may_allocate": false, "may_wait": false, "unknowns": [unknown]}),
+        json!({"effects": [], "may_allocate": false, "may_wait": false, "may_vary": false, "unknowns": [unknown]}),
     );
     let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
     witness["rule"] = Value::Null;
@@ -764,7 +764,7 @@ fn mixed_violations_count_once_and_only_unknowns_are_undecided() {
         &mut setup.report,
         "BL201",
         json!({"kind":"unknown","unknown":unknown}),
-        json!({"effects":[], "may_allocate":false, "may_wait": false, "unknowns":[unknown]}),
+        json!({"effects":[], "may_allocate":false, "may_wait": false, "may_vary": false, "unknowns":[unknown]}),
     );
     let roots = &mut setup.report["roots"];
     roots[1]["inferred"] = roots[0]["inferred"].clone();
@@ -800,7 +800,7 @@ fn generated_places_name_the_owner_and_the_operation() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     finding["sources"] = json!(3);
@@ -838,7 +838,7 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
         &mut setup.report,
         "BL201",
         json!({"kind":"unknown","unknown":unknown}),
-        json!({"effects":[], "may_allocate":false, "may_wait": false, "unknowns":[unknown]}),
+        json!({"effects":[], "may_allocate":false, "may_wait": false, "may_vary": false, "unknowns":[unknown]}),
     );
     let witness = &mut setup.report["roots"][0]["findings"][0]["witnesses"][0];
     witness["steps"][0]["callee"] = json!("alloc::vec::Vec::push");
@@ -863,7 +863,7 @@ fn only_unknowns_need_the_operation_inside_a_standard_library_call() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     let mut direct = finding["witnesses"][0].clone();
@@ -913,7 +913,7 @@ fn both_limits_state_the_number_omitted() {
         &mut setup.report,
         "BL102",
         json!({"kind":"potential-allocation"}),
-        json!({"effects":[], "may_allocate":true, "may_wait": false, "unknowns":[]}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
     );
     let finding = &mut setup.report["roots"][0]["findings"][0];
     let paths = (1..=16)
@@ -1168,7 +1168,7 @@ fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
         &mut both.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "may_vary": false, "unknowns": []}),
     );
     both.expect["roots"].as_array_mut().unwrap().remove(1);
     assert_eq!(both.check().mismatches().len(), 1);
@@ -1485,7 +1485,7 @@ fn a_failed_build_never_counts_as_findings() {
         &mut setup.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "may_vary": false, "unknowns": []}),
     );
     setup.on_build = format!("{BUILD_ONCE}\necho 'error[E0308]: mismatched types' >&2\nexit 101");
     let outcome = setup.check();
@@ -2152,7 +2152,7 @@ fn inventory_prints_what_check_expects() {
         &mut setup.report,
         "BL102",
         json!({"kind": "potential-allocation"}),
-        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "may_vary": false, "unknowns": []}),
     );
     let printed = setup.run(&INVENTORY);
     assert_eq!(printed.code, Some(0), "{}", printed.stderr);

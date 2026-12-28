@@ -14,7 +14,7 @@ use bloodlust_checker::{
     graph::{
         Edge, EdgeKind, EdgePath, Fact, Graph, GraphBuilder, Node, NodeBody, NodeId, Observation,
         Owner, PlaceId, ReviewedLeaf, Root, Site, SourceLocation, Unknown, UnknownDimension,
-        UnknownReason, Waiting, analyze,
+        UnknownReason, Variation, Waiting, analyze,
     },
     policy::{AllocationLimits, AllocationPolicy, Contract, RuleId, Service, ServiceSet},
     quantities::{Count, Counts, Position, Quantities},
@@ -42,6 +42,7 @@ mod oracle {
         pub services: BTreeSet<Service>,
         pub may_allocate: bool,
         pub may_wait: bool,
+        pub may_vary: bool,
         pub unknowns: BTreeSet<Unknown>,
         pub rule_hits: BTreeMap<String, u64>,
         pub findings: BTreeMap<Violation, Evidence>,
@@ -161,6 +162,7 @@ mod oracle {
         let mut services = BTreeSet::new();
         let mut may_allocate = false;
         let mut may_wait = false;
+        let mut may_vary = false;
         let mut unknowns = BTreeSet::new();
         let mut rule_hits = BTreeMap::new();
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
@@ -201,6 +203,10 @@ mod oracle {
                         may_wait = true;
                         Violation::PotentialWait {}
                     }
+                    Fact::MayVary => {
+                        may_vary = true;
+                        Violation::PotentialVariation {}
+                    }
                     Fact::Unknown(unknown) => {
                         unknowns.insert(unknown);
                         Violation::Unknown { unknown }
@@ -233,6 +239,7 @@ mod oracle {
             services,
             may_allocate,
             may_wait,
+            may_vary,
             unknowns,
             rule_hits,
             findings: evidence,
@@ -276,10 +283,12 @@ mod oracle {
             Violation::ForbiddenService { service } => !contract.effects.contains(service),
             Violation::PotentialAllocation {} => is_zero,
             Violation::PotentialWait {} => contract.no_block,
+            Violation::PotentialVariation {} => contract.deterministic,
             Violation::Unknown { unknown } => match unknown.dimension {
                 UnknownDimension::Effects | UnknownDimension::All => true,
                 UnknownDimension::Allocation => is_zero,
                 UnknownDimension::Waiting => contract.no_block,
+                UnknownDimension::Variation => contract.deterministic,
             },
         }
     }
@@ -343,6 +352,17 @@ mod oracle {
                         facts.push((Fact::Unknown(missing), at_node(Some(&leaf.rule))));
                     }
                 }
+                match leaf.variation {
+                    Variation::Never => {}
+                    Variation::Possible => {
+                        facts.push((Fact::MayVary, at_node(Some(&leaf.rule))));
+                    }
+                    Variation::Unreviewed => {
+                        let missing =
+                            unknown(UnknownReason::OpaqueDependency, UnknownDimension::Variation);
+                        facts.push((Fact::Unknown(missing), at_node(Some(&leaf.rule))));
+                    }
+                }
                 facts
             }
             NodeBody::Opaque { known, missing } => {
@@ -373,6 +393,7 @@ mod oracle {
             Violation::ForbiddenService { service } => Fact::Service(service),
             Violation::PotentialAllocation {} => Fact::MayAllocate,
             Violation::PotentialWait {} => Fact::MayWait,
+            Violation::PotentialVariation {} => Fact::MayVary,
             Violation::Unknown { unknown } => Fact::Unknown(unknown),
         }
     }
@@ -426,6 +447,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
             services: report.inferred().effects.iter().collect(),
             may_allocate: report.inferred().may_allocate,
             may_wait: report.inferred().may_wait,
+            may_vary: report.inferred().may_vary,
             unknowns: report.inferred().unknowns.clone(),
             rule_hits: report
                 .rule_hits()
@@ -668,6 +690,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
         copies: None,
         steps: false,
         no_block: false,
+        deterministic: false,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -751,6 +774,7 @@ fn a_chain_reports_every_step_of_the_path() {
             may_allocate: true,
             may_exhaust: true,
             waiting: Waiting::Possible,
+            variation: Variation::Never,
         }),
     );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
@@ -1229,6 +1253,7 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
             may_allocate: false,
             may_exhaust: false,
             waiting,
+            variation: Variation::Never,
         })
     };
     let cases = [
@@ -1271,6 +1296,74 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
             assert_eq!(inferred.may_wait, waiting == Waiting::Possible, "{name}");
             let is_missing = inferred.unknowns.contains(&unreviewed);
             assert_eq!(is_missing, waiting == Waiting::Unreviewed, "{name}");
+        }
+    }
+}
+
+#[test]
+fn variation_only_matters_when_a_contract_forbids_it() {
+    let unreviewed = unknown(UnknownReason::OpaqueDependency, UnknownDimension::Variation);
+    let leaf = |variation| {
+        NodeBody::Reviewed(ReviewedLeaf {
+            rule: rule("support::memory-intrinsic"),
+            services: ServiceSet::default(),
+            may_allocate: false,
+            may_exhaust: false,
+            waiting: Waiting::Never,
+            variation,
+        })
+    };
+    let cases = [
+        ("size_of", Variation::Never, None),
+        (
+            "atomic_load",
+            Variation::Possible,
+            Some(Violation::PotentialVariation {}),
+        ),
+        (
+            "raw_eq",
+            Variation::Unreviewed,
+            Some(Violation::Unknown {
+                unknown: unreviewed,
+            }),
+        ),
+    ];
+
+    let mut sketch = Sketch::default();
+    for (name, variation, _) in cases {
+        let entry = sketch.node(name);
+        let operation = sketch
+            .0
+            .intern(format!("core::{name}"), Owner::StandardLibrary);
+        sketch.calls(entry, &[operation]);
+        sketch.describe(operation, leaf(variation));
+        let open = contract(&[], AllocationPolicy::None);
+        sketch.root(&format!("crate::{name}"), open, entry);
+        let strict = Contract {
+            deterministic: true,
+            ..open
+        };
+        sketch.root(&format!("crate::{name}_strict"), strict, entry);
+        // the other clause never judges this fact
+        let waits = Contract {
+            no_block: true,
+            ..open
+        };
+        sketch.root(&format!("crate::{name}_no_block"), waits, entry);
+    }
+
+    let reports = sketch.check();
+    for (reports, (name, variation, violation)) in reports.chunks(3).zip(cases) {
+        assert_eq!(reports[0].verdict(), Verdict::Pass, "{name}");
+        assert_eq!(reports[2].verdict(), Verdict::Pass, "{name}");
+        let found = reports[1].findings().iter().map(|found| found.violation());
+        assert_eq!(found.collect::<Vec<_>>(), Vec::from_iter(violation));
+        for report in reports {
+            let inferred = report.inferred();
+            let is_possible = variation == Variation::Possible;
+            assert_eq!(inferred.may_vary, is_possible, "{name}");
+            let is_missing = inferred.unknowns.contains(&unreviewed);
+            assert_eq!(is_missing, variation == Variation::Unreviewed, "{name}");
         }
     }
 }
@@ -1370,6 +1463,7 @@ fn the_golden_report_is_reproduced() {
             may_allocate: false,
             may_exhaust: true,
             waiting: Waiting::Never,
+            variation: Variation::Never,
         }),
     );
     sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
@@ -1412,7 +1506,7 @@ fn derived_orders_are_lawful() {
         }
     }
 
-    let dimensions = every!(UnknownDimension: Effects, Allocation, Waiting, All);
+    let dimensions = every!(UnknownDimension: Effects, Allocation, Waiting, Variation, All);
     let reasons = every!(UnknownReason:
         FunctionPointer, DynamicDispatch, RawFfi, OpaqueDependency, UnresolvedGeneric, HandedOver,
         UnmodeledIntrinsic, InlinedCallLoss, ExpansionCap, MissingDropGlue, InlineAssembly,
@@ -1428,6 +1522,7 @@ fn derived_orders_are_lawful() {
         .chain([
             Violation::PotentialAllocation {},
             Violation::PotentialWait {},
+            Violation::PotentialVariation {},
         ])
         .chain(
             unknowns
@@ -1436,7 +1531,7 @@ fn derived_orders_are_lawful() {
         )
         .collect::<Vec<_>>();
 
-    assert_eq!((unknowns.len(), violations.len()), (68, 76));
+    assert_eq!((unknowns.len(), violations.len()), (85, 94));
     check(&unknowns);
     check(&violations);
 }
@@ -1474,6 +1569,7 @@ impl Random {
                 UnknownDimension::Effects,
                 UnknownDimension::Allocation,
                 UnknownDimension::Waiting,
+                UnknownDimension::Variation,
                 UnknownDimension::All,
             ]),
         )
@@ -1488,13 +1584,14 @@ impl Random {
         let count = self.pick(&[0, 0, 0, 1, 1, 2, 4]);
         (0..count)
             .map(|_| Observation {
-                fact: match self.below(7) {
+                fact: match self.below(8) {
                     0 => Fact::Service(self.pick(&Service::ALL)),
                     1 => Fact::MayAllocate,
                     2 => Fact::MayExhaust,
                     3 => Fact::MayWait,
                     4 => Fact::MayCopy,
                     5 => Fact::NewBudget,
+                    6 => Fact::MayVary,
                     _ => Fact::Unknown(self.unknown()),
                 },
                 rule: (self.below(2) == 0).then(|| self.rule()),
@@ -1520,6 +1617,7 @@ impl Random {
             copies: self.pick(&[None, Some(0), Some(2)]),
             steps: self.below(2) == 0,
             no_block: self.below(2) == 0,
+            deterministic: self.below(2) == 0,
             effects,
             allocation,
         }
@@ -1553,6 +1651,11 @@ impl Random {
                     may_allocate: self.below(2) == 0,
                     may_exhaust: self.below(3) == 0,
                     waiting: self.pick(&[Waiting::Never, Waiting::Possible, Waiting::Unreviewed]),
+                    variation: self.pick(&[
+                        Variation::Never,
+                        Variation::Possible,
+                        Variation::Unreviewed,
+                    ]),
                 }),
                 1 => NodeBody::Opaque {
                     known: self.observations(),
@@ -1620,6 +1723,7 @@ fn generated_graphs_agree_with_the_reference() {
             DiagnosticCode::ForbiddenService,
             DiagnosticCode::PotentialAllocation,
             DiagnosticCode::PotentialWait,
+            DiagnosticCode::PotentialVariation,
             DiagnosticCode::UnresolvedCall,
             DiagnosticCode::UnsupportedForm
         ]
