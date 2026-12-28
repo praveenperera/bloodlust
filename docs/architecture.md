@@ -514,6 +514,8 @@ For `no_panic`, the table of the executable also has the addresses of four funct
 
 The reader keeps a summary of each function. It records whether the function can return and which registers it gives back. It starts with the assumption that a function never returns, and visits its callers again when that turns out wrong. This also covers functions that call themselves, and it needs no bound for the stack. When the reader loses track of a path that could return, it reports the gap and looks for panics both inside the function and after the call.
 
+Each entry starts with empty summaries and its own limit of 1,000,000 blocks. The reader charges a visit when it finishes. At the limit it starts no more visits. Up to 128 visits already in progress can finish, each with a limit of 20,000 blocks. A visit that cannot start leaves a gap.
+
 These things can end a path without a gap:
 
 - A return, a jump to known code and an endless loop

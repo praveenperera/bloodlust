@@ -164,7 +164,7 @@ pub struct PanicSite {
     pub sources: Vec<SourceLocation>,
 }
 
-/// Follows entries of one file, and keeps what it learns about each function
+/// Follows entries of one file, sharing function summaries within each entry
 pub struct PanicReader<'image, 'data> {
     image: &'image Image<'data>,
     /// Compiler items that start a panic, by their address
@@ -174,6 +174,7 @@ pub struct PanicReader<'image, 'data> {
     outdated: BTreeSet<u64>,
     nested: usize,
     followed: usize,
+    limit: usize,
 }
 
 /// Function of the file, with the result of its last visit
@@ -293,11 +294,14 @@ impl<'image, 'data> PanicReader<'image, 'data> {
             outdated: BTreeSet::new(),
             nested: 0,
             followed: 0,
+            limit: MAX_ENTRY,
         }
     }
 
     /// Follows one entry and returns its answer with the addresses of all instructions on the way
     pub fn answer(&mut self, entry: u64) -> (PanicAnswer, BTreeSet<u64>) {
+        // even a complete summary would give later entries extra budget for other calls
+        self.functions.clear();
         self.followed = 0;
         self.function(entry);
         while let Some(start) = self.outdated.pop_first() {
@@ -326,7 +330,7 @@ impl<'image, 'data> PanicReader<'image, 'data> {
     /// more visit with the summaries of all callees, so it holds for calls of any depth
     fn follow(&mut self, start: u64) {
         let mut found = Function::default();
-        if self.followed >= MAX_ENTRY {
+        if self.followed >= self.limit {
             found.note(start, GapReason::Limit);
             return self.learn(start, found, BTreeSet::new());
         }
@@ -793,4 +797,34 @@ fn trail(parents: &Parents, mut start: u64) -> Vec<(u64, Call)> {
     calls.reverse();
 
     calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeMap, GapReason, PanicAnswer, PanicReader};
+    use crate::machine::image::test_support::executable;
+
+    #[test]
+    fn each_entry_has_its_own_limit() {
+        // the large entry spends both blocks before calling the leaf shared with the small entry
+        #[rustfmt::skip]
+        let image = executable(&[
+            0x50, 0xe8, 20, 0, 0, 0, 0xe8, 16, 0, 0, 0, // push rax, call 26, call 27
+            0xe8, 12, 0, 0, 0, 0x58, 0xc3,              // call 28, pop rax, ret
+            0x50, 0xe8, 4, 0, 0, 0, 0x58, 0xc3,         // push rax, call 28, pop rax, ret
+            0xc3, 0xc3, 0xc3,                            // three leaves that return
+        ]);
+        let starts = BTreeMap::new();
+        let judge = |order: [u64; 2]| {
+            let mut reader = PanicReader::new(&image, &starts);
+            reader.limit = 2;
+            order.map(|entry| reader.answer(entry))
+        };
+        let [large, small] = judge([0, 18]);
+        let [first, last] = judge([18, 0]);
+        assert_eq!(first.0, PanicAnswer::Absent);
+        assert_eq!(small, first);
+        assert!(matches!(&large.0, PanicAnswer::Unknown(gap) if gap.reason == GapReason::Limit));
+        assert_eq!(large, last);
+    }
 }

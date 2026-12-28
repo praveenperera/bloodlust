@@ -428,3 +428,26 @@ fn jump_tables(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
 
     Ok(found)
 }
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::{Image, Segment};
+
+    pub fn executable(bytes: &[u8]) -> Image<'_> {
+        Image {
+            is_fixed: true,
+            segments: vec![Segment {
+                address: 0,
+                bytes,
+                is_writable: false,
+                is_executable: true,
+            }],
+            protected: 0..0,
+            relocations: Default::default(),
+            functions: Default::default(),
+            stack_records: Default::default(),
+            jump_tables: Default::default(),
+            entries: None,
+        }
+    }
+}
