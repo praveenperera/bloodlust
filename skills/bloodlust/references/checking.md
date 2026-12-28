@@ -219,6 +219,37 @@ result: not judged, the contracts differ from the expectation file
 
 `BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed.
 
+## Stack limits
+
+After 0.3.3, a contract can limit the stack of one call. `check` lists `budget(stack = n)` as `not-run` and says `pass (source only)`.
+
+```rust
+use bloodlust::contract;
+
+/// Mixes the words of one packet
+#[contract(effects(), budget(stack = 256))]
+fn checksum(words: &[u32]) -> u32 {
+    words
+        .iter()
+        .fold(0_u32, |sum, word| sum.rotate_left(5) ^ word)
+}
+
+fn main() {
+    assert_eq!(checksum(&[1, 2]), 34);
+}
+```
+
+Build the program that you ship with `cargo bloodlust build`. It takes one package, one binary and the same expectation file as `check`.
+
+```sh
+cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --release --out stack.json
+cargo bloodlust build --manifest-path Cargo.toml -p demo --bin demo --release --expect stack.json --json target/stack.json
+```
+
+It judges the stack limits of the binary and of the workspace libraries in it, and nothing else, so keep running `check`. It prints the path of the program below `target/bloodlust/` and its SHA-256. The result covers only that file, not the output of `cargo build`. `cargo bloodlust verify --artifact <program> --report target/stack.json` repeats the judgment later.
+
+`BL109` means that the bound is larger than the limit, not that a run was seen to need so much. The bytes in front of each function show where it comes from. `BL201` means that there is no bound, and `help` says what to change where that is known. Both exit with 1. Don't raise a limit to hide an unknown, because it stays unknown.
+
 ## Exit status and setup errors
 
 | Status | Meaning |

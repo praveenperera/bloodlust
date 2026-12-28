@@ -30,8 +30,32 @@ A contract does not say that a function is deterministic, free of panics or isol
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
+| `budget(stack = n)` | Syntax only | Not judged. [`cargo bloodlust build`](cli.md#build) judges it in the finished executable |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+
+## Stack limits
+
+`budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it calls. It fits next to the other limits, as in `budget(allocations = 4, stack = 2048)`. The limit exists only for [`cargo bloodlust build`](cli.md#build). The program has no guard for it.
+
+```rust
+#[contract(effects(), no_alloc(static), budget(stack = 256))]
+fn decode(packet: &[u8; 32], mask: u8) -> Option<u32> {
+```
+
+The compiler decides how much stack a function needs, so only the machine code of one file can answer. A pass holds for calls of this function in that file. It says nothing about another build, even of the same source.
+
+- The count starts at the first instruction of the function. The return address, and arguments that the caller puts on its stack, belong to the caller
+- **Code that was inlined into a caller belongs to the limit of that caller.** The compiler can also make further copies of a small function, for example in another crate. The limit is about the copy that `build` keeps in the file for it. Put the limit on the outermost function that has to fit, such as the entry of a thread or a callback
+- To choose the size of a thread, add what the standard library and the kernel use before and next to your function. Signal handlers can run on the same stack
+- A path that can panic has no bound today, because the panic hook can run any code. An index, a division or `unwrap` that the compiler cannot rule out gives an unknown. Use `get`, checked arithmetic or a fixed size
+- The run-time guard of `no_alloc` and of heap budgets can panic. Use `no_alloc(static)` next to a stack limit
+- Recursion, calls through function pointers and most trait objects, and calls of dynamic libraries have no bound. For a large copy or cleared memory, the compiler calls `memcpy` or `memset` of the C library
+- Code without optimization rarely has a bound
+
+A function with a stack limit needs one body. The macro refuses type and const parameters and `impl Trait` arguments, and the checker refuses a method of a generic `impl` and an `async fn`. Put the limit on a function that calls the generic one with fixed types. Coverage and profiling builds, `-C linker-plugin-lto` and other targets than x86-64 Linux are refused.
+
+[How the bound is found](architecture.md#stack-bounds-of-an-executable) describes the method and its assumptions.
 
 ## Generic functions and methods
 

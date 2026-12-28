@@ -11,7 +11,9 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 - Expectation files use schema 2, where `clauses` lists `copies`, `steps` and `no-block`. `review --accept` updates a file of schema 1
 - `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
 - Reports use schema 4 with rules version 10. Install the matching checker
-- The library of `bloodlust-checker` can bound the stack that a function uses in a finished x86-64 Linux executable. It [follows the machine code](docs/architecture.md#stack-bounds-of-an-executable) of the function and everything that it calls, and gives no bound when it cannot follow all of it. No contract or command uses this yet
+- `budget(stack = n)` [limits the bytes of stack](docs/rules-and-limits.md#stack-limits) that a call uses with everything that it calls. The new command [`cargo bloodlust build`](docs/cli.md#build) builds one x86-64 Linux executable, [follows its machine code](docs/architecture.md#stack-bounds-of-an-executable) and judges every limit in exactly the file that it then writes to `target/bloodlust/`. A bound above the limit has the new code `BL109`. Code that cannot be followed completely, such as a path that can panic, is unknown and never a pass
+- `cargo bloodlust check` lists a stack limit as `not-run` with the evidence `executable`, and says `pass (source only)` for such a contract
+- [`cargo bloodlust verify`](docs/cli.md#verify) judges a program again with nothing but the report of `build`
 - The [`Scratch` guide](docs/scratch-memory.md#choose-the-size) explains why `peak()` is the size to use and when to reserve first
 
 ## 0.3.3

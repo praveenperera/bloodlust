@@ -195,13 +195,68 @@ Accepting approves whatever the source declares now, including a weaker contract
 
 An expectation file of version 0.3 has schema 1, which `check` rejects. `review --accept` brings it up to date and shows any change of a contract next to it.
 
+## `build`
+
+Builds one executable and judges every [stack limit](rules-and-limits.md#stack-limits) in exactly that file.
+
+```sh
+cargo bloodlust build --manifest-path fixtures/Cargo.toml -p packet-agent \
+  --bin packet-agent --release --expect fixtures/packet-agent/expect.json \
+  --json target/packet-agent-report.json
+```
+
+```text
+bloodlust: package `packet-agent`, bin `packet-agent`, release profile, features []
+pass crate::decode
+  stack: at most 80 of 256 bytes
+        80 packet_agent::decode
+         0 packet_codec::checksum
+bloodlust: package `packet-codec`, lib `packet_codec`, release profile, features []
+pass crate::checksum
+  stack: at most 0 of 64 bytes
+         0 packet_codec::checksum
+scope: stack limits in this file only. Run `cargo bloodlust check` for all other clauses.
+result: pass, all 2 stack limits hold in this file
+file: /work/fixtures/target/bloodlust/release/packet-agent
+sha256: aa7b78fe3a3272b3bd0566681d7df8c1a1df7154687f3142e9b5e91eed24da5c
+```
+
+**Ship the file that it names.** An ordinary `cargo build` makes another file, and the result says nothing about that one. The numbers in front of the functions are the bytes of each one on the way to the deepest point. They add up to the bound.
+
+The command takes the options of `check` with these differences.
+
+| Option | Meaning |
+|---|---|
+| `-p <name>`, `--bin <name>` | Exactly one executable. `--lib` and `--workspace` do not exist here |
+| `--release`, `--profile <name>` | Profile of the build, which can be one of your own. The default is `dev` |
+
+**What it covers.** The contracts of the executable and of each library of the same workspace that is linked into it. A library needs the crate type `rlib`. Contracts in dependencies from other workspaces are not listed, as in `check`. Put all covered targets into one file, for example with `inventory -p packet-agent -p packet-codec --lib --bin packet-agent`. A contract that differs from the file, or that the file does not list, ends the command with status 2 and leaves no program behind. The features of the executable have to match the file. Those of a library do not, because Cargo picks them for each build, but its contracts do.
+
+The file can list targets of other executables too. If one with a stack limit is not a part of this program, the output names it as not judged.
+
+**What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
+
+**Where the files go.** The program is written to `bloodlust/<profile>/<name>` in the target directory of the project, with `debug` for the dev profile. Everything else stays in the [private cache](#dependency-cache), so your next `cargo build` compiles nothing again. An older program at this place is removed before the build starts. A new one appears after every complete judgment, also when a limit does not hold, so you can inspect it. Separate debug files of `split-debuginfo` are not copied.
+
+A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
+
+## `verify`
+
+Judges a program again with nothing but the report of `build`, for example before a release job uploads it.
+
+```sh
+cargo bloodlust verify --artifact packet-agent --report packet-agent-report.json
+```
+
+It needs no sources and no compiler. The status is that of `build` when the file gives the same results, and 2 when the file is another one, the report was edited or another version of the checker wrote it. The report is not signed. Someone who can replace both files can make a pair that fits, so take the report from a place that you trust.
+
 ## Exit status
 
 | Status | Meaning |
 |---|---|
-| 0 | At least one contract was judged and all expected contracts passed. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | At least one contract was judged and all expected contracts passed. For `build` and `verify`, all stack limits hold. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Every expected contract was judged and at least one failed |
-| 2 | A tool failed, the inventory differs or no contract was judged. Also a `review` that shows a difference |
+| 2 | A tool failed, the inventory differs or no contract was judged. For `build`, also an executable without any stack limit. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.
 
@@ -225,7 +280,7 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `features` lists exactly the features that are enabled in the package, including `default`
 - `roots` lists every function with a contract, at least one
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
-- `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}` and `no_block` is `{"kind": "no-block"}`
+- `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}`, `no_block` is `{"kind": "no-block"}` and `budget(stack = 256)` is `{"kind": "stack", "limit": 256}`
 
 `no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
 
@@ -278,10 +333,11 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
 | `no-block` | `no_block` |
+| `stack` | `budget(stack = n)` |
 
 `inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
 
-`evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`.
+`evidence` says where a result comes from, and one kind never stands in for the other. `source` is the analysis of the source for this configuration, which covers every input. `run-time` is the guard inside the program. It covers the calls that run, so in this command its outcome is always `not-run`. `executable` is the machine code of one finished program. Only [`build`](#build) reads it, so here it is `not-run` too, and the summary says `pass (source only)`.
 
 | Outcome | Meaning |
 |---|---|
@@ -292,7 +348,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
+The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget or a stack limit does not change it. Until the program runs, a positive budget is a request and not a result.
 
 `findings` has all reasons for a failure. Findings about services, allocation and waiting have `witnesses`, a call path for each place. The other findings come from the control flow and have up to 16 `paths`, which repeat positions from `bounds`. They are examples without a count. If two of your calls reach the same copy in a library, only one of them is shown, so check again after a fix:
 
@@ -317,6 +373,35 @@ When rustc reports errors, `diagnostics.errors` lists the first five in Cargo or
 
 A result from an earlier run is removed before a new check starts, so an interrupted run leaves no old result behind.
 
+### Result file of `build`
+
+| `result` | Other fields | Status |
+|---|---|---|
+| `complete` | `schema`, `report`, `not_built` | 0 or 1, by `report.verdict` |
+| `inventory-mismatch` | `schema`, `targets` with `package`, `target` and `mismatches` | 2 |
+| `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
+
+`report` has the `path` and `sha256` of the program, the version of the checker, the `profile` and the `verdict`. Each entry of `targets` has one crate: `build` with its features, compiler, options, sources and contracts, `in_executable`, and `stacks` with a result for each limit. The bound is only here and never in the expectation file, because it changes with the compiler and the code.
+
+```json
+{
+  "path": "crate::decode",
+  "limit": 256,
+  "outcome": "pass",
+  "code": null,
+  "bound": {
+    "kind": "within",
+    "bytes": 80,
+    "path": [
+      {"function": "packet_agent::decode", "bytes": 80},
+      {"function": "packet_codec::checksum", "bytes": 0}
+    ]
+  }
+}
+```
+
+`outcome` is `pass`, `exceeded` or `unknown`. Without a bound, `bound` has the kind `unknown` with `reason`, `address` and the names in `path`. `not_built` lists reviewed targets with a stack limit that Cargo did not build for this program.
+
 ## Codes
 
 | Code | Meaning | Status |
@@ -327,6 +412,7 @@ A result from an earlier run is removed before a new check starts, so an interru
 | `BL105` | A loop or recursion can skip every successful charge of a `steps` contract | 1 |
 | `BL106` | A `steps` contract creates its own step budget | 1 |
 | `BL107` | A `no_block` contract can [wait](rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O | 1 |
+| `BL109` | The bound in the executable is larger than the [stack limit](rules-and-limits.md#stack-limits) | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |
@@ -446,7 +532,7 @@ A script that rewrites another crate can run after Cargo has read that crate. Ev
 | Setting | Behavior |
 |---|---|
 | `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Status 2 when set and not empty |
-| `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Kept and compared in automatic mode. Explicit checks and inventory return status 2 when set and not empty |
+| `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` | Kept and compared in automatic mode, and used by `build`, which judges the code that they give. Explicit checks and inventory return status 2 when set and not empty |
 | `rustc-wrapper`, `rustc-workspace-wrapper`, `target-dir` and `build-dir` in a Cargo configuration file | Replaced for this run |
 | `rustflags` in a Cargo configuration file | Kept, because flags such as `--cfg` change which code is compiled |
 | Profile settings, linker and registries | Kept |
@@ -472,6 +558,9 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |
 | `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
 | `editable dependencies are checked again each time` | See [Editable build scripts](#editable-build-scripts) |
+| `cannot judge a stack limit with` | The option adds code that does not ship, or leaves code generation to the linker. Remove it for `build` |
+| `no function in ... has a stack limit` | Add `budget(stack = n)` to a function of this program, or use `cargo build` |
+| `the executable changed after the build` | The report belongs to another file. Take both from the same run of `build` |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |
 
 ## Limits
@@ -479,4 +568,5 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 - Only `x86_64-unknown-linux-gnu` is supported, and `--target` is refused
 - `--lib` needs the crate type `lib` or `rlib`. Procedural macros cannot be checked
 - Only selected targets are checked. Contracts in other dependencies are not listed
+- `build` judges executables, not shared libraries, tests, examples or benchmarks
 - With `BLOODLUST_PIN_CARGO` you choose Cargo yourself, and its version is not verified
