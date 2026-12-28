@@ -207,8 +207,9 @@ impl FirstEntry {
                     allocation: root.allocation,
                     copies: root.copies,
                     steps: root.steps,
-                    // the first format had no such clause
+                    // the first format had neither clause
                     no_block: false,
+                    stack: None,
                 },
             })
             .collect();

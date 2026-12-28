@@ -4,7 +4,7 @@ use bloodlust::contract;
 fn control() {}
 
 #[cfg(feature = "broken")]
-#[contract(effects(), budget())] //~ budget => empty `budget()`, set `allocations`, `bytes` or `copies`
+#[contract(effects(), budget())] //~ budget => empty `budget()`, set `allocations`, `bytes`, `copies` or `stack`
 fn broken() {}
 
 fn main() {

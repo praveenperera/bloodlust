@@ -76,7 +76,13 @@ pub fn contract(
 
     let expansion = match (policy, Function::try_from(&parsed)) {
         (Ok(policy), Ok(function)) => {
-            instrument(policy.allocation, &function, runtime_crate).map(|function| {
+            let checked = match policy.stack {
+                Some(_) => function.require_one_body(),
+                None => Ok(()),
+            };
+            let instrumented =
+                checked.and_then(|()| instrument(policy.allocation, &function, runtime_crate));
+            instrumented.map(|function| {
                 let marker = match markers {
                     Markers::Emit => Some(marker(&policy)),
                     Markers::Omit => None,
@@ -202,7 +208,11 @@ fn marker(policy: &Policy) -> TokenStream {
     });
     let steps = policy.steps.then(|| quote_spanned!(span=> steps));
     let no_block = policy.no_block.then(|| quote_spanned!(span=> no_block));
-    let clauses = copies.into_iter().chain(steps).chain(no_block);
+    let stack = policy.stack.map(|limit| {
+        let limit = Literal::u64_unsuffixed(limit);
+        quote_spanned!(span=> stack = #limit)
+    });
+    let clauses = copies.into_iter().chain(steps).chain(no_block).chain(stack);
     let bytes = budget.and_then(Budget::bytes).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
         quote_spanned!(span=> , bytes = #limit)
@@ -261,7 +271,11 @@ mod tests {
         let function = "#[inline] pub(crate) fn f<'a>(x: &'a u8) -> &'a u8";
         let item = tokens(&format!("{function} {{ #![allow(unused)] x }}"));
         let expected = tokens(&format!("{function} {{ #![allow(unused)] {NOTE} x }}"));
-        for args in ["effects(clock, fs)", "effects(), no_alloc(static)"] {
+        for args in [
+            "effects(clock, fs)",
+            "effects(), no_alloc(static)",
+            "effects(), budget(stack = 64)",
+        ] {
             let result = contract(tokens(args), item.clone(), Markers::Omit, |_| {
                 panic!("static checking needs no runtime")
             });
@@ -311,6 +325,7 @@ mod tests {
             ("budget(bytes = 4096)", "bytes(4096)"),
             ("budget(bytes = 4_096, allocations = 4)", "both(4, 4096)"),
             ("budget(allocations = 0, bytes = 0)", "both(0, 0)"),
+            ("budget(stack = 64, allocations = 4)", "requests(4)"),
             (
                 "budget(bytes = 18446744073709551615)",
                 "bytes(18446744073709551615)",
@@ -376,7 +391,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 17);
+        assert_eq!(cases.len(), 19);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

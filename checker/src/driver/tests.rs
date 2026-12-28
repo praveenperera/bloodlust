@@ -678,6 +678,14 @@ fn malformed_markers_are_protocol_failures() {
             "unknown clause `no_panic`",
         ),
         (
+            r#"schema = 2, effects(), alloc = "none", clauses(stack)"#,
+            "expected `=`",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(stack = 1, stack = 1)"#,
+            "field `stack` is repeated",
+        ),
+        (
             r#"schema = 1, effects(), alloc = "none", clauses()"#,
             "marker schema 1 is not supported, expected 2",
         ),
@@ -716,6 +724,49 @@ fn malformed_markers_are_protocol_failures() {
             .unwrap_or_else(|| panic!("{text} is accepted"));
         assert!(error.contains(expected), "{text}: {error}");
     }
+}
+
+#[test]
+fn stack_limits_need_functions_with_one_body() {
+    let limited = "#[bloodlust_check_run_1::v2(schema = 2, effects(), alloc = \"unlimited\", clauses(stack = 64))]";
+    let refused = [
+        ("LIMIT fn draw<T>(_: T) {}", "not a generic function"),
+        (
+            "LIMIT fn draw<const N: usize>() {}",
+            "not a generic function",
+        ),
+        (
+            "struct List<T>(T); impl<T> List<T> { LIMIT fn draw() {} }",
+            "not a generic function",
+        ),
+        (
+            "trait Draw { LIMIT fn draw() {} }",
+            "not trait declaration, put the contract on the implementation",
+        ),
+        ("LIMIT async fn draw() {}", "not async function"),
+    ];
+    for (text, expected) in refused {
+        let error = try_analyze(&text.replace("LIMIT", limited))
+            .err()
+            .unwrap_or_else(|| panic!("{text} is accepted"));
+        assert!(error.contains("invalid contract marker at "), "{error}");
+        assert!(error.contains(expected), "{text}: {error}");
+    }
+
+    let checked = analyze(
+        &"trait Draw { fn draw(); } struct List<T>(T);
+          impl Draw for List<u8> { LIMIT fn draw() {} }
+          LIMIT fn lifetimes<'a>(a: &'a str) -> &'a str { a }"
+            .replace("LIMIT", limited),
+    );
+    assert_eq!(checked.paths().len(), 2);
+    let limits = checked
+        .0
+        .graph
+        .roots()
+        .iter()
+        .map(|root| root.contract.stack);
+    assert!(limits.eq([Some(64), Some(64)]));
 }
 
 #[test]

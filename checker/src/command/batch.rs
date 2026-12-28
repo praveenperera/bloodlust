@@ -306,6 +306,8 @@ struct Totals {
     errors: usize,
     passed: usize,
     failed: usize,
+    /// Contracts whose stack limit needs a finished executable
+    stack_limits: usize,
 }
 
 impl Totals {
@@ -319,6 +321,7 @@ impl Totals {
         match report.as_ref() {
             CheckReport::Complete { report, .. } => {
                 self.judged += 1;
+                self.stack_limits += summary::stack_limits(report);
                 for root in report.roots() {
                     match root.verdict() {
                         Verdict::Pass => self.passed += 1,
@@ -343,14 +346,21 @@ impl Totals {
             errors,
             passed,
             failed,
+            stack_limits,
         } = self;
         let contracts = if passed + failed == 0 {
             "no contracts were judged".to_owned()
         } else {
             format!("contracts passed {passed}, failed {failed}")
         };
+        let unjudged = if stack_limits == 0 {
+            String::new()
+        } else {
+            let limits = summary::describe_stack_limits(stack_limits);
+            format!(". This covers the source only, {limits} not judged")
+        };
         print_error(&format!(
-            "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}\n"
+            "total: targets judged {judged}, without contracts {empty}, with errors {errors}, {contracts}{unjudged}\n"
         ));
         if errors > 0 || passed + failed == 0 {
             CheckStatus::ToolFailure

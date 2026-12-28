@@ -3,7 +3,8 @@
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, Error, LitStr, Path, Result, Signature, Token, Type, Visibility,
+    Attribute, Error, FnArg, GenericParam, LitStr, Path, Result, Signature, Token, Type,
+    Visibility,
     parse::{Parse, ParseStream, Parser},
 };
 
@@ -49,6 +50,28 @@ pub struct Function<'a> {
 }
 
 impl Function<'_> {
+    /// Requires that every call runs the same body, as far as the signature shows it
+    pub fn require_one_body(&self) -> Result<()> {
+        const GENERIC: &str = "a stack limit needs a function with one body, and each type gets its own. \
+             Move the limit to a function that calls this one with concrete types";
+
+        let generics = &self.signature.generics;
+        let parameter = generics
+            .params
+            .iter()
+            .find(|parameter| !matches!(parameter, GenericParam::Lifetime(_)));
+        if let Some(parameter) = parameter {
+            return Err(Error::new_spanned(parameter, GENERIC));
+        }
+        // in an argument it is a type parameter without a name
+        let argument = self.signature.inputs.iter().find_map(|input| match input {
+            FnArg::Typed(input) => find_keyword(input.ty.to_token_stream(), "impl"),
+            FnArg::Receiver(_) => None,
+        });
+
+        argument.map_or(Ok(()), |span| Err(Error::new(span, GENERIC)))
+    }
+
     /// Rebuilds the function around new statements, with a note that it has its contract
     pub fn with_statements(&self, statements: &TokenStream) -> TokenStream {
         let Self {

@@ -634,6 +634,8 @@ pub struct Contract {
     pub steps: bool,
     /// Forbid every operation that can wait
     pub no_block: bool,
+    /// Maximum bytes of stack below a call, which only a finished executable can show
+    pub stack: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -651,6 +653,7 @@ enum ClauseWire {
     Copies { limit: u64 },
     Steps {},
     NoBlock {},
+    Stack { limit: u64 },
 }
 
 /// Clause that a contract lists more than once
@@ -663,11 +666,17 @@ impl From<Contract> for ContractWire {
         let copies = contract.copies.map(|limit| ClauseWire::Copies { limit });
         let steps = contract.steps.then_some(ClauseWire::Steps {});
         let no_block = contract.no_block.then_some(ClauseWire::NoBlock {});
+        let stack = contract.stack.map(|limit| ClauseWire::Stack { limit });
 
         Self {
             effects: contract.effects,
             allocation: contract.allocation,
-            clauses: copies.into_iter().chain(steps).chain(no_block).collect(),
+            clauses: copies
+                .into_iter()
+                .chain(steps)
+                .chain(no_block)
+                .chain(stack)
+                .collect(),
         }
     }
 }
@@ -682,6 +691,7 @@ impl TryFrom<ContractWire> for Contract {
             copies: None,
             steps: false,
             no_block: false,
+            stack: None,
         };
         for clause in wire.clauses {
             let (name, is_repeated) = match clause {
@@ -692,6 +702,7 @@ impl TryFrom<ContractWire> for Contract {
                 ClauseWire::NoBlock {} => {
                     ("no-block", std::mem::replace(&mut contract.no_block, true))
                 }
+                ClauseWire::Stack { limit } => ("stack", contract.stack.replace(limit).is_some()),
             };
             if is_repeated {
                 return Err(DuplicateClause(name));
@@ -722,6 +733,7 @@ impl Display for Contract {
             Some(limit) => budget.push(format!("copies = {limit}")),
             None => {}
         }
+        budget.extend(self.stack.map(|limit| format!("stack = {limit}")));
         if !budget.is_empty() {
             write!(f, ", budget({})", budget.join(", "))?;
         }
@@ -757,6 +769,8 @@ pub struct MarkerRecord {
     pub no_block: bool,
     /// Value of `copies`, when present
     pub copies: Option<u64>,
+    /// Value of `stack`, when present
+    pub stack: Option<u64>,
 }
 
 /// Marker attribute that does not describe a contract
@@ -817,6 +831,7 @@ impl TryFrom<MarkerRecord> for Contract {
             copies: record.copies,
             steps: record.steps,
             no_block: record.no_block,
+            stack: record.stack,
         })
     }
 }
@@ -1256,6 +1271,7 @@ mod tests {
             copies: None,
             steps: false,
             no_block: false,
+            stack: None,
         };
 
         assert_eq!(
@@ -1264,6 +1280,7 @@ mod tests {
                 copies: None,
                 steps: false,
                 no_block: false,
+                stack: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
                 allocation: AllocationPolicy::Limited(
                     AllocationLimits::new(None, Some(8)).unwrap()
@@ -1299,18 +1316,24 @@ mod tests {
             copies: Some(1),
             steps: true,
             no_block: true,
+            stack: Some(512),
         };
         let stored = json!({
             "effects": ["clock"],
             "allocation": {"kind": "limited", "allocations": 2},
-            "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}, {"kind": "no-block"}],
+            "clauses": [
+                {"kind": "copies", "limit": 1},
+                {"kind": "steps"},
+                {"kind": "no-block"},
+                {"kind": "stack", "limit": 512},
+            ],
         });
 
         assert_eq!(to_value(contract).unwrap(), stored);
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1), steps, no_block"
+            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block"
         );
         let plain = Contract {
             effects: ServiceSet::EMPTY,
@@ -1318,6 +1341,7 @@ mod tests {
             copies: Some(0),
             steps: false,
             no_block: false,
+            stack: None,
         };
         assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
     }

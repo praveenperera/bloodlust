@@ -16,3 +16,5 @@ effects(), budget(copies = 1, allocations = 4) => #[bloodlust_check::v2(schema =
 effects(), steps => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(steps))]
 effects(), no_block => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(no_block))]
 no_block, budget(copies = 1), steps, effects(clock), no_alloc => #[bloodlust_check::v2(schema = 2, effects(clock), alloc = "none", clauses(copies = 1, steps, no_block))]
+effects(), budget(stack = 512) => #[bloodlust_check::v2(schema = 2, effects(), alloc = "unlimited", clauses(stack = 512))]
+effects(), budget(stack = 0, bytes = 8, copies = 1), no_block, steps => #[bloodlust_check::v2(schema = 2, effects(), alloc = "limited", bytes = 8, clauses(copies = 1, steps, no_block, stack = 0))]

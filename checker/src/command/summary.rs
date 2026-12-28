@@ -43,6 +43,8 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             .iter()
             .any(|check| check.outcome() == Outcome::Finding);
         let label = match root.verdict() {
+            // the word alone would claim the stack limit as well
+            Verdict::Pass if root.declared().stack.is_some() => "pass (source only)",
             Verdict::Pass => "pass",
             Verdict::Fail if is_violated => {
                 violated += 1;
@@ -80,12 +82,33 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
     )?;
     let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
+        Verdict::Pass if stack_limits(report) > 0 => {
+            let verb = if roots == 1 { "holds" } else { "hold" };
+            writeln!(
+                out,
+                "result: pass in the source, {roots} {noun} {verb} there. {} not judged",
+                describe_stack_limits(stack_limits(report))
+            )
+        }
         Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
         Verdict::Pass => writeln!(out, "result: pass, all {roots} contracts hold"),
         Verdict::Fail => writeln!(
             out,
             "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
+    }
+}
+
+/// Counts the contracts that only a finished executable can judge completely
+pub(super) fn stack_limits(report: &DriverReport) -> usize {
+    let declared = report.roots().iter().map(RootReport::declared);
+    declared.filter(|contract| contract.stack.is_some()).count()
+}
+
+pub(super) fn describe_stack_limits(count: usize) -> String {
+    match count {
+        1 => "1 stack limit was".to_owned(),
+        _ => format!("{count} stack limits were"),
     }
 }
 
@@ -261,6 +284,13 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         && let Some(exhaustion) = root.exhaustion()
     {
         write_exhaustion(out, root, exhaustion)?;
+    }
+    if let Some(limit) = root.declared().stack {
+        writeln!(
+            out,
+            "  stack: the limit of {limit} {} was not judged. `cargo bloodlust build` judges it in the finished executable",
+            if limit == 1 { "byte" } else { "bytes" }
+        )?;
     }
 
     Ok(())

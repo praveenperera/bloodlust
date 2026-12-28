@@ -1859,6 +1859,7 @@ mod tests {
                 copies: None,
                 steps: false,
                 no_block: false,
+                stack: None,
                 effects: ServiceSet::EMPTY,
                 allocation: AllocationPolicy::None,
             },

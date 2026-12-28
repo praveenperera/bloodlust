@@ -1035,6 +1035,70 @@ fn dropping_the_guard_requires_review_and_changes_the_summary() {
 }
 
 #[test]
+fn a_stack_limit_is_not_run_and_never_a_plain_pass() {
+    let mut setup = Setup::new("stack");
+    let stack = |limit: u64| json!([{"kind": "stack", "limit": limit}]);
+    setup.report["roots"][1]["declared"]["clauses"] = stack(512);
+    setup.expect["roots"][1]["clauses"] = stack(512);
+    let add_check = |report: &mut Value, outcome: &str| {
+        let checks = report["roots"][1]["checks"].as_array_mut().unwrap();
+        checks.truncate(1);
+        checks.push(check("stack", "executable", outcome));
+    };
+    // the result cannot leave the limit out or claim an outcome that nothing measured
+    setup.check().tool_failure("a derived field does not match");
+    add_check(&mut setup.report, "pass");
+    setup.check().tool_failure("a derived field does not match");
+
+    add_check(&mut setup.report, "not-run");
+    let checked = setup.check();
+    checked.complete(0);
+    let stderr = &checked.stderr;
+    assert!(stderr.contains("pass (source only) crate::host_time\n"));
+    assert!(stderr.contains("pass crate::draw\n"));
+    assert!(stderr.contains(
+        "  stack: the limit of 512 bytes was not judged. `cargo bloodlust build` judges it in the finished executable\n"
+    ));
+    assert!(stderr.contains(
+        "result: pass in the source, 3 contracts hold there. 1 stack limit was not judged\n"
+    ));
+
+    // the source clauses decide the status, and the limit stays visible next to them
+    let mut failed = Setup::new("stack-finding");
+    failed.report = setup.report.clone();
+    failed.expect = setup.expect.clone();
+    fail_draw(
+        &mut failed.report,
+        "BL102",
+        json!({"kind": "potential-allocation"}),
+        json!({"effects": [], "may_allocate": true, "may_wait": false, "unknowns": []}),
+    );
+    let outcome = failed.check();
+    outcome.complete(1);
+    assert!(
+        outcome
+            .stderr
+            .contains("the limit of 512 bytes was not judged")
+    );
+
+    for (clauses, found) in [
+        (stack(513), "budget(stack = 513)"),
+        (json!([]), "effects(clock)\n"),
+    ] {
+        json_path(&mut setup.report, "/roots/1/declared/clauses", clauses);
+        if found.starts_with("effects") {
+            let checks = setup.report["roots"][1]["checks"].as_array_mut().unwrap();
+            checks.pop();
+        }
+        let changed = setup.check();
+        assert_eq!(changed.mismatches().len(), 1);
+        let reviewed = "reviewed: effects(clock), budget(stack = 512)\n";
+        assert!(changed.stderr.contains(reviewed), "{}", changed.stderr);
+        assert!(changed.stderr.contains(found), "{}", changed.stderr);
+    }
+}
+
+#[test]
 fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
     let limited =
         |allocations: u64| json!({"kind": "limited", "allocations": allocations, "bytes": 4096});

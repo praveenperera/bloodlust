@@ -74,6 +74,12 @@ enum MarkerProblem {
     RepeatedField(String),
     #[error("field `{0}` is missing")]
     MissingField(&'static str),
+    #[error(
+        "`stack` needs a function with one body, not a generic function. Move the limit to a function that calls it with concrete types"
+    )]
+    GenericStack,
+    #[error("`stack` needs a function with one body, not {0}")]
+    UnsupportedStack(&'static str),
     #[error(transparent)]
     Contract(#[from] MarkerError),
     #[error(transparent)]
@@ -158,11 +164,22 @@ fn read_attributes(
             .ok_or_else(|| fail(MarkerProblem::NotAnItem))?
             .def_id;
         let path = root_path(tcx, def_id).map_err(|error| fail(error.into()))?;
+        let form = root_form(tcx, def_id, contract);
+        // an executable has one body to measure or many, so the source check already refuses these
+        if contract.stack.is_some() {
+            match form {
+                RootForm::Concrete => {}
+                RootForm::Generic => return Err(fail(MarkerProblem::GenericStack)),
+                RootForm::Unsupported(what) => {
+                    return Err(fail(MarkerProblem::UnsupportedStack(what)));
+                }
+            }
+        }
         found = Some(MarkedItem {
             def_id,
             path,
             contract,
-            form: root_form(tcx, def_id, contract),
+            form,
         });
     }
 
@@ -212,6 +229,7 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
         copies: clauses.copies,
         steps: clauses.steps.is_some(),
         no_block: clauses.no_block.is_some(),
+        stack: clauses.stack,
     };
 
     Ok(Contract::try_from(record)?)
@@ -223,6 +241,7 @@ struct Clauses {
     copies: Option<u64>,
     steps: Option<()>,
     no_block: Option<()>,
+    stack: Option<u64>,
 }
 
 fn set<T>(slot: &mut Option<T>, value: T) -> bool {
@@ -288,6 +307,7 @@ impl<'a> Tokens<'a> {
                 "copies" => set(&mut clauses.copies, list.assigned(Tokens::integer)?),
                 "steps" => set(&mut clauses.steps, ()),
                 "no_block" => set(&mut clauses.no_block, ()),
+                "stack" => set(&mut clauses.stack, list.assigned(Tokens::integer)?),
                 _ => return Err(MarkerProblem::UnknownClause(clause)),
             };
             if !is_new {

@@ -555,6 +555,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
         copies: None,
         steps: false,
         no_block: false,
+        stack: None,
         effects: effects.iter().copied().collect(),
         allocation,
     }
@@ -1405,6 +1406,7 @@ impl Random {
             copies: None,
             steps: false,
             no_block: self.below(2) == 0,
+            stack: None,
             effects,
             allocation,
         }

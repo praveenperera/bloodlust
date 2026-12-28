@@ -19,6 +19,8 @@ pub enum Clause {
     Steps,
     /// `no_block`
     NoBlock,
+    /// `budget(stack = ...)`
+    Stack,
 }
 
 /// Kind of evidence behind a result, which never stands in for another kind
@@ -29,6 +31,8 @@ pub enum Basis {
     Source,
     /// Guard inside the program, which covers the calls that run
     RunTime,
+    /// Machine code of one finished executable, which covers every input of that file
+    Executable,
 }
 
 /// What is known about one request
@@ -128,6 +132,13 @@ impl RootReport {
         }
         if declared.no_block {
             checks.push(graph(Clause::NoBlock));
+        }
+        if declared.stack.is_some() {
+            checks.push(Check {
+                clause: Clause::Stack,
+                evidence: Basis::Executable,
+                outcome: Outcome::NotRun,
+            });
         }
 
         checks
