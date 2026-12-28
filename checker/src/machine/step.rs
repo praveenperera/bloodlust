@@ -1,0 +1,838 @@
+//! Effect of one x86-64 instruction on what is known about the stack
+
+use iced_x86::{
+    Code, ConditionCode, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register, UsedMemory,
+};
+
+use super::{
+    image::{Image, Word},
+    stack::GapReason,
+    state::{Comparison, Limits, Relation, State},
+    value::{MAX_KNOWN, StackAddress, Value, mask},
+};
+
+/// Bytes below the stack pointer that a function can use without moving it
+const RED_ZONE: u64 = 128;
+
+/// Where execution continues
+#[derive(Debug)]
+pub enum Flow {
+    /// The following instruction
+    Next(State),
+    /// One of these addresses, each with what holds there
+    Jump(Vec<(u64, State)>),
+    /// One of these functions, and then the following instruction
+    Call(Vec<u64>, State),
+    /// The caller
+    Return(State),
+    /// Nothing, because the instruction ends the program
+    Stop,
+}
+
+/// Follows single instructions and remembers how far they reach down
+pub struct Machine<'image, 'data> {
+    image: &'image Image<'data>,
+    info: InstructionInfoFactory,
+    /// Most bytes below the entry address that one instruction can use or reserve
+    pub depth: u64,
+}
+
+/// Memory operand
+struct Target {
+    address: Value,
+    /// Lowest address that the operand can have, which is exact more often
+    lowest: Value,
+    /// Number of bytes, absent when the instruction decides it while it runs
+    size: Option<u32>,
+}
+
+/// Parts of an address, for explicit and implicit operands
+struct Parts {
+    segment: Register,
+    base: Register,
+    index: Register,
+    scale: u32,
+    displacement: u64,
+}
+
+/// Loaded number, or the name of what is defined in another file
+enum Loaded {
+    Value(Value),
+    Import(String),
+}
+
+impl<'image, 'data> Machine<'image, 'data> {
+    pub fn new(image: &'image Image<'data>) -> Self {
+        Self {
+            image,
+            info: InstructionInfoFactory::new(),
+            depth: 0,
+        }
+    }
+
+    /// Runs one instruction
+    pub fn run(&mut self, instruction: &Instruction, mut state: State) -> Result<Flow, GapReason> {
+        let next = instruction.next_ip();
+        // the last three can reverse the direction of string instructions
+        if instruction.is_privileged()
+            || matches!(
+                instruction.mnemonic(),
+                Mnemonic::Enter | Mnemonic::Std | Mnemonic::Popf | Mnemonic::Popfq
+            )
+        {
+            return Err(unsupported(instruction));
+        }
+        let flow = match instruction.flow_control() {
+            FlowControl::Next => {
+                self.plain(instruction, &mut state)?;
+                Flow::Next(state)
+            }
+            FlowControl::UnconditionalBranch if instruction.is_jmp_short_or_near() => {
+                Flow::Jump(vec![(instruction.near_branch_target(), state)])
+            }
+            FlowControl::ConditionalBranch if instruction.is_jcc_short_or_near() => {
+                let target = instruction.near_branch_target();
+                Flow::Jump(branch(instruction, target, next, state))
+            }
+            FlowControl::IndirectBranch if instruction.is_jmp_near_indirect() => {
+                let targets = self.targets(instruction, &state, GapReason::IndirectJump)?;
+                let states = targets.into_iter().map(|target| (target, state.clone()));
+                Flow::Jump(states.collect())
+            }
+            FlowControl::Call if instruction.is_call_near() => {
+                Flow::Call(vec![instruction.near_branch_target()], state)
+            }
+            FlowControl::IndirectCall if instruction.is_call_near_indirect() => {
+                let targets = self.targets(instruction, &state, GapReason::IndirectCall)?;
+                Flow::Call(targets, state)
+            }
+            FlowControl::Return if instruction.code() == Code::Retnq => {
+                if state.stack_pointer() != Some(StackAddress::ENTRY) {
+                    return Err(GapReason::UnbalancedReturn);
+                }
+                Flow::Return(state)
+            }
+            FlowControl::Interrupt if instruction.mnemonic() == Mnemonic::Int3 => Flow::Stop,
+            FlowControl::Exception => Flow::Stop,
+            _ => return Err(unsupported(instruction)),
+        };
+        if let Flow::Next(state) = &flow {
+            self.reserve(state)?;
+        }
+
+        Ok(flow)
+    }
+
+    /// Counts the space up to the stack pointer, used or not
+    fn reserve(&mut self, state: &State) -> Result<(), GapReason> {
+        let address = state.stack_pointer().ok_or(GapReason::StackPointer)?;
+        self.depth = self.depth.max(address.depth());
+
+        Ok(())
+    }
+
+    /// Counts what one access can reach
+    fn touch(&mut self, address: &Value, state: &State) -> Result<(), GapReason> {
+        let depth = match address {
+            Value::Stack(address) => address.depth(),
+            // an object of this function lies above the stack pointer or in the red zone
+            address if address.is_local() => {
+                let stack_pointer = state.stack_pointer().ok_or(GapReason::StackPointer)?;
+                stack_pointer.depth() + RED_ZONE
+            }
+            _ => return Ok(()),
+        };
+        self.depth = self.depth.max(depth);
+
+        Ok(())
+    }
+
+    fn targets(
+        &mut self,
+        instruction: &Instruction,
+        state: &State,
+        unknown: GapReason,
+    ) -> Result<Vec<u64>, GapReason> {
+        let loaded = if instruction.op0_kind() == OpKind::Memory {
+            let target = self.memory(instruction, state);
+            self.touch(&target.lowest, state)?;
+            self.load(&target, state)
+        } else {
+            Loaded::Value(state.register(instruction.op0_register()))
+        };
+        match loaded {
+            Loaded::Value(Value::Known(targets)) => Ok(targets),
+            Loaded::Value(_) => Err(unknown),
+            Loaded::Import(name) => Err(GapReason::Import(name)),
+        }
+    }
+
+    /// Calculates the address of the explicit memory operand
+    fn memory(&self, instruction: &Instruction, state: &State) -> Target {
+        let parts = Parts {
+            segment: instruction.segment_prefix(),
+            base: instruction.memory_base(),
+            index: instruction.memory_index(),
+            scale: instruction.memory_index_scale(),
+            displacement: instruction.memory_displacement64(),
+        };
+
+        self.target(&parts, instruction.memory_size().size(), state)
+    }
+
+    /// Calculates the address of any memory that an instruction uses
+    fn used(&self, instruction: &Instruction, memory: &UsedMemory, state: &State) -> Target {
+        let parts = Parts {
+            segment: memory.segment(),
+            base: memory.base(),
+            index: memory.index(),
+            scale: memory.scale(),
+            displacement: memory.displacement(),
+        };
+        let mut target = self.target(&parts, memory.memory_size().size(), state);
+        // string instructions use up to this many of the listed element
+        if instruction.has_rep_prefix() || instruction.has_repne_prefix() {
+            let element = instruction.memory_size().size() as u32;
+            target.size = state
+                .register(Register::RCX)
+                .single()
+                .and_then(|count| u32::try_from(count).ok()?.checked_mul(element))
+                .filter(|&size| size != 0);
+        }
+        // a register operand can select a bit far below the address
+        let selects_bit = matches!(
+            instruction.mnemonic(),
+            Mnemonic::Bt | Mnemonic::Btc | Mnemonic::Btr | Mnemonic::Bts
+        ) && instruction.op1_kind() == OpKind::Register;
+        if selects_bit && target.address.is_local() {
+            target.address = Value::Local;
+            target.lowest = Value::Local;
+        }
+
+        target
+    }
+
+    fn target(&self, parts: &Parts, size: usize, state: &State) -> Target {
+        let address = self.address(parts, state);
+        let mut lowest = address.clone();
+        // without a wrap around the smallest index gives the lowest address
+        if address.is_local()
+            && !matches!(address, Value::Stack(_))
+            && parts.base.is_gpr64()
+            && parts.index.is_gpr64()
+        {
+            let (low, high) = state.limits(&state.register(parts.index));
+            let scale = u64::from(parts.scale);
+            if high.checked_mul(scale).is_some_and(|high| high >> 48 == 0) {
+                lowest = state
+                    .register(parts.base)
+                    .add(&Value::number(parts.displacement))
+                    .add(&Value::number(low * scale));
+            }
+        }
+
+        Target {
+            address,
+            lowest,
+            size: u32::try_from(size).ok().filter(|&size| size != 0),
+        }
+    }
+
+    fn address(&self, parts: &Parts, state: &State) -> Value {
+        // thread-local storage has its own base that no program value shows
+        if matches!(parts.segment, Register::FS | Register::GS) {
+            return Value::Opaque;
+        }
+        // iced already added the instruction pointer to the displacement
+        let mut address = Value::number(parts.displacement);
+        if parts.base.is_gpr() {
+            address = address.add(&state.register(parts.base));
+        }
+        // the result wraps around at the width of the registers
+        let bits = if parts.base.is_gpr32() || parts.index.is_gpr32() {
+            32
+        } else {
+            64
+        };
+        if parts.index == Register::None {
+            return address.narrow(bits);
+        }
+        if !parts.index.is_gpr() {
+            // a vector of indexes, which can also hold addresses
+            return Value::unknown(address.is_local() || state.leaked());
+        }
+        let index = state.register(parts.index);
+        let address = match address.single() {
+            Some(start) => self.element(start, &index, parts.scale, state),
+            None => address.add(&scaled(&index, parts.scale)),
+        };
+
+        address.narrow(bits)
+    }
+
+    /// Lists the addresses in a constant table that an index can select
+    fn element(&self, start: u64, index: &Value, scale: u32, state: &State) -> Value {
+        let scale = u64::from(scale);
+        if let Value::Known(values) = index {
+            let address = |value: &u64| start.wrapping_add(value.wrapping_mul(scale));
+            return Value::known(values.iter().map(address));
+        }
+        let (low, mut high) = state.limits(index);
+        if let Some(count) = self.image.jump_table(start) {
+            // a larger index means that the program already has undefined behavior
+            high = high.min(count.saturating_sub(1));
+        }
+        if low > high || high - low >= MAX_KNOWN as u64 {
+            return Value::unknown(index.is_local());
+        }
+
+        Value::known((low..=high).map(|value| start.wrapping_add(value.wrapping_mul(scale))))
+    }
+
+    /// Reads up to eight bytes, zero-extended
+    fn load(&self, target: &Target, state: &State) -> Loaded {
+        let Some(size) = target.size.filter(|&size| size <= 8) else {
+            return Loaded::Value(state.hidden(&target.address));
+        };
+        let addresses = match &target.address {
+            Value::Stack(address) => return Loaded::Value(state.load(*address, size)),
+            Value::Known(addresses) => addresses,
+            address => return Loaded::Value(state.hidden(address)),
+        };
+        let mut numbers = Vec::with_capacity(addresses.len());
+        for &address in addresses {
+            match self.image.constant(address, size as usize) {
+                Some(Word::Value(number)) => numbers.push(number),
+                Some(Word::Import(name)) => return Loaded::Import(name),
+                Some(Word::Unknown) | None => return Loaded::Value(state.hidden(&target.address)),
+            }
+        }
+
+        Loaded::Value(Value::known(numbers))
+    }
+
+    /// Reads a register, number or memory operand, zero-extended
+    fn operand(&self, instruction: &Instruction, index: u32, state: &State) -> Value {
+        match instruction.op_kind(index) {
+            OpKind::Register if instruction.op_register(index).is_gpr() => {
+                state.register(instruction.op_register(index))
+            }
+            OpKind::Register => state.unknown(),
+            OpKind::Memory => match self.load(&self.memory(instruction, state), state) {
+                Loaded::Value(value) => value,
+                Loaded::Import(_) => Value::Opaque,
+            },
+            _ => instruction
+                .try_immediate(index)
+                .map_or(Value::Opaque, |number| {
+                    Value::number(number & mask(width(instruction)))
+                }),
+        }
+    }
+
+    /// Runs an instruction that is followed by the next one
+    fn plain(&mut self, instruction: &Instruction, state: &mut State) -> Result<(), GapReason> {
+        let used = self.info.info(instruction).used_memory().to_vec();
+        let is_stack = instruction.is_stack_instruction();
+        if !is_stack {
+            for memory in used
+                .iter()
+                .filter(|memory| reads(memory.access()) || writes(memory.access()))
+            {
+                let target = self.used(instruction, memory, state);
+                self.touch(&target.lowest, state)?;
+            }
+        }
+        match instruction.mnemonic() {
+            Mnemonic::Push => return self.push(instruction, state),
+            Mnemonic::Pop => return self.pop(instruction, state),
+            Mnemonic::Leave => {
+                let Value::Stack(frame) = state.register(Register::RBP) else {
+                    return Err(GapReason::StackPointer);
+                };
+                let saved = state.load(frame, 8);
+                state.set_register(instruction.ip(), Register::RBP, saved, None);
+                state.set_stack_pointer(frame.add(8).ok_or(GapReason::StackPointer)?);
+                return Ok(());
+            }
+            _ if is_stack => return Err(unsupported(instruction)),
+            _ => {}
+        }
+
+        let result = self.result(instruction, state);
+        match result {
+            Some((value, limits)) => {
+                self.compare(instruction, state);
+                self.write(instruction, state, value, limits)
+            }
+            None => {
+                self.compare(instruction, state);
+                self.unmodeled(instruction, &used, state)
+            }
+        }
+    }
+
+    /// Calculates the first operand after the instruction, for the instructions that matter
+    fn result(&self, instruction: &Instruction, state: &State) -> Option<(Value, Option<Limits>)> {
+        if instruction.op_count() == 0 && instruction.mnemonic() != Mnemonic::Cdqe {
+            return None;
+        }
+        let bits = width(instruction);
+        let operand = |index| self.operand(instruction, index, state);
+        let plain = |value| Some((value, None));
+        let is_general = |index| {
+            instruction.op_kind(index) != OpKind::Register
+                || instruction.op_register(index).is_gpr()
+        };
+        if (0..instruction.op_count()).any(|index| !is_general(index)) {
+            return None;
+        }
+        match instruction.mnemonic() {
+            Mnemonic::Mov | Mnemonic::Movzx => {
+                let value = operand(1);
+                let (low, high) = state.limits(&value);
+                let widest = mask(source_width(instruction));
+                // a wider limit says nothing about the bits that are read
+                let limits = if high <= widest {
+                    (low, high)
+                } else {
+                    (0, widest)
+                };
+                Some((value, Some(limits)))
+            }
+            Mnemonic::Movsx | Mnemonic::Movsxd => plain(sign_extend(
+                operand(1),
+                source_width(instruction),
+                bits,
+                state,
+            )),
+            Mnemonic::Cdqe => plain(sign_extend(state.register(Register::EAX), 32, 64, state)),
+            Mnemonic::Lea => {
+                let target = self.memory(instruction, state);
+                let value = target.address.narrow(bits);
+                let limits = self.lea_limits(instruction, state, bits);
+                Some((value, limits))
+            }
+            Mnemonic::Add => {
+                let (left, right) = (operand(0), operand(1));
+                let limits = add_limits(state.limits(&left), state.limits(&right), bits);
+                Some((left.add(&right).narrow(bits), limits))
+            }
+            Mnemonic::Sub => {
+                let (left, right) = (operand(0), operand(1));
+                let limits = sub_limits(state.limits(&left), state.limits(&right));
+                Some((left.sub(&right).narrow(bits), limits))
+            }
+            Mnemonic::Inc => {
+                let left = operand(0);
+                let limits = add_limits(state.limits(&left), (1, 1), bits);
+                Some((left.add(&Value::number(1)).narrow(bits), limits))
+            }
+            Mnemonic::Dec => {
+                let left = operand(0);
+                let limits = sub_limits(state.limits(&left), (1, 1));
+                Some((left.sub(&Value::number(1)).narrow(bits), limits))
+            }
+            Mnemonic::And => {
+                let (left, right) = (operand(0), operand(1));
+                if let Value::Stack(address) = left {
+                    let align = right.single().map(|mask| (mask as i64).wrapping_neg());
+                    let aligned = align
+                        .filter(|align| bits == 64 && align.count_ones() == 1 && *align > 0)
+                        .and_then(|align| address.align_down(align));
+                    return plain(aligned.map_or(Value::Local, Value::Stack));
+                }
+                let limit = state.limits(&left).1.min(state.limits(&right).1);
+                let value = match (left.single(), right.single()) {
+                    (Some(left), Some(right)) => Value::number(left & right),
+                    _ => Value::unknown(left.is_local() || right.is_local()),
+                };
+                Some((value, Some((0, limit))))
+            }
+            Mnemonic::Xor if is_same_register(instruction) => plain(Value::number(0)),
+            Mnemonic::Shl | Mnemonic::Shr => {
+                let value = operand(0);
+                let shift = operand(1).single()? as u32 & if bits == 64 { 63 } else { 31 };
+                let (low, high) = state.limits(&value);
+                let limits = if instruction.mnemonic() == Mnemonic::Shr {
+                    Some((low >> shift, high >> shift))
+                } else {
+                    (high <= mask(bits) >> shift).then(|| (low << shift, high << shift))
+                };
+                Some((Value::unknown(value.is_local()), limits))
+            }
+            mnemonic if is_cmovcc(mnemonic) => {
+                let (left, right) = (operand(0), operand(1));
+                let (low, high) = state.limits(&left);
+                let (right_low, right_high) = state.limits(&right);
+                let limits = (low.min(right_low), high.max(right_high));
+                let value = match (&left, &right) {
+                    _ if left == right => left,
+                    (Value::Known(left), Value::Known(right)) => {
+                        Value::known(left.iter().chain(right).copied())
+                    }
+                    _ => Value::unknown(left.is_local() || right.is_local()),
+                };
+                Some((value, Some(limits)))
+            }
+            mnemonic if is_setcc(mnemonic) => Some((Value::Opaque, Some((0, 1)))),
+            _ => None,
+        }
+    }
+
+    /// Limits of `lea` with one register and a number, which is an addition without flags
+    fn lea_limits(&self, instruction: &Instruction, state: &State, bits: u32) -> Option<Limits> {
+        let base = instruction.memory_base();
+        if instruction.memory_index() != Register::None || !base.is_gpr() {
+            return None;
+        }
+        // a narrow result only depends on the low part of the register
+        let bits = if base.is_gpr32() { bits.min(32) } else { bits };
+        let limits = state.limits(&state.register(base).narrow(bits));
+        let displacement = instruction.memory_displacement64() as i64;
+        let distance = displacement.unsigned_abs();
+        if displacement < 0 {
+            sub_limits(limits, (distance, distance))
+        } else {
+            add_limits(limits, (distance, distance), bits)
+        }
+    }
+
+    /// Remembers what a following conditional jump tests
+    fn compare(&self, instruction: &Instruction, state: &mut State) {
+        let one = || Value::number(1);
+        let right = match instruction.mnemonic() {
+            Mnemonic::Cmp | Mnemonic::Sub => self.operand(instruction, 1, state),
+            Mnemonic::Dec => one(),
+            _ => {
+                if instruction.rflags_modified() != 0 {
+                    state.comparison = None;
+                }
+                return;
+            }
+        };
+        let left = self.operand(instruction, 0, state);
+        let is_general = |index| {
+            instruction.op_kind(index) != OpKind::Register
+                || instruction.op_register(index).is_gpr()
+        };
+        // `dec` keeps the carry, which the unsigned relations read
+        let is_complete = instruction.mnemonic() != Mnemonic::Dec;
+        state.comparison =
+            (is_complete && is_general(0) && is_general(1)).then_some(Comparison { left, right });
+    }
+
+    /// Writes the first operand
+    fn write(
+        &mut self,
+        instruction: &Instruction,
+        state: &mut State,
+        value: Value,
+        limits: Option<Limits>,
+    ) -> Result<(), GapReason> {
+        let address = instruction.ip();
+        if instruction.mnemonic() == Mnemonic::Cdqe {
+            state.set_register(address, Register::RAX, value, limits);
+            return Ok(());
+        }
+        if instruction.op0_kind() == OpKind::Register {
+            let register = instruction.op0_register();
+            if register.full_register() != Register::RSP {
+                state.set_register(address, register, value, limits);
+                return Ok(());
+            }
+            let Value::Stack(target) = value else {
+                return Err(GapReason::StackPointer);
+            };
+            state.set_stack_pointer(target);
+            return Ok(());
+        }
+        let target = self.memory(instruction, state);
+
+        self.store(instruction, &target, Some(value), state)
+    }
+
+    /// Changes memory, where no value stands for an unknown number of unknown bytes
+    fn store(
+        &mut self,
+        instruction: &Instruction,
+        target: &Target,
+        value: Option<Value>,
+        state: &mut State,
+    ) -> Result<(), GapReason> {
+        match &target.address {
+            Value::Stack(address) => {
+                let value = value.filter(|_| target.size.is_some_and(|size| size <= 8));
+                state
+                    .store(instruction.ip(), *address, target.size, value)
+                    .map_err(|_| GapReason::ReturnAddress)
+            }
+            address => {
+                state.store_elsewhere(&value.unwrap_or(Value::Opaque), address.is_local());
+                Ok(())
+            }
+        }
+    }
+
+    fn push(&mut self, instruction: &Instruction, state: &mut State) -> Result<(), GapReason> {
+        if instruction.stack_pointer_increment() != -8 {
+            return Err(unsupported(instruction));
+        }
+        // the operand is read before the stack pointer moves
+        if instruction.op0_kind() == OpKind::Memory {
+            let source = self.memory(instruction, state);
+            self.touch(&source.lowest, state)?;
+        }
+        let value = self.operand(instruction, 0, state);
+        let target = state
+            .stack_pointer()
+            .and_then(|address| address.add(-8))
+            .ok_or(GapReason::StackPointer)?;
+        state.set_stack_pointer(target);
+
+        state
+            .store(instruction.ip(), target, Some(8), Some(value))
+            .map_err(|_| GapReason::ReturnAddress)
+    }
+
+    fn pop(&mut self, instruction: &Instruction, state: &mut State) -> Result<(), GapReason> {
+        let register = instruction.op0_register();
+        if instruction.stack_pointer_increment() != 8
+            || instruction.op0_kind() != OpKind::Register
+            || !register.is_gpr64()
+            || register == Register::RSP
+        {
+            return Err(unsupported(instruction));
+        }
+        let source = state.stack_pointer().ok_or(GapReason::StackPointer)?;
+        let value = state.load(source, 8);
+        state.set_register(instruction.ip(), register, value, None);
+        state.set_stack_pointer(source.add(8).ok_or(GapReason::StackPointer)?);
+
+        Ok(())
+    }
+
+    /// Applies the listed reads and writes of any other instruction, without a result
+    fn unmodeled(
+        &mut self,
+        instruction: &Instruction,
+        used: &[UsedMemory],
+        state: &mut State,
+    ) -> Result<(), GapReason> {
+        let info = self.info.info(instruction);
+        let registers = info.used_registers().to_vec();
+        let is_address = |register: Register| {
+            used.iter()
+                .any(|memory| memory.base() == register || memory.index() == register)
+        };
+        let is_operand = |register: Register| {
+            (0..instruction.op_count()).any(|index| {
+                instruction.op_kind(index) == OpKind::Register
+                    && instruction.op_register(index).full_register() == register
+            })
+        };
+
+        // an address can hide in every result of an instruction that reads one
+        let mut is_local = false;
+        for register in registers.iter().filter(|used| reads(used.access())) {
+            let full = register.register().full_register();
+            if register.register().is_gpr() {
+                let is_read = !is_address(full) || is_operand(full);
+                is_local |= is_read && state.register(full).is_local();
+            } else {
+                is_local |= state.leaked();
+            }
+        }
+        for memory in used.iter().filter(|memory| reads(memory.access())) {
+            let target = self.used(instruction, memory, state);
+            is_local |= match target.address {
+                Value::Stack(address) => state.is_local_within(address, target.size),
+                address => state.hidden(&address).is_local(),
+            };
+        }
+
+        for memory in used.iter().filter(|memory| writes(memory.access())) {
+            let target = self.used(instruction, memory, state);
+            if is_conditional(memory.access())
+                && let Value::Stack(address) = target.address
+                && state.is_local_within(address, target.size)
+            {
+                state.leak();
+            }
+            self.store(instruction, &target, None, state)?;
+        }
+        let mut hides = used.iter().any(|memory| writes(memory.access()));
+        for register in registers.iter().filter(|used| writes(used.access())) {
+            let access = register.access();
+            let mut register = register.register();
+            let full = register.full_register();
+            if full == Register::RSP {
+                return Err(GapReason::StackPointer);
+            }
+            if register.is_gpr() {
+                // all bits can stay as they are
+                if is_conditional(access) {
+                    register = full;
+                }
+                // string instructions move the address that they read
+                let keeps = is_conditional(access) || is_address(full);
+                let value = Value::unknown(is_local || keeps && state.register(full).is_local());
+                state.set_register(instruction.ip(), register, value, None);
+            } else {
+                hides = true;
+            }
+        }
+        if is_local && hides {
+            state.leak();
+        }
+
+        Ok(())
+    }
+}
+
+fn unsupported(instruction: &Instruction) -> GapReason {
+    GapReason::Instruction(format!("{:?}", instruction.mnemonic()).to_lowercase())
+}
+
+/// Width of the operation in bits, which is the width of the first operand
+fn width(instruction: &Instruction) -> u32 {
+    if instruction.mnemonic() == Mnemonic::Push {
+        return 64;
+    }
+    let bytes = if instruction.op0_kind() == OpKind::Register {
+        instruction.op0_register().size()
+    } else {
+        instruction.memory_size().size()
+    };
+
+    (bytes as u32 * 8).clamp(8, 64)
+}
+
+/// Width of the second operand in bits
+fn source_width(instruction: &Instruction) -> u32 {
+    let bytes = match instruction.op1_kind() {
+        OpKind::Register => instruction.op1_register().size(),
+        OpKind::Memory => instruction.memory_size().size(),
+        _ => 8,
+    };
+
+    (bytes as u32 * 8).clamp(8, 64)
+}
+
+fn is_same_register(instruction: &Instruction) -> bool {
+    instruction.op0_kind() == OpKind::Register
+        && instruction.op1_kind() == OpKind::Register
+        && instruction.op0_register() == instruction.op1_register()
+}
+
+fn is_cmovcc(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::Cmova
+            | Mnemonic::Cmovae
+            | Mnemonic::Cmovb
+            | Mnemonic::Cmovbe
+            | Mnemonic::Cmove
+            | Mnemonic::Cmovg
+            | Mnemonic::Cmovge
+            | Mnemonic::Cmovl
+            | Mnemonic::Cmovle
+            | Mnemonic::Cmovne
+            | Mnemonic::Cmovno
+            | Mnemonic::Cmovnp
+            | Mnemonic::Cmovns
+            | Mnemonic::Cmovo
+            | Mnemonic::Cmovp
+            | Mnemonic::Cmovs
+    )
+}
+
+fn is_setcc(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::Seta
+            | Mnemonic::Setae
+            | Mnemonic::Setb
+            | Mnemonic::Setbe
+            | Mnemonic::Sete
+            | Mnemonic::Setg
+            | Mnemonic::Setge
+            | Mnemonic::Setl
+            | Mnemonic::Setle
+            | Mnemonic::Setne
+            | Mnemonic::Setno
+            | Mnemonic::Setnp
+            | Mnemonic::Setns
+            | Mnemonic::Seto
+            | Mnemonic::Setp
+            | Mnemonic::Sets
+    )
+}
+
+fn reads(access: OpAccess) -> bool {
+    matches!(
+        access,
+        OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+    )
+}
+
+fn is_conditional(access: OpAccess) -> bool {
+    matches!(access, OpAccess::CondWrite | OpAccess::ReadCondWrite)
+}
+
+fn writes(access: OpAccess) -> bool {
+    matches!(
+        access,
+        OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+    )
+}
+
+fn scaled(index: &Value, scale: u32) -> Value {
+    match index {
+        Value::Known(values) => {
+            Value::known(values.iter().map(|value| value.wrapping_mul(scale.into())))
+        }
+        _ if scale == 1 => index.clone(),
+        _ => Value::unknown(index.is_local()),
+    }
+}
+
+fn sign_extend(value: Value, from: u32, to: u32, state: &State) -> Value {
+    let sign = 1u64 << (from - 1);
+    match value {
+        Value::Known(values) => Value::known(
+            values
+                .into_iter()
+                .map(|value| ((value ^ sign).wrapping_sub(sign)) & mask(to)),
+        ),
+        // without the sign bit both extensions agree
+        Value::Symbol(_) if state.limits(&value).1 < sign => value,
+        _ => Value::unknown(value.is_local()),
+    }
+}
+
+fn add_limits(left: Limits, right: Limits, bits: u32) -> Option<Limits> {
+    let high = left.1.checked_add(right.1)?;
+    (high <= mask(bits)).then_some((left.0.wrapping_add(right.0), high))
+}
+
+fn sub_limits(left: Limits, right: Limits) -> Option<Limits> {
+    Some((left.0.checked_sub(right.1)?, left.1.checked_sub(right.0)?))
+}
+
+fn branch(instruction: &Instruction, target: u64, next: u64, state: State) -> Vec<(u64, State)> {
+    let (taken, not_taken) = match instruction.condition_code() {
+        ConditionCode::e => (Relation::Equal, Relation::NotEqual),
+        ConditionCode::ne => (Relation::NotEqual, Relation::Equal),
+        ConditionCode::b => (Relation::Below, Relation::AboveOrEqual),
+        ConditionCode::ae => (Relation::AboveOrEqual, Relation::Below),
+        ConditionCode::be => (Relation::BelowOrEqual, Relation::Above),
+        ConditionCode::a => (Relation::Above, Relation::BelowOrEqual),
+        _ => return vec![(target, state.clone()), (next, state)],
+    };
+    let taken = state.clone().assume(taken).map(|state| (target, state));
+    let not_taken = state.assume(not_taken).map(|state| (next, state));
+
+    taken.into_iter().chain(not_taken).collect()
+}

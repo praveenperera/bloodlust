@@ -13,6 +13,9 @@ use vstd::prelude::*;
 pub mod bounds;
 pub mod command;
 pub mod graph;
+// tested instead of proven, and the package with the proofs has no crates for machine code
+#[cfg(not(verus_only))]
+pub mod machine;
 pub mod policy;
 pub mod quantities;
 pub mod report;

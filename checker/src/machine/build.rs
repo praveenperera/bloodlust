@@ -1,0 +1,223 @@
+//! What the driver is asked to keep, and what it records about the build
+
+use std::{
+    fmt::{self, Display, Formatter},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::policy::{CompilerCommit, PackageName, RootPath, Target};
+
+/// Environment variable with the path of a [`MachineRequest`]
+pub const MACHINE_REQUEST_ENV: &str = "BLOODLUST_MACHINE_REQUEST";
+
+/// Section with one table per crate that has requested entries
+pub const ENTRY_SECTION: &str = "bloodlust_entries";
+
+/// First eight bytes of a table, followed by the [`BuildDigest`], the number of entries and one
+/// function pointer per entry
+pub const ENTRY_TABLE_MAGIC: [u8; 8] = *b"BLDLENT1";
+
+/// SHA-256 of an executable
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FileDigest(Hash);
+
+/// SHA-256 of everything that the driver knows about the compilation of one crate
+///
+/// The entry table in the executable has the same value, so a changed input changes the file even
+/// when the generated code stays the same
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct BuildDigest(Hash);
+
+type Hash = [u8; 32];
+
+impl FileDigest {
+    /// Hashes the content of a file
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+}
+
+impl BuildDigest {
+    /// Bytes in the entry table
+    pub fn bytes(&self) -> &Hash {
+        &self.0
+    }
+
+    pub(super) fn from_table(bytes: Hash) -> Self {
+        Self(bytes)
+    }
+}
+
+macro_rules! hexadecimal {
+    ($name:ident) => {
+        impl Display for $name {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.to_string()
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = &'static str;
+
+            fn try_from(text: String) -> Result<Self, Self::Error> {
+                parse_hash(&text)
+                    .map(Self)
+                    .ok_or("expected 64 lowercase hexadecimal digits")
+            }
+        }
+    };
+}
+
+hexadecimal!(FileDigest);
+hexadecimal!(BuildDigest);
+
+fn parse_hash(text: &str) -> Option<Hash> {
+    let is_lowercase = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if text.len() != 64 || !text.as_bytes().iter().all(is_lowercase) {
+        return None;
+    }
+    let mut hash = Hash::default();
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, digits) in hash.iter_mut().zip(pairs) {
+        *byte = u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()?;
+    }
+
+    Some(hash)
+}
+
+/// Functions to keep in one executable, for every compiler process of the build
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineRequest {
+    /// Existing directory for the [`UnitRecord`] of each selected crate
+    pub records: PathBuf,
+    /// The executable and the libraries of the same build with requested entries
+    pub units: Vec<UnitRequest>,
+}
+
+/// Functions to keep in one crate
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitRequest {
+    /// Package of the crate
+    pub package: PackageName,
+    /// Library or executable of that package
+    pub target: Target,
+    /// Requested functions, which can be none for the executable
+    pub entries: Vec<RootPath>,
+}
+
+impl MachineRequest {
+    /// Path of the record of one unit
+    pub fn record_path(&self, unit: &UnitRequest) -> PathBuf {
+        let kind = match unit.target.kind {
+            crate::policy::TargetKind::Lib => "lib",
+            crate::policy::TargetKind::Bin => "bin",
+        };
+        self.records
+            .join(format!("{}.{kind}.{}.json", unit.package, unit.target.name))
+    }
+
+    /// Reads the records of all units, in the order of the request
+    pub fn read_records(&self) -> io::Result<Vec<UnitRecord>> {
+        self.units
+            .iter()
+            .map(|unit| read_record(&self.record_path(unit)))
+            .collect()
+    }
+}
+
+fn read_record(path: &Path) -> io::Result<UnitRecord> {
+    let named =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    let text = fs::read(path).map_err(named)?;
+
+    serde_json::from_slice(&text).map_err(|error| named(error.into()))
+}
+
+/// What the driver recorded after compiling one selected crate
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitRecord {
+    /// Package of the crate
+    pub package: PackageName,
+    /// Library or executable of that package
+    pub target: Target,
+    /// Compiler, options, sources and dependencies
+    pub inputs: BuildInputs,
+    /// Entries in the order of their slots
+    pub entries: Vec<RootPath>,
+    /// Hash of the linked file, absent for a library
+    pub executable: Option<FileDigest>,
+}
+
+/// Everything that decides which code the compiler and linker produce for one crate
+///
+/// Paths of the build are left out, so that the same sources in another directory give the same
+/// executable
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildInputs {
+    /// Commit of the compiler
+    pub compiler: CompilerCommit,
+    /// Target triple
+    pub triple: String,
+    /// Optimization level as given to rustc
+    pub optimize: String,
+    /// `unwind` or `abort`
+    pub panic: String,
+    /// Link-time optimization
+    pub lto: String,
+    /// Number of codegen units
+    pub codegen_units: usize,
+    /// Whether arithmetic overflow panics
+    pub overflow_checks: bool,
+    /// Whether the crate can use the 128 bytes below the stack pointer
+    pub red_zone: bool,
+    /// Relocation model
+    pub relocation_model: String,
+    /// Selected processor
+    pub cpu: String,
+    /// Enabled target features in sorted order
+    pub target_features: Vec<String>,
+    /// Program that links the executable
+    pub linker: String,
+    /// Extra arguments for the linker
+    pub link_args: Vec<String>,
+    /// Hash of all options that rustc tracks, which includes the ones above that it tracks
+    pub options: String,
+    /// Hashes of the source files that were read
+    pub sources: Vec<String>,
+    /// All crates that were loaded, with the hash that rustc records for each
+    pub crates: Vec<LinkedCrate>,
+}
+
+/// One crate that a unit was compiled against
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedCrate {
+    /// Crate name
+    pub name: String,
+    /// Strict version hash, which covers its sources, options and own dependencies
+    pub hash: String,
+}
+
+impl BuildInputs {
+    /// Hashes all fields
+    pub fn digest(&self) -> BuildDigest {
+        let text = serde_json::to_vec(self).expect("a struct of strings, numbers and lists");
+        BuildDigest(Sha256::digest(text).into())
+    }
+}

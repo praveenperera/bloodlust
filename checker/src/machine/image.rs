@@ -1,0 +1,355 @@
+//! ELF files as the loader maps them, limited to what cannot change while the program runs
+
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    ops::Range,
+};
+
+use object::{
+    LittleEndian, elf,
+    read::elf::{FileHeader, ProgramHeader, Rela, SectionHeader, SectionTable, Sym},
+};
+use rustc_demangle::demangle;
+use thiserror::Error;
+
+use super::build::ENTRY_SECTION;
+
+const LE: LittleEndian = LittleEndian;
+
+/// The loader protects whole pages, so a page that is only partly read-only stays writable
+const PAGE: u64 = 4096;
+
+type Header = elf::FileHeader64<LittleEndian>;
+
+/// File whose machine code cannot be read reliably
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ImageError {
+    /// Bytes that contradict the format
+    #[error("invalid ELF file: {0}")]
+    Invalid(String),
+    /// Another processor, word size or kind of file
+    #[error("only an x86-64 ELF executable can be read")]
+    Unsupported,
+    /// Segment that is both writable and executable
+    #[error("the program can replace its own code at {0:#x}")]
+    WritableCode(u64),
+    /// Relocation inside of code
+    #[error("the loader changes code at {0:#x}")]
+    RelocatedCode(u64),
+    /// Relocation format without explicit addends
+    #[error("packed relocations are not supported")]
+    PackedRelocations,
+}
+
+impl From<object::read::Error> for ImageError {
+    fn from(error: object::read::Error) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+/// Eight bytes of memory after the loader is done
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word {
+    /// Number or address inside of this file
+    Value(u64),
+    /// Address that the loader finds in another file
+    Import(String),
+    /// Result of anything else that the loader does
+    Unknown,
+}
+
+#[derive(Debug)]
+struct Segment<'data> {
+    address: u64,
+    bytes: &'data [u8],
+    is_writable: bool,
+    is_executable: bool,
+}
+
+/// Parsed executable, addressed the way the linker laid it out
+#[derive(Debug)]
+pub struct Image<'data> {
+    segments: Vec<Segment<'data>>,
+    /// Memory that the loader protects before the program starts
+    protected: Range<u64>,
+    relocations: BTreeMap<u64, Word>,
+    functions: BTreeMap<u64, String>,
+    stack_records: BTreeMap<u64, u64>,
+    jump_tables: BTreeMap<u64, u64>,
+    /// Position and size of the section with the entry tables
+    pub entries: Option<Range<u64>>,
+}
+
+impl<'data> Image<'data> {
+    /// Reads the headers, relocations and compiler records
+    pub fn parse(data: &'data [u8]) -> Result<Self, ImageError> {
+        let header = Header::parse(data).map_err(|_| ImageError::Unsupported)?;
+        if header.e_machine(LE) != elf::EM_X86_64
+            || !header.is_little_endian()
+            || !matches!(header.e_type(LE), elf::ET_EXEC | elf::ET_DYN)
+        {
+            return Err(ImageError::Unsupported);
+        }
+
+        let mut segments = Vec::new();
+        let mut protected = 0..0;
+        for program in header.program_headers(LE, data)? {
+            match program.p_type(LE) {
+                elf::PT_LOAD => {
+                    let bytes = program
+                        .data(LE, data)
+                        .map_err(|()| ImageError::Invalid("segment outside of the file".into()))?;
+                    let segment = Segment {
+                        address: program.p_vaddr(LE),
+                        bytes,
+                        is_writable: program.p_flags(LE).contains(elf::PF_W),
+                        is_executable: program.p_flags(LE).contains(elf::PF_X),
+                    };
+                    if segment.address.checked_add(bytes.len() as u64).is_none() {
+                        return Err(ImageError::Invalid("segment wraps around".into()));
+                    }
+                    if segment.is_writable && segment.is_executable {
+                        return Err(ImageError::WritableCode(segment.address));
+                    }
+                    segments.push(segment);
+                }
+                elf::PT_GNU_RELRO => {
+                    let start = program.p_vaddr(LE);
+                    let end = start
+                        .checked_add(program.p_memsz(LE))
+                        .ok_or_else(|| ImageError::Invalid("protected range wraps".into()))?;
+                    protected = start..end / PAGE * PAGE;
+                }
+                _ => {}
+            }
+        }
+
+        let sections = header.sections(LE, data)?;
+        let mut image = Self {
+            segments,
+            protected,
+            relocations: relocations(&sections, data)?,
+            functions: functions(&sections, data)?,
+            stack_records: BTreeMap::new(),
+            jump_tables: BTreeMap::new(),
+            entries: None,
+        };
+        if let Some(&address) = image
+            .relocations
+            .keys()
+            .find(|&&address| image.code(address).is_some())
+        {
+            return Err(ImageError::RelocatedCode(address));
+        }
+        for section in sections.iter() {
+            let name = sections.section_name(LE, section)?;
+            if name == ENTRY_SECTION.as_bytes() {
+                let start = section.sh_addr(LE);
+                let range = start..start.saturating_add(section.sh_size(LE));
+                if image.entries.replace(range).is_some() {
+                    return Err(ImageError::Invalid("two sections with entries".into()));
+                }
+            } else if name == b".stack_sizes" {
+                image.stack_records = stack_records(section.data(LE, data)?)?;
+            } else if name == b".llvm_jump_table_sizes" {
+                image.jump_tables = jump_tables(section.data(LE, data)?)?;
+            }
+        }
+
+        Ok(image)
+    }
+
+    fn segment(&self, address: u64) -> Option<(&Segment<'data>, &'data [u8])> {
+        self.segments.iter().find_map(|segment| {
+            let offset = usize::try_from(address.checked_sub(segment.address)?).ok()?;
+            let rest = segment.bytes.get(offset..)?;
+            (!rest.is_empty()).then_some((segment, rest))
+        })
+    }
+
+    /// Returns the code from an address to the end of its segment
+    pub fn code(&self, address: u64) -> Option<&'data [u8]> {
+        let (segment, bytes) = self.segment(address)?;
+        segment.is_executable.then_some(bytes)
+    }
+
+    /// Reads memory in the file whether or not the program can change it
+    pub fn initial(&self, address: u64, size: usize) -> Option<&'data [u8]> {
+        self.segment(address)?.1.get(..size)
+    }
+
+    /// Reads one word before the program runs, which includes the work of the loader
+    pub fn initial_word(&self, address: u64) -> Option<Word> {
+        if let Some(word) = self.relocations.get(&address) {
+            return Some(word.clone());
+        }
+        if self.is_relocated(address, 8) {
+            return None;
+        }
+        let bytes = self.initial(address, 8)?;
+
+        Some(Word::Value(u64::from_le_bytes(bytes.try_into().ok()?)))
+    }
+
+    /// Reads up to eight bytes that have the same value in every run and at any time
+    pub fn constant(&self, address: u64, size: usize) -> Option<Word> {
+        let (segment, bytes) = self.segment(address)?;
+        let end = address.checked_add(size as u64)?;
+        let is_protected = self.protected.contains(&address) && end <= self.protected.end;
+        if segment.is_writable && !is_protected {
+            return None;
+        }
+        if size == 8 {
+            return self.initial_word(address);
+        }
+        if size > 8 || self.is_relocated(address, size as u64) {
+            return None;
+        }
+        let mut word = [0; 8];
+        word[..size].copy_from_slice(bytes.get(..size)?);
+
+        Some(Word::Value(u64::from_le_bytes(word)))
+    }
+
+    /// Whether a relocation covers any of these bytes
+    fn is_relocated(&self, address: u64, size: u64) -> bool {
+        let range = address.saturating_sub(7)..address.saturating_add(size);
+        self.relocations.range(range).next().is_some()
+    }
+
+    /// Names a function for a person, by its address when the symbols are gone
+    pub fn name(&self, address: u64) -> String {
+        self.functions
+            .get(&address)
+            .cloned()
+            .unwrap_or_else(|| format!("{address:#x}"))
+    }
+
+    /// Frame size that LLVM recorded for a function
+    pub fn stack_record(&self, function: u64) -> Option<u64> {
+        self.stack_records.get(&function).copied()
+    }
+
+    /// Number of entries that LLVM recorded for a jump table
+    pub fn jump_table(&self, address: u64) -> Option<u64> {
+        self.jump_tables.get(&address).copied()
+    }
+}
+
+fn relocations<'data>(
+    sections: &SectionTable<'data, Header>,
+    data: &'data [u8],
+) -> Result<BTreeMap<u64, Word>, ImageError> {
+    let mut found = BTreeMap::new();
+    for section in sections.iter() {
+        // the others only describe what the linker already did
+        if !section.sh_flags(LE).contains(elf::SHF_ALLOC) {
+            continue;
+        }
+        match section.sh_type(LE) {
+            elf::SHT_REL | elf::SHT_RELR => {
+                if section.sh_size(LE) != 0 {
+                    return Err(ImageError::PackedRelocations);
+                }
+            }
+            elf::SHT_RELA => {
+                let Some((relocations, _)) = section.rela(LE, data)? else {
+                    continue;
+                };
+                let symbols = sections.symbols(LE, data, elf::SHT_DYNSYM)?;
+                for relocation in relocations {
+                    let word = match relocation.r_type(LE, false) {
+                        elf::R_X86_64_RELATIVE => Word::Value(relocation.r_addend(LE) as u64),
+                        _ => {
+                            // the definition can come from another file even when this one has one
+                            let name = relocation
+                                .symbol(LE, false)
+                                .and_then(|index| {
+                                    let symbol = symbols.symbol(index).ok()?;
+                                    symbol.name(LE, symbols.strings()).ok()
+                                })
+                                .map(|name| String::from_utf8_lossy(name).into_owned());
+                            name.map_or(Word::Unknown, Word::Import)
+                        }
+                    };
+                    if found.insert(relocation.r_offset(LE), word).is_some() {
+                        return Err(ImageError::Invalid("two relocations of one word".into()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(found)
+}
+
+fn functions<'data>(
+    sections: &SectionTable<'data, Header>,
+    data: &'data [u8],
+) -> Result<BTreeMap<u64, String>, ImageError> {
+    let symbols = sections.symbols(LE, data, elf::SHT_SYMTAB)?;
+    let mut found = BTreeMap::new();
+    for symbol in symbols.iter() {
+        if symbol.st_type() == elf::STT_FUNC && !symbol.is_undefined(LE) {
+            let name = String::from_utf8_lossy(symbol.name(LE, symbols.strings())?);
+            found
+                .entry(symbol.st_value(LE))
+                .or_insert_with(|| format!("{:#}", demangle(&name)));
+        }
+    }
+
+    Ok(found)
+}
+
+/// Reads pairs of a function address and a frame size in unsigned LEB128
+fn stack_records(mut bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
+    let invalid = || ImageError::Invalid("stack size record".into());
+    let mut found = BTreeMap::new();
+    while !bytes.is_empty() {
+        let (address, rest) = bytes.split_first_chunk().ok_or_else(invalid)?;
+        bytes = rest;
+        let mut size = 0u64;
+        for shift in (0..).step_by(7) {
+            let (&byte, rest) = bytes.split_first().ok_or_else(invalid)?;
+            bytes = rest;
+            let digit = u64::from(byte & 0x7f);
+            if shift > 63 || digit << shift >> shift != digit {
+                return Err(invalid());
+            }
+            size |= digit << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        // two functions can share one address, and the larger record is the stricter comparison
+        let record = found.entry(u64::from_le_bytes(*address)).or_insert(size);
+        *record = size.max(*record);
+    }
+
+    Ok(found)
+}
+
+/// Reads pairs of a table address and its number of entries
+fn jump_tables(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, ImageError> {
+    let invalid = || ImageError::Invalid("jump table record".into());
+    let (words, []) = bytes.as_chunks::<8>() else {
+        return Err(invalid());
+    };
+    let (records, []) = words.as_chunks::<2>() else {
+        return Err(invalid());
+    };
+    let mut found = BTreeMap::new();
+    for &[address, count] in records {
+        let count = u64::from_le_bytes(count);
+        match found.entry(u64::from_le_bytes(address)) {
+            Entry::Vacant(entry) => {
+                entry.insert(count);
+            }
+            Entry::Occupied(entry) if *entry.get() == count => {}
+            Entry::Occupied(_) => return Err(invalid()),
+        }
+    }
+
+    Ok(found)
+}

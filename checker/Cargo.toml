@@ -26,7 +26,10 @@ required-features = ["rustc-driver"]
 blake3 = "1"
 cargo_metadata = "0.23"
 color-eyre = "0.6"
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info"] }
 mimalloc = "0.1"
+object = { version = "0.40", default-features = false, features = ["elf", "read_core", "std"] }
+rustc-demangle = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
