@@ -322,13 +322,14 @@ impl<'data> Artifact<'data> {
                     let Some(range) = self.image.entry_range(entry.address) else {
                         return unknown(reason);
                     };
-                    let (answer, code) = PanicReader::new(&self.image, &self.panic_starts).if_valid(
-                        range,
-                        entry.adapter,
-                        input.failure,
-                        input.requires.clone(),
-                        "(n = 0)".parse().expect("placeholder witness"),
-                    );
+                    let (answer, code) = PanicReader::new(&self.image, &self.panic_starts)
+                        .if_valid(
+                            range,
+                            entry.adapter,
+                            input.failure,
+                            input.requires.clone(),
+                            "(n = 0)".parse().expect("placeholder witness"),
+                        );
                     // never turn an unknown guard into a pass or conditional result
                     match answer {
                         PanicAnswer::Possible { .. } => (answer, code),

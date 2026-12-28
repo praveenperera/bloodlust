@@ -523,9 +523,14 @@ fn write_file_result(out: &mut String, report: &ExecutableReport, path: &Path) -
         });
     let answers = if is_kept && conditional > 0 {
         let remaining = panics - conditional;
-        format!(
-            "{conditional} conditional panic checks, {remaining} unconditional, {limits} {stack_noun} met"
-        )
+        let mut parts = vec![format!("{conditional} conditional `no_panic`")];
+        if remaining > 0 {
+            parts.push(format!("{remaining} unconditional"));
+        }
+        if limits > 0 {
+            parts.push(format!("{limits} {stack_noun} met"));
+        }
+        format!("{} in this file", parts.join(", "))
     } else if is_kept {
         let subject = match (limits, panics) {
             (1, 0) => "1 stack limit holds".to_owned(),

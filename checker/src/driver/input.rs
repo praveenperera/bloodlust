@@ -145,7 +145,7 @@ fn witness(tcx: TyCtxt<'_>, root: DefId, input: DefId) -> Result<InputExample, I
             return Err(InputGuard::UnsupportedParameter { name });
         }
         if !scalar(ty)
-            && !matches!(ty.kind(), ty::Ref(_, slice, _) if matches!(slice.kind(), ty::Slice(t) if scalar(*t)))
+            && !matches!(ty.kind(), ty::Ref(_, slice, ty::Mutability::Not) if matches!(slice.kind(), ty::Slice(t) if scalar(*t)))
         {
             return Err(InputGuard::UnsupportedParameter { name });
         }
@@ -160,10 +160,13 @@ fn witness(tcx: TyCtxt<'_>, root: DefId, input: DefId) -> Result<InputExample, I
     let bytes = value
         .try_get_slice_bytes_for_diagnostics(tcx)
         .ok_or(InputGuard::NoWitness {})?;
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .ok_or(InputGuard::NoWitness {})
+    let text = std::str::from_utf8(bytes).map_err(|_| InputGuard::NoWitness {})?;
+    if let Some(name) = text.strip_prefix("unsupported:") {
+        return Err(InputGuard::UnsupportedParameter {
+            name: name.to_owned(),
+        });
+    }
+    text.parse().map_err(|_| InputGuard::NoWitness {})
 }
 
 /// Refuse every route back into this entry, including an inlined invocation. The final

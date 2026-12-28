@@ -8,33 +8,41 @@ use super::{Evaluation, Node, Scalar, Scope, Term, scalar, ungroup};
 
 const ATTEMPTS: usize = 256;
 
-/// The driver reads the resulting string from the constant, including an empty result
+/// The driver reads the resulting string from the constant:
+/// - `"(...)"` when a valid input was found
+/// - `"unsupported:<name>"` when a parameter is not covered by the search
+/// - `""` when the bounded search found no valid input
 pub(super) fn search(tool: &Ident, scope: &Scope<'_>, term: &Term, arity: usize) -> TokenStream {
     // the expression scope skips receivers, but an example must cover every argument
-    let search = if scope.args.len() == arity {
-        candidates(scope, term)
+    let search = if scope.args.len() != arity {
+        quote!("unsupported:self")
     } else {
-        None
-    }
-    .unwrap_or_else(|| quote!(""));
+        match candidates(scope, term) {
+            Ok(tokens) => tokens,
+            Err(name) => {
+                let marker = format!("unsupported:{name}");
+                quote!(#marker)
+            }
+        }
+    };
     quote_spanned!(Span::mixed_site()=>
         #[#tool::witness]
         const __BLOODLUST_INPUT: &__bloodlust_std::primitive::str = #search;
     )
 }
 
-fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
+fn candidates(scope: &Scope<'_>, term: &Term) -> Result<TokenStream, String> {
     let predicate = term.predicate(Evaluation::Constant);
     let mut literals = vec![0, 1];
     collect(term, &mut literals);
     let mut names = Vec::new();
     let mut domains = Vec::new();
-    // cap the number of generated tokens as well as the work of constant evaluation
-    if scope.args.len() > 8 {
-        return None;
-    }
     let mut ordered: Vec<_> = scope.args.iter().collect();
     ordered.sort_by_key(|(_, arg)| arg.position);
+    // cap the number of generated tokens as well as the work of constant evaluation
+    if let Some((ninth, _)) = ordered.get(8) {
+        return Err((*ninth).clone());
+    }
     for (name, arg) in ordered {
         let (label, ty, slice) = match arg.ty {
             Type::Reference(r)
@@ -42,7 +50,10 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
             {
                 (format!("{name}.len()"), Scalar::Int("usize"), true)
             }
-            ty => (name.clone(), scalar(ty)?, false),
+            ty => match scalar(ty) {
+                Some(ty) => (name.clone(), ty, false),
+                None => return Err(name.clone()),
+            },
         };
         let mut values = domain(ty, slice, &literals);
         if !scope.snapshots.contains_key(name) {
@@ -69,7 +80,7 @@ fn candidates(scope: &Scope<'_>, term: &Term) -> Option<TokenStream> {
         let description = format!("({})", labels.join(", "));
         quote!((#description, #(#cells,)*))
     });
-    Some(quote_spanned!(Span::mixed_site()=> 'bloodlust_search: {
+    Ok(quote_spanned!(Span::mixed_site()=> 'bloodlust_search: {
         let __bloodlust_rows = [#(#rows),*];
         let mut __bloodlust_index = 0;
         while __bloodlust_index < __bloodlust_rows.len() {

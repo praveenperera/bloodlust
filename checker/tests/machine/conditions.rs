@@ -825,6 +825,11 @@ fn if_valid_core_panic_helpers_are_conditional_when_elided_and_findings_when_kep
         let (out, det) = built.panic("packet-agent", "crate::local_diverge");
         assert_eq!(out, PanicJudgment::Unknown, "{det}");
         assert!(det.contains("Reentry"), "{det}");
+        assert_eq!(
+            built.result["report"]["targets"][0]["build"]["input_guards"]["crate::local_diverge"]
+                ["kind"],
+            "reentry"
+        );
     }
 }
 
@@ -872,4 +877,87 @@ fn if_valid_findings_override_unknown_reasons() {
     assert_eq!(verified, Some(1), "{text}");
     assert!(text.contains("FAIL crate::fixed_and_panics"), "{text}");
     assert!(text.contains("UNKNOWN crate::fixed_and_clean"), "{text}");
+}
+
+#[test]
+fn if_valid_unsupported_parameter_markers_and_result_line() {
+    let consumer = Consumer::new("if-valid-param-markers");
+    let mut inventory: Value =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::mut_slice","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::alias_param","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::array_param","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]},
+        {"path":"crate::impossible","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 9 && n < 3"}]}
+    ]);
+    consumer.write(EXPECT, &inventory.to_string());
+    consumer.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+
+        type Alias = u16;
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn mut_slice(buf: &mut [u8], n: usize) -> usize { buf.len().wrapping_add(n) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn alias_param(a: Alias, n: u8) -> u8 { (a as u8).wrapping_add(n) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn array_param(arr: [u8; 2], n: u8) -> u8 { arr[0].wrapping_add(n) }
+
+        #[contract(effects(), no_panic(if_valid), requires(n > 9 && n < 3))]
+        fn impossible(n: u8) -> u8 { n }
+
+        fn main() {
+            let mut b = [0u8; 2];
+            black_box((mut_slice(&mut b, 1), alias_param(1, 1), array_param([1, 2], 1), impossible(0)));
+        }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "markers.json").run(&consumer);
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
+    for (path, param) in [
+        ("crate::mut_slice", "buf"),
+        ("crate::alias_param", "a"),
+        ("crate::array_param", "arr"),
+    ] {
+        let (out, det) = built.panic("packet-agent", path);
+        assert_eq!(out, PanicJudgment::Unknown, "{path} {det}");
+        assert!(
+            det.contains(&format!("UnsupportedParameter(\"{param}\")")),
+            "{path} {det}"
+        );
+    }
+    let (out, det) = built.panic("packet-agent", "crate::impossible");
+    assert_eq!(out, PanicJudgment::Unknown, "{det}");
+    assert!(det.contains("NoWitness"), "{det}");
+
+    // Check result line formatting for one conditional alone
+    let one = Consumer::new("if-valid-one-line");
+    inventory["targets"][0]["roots"] = json!([
+        {"path":"crate::only","effects":[],"allocation":{"kind":"unlimited"},"clauses":[{"kind":"no-panic-if-valid"},{"kind":"requires","text":"n > 0"}]}
+    ]);
+    one.write(EXPECT, &inventory.to_string());
+    one.write(
+        AGENT,
+        r#"
+        use bloodlust::contract;
+        use std::hint::black_box;
+        #[contract(effects(), no_panic(if_valid), requires(n > 0))]
+        fn only(n: u8) -> u8 { n }
+        fn main() { black_box(only(1)); }
+        "#,
+    );
+    let built = Request::agent(Profile::Release, "one.json").run(&one);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    assert!(
+        built
+            .stderr
+            .contains("result: conditional, 1 conditional `no_panic` in this file"),
+        "{}",
+        built.stderr
+    );
 }
