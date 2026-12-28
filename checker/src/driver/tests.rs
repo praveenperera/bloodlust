@@ -2707,6 +2707,36 @@ fn generic_bound_on_a_different_key_or_receiver_cannot_cover_dispatch() {
 }
 
 #[test]
+fn tracked_coercions_keep_callback_work_and_result_drops() {
+    let checked = analyze(&marked(
+        r#"
+        struct Token;
+        impl Drop for Token { fn drop(&mut self) { std::time::Instant::now(); } }
+        #[track_caller]
+        fn work(input: &[u8]) -> Token {
+            let lock = std::sync::Mutex::new(input.to_vec());
+            drop(lock.lock().unwrap());
+            Token
+        }
+        trait Job { fn run(&self, input: &[u8]) -> Token; }
+        impl Job for () {
+            #[track_caller] fn run(&self, input: &[u8]) -> Token { work(input) }
+        }
+        #[root] fn pointer<T>(_: &T) -> fn(&[u8]) -> Token { work }
+        #[root] fn object<T>(_: &T) -> &'static dyn Job { &() }
+    "#,
+    ));
+    let reports = checked.graph_reports();
+    for path in ["crate::pointer<T>", "crate::object<T>"] {
+        let root = checked.root(path);
+        root.assert(&[Service::Clock], true, &[]);
+        assert!(root.observed().any(|o| o.fact == Fact::MayCopy), "{path}");
+        let report = reports.iter().find(|r| r.path().as_str() == path).unwrap();
+        assert!(report.inferred().may_wait, "{path}");
+    }
+}
+
+#[test]
 fn handed_callbacks_and_drops_are_still_the_functions_work() {
     let checked = analyze(&marked(
         r#"

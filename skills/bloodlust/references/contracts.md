@@ -35,7 +35,7 @@ Prefer zero when it's possible, because it's the only heap limit that the checke
 
 After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use distinct parameter names, including in macros. Use integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
 
-With `requires` alone, a failure points to the contract. Add `#[track_caller]` to report the caller for both the check and the body. With `ensures`, only the checks track the caller. A `deterministic` function fails with `BL108` if every frame from the contract to `Location::caller()` tracks the caller.
+With `requires` alone, a failure points to the contract. Add `#[track_caller]` to report the caller for both the check and the body. With `ensures`, only the checks track the caller. A `deterministic` function fails with `BL108` if every frame from the contract to `Location::caller()` tracks the caller. Converting a tracked function to a function pointer breaks this chain. A trait object forwards the caller only if the trait method tracks it.
 
 ## Copy and step limits
 

@@ -647,7 +647,7 @@ impl<'a, 'tcx> BodyVisit<'a, 'tcx> {
                     let args = tcx.mk_args_from_iter(
                         std::iter::once(table.self_ty().into()).chain(virtual_args.iter().skip(1)),
                     );
-                    callee = self.walker.resolve(self.context, method, args);
+                    callee = self.walker.vtable_method(self.context, method, args);
                 }
             } else if let Some(ty::VtblEntry::Method(target)) = tcx.vtable_entries(table).get(slot)
             {

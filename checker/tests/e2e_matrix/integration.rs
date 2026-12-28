@@ -1211,6 +1211,10 @@ fn conditions_keep_the_callers_location_only_across_tracked_frames() {
         fn fixed() -> u32 { read() }
         trait Site { #[track_caller] fn get(&self) -> u32; }
         impl Site for () { fn get(&self) -> u32 { read() } }
+        trait Plain { fn get(&self) -> u32; }
+        struct Holder<T>(T);
+        impl<T> Plain for Holder<T> { #[track_caller] fn get(&self) -> u32 { read() } }
+        trait Caller { fn invoke<F: Plain>(&self, f: F) -> u32; }
         #[track_caller] fn dispatch(x: &dyn Site) -> u32 { x.get() }
         #[bl::contract(effects(), deterministic)] #[track_caller]
         fn direct() -> u32 { Location::caller().line() }
@@ -1226,6 +1230,16 @@ fn conditions_keep_the_callers_location_only_across_tracked_frames() {
         fn closure() -> u32 { (|| read())() }
         #[bl::contract(effects(), deterministic)] #[track_caller]
         fn pointer() -> fn() -> u32 { read }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_pointer<T>(_: &T) -> fn() -> u32 { read }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_dynamic<T>(_: &T) -> u32 { dispatch(&()) }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn shim<T>(_: &T) -> u32 { let x: &dyn Plain = &Holder(()); x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn generic_shim<T>(t: &T) -> u32 { let x: &dyn Plain = &Holder(t); x.get() }
+        #[bl::contract(effects(), deterministic)] #[track_caller]
+        fn bound<T: Caller>(t: &T) -> u32 { t.invoke(Holder(())) }
         #[bl::contract(effects(), deterministic)] #[track_caller]
         fn panics(xs: &[u8], n: usize, x: Option<u8>, y: Option<u8>, v: &mut Vec<u8>, c: &RefCell<u8>) {
             v.push(x.unwrap() ^ y.expect("empty") ^ xs[n]);
@@ -1243,10 +1257,15 @@ fn conditions_keep_the_callers_location_only_across_tracked_frames() {
         ("broken_chain", ""),
         ("closure", ""),
         ("pointer", ""),
+        ("generic_pointer<T>", ""),
+        ("shim<T>", ""),
+        ("generic_shim<T>", ""),
         ("unresolved", "BL201"),
         ("direct", "BL108"),
         ("generic<T>", "BL108"),
         ("dynamic", "BL108"),
+        ("generic_dynamic<T>", "BL108"),
+        ("bound<T>", "BL108"),
         ("mixed", "BL108"),
     ];
     let expected = cases.map(|(name, _)| {

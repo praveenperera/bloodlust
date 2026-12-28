@@ -158,7 +158,7 @@ impl<'tcx> Walker<'tcx> {
                     };
                     match item.kind {
                         AssocKind::Fn { .. } => {
-                            self.callback(context, reference, id, args, links);
+                            self.callback(context, reference, id, args, access, links);
                             continue;
                         }
                         AssocKind::Const { .. } => {
@@ -231,6 +231,7 @@ impl<'tcx> Walker<'tcx> {
         reference: TraitRef<'tcx>,
         method: DefId,
         args: GenericArgs<'tcx>,
+        access: Access,
         links: &mut Links<'tcx>,
     ) {
         let tcx = self.tcx;
@@ -253,7 +254,10 @@ impl<'tcx> Walker<'tcx> {
             )));
             return;
         }
-        let callee = self.resolve(context, method, args);
+        let callee = match access {
+            Access::Bound => self.resolve(context, method, args),
+            Access::Object => self.vtable_method(context, method, args),
+        };
         if matches!(callee, Callee::Unresolved(..)) {
             links.push(missing(format!("{reference}::{}", tcx.item_name(method))));
         } else {
@@ -301,12 +305,45 @@ impl<'tcx> Walker<'tcx> {
         links
     }
 
-    /// Includes closures coerced to function pointers
-    pub fn reified(&self, context: Context, ty: Ty<'tcx>) -> Callee<'tcx> {
-        match *ty.kind() {
-            ty::Closure(id, args) => Callee::Known(Instance::new_raw(id, args)),
-            _ => self.resolve_type(context, ty),
+    /// Resolves the slot, including a shim when the implementation alone tracks the caller
+    pub fn vtable_method(
+        &self,
+        context: Context,
+        method: DefId,
+        args: GenericArgs<'tcx>,
+    ) -> Callee<'tcx> {
+        let tcx = self.tcx;
+        let env = self.env(context);
+        // rustc expects a selected implementation. Before monomorphization the choice
+        // can still belong to the caller or depend on specialization
+        if matches!(Instance::try_resolve(tcx, env, method, args), Ok(Some(_))) {
+            Callee::Known(Instance::expect_resolve_for_vtable(
+                tcx,
+                env,
+                method,
+                args,
+                tcx.def_span(method),
+            ))
+        } else {
+            self.resolve(context, method, args)
         }
+    }
+
+    /// Includes the adapters rustc puts in the pointer for tracked functions and closures
+    pub fn reified(&self, context: Context, ty: Ty<'tcx>) -> Callee<'tcx> {
+        let target = match *ty.kind() {
+            ty::Closure(id, args) => Some(Instance::resolve_closure(
+                self.tcx,
+                id,
+                args,
+                ty::ClosureKind::FnOnce,
+            )),
+            ty::FnDef(id, args) => args.no_bound_vars().and_then(|args| {
+                Instance::resolve_for_fn_ptr(self.tcx, self.env(context), id, args)
+            }),
+            _ => None,
+        };
+        target.map_or_else(|| self.resolve_type(context, ty), Callee::Known)
     }
 }
 

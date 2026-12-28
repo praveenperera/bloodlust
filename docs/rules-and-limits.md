@@ -414,7 +414,7 @@ A pass means **no listed sources of variation**. It does not prove that two call
 | Float arithmetic, rounding, `min`, `max`, `sqrt`, `sin` and conversion between float types | `BL108` |
 | Asking whether storage is left: `try_reserve`, `try_push`, `Scratch::used`, a null pointer from `alloc` | `BL108` |
 | Detecting processor features, volatile reads | `BL108` |
-| `Location::caller()` | `BL108` if the contract and each function down to the read track the caller. An untracked frame fixes the location in this build |
+| `Location::caller()` | `BL108` if the contract and each function down to the read track the caller. An untracked frame fixes the location in this build. This includes the adapter for a function pointer or a trait object whose trait method is untracked |
 | Reading a value as other bytes when its type has padding, a pointer, an atomic or an open layout, and a union whose fields differ | `BL202` |
 | Moving a pointer with `wrapping_add` and its relatives | `BL201` |
 | An allocator of your own that releases or resizes storage, because it can read what the storage held | `BL202` |
