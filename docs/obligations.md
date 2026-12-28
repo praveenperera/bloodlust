@@ -289,7 +289,7 @@ By the check:
 - A raw read, copy or write uses the type at that operation. A cast or `transmute` of a pointer or reference can hide the value behind bytes or a struct with the same layout that does not contain the value. A separate pointer or reference to one union field can also hide the other fields. The checker trusts the type of a reference made from a cast pointer. It can miss a loss through assignment, `mem::replace` or `mem::swap` on that reference
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
-- What a dependency does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost
+- What a dependency, or for a binary the library of its package, does with duties of its own, unless it hands them to code or types that your crate chooses. Then the check also runs in a crate that never names a duty, and shows a result only if one can be lost
 
 At run time also `mem::forget`, `ManuallyDrop`, `Box::leak`, a reference cycle of `Rc` or `Arc`, and a value in a `static`. While a thread unwinds, a second panic would abort the process, so the duty stays silent.
 

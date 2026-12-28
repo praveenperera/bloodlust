@@ -526,7 +526,7 @@ The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how t
 
 The check looks at types and paths, not at values. A drop of an empty `Option<Upload>` or an empty `Vec<Upload>` is a finding too, because only the program knows that it is empty. [Keep several of them](obligations.md#keep-several-of-them) shows the forms without such a drop.
 
-A pass does not cover a process exit, an endless loop, a duty that never leaves the dependency that created it, or a function that fulfils its duty without doing the work.
+A pass does not cover a process exit, an endless loop, a duty that never leaves the dependency or package library that created it, or a function that fulfils its duty without doing the work.
 
 ### Bare descriptors
 
