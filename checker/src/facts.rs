@@ -22,6 +22,7 @@ pub mod compare;
 pub mod selection;
 #[path = "facts/stored.rs"]
 mod stored;
+pub mod suggest;
 
 pub use stored::FactsError;
 

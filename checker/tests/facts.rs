@@ -8,11 +8,18 @@ use bloodlust_checker::{
         PlaceFact,
         compare::{Bound, BuildField, Cause, Change, Metric, Side, compare},
         selection::{Fact, Outcome, Selection, SelectionError},
+        suggest::{Clause, ConfirmationError, Omission, Proposal, Unavailable, suggest},
     },
     graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
-    policy::{Profile, RunId, Service, Target, TargetKind},
-    quantities::{Count, Position},
-    report::{CallerOperation, CheckScope, Inferred},
+    policy::{
+        AllocationLimits, AllocationPolicy, Conditions, Contract, Profile, RunId, Service, Target,
+        TargetKind,
+    },
+    quantities::{Count, Counts, Position, Quantities},
+    report::{
+        BuildIdentity, CallerOperation, CheckScope, DriverReport, Inferred, RULES_VERSION,
+        RootReport,
+    },
 };
 use serde_json::{from_str, from_value, json, to_string, to_value};
 
@@ -45,7 +52,7 @@ fn build() -> FactsBuild {
         host: "x86_64-unknown-linux-gnu".parse().unwrap(),
         features: Default::default(),
         profile: Profile::Dev,
-        rules_version: 1,
+        rules_version: RULES_VERSION,
     }
 }
 
@@ -652,4 +659,276 @@ fn only_definitions_are_selected_and_a_rename_is_never_automatic() {
             vec![Change::Gap(GapReason::ExpansionCap)]
         )]))
     );
+}
+
+fn proposal(report: &FactsReport) -> Proposal<'_> {
+    suggest(report).next().unwrap().unwrap()
+}
+
+#[test]
+fn source_contracts_use_one_budget_and_only_functions_as_written() {
+    let a = body("a", &[], &[]);
+    let mut closure = a.clone();
+    closure.key.closures.push(0);
+    let mut instance = a.clone();
+    instance.key.arguments.push("u8".into());
+    let mut b = body(
+        "b",
+        &[
+            HEAP,
+            COPY,
+            WAIT,
+            VARY,
+            CLOCK,
+            PlaceFact::Service {
+                service: Service::Fs,
+            },
+        ],
+        &[],
+    );
+    b.counts = BodyCounts {
+        allocations: finite(3),
+        copies: finite(2),
+    };
+    let mut c = body("c", &[COPY], &[]);
+    c.counts.copies = finite(1);
+    let report = report(inferred(vec![a, instance, closure, b, c]));
+    let suggestions: Vec<_> = suggest(&report).collect::<Result<_, _>>().unwrap();
+    assert_eq!(suggestions.len(), 3);
+    let a = &suggestions[0];
+    assert_eq!(a.path().as_str(), "crate::a");
+    assert_eq!(
+        a.attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), no_copy, no_block, deterministic)]"
+    );
+    assert_eq!(a.omitted(), &BTreeMap::new());
+    assert_eq!(a.conditional(), &BTreeSet::new());
+    let b = &suggestions[1];
+    assert_eq!(
+        b.attribute(),
+        "#[bloodlust::contract(effects(fs, clock), budget(allocations = 3, copies = 2))]"
+    );
+    assert_eq!(
+        b.contract(),
+        &Contract {
+            conditions: Conditions::None,
+            effects: [Service::Fs, Service::Clock].into_iter().collect(),
+            allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(3), None).unwrap()),
+            copies: Some(2),
+            no_block: false,
+            deterministic: false,
+            no_panic: None,
+            stack: None,
+            steps: false,
+        }
+    );
+    assert_eq!(
+        b.omitted(),
+        &BTreeMap::from([
+            (Clause::NoBlock, Omission::Possible),
+            (Clause::Deterministic, Omission::Possible)
+        ])
+    );
+    assert_eq!(
+        suggestions[2].attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), budget(copies = 1), no_block, deterministic)]"
+    );
+}
+
+#[test]
+fn unknowns_remove_only_supported_dimensions_unless_services_are_missing() {
+    for dimension in [UnknownDimension::All, UnknownDimension::Effects] {
+        let base = report(inferred(vec![body("a", &[missing(dimension)], &[])]));
+        assert_eq!(
+            suggest(&base).next().unwrap().unwrap_err(),
+            Unavailable {
+                path: &base.bodies()[0].key.path,
+                reason: Unknown {
+                    dimension,
+                    reason: UnknownReason::OpaqueDependency
+                },
+            }
+        );
+    }
+    for (dimension, clause, expected) in [
+        (
+            UnknownDimension::Waiting,
+            Clause::NoBlock,
+            "effects(), no_alloc(static), no_copy, deterministic",
+        ),
+        (
+            UnknownDimension::Variation,
+            Clause::Deterministic,
+            "effects(), no_alloc(static), no_copy, no_block",
+        ),
+        (
+            UnknownDimension::Allocation,
+            Clause::Allocation,
+            "effects(), no_copy, no_block, deterministic",
+        ),
+    ] {
+        let base = report(inferred(vec![body("a", &[missing(dimension)], &[])]));
+        let p = proposal(&base);
+        assert_eq!(p.attribute(), format!("#[bloodlust::contract({expected})]"));
+        assert_eq!(
+            p.omitted(),
+            &BTreeMap::from([(
+                clause,
+                Omission::Unknown(Unknown {
+                    dimension,
+                    reason: UnknownReason::OpaqueDependency
+                })
+            )])
+        );
+    }
+    for (count, why) in [
+        (repeated(), Omission::Repeated),
+        (Count::Overflow {}, Omission::Overflow),
+        (unknown(), Omission::MissingCount(UnknownReason::HandedOver)),
+    ] {
+        let mut a = body("a", &[HEAP, COPY], &[]);
+        a.counts = BodyCounts {
+            allocations: count.clone(),
+            copies: count,
+        };
+        let base = report(inferred(vec![a]));
+        let p = proposal(&base);
+        assert_eq!(
+            p.attribute(),
+            "#[bloodlust::contract(effects(), no_block, deterministic)]"
+        );
+        assert_eq!(
+            p.omitted(),
+            &BTreeMap::from([(Clause::Allocation, why), (Clause::Copies, why)])
+        );
+    }
+}
+
+#[test]
+fn caller_work_marks_only_existing_static_clauses_and_a_new_exclusion_is_a_loss() {
+    let mut a = body("a", &[WAIT], &[]);
+    let base = report(inferred(vec![a.clone()]));
+    a.scope = CheckScope::Generic {
+        through_caller: BTreeSet::from([CallerOperation::Call("T::work".into())]),
+    };
+    a.counts = BodyCounts {
+        allocations: unknown(),
+        copies: unknown(),
+    };
+    let updated = report(inferred(vec![a]));
+    let p = proposal(&updated);
+    assert_eq!(
+        p.attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), deterministic)]"
+    );
+    assert_eq!(
+        p.conditional(),
+        &BTreeSet::from([Clause::Effects, Clause::Allocation, Clause::Deterministic])
+    );
+    let key = &base.bodies()[0].key;
+    assert_eq!(
+        select(&base, &["services"])
+            .unwrap()
+            .check(&updated)
+            .unwrap()
+            .functions[&key.path],
+        Outcome::Lost(BTreeMap::from([(
+            Cause::Body(key),
+            vec![Change::Scope(
+                &base.bodies()[0].scope,
+                &updated.bodies()[0].scope
+            )]
+        )]))
+    );
+}
+
+fn checked(build: FactsBuild, roots: Vec<RootReport>) -> DriverReport {
+    DriverReport::new(
+        BuildIdentity {
+            run_id: "checked".parse().unwrap(),
+            package: build.package,
+            target: build.target,
+            compiler_commit: build.compiler_commit,
+            host: build.host,
+            features: build.features,
+            profile: build.profile,
+        },
+        roots,
+        BTreeSet::new(),
+        Default::default(),
+        None,
+    )
+    .unwrap()
+}
+
+fn root(p: &Proposal<'_>, allocations: Count, copies: Count) -> RootReport {
+    RootReport::new(
+        p.path().clone(),
+        p.contract().clone(),
+        Inferred::default(),
+        BTreeMap::new(),
+        vec![],
+        None,
+        Default::default(),
+    )
+    .unwrap()
+    .with_bounds(Quantities::Checked {
+        prefixes: Box::new(Counts {
+            allocations,
+            copies,
+            relocations: finite(0),
+        }),
+        returns: None,
+        steps: None,
+        operations: vec![],
+    })
+    .unwrap()
+}
+
+#[test]
+fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() {
+    let mut a = body("a", &[HEAP], &[]);
+    a.counts.allocations = finite(2);
+    let base = report(inferred(vec![a]));
+    let p = || proposal(&base);
+    let pass = root(&p(), finite(2), finite(0));
+    let confirmed = p().confirm(&checked(build(), vec![pass.clone()])).unwrap();
+    assert_eq!(
+        confirmed.proposal().attribute(),
+        "#[bloodlust::contract(effects(), no_copy, budget(allocations = 2), no_block, deterministic)]"
+    );
+    assert_eq!(confirmed.run().as_str(), "checked");
+    assert_eq!(
+        p().confirm(&checked(build(), vec![])).unwrap_err(),
+        ConfirmationError::Missing
+    );
+    let mut other = build();
+    other.profile = Profile::Release;
+    assert!(matches!(
+        p().confirm(&checked(other, vec![pass.clone()])),
+        Err(ConfirmationError::Build(_))
+    ));
+    let other = report(vec![body("a", &[], &[])]);
+    let different = root(&proposal(&other), finite(0), finite(0));
+    assert_eq!(
+        p().confirm(&checked(build(), vec![different])).unwrap_err(),
+        ConfirmationError::Mismatch
+    );
+    assert_eq!(
+        p().confirm(&checked(build(), vec![pass.with_caller(BTreeSet::new())]))
+            .unwrap_err(),
+        ConfirmationError::Mismatch
+    );
+    let failed = root(&p(), finite(2), unknown());
+    assert_eq!(
+        p().confirm(&checked(build(), vec![failed])).unwrap_err(),
+        ConfirmationError::Failed
+    );
+    for count in [unknown(), finite(3)] {
+        let over = root(&p(), count, finite(0));
+        assert_eq!(
+            p().confirm(&checked(build(), vec![over])).unwrap_err(),
+            ConfirmationError::Budget
+        );
+    }
 }
