@@ -211,14 +211,19 @@ fn controls(
         for name in functions(directory, expected) {
             let fates = found.remove(&name).unwrap_or_default();
             if expected == Fate::Escaped {
-                // thread_local! generates two statics. Its drop alone is no evidence of an escape
-                if name == "escaped::thread_local_static" {
-                    assert_eq!(
+                match name.as_str() {
+                    // thread_local! generates two statics. Its drop alone is no evidence of an escape
+                    "escaped::thread_local_static" => assert_eq!(
                         fates.iter().filter(|&&fate| fate == Fate::Escaped).count(),
                         2
-                    );
-                } else {
-                    assert_eq!(fates, [Fate::Escaped], "{name}");
+                    ),
+                    // the constant also exposes the destructor in the object's vtable
+                    "escaped::hidden_const" | "escaped::mixed_object" => {
+                        assert_eq!(fates.len(), 2, "{name}: {fates:?}");
+                        assert!(fates.contains(&Fate::Dropped), "{name}: {fates:?}");
+                        assert!(fates.contains(&Fate::Escaped), "{name}: {fates:?}");
+                    }
+                    _ => assert_eq!(fates, [Fate::Escaped], "{name}"),
                 }
             }
             let is_open = open.contains(&name);
