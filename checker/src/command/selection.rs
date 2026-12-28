@@ -618,7 +618,7 @@ impl SelectedUnit {
             }
         }
 
-        let can_receive_duty = has_user_of_runtime(metadata, node)
+        let can_receive_duty = links_user_of_runtime(metadata, package, node, kind)
             .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
 
         Ok(Self {
@@ -642,10 +642,28 @@ impl SelectedUnit {
     }
 }
 
-/// Returns whether a dependency uses the runtime itself, so that it can create a `Duty`
-fn has_user_of_runtime(metadata: &Metadata, node: &cargo_metadata::Node) -> Option<bool> {
+/// Returns whether Cargo links a crate into the target that uses the runtime itself, so that it can
+/// create a `Duty`
+///
+/// These crates are the normal dependencies and, for a binary, the library of its own package
+fn links_user_of_runtime(
+    metadata: &Metadata,
+    package: &cargo_metadata::Package,
+    node: &cargo_metadata::Node,
+    kind: TargetKind,
+) -> Option<bool> {
     let graph = metadata.resolve.as_ref()?;
-    let mut has_user = false;
+    let links_own_library = kind == TargetKind::Bin
+        && package
+            .targets
+            .iter()
+            .any(|target| TargetSelector::Lib.selects(target));
+    // the library has the same dependencies as the binary, including the runtime itself
+    let mut has_user = links_own_library
+        && matches!(
+            ContractAccess::resolve(metadata, graph, node)?,
+            ContractAccess::Possible
+        );
     for dep in &node.deps {
         let package = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
         let is_linked = dep

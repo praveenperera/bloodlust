@@ -1410,6 +1410,50 @@ fn received_duty_does_not_hide_a_lost_handle() {
     assert_eq!(gap["code"], "BL201");
 }
 
+/// A binary links the library of its package, which no dependency list shows
+#[test]
+fn received_duty_from_the_library_of_the_same_package_is_judged() {
+    let project = Consumer::new("own-library");
+    let root = project.path("app");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let write = |name: &str, body: &str| fs::write(root.join(name), body).unwrap();
+    write(
+        "Cargo.toml",
+        "[workspace]\n[package]\nname='app'\nversion='0.0.1'\nedition='2024'\n\
+        [dependencies]\nbloodlust={path='../consumer'}\n",
+    );
+    write(
+        "src/lib.rs",
+        r#"
+        pub struct Token(bloodlust::linear::Duty);
+        impl Token { pub fn end(self) { self.0.fulfil() } }
+        pub trait Sink { fn take<T>(&self, value: T, end: fn(T)); }
+        pub fn feed(sink: &impl Sink) {
+            sink.take(Token(bloodlust::linear::Duty::new()), Token::end)
+        }
+    "#,
+    );
+    // the binary names neither the token nor a duty
+    let program = |body: &str| {
+        format!(
+            "struct Eat;
+            impl app::Sink for Eat {{ fn take<T>(&self, value: T, end: fn(T)) {{ {body} }} }}
+            fn main() {{ app::feed(&Eat) }}"
+        )
+    };
+    write("src/main.rs", &program("let _ = (value, end);"));
+    reuse::cargo(&root, &["generate-lockfile"]);
+    let selected = ["-p", "app", "--bin", "app"];
+    batch_command(&root, "inventory", &selected, 0);
+    let (result, text) = batch_command(&root, "check", &selected, 1);
+    let losses = result["report"]["obligations"]["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(losses.len(), 1, "{text}");
+    assert_eq!(losses[0]["code"], "BL103", "{text}");
+    assert_eq!(losses[0]["subject"], "bloodlust::linear::Duty");
+}
+
 /// A second runtime supplies a different type to an implementation that accepts every type
 #[test]
 fn received_duty_from_another_runtime_is_never_silent() {

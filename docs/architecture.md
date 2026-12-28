@@ -163,7 +163,7 @@ The driver looks for lost values in the whole crate, in `checker/src/driver/duti
 | Every function of the crate is a start, also one that nothing calls | A loss is a mistake where it is written. A library has callers that the check cannot see |
 | Generic code is visited because of what its arguments can select, never because of what they mention | No type says what a body does. A generic function can create the value itself and hand it to an implementation for every `T`. The driver therefore visits each instance outside of the standard library that has a type or constant argument, and each one of the standard library with an argument from outside. Without such an argument, the library can only select code of its own |
 | The methods of a trait object and the end of an owned one are judged at the coercion, whatever its type is | Nobody who calls the object can see what is behind it |
-| A crate that never names a `Duty` is searched when a dependency uses the runtime, and only a finding becomes a result | The dependency can hand its value to code of the crate |
+| A crate that never names a `Duty` is searched when a dependency uses the runtime, or for a binary the library of its own package, and only a finding becomes a result | Either can hand its value to code of the crate |
 | A state is a function with the moment in which it runs, `Normal` or `Unwinding` | A duty stays silent while the thread unwinds. A caught panic returns to the moment of the caller, and a new thread starts in `Normal` |
 | A drop of a type counts, whatever its value is | The compiler has no proof that a vector is empty. `drain`, `Queue` and destructuring have no such drop |
 | Library code is followed like other code, and raw memory in it is unknown until somebody read the operation | [`library.rs`](../checker/src/driver/duties/library.rs) lists the reviewed ones. The review ends where a closure or a trait method of the caller runs |
@@ -190,7 +190,8 @@ alloc   = 'alloc = "unlimited"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 clauses = "clauses(" [ clause { ", " clause } ] ")"
 clause  = "copies = " u64 | "steps" | "no_block" | "deterministic"
-        | "stack = " u64 | "requires = " text | "ensures = " text
+        | "stack = " u64 | "no_panic" | "no_panic_if_valid"
+        | "requires = " text | "ensures = " text
 text    = normalized expression as a Rust string literal
 u64     = unsuffixed decimal integer literal
 ```

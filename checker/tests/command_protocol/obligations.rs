@@ -442,8 +442,17 @@ fn inventory_and_review_keep_the_request() {
 
 #[test]
 fn the_driver_learns_which_crates_can_receive_a_value() {
-    let received = |name: &str, dependencies: &[(&str, &str)]| {
+    let request = |name: &str, dependencies: &[(&str, &str)], has_library: bool| {
         let mut setup = Setup::new(name);
+        if has_library {
+            setup.metadata["packages"][0]["targets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "name": "frame_demo", "kind": ["lib"], "crate_types": ["lib"],
+                    "src_path": "/work/frame-demo/src/lib.rs", "edition": "2024",
+                }));
+        }
         let mut consumer = PACKAGE_ID.to_owned();
         for (package, kind) in dependencies {
             let kind = (*kind != "normal").then_some(*kind);
@@ -457,6 +466,7 @@ fn the_driver_learns_which_crates_can_receive_a_value() {
         let request = fs::read_to_string(setup.path("request")).unwrap();
         from_str::<Value>(&request).unwrap()["can_receive_duty"].clone()
     };
+    let received = |name: &str, dependencies: &[(&str, &str)]| request(name, dependencies, false);
 
     // each package depends on the one before it
     let no = Value::Null;
@@ -474,6 +484,16 @@ fn the_driver_learns_which_crates_can_receive_a_value() {
     // a build script never shares a value with the crate
     let build = [("jobs", "build"), ("bloodlust", "normal")];
     assert_eq!(received("receive-build", &build), no);
+
+    // Cargo also links the library of the same package, which the dependencies do not list
+    let beside_library =
+        |name: &str, dependencies: &[(&str, &str)]| request(name, dependencies, true);
+    let direct = [("bloodlust", "normal")];
+    assert_eq!(beside_library("receive-own-library", &direct), true);
+    assert_eq!(beside_library("receive-own-hidden", &hidden), true);
+    let other = [("serde", "normal")];
+    assert_eq!(beside_library("receive-own-other", &other), no);
+    assert_eq!(beside_library("receive-own-build", &build), no);
 }
 
 #[test]

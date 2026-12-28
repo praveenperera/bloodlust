@@ -518,7 +518,7 @@ The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how t
 | The same drop while the thread unwinds from a panic | Accepted, because a duty is silent there. After `catch_unwind` and on a new thread, normal paths count again |
 | Moving, returning, storing and lending the value, `mem::replace`, `mem::swap`, `Vec::push`, `Vec::pop`, `VecDeque`, collecting into a `Vec` | Accepted. Whatever `replace` or `pop` returns is judged where it goes |
 | A generic function | Judged for each type and constant that the crate uses it with, also when no type at the call mentions a duty. If the crate never uses it, the result lists it as open |
-| A value that a dependency creates and hands to a type or closure of the crate | Judged like a value of the crate, also when the crate never names a duty |
+| A value that a dependency, or for a binary the library of its package, creates and hands to a type or closure of the crate | Judged like a value of the crate, also when the crate never names a duty |
 | A trait object that a dependency calls with a duty of its own | `BL201`. The dependency could call other objects there |
 | A closure or function that takes the value | Judged where the crate creates it, also when it becomes a `fn` pointer or `dyn Fn` |
 | Library code that moves the value through raw memory and has no review | `BL201` or `BL202`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |

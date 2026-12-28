@@ -14,7 +14,6 @@ Checks for values that must be finished, for code that must not wait or panic, f
 
 **Changes**
 
-
 - `cargo bloodlust check` now works without `--json`. Add `--json result.json` to save a report
 - Repeated counts show the counted place and the loop once. The JSON report keeps every step
 - `check --json` saves every place for each finding and storage exhaustion note. Gaps in counts and step coverage still have examples. Text shows eight, counts the rest and gives the JSON option. Files in your package and workspace come first
