@@ -111,7 +111,7 @@ pub trait Takes<T> {
     fn take(&self, value: T);
 }
 pub trait TakesAny {
-    fn take_any<T>(&self, value: T) {}
+    fn take_any<T>(&self, _value: T) {}
 }
 pub trait Run {
     fn run(&self);
