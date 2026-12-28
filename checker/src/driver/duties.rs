@@ -1326,17 +1326,22 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
                 }
                 Applied::Done
             }
-            Some(Summary::Catches) => {
-                self.invoke(instance, point);
-                Applied::Done
-            }
-            Some(Summary::Spawns) => {
-                self.refuse_start(&key, supplied_closure(instance), point);
-                let started = Point {
-                    passage: Passage::Thread,
-                    ..point.clone()
+            Some(action @ (Summary::Catches | Summary::Spawns)) => {
+                // the two catch_unwind definitions reverse their type parameters
+                let Some(&closure) = inputs.last() else {
+                    self.lose(
+                        LossReason::Unknown(UnknownReason::HandedOver),
+                        key,
+                        point.clone(),
+                    );
+                    return Applied::Done;
                 };
-                self.invoke(instance, &started);
+                let mut started = point.clone();
+                if action == Summary::Spawns {
+                    self.refuse_start(&key, closure, point);
+                    started.passage = Passage::Thread;
+                }
+                self.invoke(closure, &started);
                 Applied::Done
             }
         }
@@ -1377,10 +1382,9 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         });
     }
 
-    /// Runs the closure that an operation takes as its first type argument
-    fn invoke(&mut self, instance: Instance<'tcx>, point: &Point) {
+    /// Runs the closure supplied as a value
+    fn invoke(&mut self, closure: Ty<'tcx>, point: &Point) {
         let tcx = self.walk.tcx;
-        let closure = supplied_closure(instance);
         let method = tcx
             .lang_items()
             .fn_once_trait()
@@ -1473,17 +1477,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
 enum Applied {
     Visit(Trust),
     Done,
-}
-
-/// Returns the closure of an operation that takes it as its first type argument
-///
-/// Lifetimes come first in the list of arguments, so its position there varies
-fn supplied_closure(instance: Instance<'_>) -> Ty<'_> {
-    instance
-        .args
-        .types()
-        .next()
-        .expect("every operation of this kind takes a closure")
 }
 
 /// Change of the type behind one pointer, such as `Local` to `dyn Trait` in `Arc<Local>`

@@ -22,9 +22,9 @@ pub enum Summary {
     Escapes(Escape),
     /// It can make a collection forget what is inside, through a reference to the collection
     Forgets,
-    /// It runs its first type argument on a new thread, or drops it when no thread can start
+    /// It runs its last value argument on a new thread, or drops it when no thread can start
     Spawns,
-    /// It runs its first type argument on this thread and returns the result or the panic
+    /// It runs its last value argument on this thread and returns the result or the panic
     Catches,
     /// It returns the result of a finished thread
     Joins,
@@ -260,6 +260,24 @@ pub const SUMMARIES: &[(&str, Summary)] = &[
 pub fn unbound_paths(tcx: rustc_middle::ty::TyCtxt<'_>) -> Vec<&'static str> {
     let book = super::super::rules::RuleBook::new(tcx);
     let keys = super::super::rules::definitions(&book)
+        .inspect(|(id, key)| {
+            let expected = match summary(tcx, *id, key, |_| false) {
+                Some(Summary::Spawns | Summary::Catches) => "F",
+                Some(Summary::Joins) => "T",
+                _ => return,
+            };
+            let signature = tcx.fn_sig(*id).skip_binder().skip_binder();
+            let last = *signature.inputs().last().unwrap();
+            let ty = if expected == "T" {
+                let rustc_middle::ty::Adt(_, args) = *last.kind() else {
+                    panic!("{key}")
+                };
+                args.types().next().unwrap()
+            } else {
+                last
+            };
+            assert_eq!(ty.to_string(), expected, "{key}");
+        })
         .map(|(_, key)| key)
         .collect::<std::collections::HashSet<_>>();
 
