@@ -542,6 +542,8 @@ The request and reports for one run stay under `TMPDIR`. If interrupted, the com
 
 ## Dependency cache
 
+`check` and the source check in `build` can share a cache. When `build` selects a workspace library that `check` used only as a dependency, Bloodlust rebuilds that library to get its own report.
+
 The first run checks dependencies and builds host tools. Later runs can reuse them, including when you edit the selected target. For that target, rustc can reuse results of compiler queries. Bloodlust checks every contract again and writes a new report. A second check of the same selection waits for the first. Both have their own report and timeout.
 
 The default directory is `$XDG_CACHE_HOME/bloodlust`, or `$HOME/.cache/bloodlust` when `XDG_CACHE_HOME` is unset. Set `BLOODLUST_CACHE_DIR` to choose a dedicated directory. Keep it outside your project and private to your account. It holds executable code. Only use it with projects you trust.

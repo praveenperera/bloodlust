@@ -220,6 +220,54 @@ fn check_agent_status(consumer: &Consumer, profile: Profile, status: i32) -> Str
     stderr
 }
 
+#[test]
+fn check_and_build_share_a_cache_when_a_dependency_becomes_selected() {
+    for order in [["check", "build"], ["build", "check"]] {
+        let consumer = Consumer::new("cache-selection");
+        let inventory: Value =
+            serde_json::from_slice(&fs::read(consumer.fixtures().join(EXPECT)).unwrap()).unwrap();
+        consumer.write("agent.json", &inventory["targets"][0].to_string());
+        for step in order.into_iter().cycle().take(4) {
+            if step == "check" {
+                let checked = consumer
+                    .command()
+                    .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+                    .args([
+                        "check",
+                        "-p",
+                        "packet-agent",
+                        "--bin",
+                        "packet-agent",
+                        "--release",
+                    ])
+                    .arg("--manifest-path")
+                    .arg(consumer.fixtures().join("Cargo.toml"))
+                    .arg("--expect")
+                    .arg(consumer.fixtures().join("agent.json"))
+                    .arg("--json")
+                    .arg(consumer.path("check.json"))
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8(checked.stderr).unwrap();
+                assert_eq!(checked.status.code(), Some(0), "{text}");
+                assert!(text.contains("pass (source only) crate::decode"), "{text}");
+                assert!(!text.contains("crate::checksum"), "{text}");
+            } else {
+                let built = Request::agent(Profile::Release, "built.json").run(&consumer);
+                assert_eq!(built.status, Some(0), "{}", built.stderr);
+                assert_eq!(
+                    built.root("packet-codec", "crate::checksum").0,
+                    Judgment::Pass
+                );
+                assert_eq!(
+                    built.root("packet-agent", "crate::decode").0,
+                    Judgment::Pass
+                );
+            }
+        }
+    }
+}
+
 /// The application and its library hold with optimization, and have no bound without it
 fn limits_that_hold(profile: Profile) -> Vec<Control> {
     let consumer = Consumer::new("stack-holds");

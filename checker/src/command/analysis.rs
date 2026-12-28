@@ -379,7 +379,7 @@ impl CargoBuild {
             is_explicit,
         } = self;
         let messages_path = run.path("messages.jsonl");
-        let cache = match Build::acquire(&command, toolchain, run, deadline, plan.sources.key) {
+        let cache = match Build::acquire(&command, toolchain, run, deadline, plan) {
             Ok(build) => Some(build),
             Err(Refused::Unavailable(error)) => {
                 super::print_error(&format!(
@@ -637,10 +637,10 @@ fn requested(
     if plan.units.iter().any(|unit| is_selected(unit, artifact)) {
         return Ok(true);
     }
-    let refused = plan
-        .refused
-        .iter()
-        .find(|refused| is_artifact_of(&refused.package_id, &refused.cargo_target, artifact));
+    let refused = plan.refused.iter().find(|refused| {
+        refused.package_id == artifact.package_id
+            && super::selection::same_target(&refused.cargo_target, &artifact.target)
+    });
     if let Some(refused) = refused {
         return Err(AnalysisError::Refused(refused.reason.clone()));
     }
@@ -667,20 +667,7 @@ fn requested(
 }
 
 fn is_selected(unit: &SelectedUnit, artifact: &Artifact) -> bool {
-    is_artifact_of(&unit.package_id, &unit.cargo_target, artifact)
-}
-
-fn is_artifact_of(
-    package: &PackageId,
-    expected: &cargo_metadata::Target,
-    artifact: &Artifact,
-) -> bool {
-    let target = &artifact.target;
-
-    artifact.package_id == *package
-        && target.name == expected.name
-        && target.kind == expected.kind
-        && target.src_path == expected.src_path
+    unit.matches(&artifact.package_id, &artifact.target)
 }
 
 fn verify_identity(expected: &BuildIdentity, found: &BuildIdentity) -> Result<(), AnalysisError> {
