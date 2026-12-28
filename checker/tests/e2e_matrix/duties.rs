@@ -227,19 +227,14 @@ fn controls(
         for name in functions(directory, expected) {
             let fates = found.remove(&name).unwrap_or_default();
             if expected == Fate::Escaped {
-                match name.as_str() {
-                    // thread_local! generates two statics. Its drop alone is no evidence of an escape
-                    "escaped::thread_local_static" => assert_eq!(
+                // thread_local! generates two statics. Its drop alone is no evidence of an escape
+                if name == "escaped::thread_local_static" {
+                    assert_eq!(
                         fates.iter().filter(|&&fate| fate == Fate::Escaped).count(),
                         2
-                    ),
-                    // the constant also exposes the destructor in the object's vtable
-                    "escaped::hidden_const" | "escaped::mixed_object" => {
-                        assert_eq!(fates.len(), 2, "{name}: {fates:?}");
-                        assert!(fates.contains(&Fate::Dropped), "{name}: {fates:?}");
-                        assert!(fates.contains(&Fate::Escaped), "{name}: {fates:?}");
-                    }
-                    _ => assert_eq!(fates, [Fate::Escaped], "{name}"),
+                    );
+                } else {
+                    assert_eq!(fates, [Fate::Escaped], "{name}");
                 }
             }
             let is_open = open.contains(&name);
@@ -1101,7 +1096,7 @@ fn raw_writes_reach_the_outermost_union() {
 }
 
 #[test]
-fn constant_trait_object_keeps_an_owner_and_exposes_its_destructor() {
+fn a_constant_lends_a_trait_object_without_dropping_its_owner() {
     let project = Consumer::new("constant-object");
     project.write(
         "static-matrix/duties/src/lib.rs",
@@ -1112,16 +1107,36 @@ fn constant_trait_object_keeps_an_owner_and_exposes_its_destructor() {
     let findings = checked.result["report"]["obligations"]["findings"]
         .as_array()
         .unwrap();
-    assert_eq!(findings.len(), 2, "{}", checked.stderr);
-    for finding in findings {
-        assert_eq!(finding["function"], "matrix_duties::OBJECT");
-    }
-    assert!(findings.iter().any(|loss| fate(loss) == Fate::Escaped));
-    assert!(findings.iter().any(|loss| fate(loss) == Fate::Dropped));
+    assert_eq!(findings.len(), 1, "{}", checked.stderr);
+    assert_eq!(findings[0]["function"], "matrix_duties::OBJECT");
+    assert_eq!(fate(&findings[0]), Fate::Escaped);
 }
 
 #[test]
-fn constants_select_only_the_stored_functions() {
+fn a_constant_raw_trait_pointer_exposes_its_owner() {
+    let project = Consumer::new("constant-raw-object");
+    project.write(
+        "static-matrix/duties/src/lib.rs",
+        "pub const OBJECT: *const dyn std::any::Any = &bl::linear::Duty::new() as *const bl::linear::Duty;",
+    );
+    for profile in [Profile::Dev, Profile::Release] {
+        let checked = project.check(DUTIES, profile);
+        assert_eq!(checked.status, Some(1), "{}", checked.stderr);
+        let findings = checked.result["report"]["obligations"]["findings"]
+            .as_array()
+            .unwrap();
+        assert!(
+            findings.iter().any(|loss| {
+                loss["function"] == "matrix_duties::OBJECT" && fate(loss) == Fate::Escaped
+            }),
+            "{}",
+            checked.stderr
+        );
+    }
+}
+
+#[test]
+fn constants_check_function_pointers_in_both_branches() {
     const ITEMS: &str = r#"
         pub trait Make: Sized { const NEW: Self; }
         impl Make for Up { const NEW: Self = made(); }
@@ -1162,7 +1177,11 @@ fn constants_select_only_the_stored_functions() {
         let source = format!("{ITEMS} {}", item.replace("PICK", selection));
         let used = format!("{source} pub fn chosen() -> {ty} {{ get::<Up>() }}");
         check_findings(&project, &used, &[("lost::<matrix_duties::Up>", "BL103")]);
-        check_findings(&project, &used.replace(" == ", " != "), &[]);
+        check_findings(
+            &project,
+            &used.replace(" == ", " != "),
+            &[("lost::<matrix_duties::Up>", "BL103")],
+        );
         let checked = check_findings(&project, &source, &[]);
         let open = checked.result["report"]["obligations"]["open"]
             .as_array()
@@ -1386,7 +1405,7 @@ fn concrete_contracts_check_calls_and_generic_contracts_also_check_returned_code
 }
 
 #[test]
-fn promoted_callbacks_follow_the_selected_instance() {
+fn promoted_callbacks_include_both_choices() {
     const SOURCE: &str = r#"
         pub trait Make: Sized { const NEW: Self; }
         impl Make for Up { const NEW: Self = made(); }
@@ -1425,6 +1444,7 @@ fn promoted_callbacks_follow_the_selected_instance() {
             ("::method::<", "BL103"),
             ("::used::<", "BL103"),
             ("::chosen::<", "BL103"),
+            ("::skipped::<", "BL103"),
         ],
     );
     let open = checked.result["report"]["obligations"]["open"]
@@ -1557,7 +1577,7 @@ fn accepts_initializer(name: &str, source: &str) {
 }
 
 #[test]
-fn plain_constants_need_no_value_or_function_pointer() {
+fn an_open_plain_constant_needs_no_evaluation() {
     accepts_initializer(
         "constant-plain",
         r#"
@@ -1566,6 +1586,17 @@ fn plain_constants_need_no_value_or_function_pointer() {
             pub const FAIL: () = panic!("no layout");
             pub fn check() { Self::FAIL }
         }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+    );
+}
+
+#[test]
+fn a_discarded_function_pointer_counts_in_a_plain_constant() {
+    let project = Consumer::new("discarded-pointer");
+    check_losses(
+        &project,
+        r#"
         pub trait Make: Sized { const NEW: Self; }
         impl Make for Up { const NEW: Self = made(); }
         fn lost<T: Make>() { std::mem::forget(T::NEW) }
@@ -1576,6 +1607,13 @@ fn plain_constants_need_no_value_or_function_pointer() {
             };
         }
     "#,
+        &[("::lost::<matrix_duties::Up>", "BL103")],
+    );
+    let output = build_library(&project.fixtures(), DUTIES.package, Profile::Dev);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -1662,7 +1700,7 @@ fn unused_constants_expose_tables_erased_pointers_and_calls() {
 }
 
 #[test]
-fn only_a_use_selects_the_associated_function_pointer() {
+fn associated_constants_check_both_function_pointers_with_or_without_a_use() {
     const SOURCE: &str = r#"
         pub trait Make: Sized { const NEW: Self; }
         impl Make for Up { const NEW: Self = made(); }
@@ -1677,18 +1715,10 @@ fn only_a_use_selects_the_associated_function_pointer() {
         SOURCE,
         &[("::chosen::<", "BL103"), ("::other::<", "BL103")],
     );
-    let checked = check_findings(
+    check_losses(
         &project,
         &format!("{SOURCE} pub fn selected() -> fn() {{ Up::RUN }}"),
-        &[("::chosen::<", "BL103")],
-    );
-    // the other generic function still has no concrete caller
-    assert_eq!(
-        checked.result["report"]["obligations"]["open"],
-        serde_json::json!([{
-            "function": "matrix_duties::other",
-            "operations": ["call of core::mem::forget::<T>", "constant <T as Make>::NEW of type T"]
-        }])
+        &[("::chosen::<", "BL103"), ("::other::<", "BL103")],
     );
 }
 
@@ -1854,5 +1884,96 @@ fn unused_tables_follow_the_dependency_instance() {
             "matrix_helper::lost::<matrix_duties::Up>",
             "drop of matrix_duties::Up"
         ])
+    );
+}
+
+#[test]
+fn an_opaque_reference_can_carry_a_function_address() {
+    let project = Consumer::new("opaque-reference");
+    check_losses(
+        &project,
+        r#"
+        pub trait Make: Sized { const NEW: Self; }
+        impl Make for Up { const NEW: Self = made(); }
+        fn lost<T: Make>() { std::mem::forget(T::NEW) }
+        #[repr(C)]
+        pub struct Opaque { private: [u8; 0] }
+        pub struct Callback(&'static Opaque);
+        impl Callback {
+            pub const LOSE: Self = Self(unsafe { &*(lost::<Up> as fn() as *const Opaque) });
+            pub fn run(&self) {
+                let f: fn() = unsafe { std::mem::transmute(self.0) };
+                f()
+            }
+        }
+        pub fn run() { Callback::LOSE.run() }
+        "#,
+        &[("::lost::<matrix_duties::Up>", "BL103")],
+    );
+    let output = build_library(&project.fixtures(), DUTIES.package, Profile::Dev);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn unused_trait_constants_can_name_a_dependency_callback() {
+    let project = Consumer::new("dependency-callback");
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        pub trait Act { const RUN: fn(); }
+        pub struct Host;
+        fn quiet() {}
+        impl Act for Host { const RUN: fn() = quiet; }
+    "#,
+    );
+    check_losses(
+        &project,
+        r#"
+        pub struct Holder;
+        impl Holder { pub const RUN: fn() = <matrix_helper::Host as matrix_helper::Act>::RUN; }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+    let output = build_library(&project.fixtures(), DUTIES.package, Profile::Dev);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const UNSUPPORTED_HOST: &str = r#"
+    pub trait Tr { const TABLE: [fn(); 1]; }
+    pub struct Host;
+    impl Tr for Host { const TABLE: [fn(); 1] = panic!("unsupported host"); }
+    pub fn end(u: Up) { u.abort() }
+"#;
+
+#[test]
+fn an_unused_callback_does_not_evaluate_its_promotion() {
+    accepts_initializer(
+        "unused-callback",
+        &format!(
+            "{UNSUPPORTED_HOST}
+            fn get<T: Tr>() -> &'static [fn(); 1] {{ &T::TABLE }}
+            impl Host {{ pub const GET: fn() -> &'static [fn(); 1] = get::<Host>; }}"
+        ),
+    );
+}
+
+#[test]
+fn an_uncalled_function_does_not_evaluate_the_trait_constant() {
+    accepts_initializer(
+        "uncalled-constant",
+        &format!(
+            "{UNSUPPORTED_HOST}
+            fn get<T: Tr>() -> [fn(); 1] {{ T::TABLE }}
+            fn never() -> [fn(); 1] {{ get::<Host>() }}"
+        ),
     );
 }

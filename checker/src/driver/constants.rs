@@ -264,25 +264,11 @@ impl<'tcx> Walker<'tcx> {
 }
 
 /// A value of unknown contents may contain a pointer even in a nested field
-fn can_hold_code<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
-    contains_code(tcx, CodeSearch::Contract(env), ty)
-}
-
-/// Before evaluation, even an erased pointer can carry a function address
-pub(in crate::driver) fn may_store_code<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    if ty.is_primitive() || matches!(ty.kind(), ty::FnDef(..)) {
-        return false;
-    }
-    contains_code(tcx, CodeSearch::BeforeEvaluation, ty)
-}
-
-#[derive(Clone, Copy)]
-enum CodeSearch<'tcx> {
-    Contract(TypingEnv<'tcx>),
-    BeforeEvaluation,
-}
-
-fn contains_code<'tcx>(tcx: TyCtxt<'tcx>, search: CodeSearch<'tcx>, ty: Ty<'tcx>) -> bool {
+pub(in crate::driver) fn can_hold_code<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    ty: Ty<'tcx>,
+) -> bool {
     let mut pending = vec![ty];
     let mut seen = HashSet::new();
     while let Some(ty) = pending.pop() {
@@ -293,30 +279,16 @@ fn contains_code<'tcx>(tcx: TyCtxt<'tcx>, search: CodeSearch<'tcx>, ty: Ty<'tcx>
             return true;
         }
         match *ty.kind() {
-            ty::RawPtr(..) | ty::Closure(..) | ty::Pat(..)
-                if matches!(search, CodeSearch::BeforeEvaluation) =>
-            {
-                return true;
-            }
             ty::Adt(adt, args) => {
-                if adt.is_union() && matches!(search, CodeSearch::BeforeEvaluation) {
-                    return true;
-                }
                 // the element type of an erased buffer may survive only in a marker
                 if adt.is_phantom_data() {
                     pending.push(args.type_at(0));
                 }
                 for field in adt.all_fields() {
-                    let field = field.ty(tcx, args);
-                    match search {
-                        CodeSearch::BeforeEvaluation => pending.push(field.skip_norm_wip()),
-                        CodeSearch::Contract(env) => {
-                            let Ok(ty) = tcx.try_normalize_erasing_regions(env, field) else {
-                                return true;
-                            };
-                            pending.push(ty);
-                        }
-                    }
+                    let Ok(ty) = tcx.try_normalize_erasing_regions(env, field.ty(tcx, args)) else {
+                        return true;
+                    };
+                    pending.push(ty);
                 }
             }
             ty::Tuple(types) => pending.extend(types.iter()),
