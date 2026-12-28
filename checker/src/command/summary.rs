@@ -726,10 +726,21 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         ..
     } = root.bounds()
     {
+        let mut cycles = Vec::new();
         if let Some(counts) = returns {
-            write_count(out, "allocation requests on return", &counts.allocations)?;
-            write_count(out, "logical copies on return", &counts.copies)?;
-            write_count(out, "relocations on return", &counts.relocations)?;
+            write_count(
+                out,
+                &mut cycles,
+                "allocation requests on return",
+                &counts.allocations,
+            )?;
+            write_count(out, &mut cycles, "logical copies on return", &counts.copies)?;
+            write_count(
+                out,
+                &mut cycles,
+                "relocations on return",
+                &counts.relocations,
+            )?;
             if let AllocationPolicy::Limited(limits) = root.declared().allocation
                 && let Some(limit) = limits.allocations()
             {
@@ -751,15 +762,22 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
         }
         write_count(
             out,
+            &mut cycles,
             "allocation requests including unwind and unfinished calls",
             &prefixes.allocations,
         )?;
         write_count(
             out,
+            &mut cycles,
             "logical copies on all paths (independent of machine traffic)",
             &prefixes.copies,
         )?;
-        write_count(out, "relocations on all paths", &prefixes.relocations)?;
+        write_count(
+            out,
+            &mut cycles,
+            "relocations on all paths",
+            &prefixes.relocations,
+        )?;
         let copied = root.limit_places().copies.as_ref();
         if let Some(limit) = root.declared().copies {
             let unit = if limit == 1 {
@@ -875,14 +893,64 @@ fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     Ok(())
 }
 
-fn write_count(out: &mut String, label: &str, count: &Count) -> fmt::Result {
+#[derive(PartialEq, Eq)]
+struct CycleNote<'a> {
+    recursive: bool,
+    counted: Option<&'a Position>,
+    other: Option<&'a SourceLocation>,
+}
+
+impl<'a> CycleNote<'a> {
+    fn new(recursive: bool, cycle: &'a [Position]) -> Self {
+        // the walk starts at the transfer that can add work, not necessarily the loop header
+        let counted = cycle.first();
+        let site = counted.and_then(|point| point.site.as_ref());
+        let mut locations = cycle.iter().filter_map(|point| point.site.as_ref());
+        let other = if recursive {
+            locations.find(|&next| Some(next) != site)
+        } else {
+            locations
+                .filter(|next| site.is_none_or(|start| start.file == next.file))
+                .min_by_key(|next| (next.line, next.column))
+                .filter(|&next| Some(next) != site)
+        };
+        Self {
+            recursive,
+            counted,
+            other,
+        }
+    }
+}
+
+fn write_count<'a>(
+    out: &mut String,
+    cycles: &mut Vec<CycleNote<'a>>,
+    label: &str,
+    count: &'a Count,
+) -> fmt::Result {
     write!(out, "  {label}: ")?;
     match count {
         Count::Finite { maximum } => writeln!(out, "at most {maximum}"),
         Count::Repeated { recursive, cycle } => {
             let kind = if *recursive { "recursion" } else { "loop" };
-            writeln!(out, "no bound, {kind}")?;
-            write_path(out, cycle)
+            let note = CycleNote::new(*recursive, cycle);
+            if let Some(index) = cycles.iter().position(|seen| *seen == note) {
+                return writeln!(out, "no bound, {kind} {}", index + 1);
+            }
+            writeln!(out, "no bound, {kind} {}", cycles.len() + 1)?;
+            write!(out, "    counted")?;
+            match note.counted {
+                Some(Position {
+                    site: Some(site), ..
+                }) => write!(out, "{}", position(site))?,
+                Some(point) => write!(out, " in {} (generated code)", point.function)?,
+                None => write!(out, " at an unknown location")?,
+            }
+            if let Some(other) = note.other {
+                write!(out, ", {kind} also{}", position(other))?;
+            }
+            cycles.push(note);
+            writeln!(out, " (full path in `--json`)")
         }
         Count::Unknown { reason, at } => {
             writeln!(out, "unknown ({})", wire_name(reason))?;

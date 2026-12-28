@@ -3113,3 +3113,43 @@ fn messages_follow_the_color_settings_of_cargo() {
 
 #[path = "command_protocol/obligations.rs"]
 mod obligations;
+
+#[test]
+fn a_repeated_copy_shows_the_loop_once_and_keeps_every_step_in_json() {
+    let mut setup = Setup::new("repeated-copy");
+    fail_draw(
+        &mut setup.report,
+        "BL102",
+        json!({"kind":"potential-allocation"}),
+        json!({"effects":[], "may_allocate":true, "may_wait": false, "may_vary": false, "unknowns":[]}),
+    );
+    let point = |line| json!({"function":"crate::draw","site":{"file":"src/main.rs","line":line,"column":17}});
+    let cycle = json!([point(13), point(15), point(10), point(11), point(13)]);
+    let repeated = json!({"kind":"repeated", "recursive":false, "cycle":cycle});
+    let counts = json!({"allocations":repeated,"copies":repeated,"relocations":{"kind":"finite","maximum":0}});
+    let bounds =
+        json!({"kind":"checked","prefixes":counts,"returns":counts,"steps":null,"operations":[]});
+    setup.report["roots"][0]["bounds"] = bounds.clone();
+    let outcome = setup.check();
+    outcome.complete(1);
+    let saved: Value = from_str(&outcome.result).unwrap();
+    assert_eq!(saved["report"]["roots"][0]["bounds"], bounds);
+    let lines = outcome
+        .stderr
+        .split_once("  allocation requests on return:")
+        .unwrap()
+        .1;
+    let (counts, _) = lines.split_once("pass crate::").unwrap();
+    assert_eq!(
+        counts,
+        concat!(
+            " no bound, loop 1\n",
+            "    counted at src/main.rs:13:17, loop also at src/main.rs:10:17 (full path in `--json`)\n",
+            "  logical copies on return: no bound, loop 1\n",
+            "  relocations on return: at most 0\n",
+            "  allocation requests including unwind and unfinished calls: no bound, loop 1\n",
+            "  logical copies on all paths (independent of machine traffic): no bound, loop 1\n",
+            "  relocations on all paths: at most 0\n",
+        )
+    );
+}
