@@ -5,7 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     num::NonZeroU64,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -112,6 +112,26 @@ pub(super) struct BuildArguments {
     pub(super) timeout: Duration,
     pub(super) expect: PathBuf,
     pub(super) json: PathBuf,
+}
+
+impl BuildArguments {
+    /// Finds the option that names the file where the program has to go
+    ///
+    /// Only Cargo knows that place, so this check cannot be part of the parsing
+    pub(super) fn replaced_by_program(&self, program: &Path) -> Option<&'static str> {
+        if entry(&self.json) == entry(program) {
+            return Some(Flag::Json.name());
+        }
+        let inputs = [
+            (Flag::Expect, &self.expect),
+            (Flag::ManifestPath, &self.manifest_path),
+        ];
+
+        inputs
+            .into_iter()
+            .find(|(_, input)| is_same_entry(program, input))
+            .map(|(flag, _)| flag.name())
+    }
 }
 
 /// Arguments of `verify`
@@ -673,19 +693,31 @@ fn split_inline_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
 }
 
 /// Returns whether replacing the directory entry `output` would replace `input`
-///
-/// The result file is renamed into place, which replaces a link instead of following it
 fn is_same_entry(output: &Path, input: &Path) -> bool {
-    let entry = |path: &Path| {
-        let path = std::path::absolute(path).ok()?;
-        let parent = path.parent()?;
-        let parent = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
-
-        Some(parent.join(path.file_name()?))
-    };
     let output = entry(output);
 
     output.is_some() && (output == entry(input) || output == input.canonicalize().ok())
+}
+
+/// Finds the directory entry that a file with this path takes
+///
+/// Files are renamed into place, which replaces a link instead of following it
+fn entry(path: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    let mut directory = PathBuf::new();
+    for component in path.parent()?.components() {
+        if component == Component::ParentDir {
+            directory.pop();
+            continue;
+        }
+        directory.push(component);
+        // a directory that is created later is no link, so its name already is the real one
+        if let Ok(real) = directory.canonicalize() {
+            directory = real;
+        }
+    }
+
+    Some(directory.join(path.file_name()?))
 }
 
 fn lossy(value: &OsStr) -> String {

@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -21,13 +22,14 @@ use crate::{
 };
 
 /// Every sequence with its name
-pub const JOBS: [(&str, Sequence); 6] = [
+pub const JOBS: [(&str, Sequence); 7] = [
     ("limits that hold", limits_that_hold),
     ("limits without a pass", limits_without_a_pass),
     ("another build than the judged one", other_builds),
     ("contracts that changed", changed_contracts),
     ("libraries with one name", libraries_with_one_name),
     ("ordinary builds next to it", ordinary_builds),
+    ("files at one place", files_at_one_place),
 ];
 
 const CODEC: &str = "packet-codec/src/lib.rs";
@@ -462,10 +464,6 @@ fn changed_contracts(profile: Profile) -> Vec<Control> {
             "BL302: crate::twins::twin#1 has",
         ],
     );
-    eprintln!(
-        "TWIN {}",
-        Request::agent(profile, "result.json").run(&consumer).stderr
-    );
 
     // a file for the application alone leaves out the contract of the library
     let reviewed: Value =
@@ -650,5 +648,70 @@ fn ordinary_builds(profile: Profile) -> Vec<Control> {
         control(profile, "ordinary build stays fresh"),
         control(profile, "program of an ordinary build"),
         control(profile, "coverage build"),
+    ]
+}
+
+/// The program, the result and the reviewed contracts each need a file of their own
+fn files_at_one_place(profile: Profile) -> Vec<Control> {
+    let consumer = Consumer::new("stack-places");
+    let directory = format!("consumer/fixtures/target/bloodlust/{}", profile.directory());
+    let program = consumer.path(&directory).join("packet-agent");
+    let refused = |request: Request<'_>, option: &str| {
+        let built = request.run(&consumer);
+        assert_eq!(built.status, Some(2), "{}", built.stderr);
+        assert!(!built.stderr.contains("result: "), "{}", built.stderr);
+        let expected = format!("`{option}` names the file of the judged program");
+        assert!(built.stderr.contains(&expected), "{}", built.stderr);
+    };
+
+    // the directory does not exist before the first build
+    let plain = format!("{directory}/packet-agent");
+    let around = format!("consumer/fixtures/absent/../../../{directory}/./packet-agent");
+    for json in [&plain, &around] {
+        refused(Request::agent(profile, json), "--json");
+        assert!(fs::read(&program).unwrap().starts_with(b"{"), "no program");
+        fs::remove_file(&program).unwrap();
+        fs::remove_dir(program.parent().unwrap()).unwrap();
+    }
+
+    let built = Request::agent(profile, "result.json").run(&consumer);
+    built.report();
+    symlink(program.parent().unwrap(), consumer.path("linked")).unwrap();
+    refused(Request::agent(profile, "linked/packet-agent"), "--json");
+    assert!(
+        fs::read(&program).unwrap().starts_with(b"{"),
+        "the older program looks like the result of the refused run"
+    );
+
+    // the reviewed contracts must survive, whatever they are called
+    let reviewed = fs::read(consumer.fixtures().join(EXPECT)).unwrap();
+    fs::write(&program, &reviewed).unwrap();
+    let expect = format!("target/bloodlust/{}/packet-agent", profile.directory());
+    let request = Request {
+        expect: &expect,
+        ..Request::agent(profile, "reviewed.json")
+    };
+    let result = request.run(&consumer);
+    assert_eq!(result.status, Some(2), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("`--expect` names the file of the judged program"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(fs::read(&program).unwrap(), reviewed);
+
+    // a link to the program is replaced and not followed
+    symlink(&program, consumer.path("link.json")).unwrap();
+    let built = Request::agent(profile, "link.json").run(&consumer);
+    built.report();
+    let (status, stderr) = verify(&consumer, &built.program, &built.json);
+    assert_eq!(status, built.status, "{stderr}");
+
+    vec![
+        control(profile, "result at the place of the program"),
+        control(profile, "reviewed contracts at the place of the program"),
+        control(profile, "result that was a link to the program"),
     ]
 }

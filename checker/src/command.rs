@@ -177,6 +177,14 @@ pub enum CommandError {
     /// The build produced no trustworthy evidence
     #[error(transparent)]
     Analysis(#[from] AnalysisError),
+    /// The judged program and another file of the run would have one place
+    #[error("`{option}` names the file of the judged program, `{}`. Use another path", path.display())]
+    ProgramReplacesFile {
+        /// Option with the same path
+        option: &'static str,
+        /// Where the program goes
+        path: PathBuf,
+    },
     /// The executable has nothing that `build` can judge
     #[error(
         "no function in {0} has a stack limit. Add `budget(stack = <bytes>)` to a contract, or use `cargo build`"

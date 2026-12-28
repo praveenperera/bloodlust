@@ -236,7 +236,7 @@ The file can list targets of other executables too. If one with a stack limit is
 
 **What it leaves out.** All other clauses. The analysis of `check` needs its own compiler settings, which would change the shipped code. Run both commands.
 
-**Where the files go.** The program is written to `bloodlust/<profile>/<name>` in the target directory of the project, with `debug` for the dev profile. Everything else stays in the [private cache](#dependency-cache), so your next `cargo build` compiles nothing again. An older program at this place is removed before the build starts. A new one appears after every complete judgment, also when a limit does not hold, so you can inspect it. Separate debug files of `split-debuginfo` are not copied.
+**Where the files go.** The program is written to `bloodlust/<profile>/<name>` in the target directory of the project, with `debug` for the dev profile. If `--json`, `--expect` or `--manifest-path` names that file, the command refuses to run. Everything else stays in the [private cache](#dependency-cache), so your next `cargo build` compiles nothing again. An older program at this place is removed before the build starts. A new one appears after every complete judgment, also when a limit does not hold, so you can inspect it. Separate debug files of `split-debuginfo` are not copied.
 
 A limit that does not hold is a **`FAIL`** with `BL109`. It means that the bound is larger than the limit. No call has to reach the bound, so this is no proven overrun. An `UNKNOWN` with `BL201` means that there is no bound, for the reason and at the end of the call path that it shows. Both give status 1. Without optimization, most functions have no bound. Use `--release`.
 
@@ -563,6 +563,7 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 | `cannot prepare the dependency cache` | Set `BLOODLUST_CACHE_DIR` to a directory that you can write to, or unset it. Another check of the same target can also hold the cache for longer than `--timeout` |
 | `editable dependencies are checked again each time` | See [Editable build scripts](#editable-build-scripts) |
 | `cannot judge a stack limit with` | The option adds code that does not ship, or leaves code generation to the linker. Remove it for `build` |
+| `names the file of the judged program` | Give `--json`, `--expect` or `--manifest-path` another path than the program that `build` writes |
 | `no function in ... has a stack limit` | Add `budget(stack = n)` to a function of this program, or use `cargo build` |
 | `the executable changed after the build` | The report belongs to another file. Take both from the same run of `build` |
 | `BL301` for a contract that still exists | Check that no `cfg`, feature or profile excludes it from this build |

@@ -94,6 +94,9 @@ fn judge(arguments: &BuildArguments) -> Result<BuildReport, CommandError> {
     let toolchain = Toolchain::discover(&run, deadline, None)?;
     let plan = ExecutablePlan::resolve(arguments, &toolchain, &run, deadline)?;
     let path = destination(&plan.target_directory, arguments);
+    if let Some(option) = arguments.replaced_by_program(&path) {
+        return Err(CommandError::ProgramReplacesFile { option, path });
+    }
     // an earlier program must not look like the result of a run that fails
     output::discard(&path).map_err(write_error(&path))?;
 
