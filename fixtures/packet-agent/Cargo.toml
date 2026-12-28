@@ -1,0 +1,12 @@
+[package]
+name = "packet-agent"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bloodlust = { path = "../.." }
+packet-codec = { path = "../packet-codec" }
+
+[lints]
+workspace = true
