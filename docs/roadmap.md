@@ -2,7 +2,7 @@
 
 Bloodlust brings strengths of the [Blood](https://github.com/anomalyco/blood) programming language to Rust: a function says what it may do and how much, and the claim is checked. The aim is to catch costly mistakes that hide several calls away or arrive with a later edit.
 
-**New features pause after 0.4.** What follows for 0.5 to 0.7 is a list of ideas in order of value, without dates. Whether they are built is open. Nothing here is available before its release is in the [changelog](../CHANGELOG.md).
+**Work after 0.4 has no dates.** First come results for functions without a contract, contracts suggested from them, and rejecting a change that loses a result you chose to keep. The other entries for 0.5 to 0.7 are ideas that wait until a real project needs them. Nothing here is available before its release is in the [changelog](../CHANGELOG.md).
 
 | Version | What it adds |
 |---|---|
