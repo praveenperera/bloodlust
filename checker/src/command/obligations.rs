@@ -123,7 +123,7 @@ pub(super) fn write(out: &mut String, result: &Obligations) -> fmt::Result {
         let operations = open.operations.iter().cloned().collect::<Vec<_>>();
         writeln!(
             out,
-            "  note: {} is generic and leaves this to its caller: {}. Nothing in this crate uses it with such a value",
+            "  note: {} is generic and leaves this to its caller: {}. The checker found no use with such a value in this crate",
             open.function,
             operations.join(", ")
         )?;

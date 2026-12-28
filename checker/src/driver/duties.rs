@@ -15,7 +15,10 @@ pub(super) mod library;
 #[path = "duties/types.rs"]
 mod types;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+};
 
 use bloodlust_checker::{
     graph::{
@@ -304,8 +307,8 @@ impl<'tcx> DutyWalk<'tcx> {
         let tcx = self.tcx;
         let def_id = id.to_def_id();
         let kind = tcx.def_kind(def_id);
-        // a constructor only stores its arguments, and everything else with a body can do more
-        if matches!(kind, DefKind::Ctor(..)) {
+        // constructors only store their inputs, and literal constants have no body
+        if matches!(kind, DefKind::Ctor(..)) || tcx.is_trivial_const(id) {
             return Ok(());
         }
 
@@ -374,6 +377,23 @@ impl<'tcx> DutyWalk<'tcx> {
     fn is_root(&self, instance: Instance<'tcx>) -> bool {
         matches!(instance.def, InstanceKind::Item(id) if self.closed.contains(&id))
     }
+
+    /// Constants have evaluation MIR even when there is no optimized body in the metadata
+    fn code(
+        &self,
+        context: Context,
+        instance: Instance<'tcx>,
+    ) -> Result<Cow<'tcx, Body<'tcx>>, BodyGap<'tcx>> {
+        if let InstanceKind::Item(id) = instance.def
+            && matches!(
+                self.tcx.def_kind(id),
+                DefKind::Const | DefKind::AssocConst | DefKind::AnonConst | DefKind::Static { .. }
+            )
+        {
+            return Ok(Cow::Borrowed(self.tcx.mir_for_ctfe(id)));
+        }
+        self.walker.code(context, instance)
+    }
 }
 
 /// Visit of one body
@@ -426,23 +446,10 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             }
         }
         let code = match self.visit.instance.def {
-            // is_mir_available only covers optimized bodies, not the constant evaluation MIR
-            InstanceKind::Item(id)
-                if id.is_local()
-                    || tcx.is_coroutine(id)
-                    || matches!(
-                        tcx.def_kind(id),
-                        DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
-                    ) =>
-            {
-                Ok(std::borrow::Cow::Borrowed(
-                    tcx.instance_mir(self.visit.instance.def),
-                ))
+            InstanceKind::Item(id) if tcx.is_coroutine(id) => {
+                Ok(Cow::Borrowed(tcx.instance_mir(self.visit.instance.def)))
             }
-            _ => self
-                .walk
-                .walker
-                .code(self.visit.context, self.visit.instance),
+            _ => self.walk.code(self.visit.context, self.visit.instance),
         };
         let Ok(body) = code else {
             // callers only hand over instances with a body
@@ -529,8 +536,25 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
     fn body(&mut self, body: &Body<'tcx>) {
         // rustc records unevaluated operands before promotion and keeps this list even when
         // the read disappears. The initializer can lose an owner even if it returns an integer
-        for constant in body.required_consts.iter().flatten() {
-            self.initializer(constant);
+        if let Some(constants) = &body.required_consts {
+            for constant in constants {
+                self.initializer(constant);
+            }
+        } else if let InstanceKind::Item(id) = self.visit.instance.def {
+            // generated shims have no source initializers of their own
+            let site = self
+                .walk
+                .walker
+                .locate(body.span, Operation::Constant(body.return_ty()));
+            self.lose(
+                LossReason::Unknown(UnknownReason::UnsupportedOperation),
+                format!("missing constants of {}", printed_path(self.walk.tcx, id)),
+                Point {
+                    site,
+                    origin: None,
+                    passage: Passage::Same,
+                },
+            );
         }
         if self.visit.instance.def_id().is_local()
             && body
@@ -938,24 +962,6 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             // a promotion belongs to its enclosing body, whose constants are already on the list
             Const::Unevaluated(..) | Const::Val(..) => return,
         };
-        let tcx = self.walk.tcx;
-        let context = self.visit.context;
-        if self.walk.walker.rules.is_standard(id)
-            && args.is_some_and(|args| {
-                !self.walk.types.selects(id, args)
-                    && !args.types().any(|ty| self.asks_directly(ty, View::Names))
-            })
-        {
-            return;
-        }
-        if let Context::Generic(root, _) = context
-            && args.is_some_and(|args| args.has_non_region_param())
-        {
-            let raw = constant.const_;
-            let ty = self.instantiate(raw.ty()).unwrap_or(raw.ty());
-            self.leave_open(root, format!("constant {raw} of type {ty}"));
-            return;
-        }
         let point = Point {
             site: self
                 .walk
@@ -964,27 +970,14 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
             origin: None,
             passage: Passage::Same,
         };
-        let env = self.walk.walker.env(context);
-        let instance =
-            args.and_then(|args| Instance::try_resolve(tcx, env, id, args).ok().flatten());
-        let Some(instance) = instance.filter(|instance| !instance.args.has_non_region_param())
-        else {
-            return self.lose(
-                LossReason::Unknown(UnknownReason::UnsupportedOperation),
-                format!("constant {}", printed_path(tcx, id)),
-                point,
-            );
+        let callee = match args {
+            Some(args) => self.walk.walker.resolve(self.visit.context, id, args),
+            None => Callee::Unresolved(
+                UnknownReason::UnresolvedGeneric,
+                printed_path(self.walk.tcx, id),
+            ),
         };
-        // rustc stores a literal or a chain of literal aliases as a value instead of a body
-        if self.walk.is_root(instance) || tcx.is_trivial_const(instance.def_id()) {
-            return;
-        }
-        let trust = if self.walk.walker.rules.is_standard(instance.def_id()) {
-            self.visit.trust
-        } else {
-            Trust::Checked
-        };
-        self.transfer(Context::Concrete, instance, trust, &point);
+        self.call(callee, &[], self.visit.trust, &point);
     }
 
     fn constants(
@@ -1321,6 +1314,11 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         trust: Trust,
         point: &Point,
     ) {
+        if let InstanceKind::Item(id) = instance.def
+            && self.walk.tcx.is_trivial_const(id)
+        {
+            return;
+        }
         if let InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) = instance.def
             && self.walk.types.is_seed(ty)
         {
@@ -1361,7 +1359,7 @@ impl<'a, 'tcx> BodyWalk<'a, 'tcx> {
         if self.walk.is_root(instance) || !self.walk.types.concerns(context, env, instance) {
             return;
         }
-        if let Err(gap) = self.walk.walker.code(context, instance) {
+        if let Err(gap) = self.walk.code(context, instance) {
             match gap {
                 // a contract refuses every future, and here only one with a value inside
                 BodyGap::Missing(UnknownReason::Coroutine) if !self.hands(inputs) => {

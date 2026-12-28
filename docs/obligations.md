@@ -248,7 +248,7 @@ fn main() {
 }
 ```
 
-The same holds for trait objects, destructors, constants and functions of a dependency. The checker follows the initializer of each generic constant with the types of the use. This includes trait defaults, constants inside other constants and inline `const` blocks, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
+The same holds for trait objects, destructors, constants and functions of a dependency. When code reads a generic constant, the checker follows its initializer with the types known at that use. This includes trait defaults, constants inside other constants and inline `const` blocks, even when the code ignores the result. If the crate never uses a generic function, the result names it with the calls and drops that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 
@@ -279,6 +279,7 @@ The list uses `bloodlust::linear::Duty` once for all runtime versions. The check
 By the check:
 
 - A process exit and an endless loop
+- The initializer of a generic constant used only in a pattern, such as a match arm or a range bound. The compiler has already replaced the constant with its value
 - A read or copy through a pointer cast to bytes. After a cast to `*const u8` or `*mut u8`, the checker sees only bytes
 - A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work

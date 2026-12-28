@@ -6,6 +6,7 @@ use std::{
 };
 
 use rustc_attr_ir::lang_items::LangItem;
+use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::{CrateNum, DefId};
 
@@ -152,7 +153,17 @@ impl<'tcx> Types<'tcx> {
         {
             return true;
         }
-        if !tcx.def_kind(id).is_fn_like() || tcx.is_closure_like(id) {
+        let kind = tcx.def_kind(id);
+        if matches!(
+            kind,
+            DefKind::Const | DefKind::AssocConst | DefKind::AnonConst
+        ) {
+            let ty = tcx.type_of(id).instantiate(tcx, instance.args);
+            return tcx
+                .try_normalize_erasing_regions(env, ty)
+                .map_or(true, |ty| self.ask(context, env, ty, View::Names));
+        }
+        if !kind.is_fn_like() || tcx.is_closure_like(id) {
             return false;
         }
         let signature = tcx.fn_sig(id).instantiate(tcx, instance.args);

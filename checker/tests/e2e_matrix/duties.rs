@@ -287,6 +287,16 @@ fn functions(directory: &str, fate: Fate) -> Vec<String> {
 
 /// Compares all losses, so an unrelated drop or a second copy cannot hide a missing finding
 fn check_losses(project: &Consumer, source: &str, expected: &[(&str, &str)]) {
+    let checked = check_findings(project, source, expected);
+    assert_eq!(
+        checked.result["report"]["obligations"]["open"],
+        serde_json::json!([]),
+        "{}",
+        checked.stderr
+    );
+}
+
+fn check_findings(project: &Consumer, source: &str, expected: &[(&str, &str)]) -> Checked {
     const DEFINITIONS: &str = r#"
         use bl::linear::Duty;
         pub struct Up(Duty);
@@ -306,12 +316,6 @@ fn check_losses(project: &Consumer, source: &str, expected: &[(&str, &str)]) {
     let status = i32::from(!expected.is_empty());
     assert_eq!(checked.status, Some(status), "{}", checked.stderr);
     let findings = obligations["findings"].as_array().unwrap();
-    assert_eq!(
-        obligations["open"],
-        serde_json::json!([]),
-        "{}",
-        checked.stderr
-    );
     assert_eq!(findings.len(), expected.len(), "{}", checked.stderr);
     for &(name, code) in expected {
         let matches = findings.iter().filter(|loss| {
@@ -319,6 +323,7 @@ fn check_losses(project: &Consumer, source: &str, expected: &[(&str, &str)]) {
         });
         assert_eq!(matches.count(), 1, "{name} {code}\n{}", checked.stderr);
     }
+    checked
 }
 
 #[test]
@@ -514,4 +519,192 @@ fn constant_initializers_follow_the_selected_types() {
     "#,
         &[],
     );
+}
+
+#[test]
+fn constant_and_function_calls_follow_the_same_arguments() {
+    const ITEMS: &str = r#"
+        pub trait Source: Sized { const NEW: Self; }
+        pub struct Ring<T, M, const N: usize>(T, M);
+        impl<T, M: Source, const N: usize> Ring<T, M, N> {
+            pub const LOST: usize = { std::mem::forget(M::NEW); N };
+            pub const fn lost() -> usize { std::mem::forget(M::NEW); N }
+        }
+    "#;
+    let project = Consumer::new("constant-calls");
+    project.write("static-matrix/helper/src/lib.rs", ITEMS);
+    // separate runs keep a concrete call from discharging the notes of a generic one
+    for (params, args) in [
+        ("<T>", "T, Up, 2"),
+        ("<const N: usize>", "(), Up, N"),
+        ("", "(), Up, 1"),
+    ] {
+        let calls = format!(
+            r#"
+            impl Source for Up {{ const NEW: Up = made(); }}
+            pub fn by_const{params}() -> usize {{ Ring::<{args}>::LOST }}
+            pub fn by_fn{params}() -> usize {{ Ring::<{args}>::lost() }}
+        "#
+        );
+        for (module, declarations, findings) in [
+            (
+                "matrix_duties",
+                ITEMS,
+                [(">::LOST", "BL103"), (">::lost", "BL103")],
+            ),
+            (
+                "matrix_helper",
+                "use matrix_helper::*;",
+                [("::by_const", "BL201"), ("::by_fn", "BL201")],
+            ),
+        ] {
+            let checked = check_findings(&project, &format!("{declarations}\n{calls}"), &findings);
+            let mut notes = Vec::new();
+            if module == "matrix_duties" && !params.is_empty() {
+                for name in ["LOST", "lost"] {
+                    notes.push(serde_json::json!({
+                        "function": format!("matrix_duties::Ring::<T, M, N>::{name}"),
+                        "operations": ["call of core::mem::forget::<M>", "constant <M as Source>::NEW of type M"]
+                    }));
+                }
+            }
+            if params == "<T>" {
+                for (caller, name) in [("by_const", "LOST"), ("by_fn", "lost")] {
+                    notes.push(serde_json::json!({
+                        "function": format!("matrix_duties::{caller}"),
+                        "operations": [format!("call of {module}::Ring::<T, matrix_duties::Up, 2>::{name}")]
+                    }));
+                }
+            }
+            assert_eq!(
+                checked.result["report"]["obligations"]["open"],
+                serde_json::json!(notes),
+                "{}",
+                checked.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn constant_results_select_which_dependencies_to_follow() {
+    const DEFAULTS: &str = r#"
+        pub trait Source: Sized {
+            const NEW: Self;
+            const LOST: usize = { std::mem::forget(Self::NEW); 1 };
+        }
+        pub const fn lost<T: Source>() -> usize { std::mem::forget(T::NEW); 1 }
+    "#;
+    const CALLS: &str = r#"
+        impl Source for Up { const NEW: Up = made(); }
+        pub fn by_const() -> usize { Up::LOST }
+        pub fn by_fn() -> usize { lost::<Up>() }
+    "#;
+    let project = Consumer::new("constant-results");
+    project.write("static-matrix/helper/src/lib.rs", DEFAULTS);
+    check_losses(
+        &project,
+        &format!("{DEFAULTS}{CALLS}"),
+        &[("::LOST", "BL103"), ("::lost", "BL103")],
+    );
+    check_losses(
+        &project,
+        &format!("use matrix_helper::*;{CALLS}"),
+        &[("::by_const", "BL201"), ("::by_fn", "BL201")],
+    );
+    project.write(
+        "static-matrix/helper/src/lib.rs",
+        r#"
+        use bl::linear::Duty;
+        pub const OWN: usize = { std::mem::forget(Duty::new()); 1 };
+        pub const fn own() -> usize { std::mem::forget(Duty::new()); 1 }
+        pub const READY: Duty = { std::mem::forget(Duty::new()); Duty::new() };
+        #[inline]
+        pub const fn ready() -> Duty { std::mem::forget(Duty::new()); Duty::new() }
+        pub struct P<const N: usize, M>(M);
+        impl<const N: usize, M> P<N, M> {
+            pub const KEEP: &'static Duty = &Duty::new();
+        }
+    "#,
+    );
+    check_losses(
+        &project,
+        r#"
+        pub fn by_const() -> usize { matrix_helper::OWN }
+        pub fn by_fn() -> usize { matrix_helper::own() }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+    check_losses(
+        &project,
+        r#"
+        pub fn by_const() -> Duty { matrix_helper::READY }
+        pub fn by_fn() -> Duty { matrix_helper::ready() }
+        pub fn borrowed<const N: usize>() -> &'static Duty { matrix_helper::P::<N, Up>::KEEP }
+    "#,
+        &[
+            ("::by_const", "BL201"),
+            ("::by_fn", "BL201"),
+            ("::borrowed", "BL103"),
+        ],
+    );
+}
+
+#[test]
+fn literal_constants_and_const_parameters_leave_no_note() {
+    check_losses(
+        &Consumer::new("constant-literal"),
+        r#"
+        pub struct Ring<T>(Vec<T>);
+        impl<T> Ring<T> {
+            const CAP: usize = 16;
+            pub fn cap(&self) -> usize { Self::CAP }
+        }
+        pub struct Bits<const N: usize>;
+        impl<const N: usize> Bits<N> {
+            const MASK: usize = N - 1;
+            const fn mask_fn() -> usize { N - 1 }
+            pub fn mask(&self) -> usize { Self::MASK }
+            pub fn mask2(&self) -> usize { Self::mask_fn() }
+        }
+        pub fn end(u: Up) { u.abort() }
+    "#,
+        &[],
+    );
+}
+
+#[test]
+fn pattern_constants_leave_no_operand_to_follow() {
+    const ITEMS: &str = r#"
+        pub trait Make: Sized { const NEW: Self; }
+        pub struct G<T>(T);
+        impl<T: Make> G<T> {
+            pub const LOST: usize = { std::mem::forget(T::NEW); 1 };
+        }
+    "#;
+    let project = Consumer::new("constant-pattern");
+    project.write("static-matrix/helper/src/lib.rs", ITEMS);
+    for pattern in ["G::<Up>::LOST", "0..=G::<Up>::LOST"] {
+        let calls = format!(
+            r#"
+            impl Make for Up {{ const NEW: Up = made(); }}
+            pub fn matched(n: usize) -> bool {{ matches!(n, {pattern}) }}
+        "#
+        );
+        let local = check_findings(&project, &format!("{ITEMS}{calls}"), &[]);
+        assert_eq!(
+            local.result["report"]["obligations"]["open"],
+            serde_json::json!([{
+                "function": "matrix_duties::G::<T>::LOST",
+                "operations": ["call of core::mem::forget::<T>", "constant <T as Make>::NEW of type T"]
+            }])
+        );
+        assert!(
+            local
+                .stderr
+                .contains("The checker found no use with such a value")
+        );
+        check_losses(&project, &format!("use matrix_helper::*;{calls}"), &[]);
+    }
 }
