@@ -26,10 +26,10 @@ pub const ENTRY_TABLE_MAGIC: [u8; 8] = *b"BLDLENT1";
 #[serde(try_from = "String", into = "String")]
 pub struct FileDigest(Hash);
 
-/// SHA-256 of everything that the driver knows about the compilation of one crate
+/// SHA-256 of a [`UnitBuild`]
 ///
-/// The entry table in the executable has the same value, so a changed input changes the file even
-/// when the generated code stays the same
+/// The entry table in the executable has the same value, so another build of the crate changes the
+/// file even when the generated code stays the same
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct BuildDigest(Hash);
@@ -151,6 +151,19 @@ fn read_record(path: &Path) -> io::Result<UnitRecord> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitRecord {
+    /// Everything that the entry table identifies
+    pub build: UnitBuild,
+    /// Hash of the linked file, which cannot be inside of that file, absent for a library
+    pub executable: Option<FileDigest>,
+}
+
+/// Identity of one compilation, and the names of the functions in its entry table
+///
+/// The table has no names, only [`UnitBuild::digest`] and addresses. Every fact that gives an
+/// address its meaning belongs here
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitBuild {
     /// Package of the crate
     pub package: PackageName,
     /// Library or executable of that package
@@ -159,8 +172,14 @@ pub struct UnitRecord {
     pub inputs: BuildInputs,
     /// Entries in the order of their slots
     pub entries: Vec<RootPath>,
-    /// Hash of the linked file, absent for a library
-    pub executable: Option<FileDigest>,
+}
+
+impl UnitBuild {
+    /// Hashes all fields, for the driver and for the reader
+    pub fn digest(&self) -> BuildDigest {
+        let text = serde_json::to_vec(self).expect("a struct of strings, numbers and lists");
+        BuildDigest(Sha256::digest(text).into())
+    }
 }
 
 /// Everything that decides which code the compiler and linker produce for one crate
@@ -212,12 +231,4 @@ pub struct LinkedCrate {
     pub name: String,
     /// Strict version hash, which covers its sources, options and own dependencies
     pub hash: String,
-}
-
-impl BuildInputs {
-    /// Hashes all fields
-    pub fn digest(&self) -> BuildDigest {
-        let text = serde_json::to_vec(self).expect("a struct of strings, numbers and lists");
-        BuildDigest(Sha256::digest(text).into())
-    }
 }

@@ -17,7 +17,7 @@ use bloodlust_checker::{
     command::unit::UnitOptions,
     machine::{
         BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
-        MACHINE_REQUEST_ENV, MachineRequest, UnitRecord, UnitRequest,
+        MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
     },
     policy::{CompilerCommit, RootPath, TargetKind},
 };
@@ -170,8 +170,8 @@ struct Keep {
 
 /// Selected crate whose code is being generated
 struct Built {
-    selected: &'static Selected,
-    inputs: BuildInputs,
+    record: &'static Path,
+    unit: UnitBuild,
     /// Path of the linked file, absent for a library
     executable: Option<PathBuf>,
 }
@@ -179,7 +179,7 @@ struct Built {
 impl Built {
     /// Writes the record after the linker is done, because it holds the hash of the executable
     fn record(self) -> Result<(), EntryError> {
-        let Selected { unit, record, .. } = self.selected;
+        let record = self.record;
         let named = |path: &Path| {
             let path = path.to_owned();
             move |source| EntryError::File { path, source }
@@ -190,10 +190,7 @@ impl Built {
             .transpose()?
             .map(|bytes| FileDigest::of(&bytes));
         let text = serde_json::to_vec_pretty(&UnitRecord {
-            package: unit.package.clone(),
-            target: unit.target.clone(),
-            inputs: self.inputs,
-            entries: unit.entries.clone(),
+            build: self.unit,
             executable,
         })
         .map_err(EntryError::Parse)?;
@@ -333,8 +330,8 @@ fn prepare(tcx: TyCtxt<'_>, selected: &'static Selected) -> Result<Built, Driver
     };
 
     Ok(Built {
-        selected,
-        inputs: inputs(tcx, selected),
+        record: &selected.record,
+        unit: unit_build(tcx, selected),
         executable,
     })
 }
@@ -377,7 +374,7 @@ fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
     let selected = SELECTED.get().expect("the table exists only with entries");
     let entries = &selected.unit.entries;
     let mut bytes = ENTRY_TABLE_MAGIC.to_vec();
-    bytes.extend(inputs(tcx, selected).digest().bytes());
+    bytes.extend(unit_build(tcx, selected).digest().bytes());
     bytes.extend((entries.len() as u64).to_le_bytes());
     let pointers = bytes.len();
     bytes.resize(8 * (HEADER_WORDS + entries.len()), 0);
@@ -400,6 +397,22 @@ fn table(tcx: TyCtxt<'_>) -> EvalStaticInitializerRawResult<'_> {
     table.mutability = Mutability::Not;
 
     Ok(tcx.mk_const_alloc(table))
+}
+
+/// Describes this compilation for the table and for the record
+fn unit_build(tcx: TyCtxt<'_>, selected: &Selected) -> UnitBuild {
+    let UnitRequest {
+        package,
+        target,
+        entries,
+    } = selected.unit.clone();
+
+    UnitBuild {
+        package,
+        target,
+        inputs: inputs(tcx, selected),
+        entries,
+    }
 }
 
 fn inputs(tcx: TyCtxt<'_>, selected: &Selected) -> BuildInputs {

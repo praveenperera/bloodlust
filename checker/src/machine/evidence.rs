@@ -18,7 +18,7 @@ const HEADER: u64 = 48;
 #[derive(Debug)]
 pub struct Artifact<'data> {
     image: Image<'data>,
-    digest: FileDigest,
+    executable: FileDigest,
     entries: Vec<Entry>,
 }
 
@@ -97,16 +97,16 @@ impl<'data> Artifact<'data> {
         let &[recorded] = recorded.as_slice() else {
             return Err(EvidenceError::Executables(recorded.len()));
         };
-        let digest = FileDigest::of(bytes);
-        if digest != recorded {
+        let executable = FileDigest::of(bytes);
+        if executable != recorded {
             return Err(EvidenceError::Changed {
                 recorded,
-                found: digest,
+                found: executable,
             });
         }
         if records
             .windows(2)
-            .any(|pair| pair[0].inputs.compiler != pair[1].inputs.compiler)
+            .any(|pair| pair[0].build.inputs.compiler != pair[1].build.inputs.compiler)
         {
             return Err(EvidenceError::Compilers);
         }
@@ -114,21 +114,22 @@ impl<'data> Artifact<'data> {
         let image = Image::parse(bytes)?;
         let mut tables = tables(&image)?;
         let mut entries = Vec::new();
-        for record in records.iter().filter(|record| !record.entries.is_empty()) {
-            let build = record.inputs.digest();
+        let builds = records.iter().map(|record| &record.build);
+        for build in builds.filter(|build| !build.entries.is_empty()) {
+            let digest = build.digest();
             let position = tables
                 .iter()
                 .position(|table| {
-                    table.build == build && table.addresses.len() == record.entries.len()
+                    table.build == digest && table.addresses.len() == build.entries.len()
                 })
                 .ok_or_else(|| EvidenceError::Missing {
-                    package: record.package.clone(),
+                    package: build.package.clone(),
                 })?;
             let table = tables.swap_remove(position);
-            let named = record.entries.iter().zip(table.addresses);
+            let named = build.entries.iter().zip(table.addresses);
             entries.extend(named.map(|(name, address)| Entry {
-                package: record.package.clone(),
-                target: record.target.clone(),
+                package: build.package.clone(),
+                target: build.target.clone(),
                 name: name.clone(),
                 address,
             }));
@@ -139,7 +140,7 @@ impl<'data> Artifact<'data> {
 
         Ok(Self {
             image,
-            digest,
+            executable,
             entries,
         })
     }
@@ -154,7 +155,7 @@ impl<'data> Artifact<'data> {
                     package: entry.package.clone(),
                     target: entry.target.clone(),
                     entry: entry.name.clone(),
-                    executable: self.digest,
+                    executable: self.executable,
                     stack,
                     code,
                 }

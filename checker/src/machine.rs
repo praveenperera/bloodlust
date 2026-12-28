@@ -16,7 +16,7 @@ mod value;
 pub use self::{
     build::{
         BuildDigest, BuildInputs, ENTRY_SECTION, ENTRY_TABLE_MAGIC, FileDigest, LinkedCrate,
-        MACHINE_REQUEST_ENV, MachineRequest, UnitRecord, UnitRequest,
+        MACHINE_REQUEST_ENV, MachineRequest, UnitBuild, UnitRecord, UnitRequest,
     },
     evidence::{Artifact, EntryStack, EvidenceError},
     image::ImageError,

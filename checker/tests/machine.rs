@@ -250,6 +250,23 @@ const ENGINE: [&str; 3] = ["crate::end", "crate::leaf", "crate::Unused::never"];
 /// Builds the two crates with Cargo
 fn cargo(name: &str, profile: &str, flags: &str) -> (Workspace, Built) {
     let workspace = Workspace::new(name);
+    let built = cargo_in(&workspace, "cargo", profile, flags, &ENGINE);
+
+    (workspace, built)
+}
+
+/// Builds them in a directory, whose path is an input that Cargo adds
+fn cargo_in(
+    workspace: &Workspace,
+    request: &str,
+    profile: &str,
+    flags: &str,
+    engine: &[&str],
+) -> Built {
+    let target = workspace.path("target");
+    if target.exists() {
+        fs::remove_dir_all(target).unwrap();
+    }
     for file in [
         "Cargo.toml",
         "src/main.rs",
@@ -260,8 +277,8 @@ fn cargo(name: &str, profile: &str, flags: &str) -> (Workspace, Built) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::copy(source("workspace").join(file), path).unwrap();
     }
-    let units: [(&str, &str, &[&str]); 2] = [("app", "bin", &APP), ("engine", "lib", &ENGINE)];
-    let (path, request) = workspace.request("cargo", &units);
+    let units: [(&str, &str, &[&str]); 2] = [("app", "bin", &APP), ("engine", "lib", engine)];
+    let (path, request) = workspace.request(request, &units);
     let output = clean(&mut Command::new(toolchain().join("bin/cargo")))
         .args(["build", "--quiet", "--offline", "--profile", profile])
         .args(["--target", "x86_64-unknown-linux-gnu"])
@@ -280,13 +297,12 @@ fn cargo(name: &str, profile: &str, flags: &str) -> (Workspace, Built) {
         .path("target/x86_64-unknown-linux-gnu")
         .join(directory)
         .join("app");
-    let built = Built {
+
+    Built {
         bytes: fs::read(&program).unwrap(),
         records: request.read_records().unwrap(),
         program,
-    };
-
-    (workspace, built)
+    }
 }
 
 #[test]
@@ -358,7 +374,7 @@ fn forge(built: &Built, change: impl FnOnce(&mut Vec<u8>)) -> Built {
 
 #[test]
 fn records_and_executables_of_different_builds() {
-    let (_workspace, built) = cargo("evidence", "release", "");
+    let (workspace, built) = cargo("evidence", "release", "");
     let (_other_workspace, other) = cargo("evidence", "release", "-Ctarget-cpu=x86-64-v2");
     let open = |bytes: &[u8], records: &[UnitRecord]| Artifact::open(bytes, records).map(|_| ());
     let [app, engine] = built.records.as_slice() else {
@@ -381,25 +397,25 @@ fn records_and_executables_of_different_builds() {
     );
 
     // the table in the file shows which build of a crate was linked
-    let package = engine.package.clone();
+    let package = engine.build.package.clone();
     assert_eq!(
         open(&built.bytes, &[app.clone(), other.records[1].clone()]),
         Err(EvidenceError::Missing { package })
     );
     assert_eq!(
         open(&built.bytes, std::slice::from_ref(app)),
-        Err(EvidenceError::Unrecorded(engine.inputs.digest()))
+        Err(EvidenceError::Unrecorded(engine.build.digest()))
     );
     let mut flags = engine.clone();
-    flags.inputs.overflow_checks ^= true;
-    let package = engine.package.clone();
+    flags.build.inputs.overflow_checks ^= true;
+    let package = engine.build.package.clone();
     assert_eq!(
         open(&built.bytes, &[app.clone(), flags]),
         Err(EvidenceError::Missing { package })
     );
     let mut fewer = engine.clone();
-    fewer.entries.pop();
-    let package = engine.package.clone();
+    fewer.build.entries.pop();
+    let package = engine.build.package.clone();
     assert_eq!(
         open(&built.bytes, &[app.clone(), fewer]),
         Err(EvidenceError::Missing { package })
@@ -412,8 +428,34 @@ fn records_and_executables_of_different_builds() {
         open(&built.bytes, &[app.clone(), app.clone()]),
         Err(EvidenceError::Executables(2))
     );
+    // only the order of the names is different, which would give each function another name
+    let [end, leaf, never] = ENGINE;
+    let order = [leaf, end, never];
+    let reordered = cargo_in(&workspace, "reordered", "release", "", &order);
+    let package = engine.build.package.clone();
+    assert_eq!(engine.build.inputs, reordered.records[1].build.inputs);
+    assert_eq!(open(&reordered.bytes, &reordered.records), Ok(()));
+    let stale = [reordered.records[0].clone(), engine.clone()];
+    assert_eq!(
+        open(&reordered.bytes, &stale),
+        Err(EvidenceError::Missing { package })
+    );
+    let mut renamed = engine.clone();
+    renamed.build.package = app.build.package.clone();
+    let package = app.build.package.clone();
+    assert_eq!(
+        open(&built.bytes, &[app.clone(), renamed]),
+        Err(EvidenceError::Missing { package })
+    );
+    let mut target = engine.clone();
+    target.build.target = app.build.target.clone();
+    let package = engine.build.package.clone();
+    assert_eq!(
+        open(&built.bytes, &[app.clone(), target]),
+        Err(EvidenceError::Missing { package })
+    );
     let mut compiler = engine.clone();
-    compiler.inputs.compiler = "0123456789abcdef0123456789abcdef01234567".parse().unwrap();
+    compiler.build.inputs.compiler = "0123456789abcdef0123456789abcdef01234567".parse().unwrap();
     assert_eq!(
         open(&built.bytes, &[app.clone(), compiler]),
         Err(EvidenceError::Compilers)
@@ -519,5 +561,5 @@ fn refused_requests() {
     }
     let (output, request) = workspace.run("known", &path, &["crate::known"], &[]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(request.read_records().unwrap()[0].entries.len(), 1);
+    assert_eq!(request.read_records().unwrap()[0].build.entries.len(), 1);
 }

@@ -478,7 +478,7 @@ A build with `BLOODLUST_MACHINE_REQUEST` names functions of the executable and o
 2. LLVM writes its frame sizes and the sizes of its jump tables into sections that the program does not load
 3. After linking, the driver writes one record per requested crate with the compiler, options, linker, source hashes and crates that it saw. The record of the executable has the SHA-256 of the file
 
-The table holds a hash of the record. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused.
+The table holds a hash of the record, which covers the package, the target, the names of the functions in their order, and all inputs. Only the hash of the executable is left out, because the table is a part of that file. A bound is only given when the file has the recorded hash and every table belongs to exactly one record. Copies of a program that were linked from another build of one library are refused.
 
 The driver refuses generic functions, coverage and profiling builds, `-C linker-plugin-lto` for the executable, and targets other than `x86_64-unknown-linux-gnu`.
 
