@@ -218,7 +218,7 @@ impl Upload {
 - Keep the field private and offer few functions that end the value. Fulfil the duty only there
 - Never use `?` while an open value is in scope. Let a helper borrow it and return the `Result`, then end the value in both arms of a `match`
 - If a failed finish can be tried again, return `Unfinished { value, error }`
-- End a `Vec` with `drain` or `try_drain`, not with a `for` loop. Take an `Option` field out with `let Self { upload, .. } = self;`, not with `take()`
+- End a `Vec` with `drain` or `try_drain`, not with a `for` loop. Take an `Option` field out with `let Self { upload, .. } = self;`, not with `take()`. Build arrays element by element and sort keys instead of the values. End a value in a method that takes `self`, not in `Drop`
 - Hand values to scoped threads with `linear::Queue`, then `drain` its `into_rest()`. A channel or a spawned closure can drop them
 - Avoid `Rc`, `Arc`, `Box<dyn Trait>`, statics and futures around such a value
 - End a `BufWriter` with `linear::finish_writer`

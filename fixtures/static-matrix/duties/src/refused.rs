@@ -1,4 +1,4 @@
-//! Correct programs that the check cannot prove, each with a rewritten version in `everyday`
+//! Correct programs that the check cannot prove, some with a rewritten version in `everyday`
 //!
 //! The library code behind them can drop a value on a path that these programs never take. The
 //! guide names each one. If one of them starts to pass, move it and correct the guide
@@ -63,4 +63,33 @@ pub fn array_from_fn() {
 
 pub fn guard_ends() {
     let g = matrix_helper::Guard(Some(up()), Up::abort);
+}
+
+pub fn drop_code_ends() {
+    struct Field(Up);
+    struct Owner {
+        f: Option<Field>,
+    }
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            if let Some(Field(u)) = self.f.take() {
+                u.abort()
+            }
+        }
+    }
+    let o = Owner {
+        f: Some(Field(up())),
+    };
+}
+
+pub fn list_of_closures() {
+    let u = up();
+    let v = vec![move || u.abort()];
+    for f in v {
+        f()
+    }
+}
+
+pub fn flattened(v: Vec<Option<Up>>) {
+    v.into_iter().flatten().for_each(Up::abort)
 }

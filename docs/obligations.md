@@ -141,7 +141,10 @@ fn main() {
 |---|---|---|
 | A `Vec` | `drain(uploads, Upload::abort)` | A `for` loop drops the rest at a `break`, a `return` or a `?`. The checker also reports the empty vector |
 | A `Vec`, and ending one can fail | `try_drain(uploads, Upload::finish)` | It stops at the first error and returns the values it has not seen in an `Unfinished` |
-| An `Option` field | `let Self { upload, .. } = self;`, then `if let Some(upload) = upload` | The field is gone for the compiler too. After `self.upload.take()`, only you know that it is empty |
+| An `Option` field | `let Self { upload, .. } = self;`, then `if let Some(upload) = upload` | The field is gone for the compiler too. After `self.upload.take()` on a value you own, only you know that it is empty. On a borrowed `&mut Option`, `take` is fine |
+| An array | `[Upload::open(), Upload::open()]` | `map` on an array and `array::from_fn` keep the finished part in a guard that could drop it |
+| A `Vec` in some order | Sort the keys first, or use `swap` | `sort` and its relatives move the values through raw memory (`BL103`, `BL201`) |
+| A type whose `Drop` ends the value | A method that takes `self` | Rust drops the fields after your `drop`, and the checker does not know that they are empty |
 | Worker threads | `linear::Queue` with `thread::scope` | A standard channel drops what nobody received. A queue returns it to its owner |
 | A `BufWriter` | `linear::finish_writer(writer)?` | It reports the write error. After `into_inner()?`, dropping the error writes the buffer a second time |
 
@@ -187,9 +190,14 @@ fn upload(rows: &[&str]) -> Result<usize, UploadError> {
 
 ```text
 FAIL whole crate, must finish: bloodlust::linear::Duty
-  BL103: crate::upload can drop an unfinished value (drop of bloodlust::linear::Duty) at src/main.rs:52:33
-    created or received at src/main.rs:51:22
+  BL103: courier::upload can drop an unfinished value (drop of bloodlust::linear::duty::Duty) at src/main.rs:30:1
+    created or received at src/main.rs:27:22
+    lost inside
+      drop of courier::Upload
+    help: finish the value on every path, also before `?`, or return it to the caller together with the error
 ```
+
+The `?` leaves the function while `upload` is open, so the value is dropped at the closing brace.
 
 A pass means that no function of the crate has a normal path that drops an open duty, or that puts it where nobody ends it. That includes functions that nothing calls, methods, closures, constants and generic functions for each type they are used with. The panic stays in place for code that was not checked.
 
@@ -213,7 +221,7 @@ A pass means that no function of the crate has a normal path that drops an open 
 
 ### Generic functions
 
-A function such as `fn close<T, R>(value: T, end: impl FnOnce(T) -> R) -> R` is judged for each type that the crate uses it with. If no use has a duty, the result names the function and what it leaves to its caller. A crate that calls it is judged there.
+A function such as `fn close<T, R>(value: T, end: impl FnOnce(T) -> R) -> R` is judged for each type that the crate uses it with. If no use has a duty, the result names the function and the calls and drops that depend on its caller. A crate that calls it is judged there.
 
 ### Threads to join and writers to flush
 

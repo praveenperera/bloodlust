@@ -324,23 +324,6 @@ pub fn other_drop() {
     let l = Losing;
 }
 
-pub fn drop_impl() {
-    struct Field(Up);
-    struct Owner {
-        f: Option<Field>,
-    }
-    impl Drop for Owner {
-        fn drop(&mut self) {
-            if let Some(Field(u)) = self.f.take() {
-                u.abort()
-            }
-        }
-    }
-    let o = Owner {
-        f: Some(Field(up())),
-    };
-}
-
 pub fn const_fn() {
     const MAKE: fn() -> Up = up;
     MAKE();
@@ -835,10 +818,6 @@ pub fn iter_last(v: Vec<Up>) -> Option<Up> {
     v.into_iter().last()
 }
 
-pub fn chain_flatten(v: Vec<Option<Up>>) {
-    v.into_iter().flatten().for_each(Up::abort)
-}
-
 pub fn const_array() {
     const A: [Option<Up>; 2] = [const { None }; 2];
     let mut a = A;
@@ -870,12 +849,4 @@ pub fn generic_thread() {
         let _ = thread::spawn(move || drop(t));
     }
     generic(up())
-}
-
-pub fn env_closure_in_vec() {
-    let u = up();
-    let v = vec![move || u.abort()];
-    for f in v {
-        f()
-    }
 }
