@@ -11,7 +11,7 @@ use crate::{
         EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_VARIATION, UNREVIEWED_WAIT,
         UnknownDimension,
     },
-    policy::{AllocationCheckMode, AllocationPolicy, Contract},
+    policy::{AllocationCheckMode, AllocationPolicy, Conditions, Contract},
     quantities::{Count, Movement, Position, Quantities},
     report::{
         CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
@@ -46,6 +46,7 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             .iter()
             .any(|check| check.outcome() == Outcome::Finding);
         let label = match root.verdict() {
+            Verdict::RunTimeOnly => "run-time only",
             Verdict::Pass => "pass",
             Verdict::Fail if is_violated => {
                 violated += 1;
@@ -87,13 +88,29 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         )?;
     }
 
-    let roots = report.roots().len();
+    let roots = report
+        .roots()
+        .iter()
+        .filter(|root| root.declared().checks_source())
+        .count();
     writeln!(
         out,
         "scope: contracts only. Run `cargo build` to check code generation and linking."
     )?;
     let noun = if roots == 1 { "contract" } else { "contracts" };
     match report.verdict() {
+        Verdict::RunTimeOnly => writeln!(out, "result: no source checks requested"),
+        Verdict::Pass
+            if report
+                .roots()
+                .iter()
+                .any(|r| !matches!(r.declared().conditions, Conditions::None)) =>
+        {
+            writeln!(
+                out,
+                "result: source checks passed for {roots} {noun}, run-time checks not run"
+            )
+        }
         Verdict::Pass if roots == 1 => writeln!(out, "result: pass, 1 contract holds"),
         Verdict::Pass => writeln!(out, "result: pass, all {roots} contracts hold"),
         Verdict::Fail => writeln!(
@@ -117,6 +134,18 @@ fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
 }
 
 fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
+    let (requires, ensures) = root.declared().conditions.expressions();
+    for (name, text) in [("requires", requires), ("ensures", ensures)] {
+        if let Some(text) = text {
+            writeln!(out, "  {name}({text}): run-time check, not run")?;
+        }
+    }
+    if !root.declared().checks_source() {
+        return writeln!(
+            out,
+            "  no source claims about services, allocation or other operations"
+        );
+    }
     if let CheckScope::Generic { through_caller } = root.scope() {
         if !through_caller.is_empty() {
             writeln!(

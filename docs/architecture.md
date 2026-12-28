@@ -58,6 +58,10 @@ For plain `no_alloc` and allocation or byte limits, `bloodlust-macros` always wr
 
 ### Guard and expansion
 
+For [conditions](rules-and-limits.md#conditions), the macro parses each expression once. It saves the named scalars and slice lengths before the body and checks the input. For `ensures`, a closure with the declared return type captures every normal exit. An owned argument with a destructor could have some of its fields moved into that closure and change their drop order. This is why the macro accepts only primitive scalars and references as arguments with `ensures`. A type bound checks that the result is `Copy`.
+
+The emitted code binds each scalar to a primitive type from a local import of the standard library. A user type with the same spelling fails that assignment before it can supply an operator. Conversions name both primitive types and the standard `From` trait. Slice lengths use the slice type directly. Tag checks match standard variants by value. Checked integer operations leave the whole expression with `false` on failure. The optional input helper uses the same generated expression. No guard gives the compiler an unchecked assumption.
+
 A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
 
 ```rust,ignore
@@ -150,18 +154,21 @@ One marker is added to the function. The instrumented body stays the same in bot
 
 ```text
 marker  = "#[bloodlust_check::v2(schema = 2, " effects ", " alloc ", " clauses ")]"
-effects = "effects(" [ service { ", " service } ] ")"
+effects = "run_time_only" | "effects(" [ service { ", " service } ] ")"
 service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
         | 'alloc = "none-static-only"'
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 clauses = "clauses(" [ clause { ", " clause } ] ")"
-clause  = "copies = " u64 | "steps" | "no_block"
+clause  = "copies = " u64 | "steps" | "no_block" | "deterministic"
+        | "requires = " text | "ensures = " text
+text    = normalized expression as a Rust string literal
 u64     = unsuffixed decimal integer literal
 ```
 
 ```rust,ignore
+#[bloodlust_check::v2(schema = 2, run_time_only, alloc = "unlimited", clauses(requires = "n > 0"))]
 #[bloodlust_check::v2(schema = 2, effects(clock), alloc = "unlimited", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses())]
@@ -349,12 +356,14 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `function-pointer`, `dynamic-dispatch`, `raw-ffi`, `opaque-dependency`, `unresolved-generic`, `handed-over`, `unmodeled-intrinsic`, `inlined-call-loss`, `expansion-cap`, `missing-drop-glue` | `BL201` |
 | `inline-assembly`, `unsupported-shim`, `coroutine`, `task-spawn`, `tls-init`, `unsupported-operation`, `unsupported-root` | `BL202` |
 
-An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or `all`. One that can affect services always fails the root. One that affects only allocation fails it only under a zero limit, one that affects only waiting only with `no_block`, and one that affects only variation only with `deterministic`. Either way it is listed in `inferred.unknowns`.
+An unknown has a dimension of `effects`, `allocation`, `waiting`, `variation` or `all`. One that can affect services fails any root that asks for source checks. One that affects only allocation fails it only under a zero limit, one that affects only waiting only with `no_block`, and one that affects only variation only with `deterministic`. Either way it is listed in `inferred.unknowns`.
 
 ### Expectation file, schema 2
 
 [`fixtures/frame-demo/expect.json`](../fixtures/frame-demo/expect.json) is the reference. The file names one package, one target, the exact feature set and at least one root. Paths start with `crate::`. Unknown fields, repeated roots, repeated features and repeated services are errors.
 The required `clauses` array lists every other clause. `{"kind": "copies", "limit": 3}` has an unsigned 64-bit count, and `no_copy` and `budget(copies = 0)` both have the limit zero. `{"kind": "steps"}` requires each cycle to spend from the caller’s budget. `{"kind": "no-block"}` excludes operations that may wait. `{"kind": "deterministic"}` excludes listed sources of variation. The order does not matter. An unknown or repeated clause is an error, so an older reader never ignores a newer clause. A later clause adds a kind and leaves existing files valid.
+
+Conditions have a kind of `requires` or `ensures` and a `text` field. The macro normalizes token spacing and keeps parentheses that a macro supplied through an expression argument. The checker compares this text exactly. The marker field `run_time_only` maps to `"effects": null`. It requires unlimited allocation and at least one condition, with no other clause.
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
@@ -444,7 +453,7 @@ Cargo gives each build script a private output directory. For a differing `-L na
 | `roots[].bounds` | `checked` with `returns` (null without a normal exit) and `prefixes`, or `unchecked` for a service graph without compiler bodies. See [counts](counts.md) |
 | `assumptions` | Boundaries the result depends on |
 | `stats` | `instances`, `edges`, `roots`, `failed_roots` |
-| `verdict` | `pass` when every root passes, otherwise `fail` |
+| `verdict` | `run-time-only` for a nonempty set of roots with no source checks, `fail` if any source check fails, otherwise `pass` |
 
 For each finding with `witnesses` and for the exhaustion note, `sources` is the exact number of distinct places in the checked crate. The `witnesses` array holds one path per place up to 16. The number left out is `omitted`, which is zero when all fit.
 

@@ -105,6 +105,7 @@ impl From<&CheckReport> for CheckStatus {
     fn from(report: &CheckReport) -> Self {
         match report {
             CheckReport::Complete { report, .. } => match report.verdict() {
+                Verdict::RunTimeOnly => Self::ToolFailure,
                 Verdict::Pass => Self::Pass,
                 Verdict::Fail => Self::Findings,
             },
@@ -433,10 +434,10 @@ fn reconcile(reviewed: &[ExpectedRoot], report: DriverReport) -> CheckReport {
     for ExpectedRoot { path, contract } in reviewed {
         match discovered.remove(path) {
             None => mismatches.push(InventoryMismatch::Missing { path: path.clone() }),
-            Some(found) if found != *contract => mismatches.push(InventoryMismatch::Changed {
+            Some(found) if found != contract => mismatches.push(InventoryMismatch::Changed {
                 path: path.clone(),
-                expected: *contract,
-                found,
+                expected: contract.clone(),
+                found: found.clone(),
             }),
             Some(_) => {}
         }
@@ -533,7 +534,7 @@ fn inventory(report: &DriverReport) -> Result<ExpectationFile, CommandError> {
         .iter()
         .map(|root| ExpectedRoot {
             path: root.path().clone(),
-            contract: root.declared(),
+            contract: root.declared().clone(),
         })
         .collect();
     ExpectationFile::new(

@@ -1218,7 +1218,7 @@ fn judge(
     let inferred = inferred.clone();
     #[cfg(verus_only)]
     proof! { assert(proof::is_same(inferred, given)); }
-    let violations = Violation::all(root.contract, &inferred);
+    let violations = Violation::all(&root.contract, &inferred);
     let listed = violations.iter();
     #[cfg(verus_only)]
     proof! { proof::lemma_visits_set(listed.remaining(), violations@); }
@@ -1267,7 +1267,7 @@ fn judge(
 
     let report = RootReport::new(
         root.path.clone(),
-        root.contract,
+        root.contract.clone(),
         inferred,
         reach.rule_hits(),
         findings,
@@ -1649,6 +1649,7 @@ impl<'a> Reach<'a> {
         Some(evidence)
     }
 
+    #[cfg_attr(verus_only, verifier::spinoff_prover)]
     #[cfg_attr(verus_only, verus_spec(choices =>
         requires proof::is_finished(*self), self.nodes@[self.visits@[0].node as int].owner == Owner::Local,
             proof::routed(self.nodes@, *routes),
@@ -1905,6 +1906,7 @@ mod tests {
         Root {
             path: "crate::draw".parse().unwrap(),
             contract: Contract {
+                conditions: Default::default(),
                 copies: None,
                 steps: false,
                 no_block: false,

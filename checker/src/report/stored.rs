@@ -113,7 +113,7 @@ impl From<Finding> for GraphFinding {
 
 /// Reads what the contract asks from the counts. The positions repeat those in `bounds`, so that
 /// a reader of the findings needs no other field
-fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> Vec<LimitFinding> {
+fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> Vec<LimitFinding> {
     let required = bounds.findings(declared);
     // without any analysis the function itself is the place where it is missing
     let whole = || {
@@ -197,7 +197,7 @@ fn limit_findings(path: &RootPath, declared: Contract, bounds: &Quantities) -> V
 
 impl From<RootReport> for Root {
     fn from(report: RootReport) -> Self {
-        let limits = limit_findings(&report.path, report.declared, &report.bounds);
+        let limits = limit_findings(&report.path, &report.declared, &report.bounds);
 
         Self {
             checks: report.checks(),
@@ -246,7 +246,7 @@ impl TryFrom<Root> for RootReport {
             verdict: root.verdict,
         })?;
         if root.checks != report.checks()
-            || limits != limit_findings(&report.path, report.declared, &report.bounds)
+            || limits != limit_findings(&report.path, &report.declared, &report.bounds)
         {
             return Err(ReportError::DerivedFieldMismatch);
         }

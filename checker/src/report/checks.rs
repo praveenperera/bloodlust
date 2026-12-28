@@ -21,6 +21,10 @@ pub enum Clause {
     NoBlock,
     /// `deterministic`
     Deterministic,
+    /// Entry condition
+    Requires,
+    /// Exit condition
+    Ensures,
 }
 
 /// Kind of evidence behind a result, which never stands in for another kind
@@ -80,7 +84,7 @@ impl Check {
 impl RootReport {
     /// Lists every request of the contract with its result, in a fixed order
     ///
-    /// The root passes exactly when each source check has [`Outcome::Pass`] or
+    /// A source contract passes exactly when each source check has [`Outcome::Pass`] or
     /// [`Outcome::Conditional`]
     pub fn checks(&self) -> Vec<Check> {
         let source = |clause, outcome| Check {
@@ -105,7 +109,10 @@ impl RootReport {
         let declared = self.declared();
         let limits = self.bounds().findings(declared);
 
-        let mut checks = vec![graph(Clause::Services)];
+        let mut checks = Vec::new();
+        if declared.checks_source() {
+            checks.push(graph(Clause::Services));
+        }
         let mode = declared.allocation.check_mode();
         if mode.checks_zero() {
             checks.push(graph(Clause::Allocation));
@@ -135,6 +142,16 @@ impl RootReport {
             checks.push(graph(Clause::Deterministic));
         }
 
+        let (requires, ensures) = declared.conditions.expressions();
+        for (clause, text) in [(Clause::Requires, requires), (Clause::Ensures, ensures)] {
+            if text.is_some() {
+                checks.push(Check {
+                    clause,
+                    evidence: Basis::RunTime,
+                    outcome: Outcome::NotRun,
+                });
+            }
+        }
         checks
     }
 }

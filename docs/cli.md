@@ -224,8 +224,9 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `target.kind` is `lib` or `bin`, and `target.name` is the Cargo target name
 - `features` lists exactly the features that are enabled in the package, including `default`
 - `roots` lists every function with a contract, at least one
-- `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`
+- `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`. Use `null` for conditions alone and `[]` to exclude services
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}` and `no_block` is `{"kind": "no-block"}`
+- A condition has a kind and its normalized expression, for example `{"kind":"requires","text":"n > 0"}` or `{"kind":"ensures","text":"| r | r == n"}`. An edit or removal gives `BL303`. Review the text that `inventory` writes
 
 `no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
 
@@ -237,7 +238,7 @@ Unknown fields, unknown or repeated clauses, repeated roots, repeated features a
 
 | `result` | Other fields | Status |
 |---|---|---|
-| `complete` | `schema`, `report` | 0 or 1, by `report.verdict` |
+| `complete` | `schema`, `report` | 0 or 1 for a source verdict, 2 for `run-time-only` |
 | `inventory-mismatch` | `schema`, `mismatches`, `report` | 2 |
 | `tool-failure` | `schema`, `message`, optional `diagnostics` | 2 |
 
@@ -273,12 +274,13 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 
 | Clause | Requested by |
 |---|---|
-| `services` | `effects(...)`, so every contract |
+| `services` | `effects(...)` |
 | `allocation` | `no_alloc`, `no_alloc(static)`, `budget(allocations = n)`, `budget(bytes = n)` |
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
 | `no-block` | `no_block` |
 | `deterministic` | `deterministic` |
+| `requires`, `ensures` | [Input and result checks](rules-and-limits.md#conditions) |
 
 `inferred.unknowns` lists everything the checker could not follow, also when the contract does not ask about it and passes. Each entry has a `reason` and a `dimension`, which is `effects`, `allocation`, `waiting`, `variation` or `all`. A contract without `no_block` can therefore pass and still list an entry with the dimension `waiting`, for example for an `asm!` block. The same holds for `variation` and a contract without `deterministic`. If a script requires an empty list, let it read `dimension` too, or use `verdict`.
 
@@ -293,7 +295,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-The verdict is `pass` only when every `source` outcome is `pass` or `conditional`. A run-time budget does not change it. Until the program runs, a positive budget is a request and not a result.
+For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Run-time budgets and conditions remain `not-run`. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`. A check with no judged contracts exits 2.
 
 `findings` has all reasons for a failure. Findings about services, allocation, waiting and variation have `witnesses`, a call path for each place. The other findings come from the control flow and have up to 16 `paths`, which repeat positions from `bounds`. They are examples without a count. If two of your calls reach the same copy in a library, only one of them is shown, so check again after a fix:
 

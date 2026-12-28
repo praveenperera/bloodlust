@@ -15,6 +15,7 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 
 | You want | Write | Stable Rust | `cargo bloodlust check` |
 |---|---|---|---|
+| Check inputs and results in every build | `requires(n < 255), ensures(\|r\| r == n + 1)` | Panics on failure | Records both checks as `not-run` |
 | Only the named services are reachable | `effects(clock)`, or `effects()` for none | Checks the syntax only | Follows every call |
 | No heap request, guarded in every build | `effects(), no_alloc` | Panics after a call that made one | Fails when a request is possible |
 | No heap request, without any setup | `effects(), no_alloc(static)` | Checks the syntax only | Fails when a request is possible |
@@ -25,9 +26,13 @@ Skip it for glue, setup code, and functions whose whole job is I/O. A few contra
 | Work that the caller's budget limits | `effects(), steps` | `Steps` limits the charged work | Fails when a cycle can skip the charge |
 | The value and the numbers instead of a panic | `check(limits, \|\| ...)` | Returns `Run` | Doesn't judge it |
 
-`effects(...)` is always required. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
+Only contracts with just conditions can omit `effects(...)`. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
 
 Prefer zero when it's possible, because it's the only heap limit that the checker judges. Take `no_alloc(static)` only where the checker runs in CI, because nothing else enforces it. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+
+## Conditions
+
+After 0.3.3, use `requires` before the body and `ensures` on every normal return, including `?`. Use named integers, booleans, shared slice lengths, checked arithmetic and lossless conversions. Use references for other arguments and an owned `Copy` result with `ensures`. Input names keep their entry values. For Kani, put `#[requires_fn(valid)]` below the contract. Assume `valid(n)` only in the callee proof. Assert it in each caller, run the real function and require coverage of entry, return and boundaries.
 
 ## Copy and step limits
 

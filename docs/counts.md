@@ -7,6 +7,8 @@ The checker reports two upper bounds on heap requests in the checked build. A fi
 
 A parameter's destructor runs outside the guard. It counts on both paths where it can run. The checker uses a guard only when it sees the runtime entry with a constant limit and can isolate the guarded region. A direct request to `System` bypasses the global meter, so it prevents this reduction. The meter itself, panic machinery and panic hooks are outside these counts. So is the work inside the global allocator.
 
+The [input and result checks](rules-and-limits.md#conditions) run inside a heap budget. The checker includes their code in copy and step checks too. Reading a scalar or saving a slice length copies no buffer. A failed check panics, so the checker must still consider cleanup on that path.
+
 The checker adds sequential requests and takes the largest alternative at a branch. Each possible growth counts even when the capacity is sufficient. For example, reserving 128 bytes for a string and appending two short strings normally costs one request. The upper bound is three. The checker makes no claim about the number of bytes.
 
 A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The report shows the cycle. Missing code and arithmetic overflow also give no number. A positive runtime limit still applies in each case. A bound above it is a note. The static zero-allocation rule still rejects any possible request.

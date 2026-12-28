@@ -22,6 +22,7 @@ A contract does not say that a function always returns the same result, is free 
 
 | Clause | Stable Rust | `cargo bloodlust check` |
 |---|---|---|
+| [`requires` and `ensures`](#conditions) | Panic on a false input or result check, also in release builds | Records each condition as `run-time`, `not-run` |
 | `effects(...)` | Syntax only | Declare every service the function reaches within the [static check](#generic-functions-and-methods) |
 | No allocation clause | No claim | Allocation is reported in the result file, but never judged |
 | `no_alloc(static)` | Syntax only, no guard | No heap request within the [static check](#generic-functions-and-methods) |
@@ -33,6 +34,29 @@ A contract does not say that a function always returns the same result, is free 
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
+
+## Conditions
+
+```rust
+use bloodlust::contract;
+
+#[contract(requires(n <= 4096), ensures(|end| u32::from(end) == 7 + u32::from(n)))]
+fn frame_end(mut n: u16) -> u16 {
+    n += 7;
+    n
+}
+```
+
+Here `frame_end(4096)` returns 4103. A call with 4097 panics before the body runs. The result check uses the original `n`. It runs after the body's locals drop on every normal exit, including `return`, `?`, `Err` and the final expression. It does not run during a panic. A failure names the function and condition. Direct calls use Rust's caller tracking. A function pointer or an untracked trait method can report the function site instead.
+
+Write at most one of each clause. Combine tests with `&&`, `||` and `!`. Evaluation stops as soon as the answer is known. Use parentheses to group expressions.
+
+- Read a named primitive integer or `bool` input, or the length of a shared slice with `xs.len()`. You can use `mut` parameters. Use simple parameter names and `&self` or `&mut self` for a method. Leave the receiver out of the condition.
+- Compare values of the same type. Use integer or boolean literals and lossless conversions such as `u32::from(n)`. Give a literal inside a conversion a suffix. Arithmetic with `+`, `-`, `*`, `/` and `%` is checked. Overflow or division by zero anywhere in an evaluated expression fails the whole condition, even inside a negation. The body keeps its own arithmetic rules.
+- Give the result a new name or use `|_|`. Compare primitive results, or test a `Result` with `is_ok()` or `is_err()`, or an `Option` with `is_some()` or `is_none()`. There are no user functions, overloaded operators, macros, casts or indexing in conditions.
+- With `ensures`, pass only integers, booleans and references. Return an owned `Copy` value. The macro uses a closure to catch normal exits. It rejects explicit `#[track_caller]`, borrowed return types, `impl Trait` results and `-> !` with this clause. Use an ordinary synchronous Rust function with a body. A `const fn` cannot run these checks.
+
+Only a contract made entirely of conditions may omit `effects(...)`. It makes no source claim. Add `effects()` to ask the checker to exclude services. All source checks include the guards under the usual rules for panic handling. No check assumes a condition holds. See [counts](counts.md).
 
 ## Generic functions and methods
 
@@ -542,7 +566,7 @@ For an unknown, put a contract on a concrete caller to check the selected code.
 | `unsupported-operation` | `BL202` | A form that the checker does not know | Keep it outside of the contract |
 | `unsupported-root` | `BL202` | A contract on a trait declaration | Put it on the implementation |
 
-An unknown says which facts it hides. One that can affect services fails every contract. One that hides only whether an operation can wait fails contracts with `no_block`, and one that hides only variation fails contracts with `deterministic`. The other contracts list it under `unknowns`.
+An unknown says which facts it hides. One that can affect services fails every contract that declares services. One that hides only whether an operation can wait fails contracts with `no_block`, and one that hides only variation fails contracts with `deterministic`. The other contracts list it under `unknowns`.
 
 ### Builds
 

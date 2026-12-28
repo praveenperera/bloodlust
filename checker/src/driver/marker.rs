@@ -161,8 +161,8 @@ fn read_attributes(
         found = Some(MarkedItem {
             def_id,
             path,
+            form: root_form(tcx, def_id, &contract),
             contract,
-            form: root_form(tcx, def_id, contract),
         });
     }
 
@@ -189,7 +189,8 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
     while let Some(field) = tokens.next_field()? {
         let is_new = match field.as_str() {
             "schema" => set(&mut schema, tokens.assigned(Tokens::integer)?),
-            "effects" => set(&mut effects, tokens.services()?),
+            "effects" => set(&mut effects, Some(tokens.services()?)),
+            "run_time_only" => set(&mut effects, None),
             "alloc" => set(&mut alloc, tokens.assigned(Tokens::string)?),
             "allocations" => set(&mut allocations, tokens.assigned(Tokens::integer)?),
             "bytes" => set(&mut bytes, tokens.assigned(Tokens::integer)?),
@@ -203,9 +204,13 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
     }
 
     let clauses = clauses.ok_or(MarkerProblem::MissingField("clauses"))?;
+    let effects = effects.ok_or(MarkerProblem::MissingField("effects"))?;
     let record = MarkerRecord {
         schema: schema.ok_or(MarkerProblem::MissingField("schema"))?,
-        effects: effects.ok_or(MarkerProblem::MissingField("effects"))?,
+        run_time_only: effects.is_none(),
+        effects: effects.unwrap_or_default(),
+        requires: clauses.requires,
+        ensures: clauses.ensures,
         alloc: alloc.ok_or(MarkerProblem::MissingField("alloc"))?,
         allocations,
         bytes,
@@ -221,6 +226,8 @@ fn parse_contract(item: &AttrItem) -> Result<Contract, MarkerProblem> {
 /// Claims beyond services and allocation, each absent unless the contract asks for it
 #[derive(Default)]
 struct Clauses {
+    requires: Option<String>,
+    ensures: Option<String>,
     copies: Option<u64>,
     steps: Option<()>,
     no_block: Option<()>,
@@ -291,6 +298,8 @@ impl<'a> Tokens<'a> {
                 "steps" => set(&mut clauses.steps, ()),
                 "no_block" => set(&mut clauses.no_block, ()),
                 "deterministic" => set(&mut clauses.deterministic, ()),
+                "requires" => set(&mut clauses.requires, list.assigned(Tokens::string)?),
+                "ensures" => set(&mut clauses.ensures, list.assigned(Tokens::string)?),
                 _ => return Err(MarkerProblem::UnknownClause(clause)),
             };
             if !is_new {
@@ -425,7 +434,7 @@ fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidVal
     RootPath::try_from(segments.join("::"))
 }
 
-fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: Contract) -> RootForm {
+fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: &Contract) -> RootForm {
     match unsupported_reason(tcx, def_id, contract) {
         Some(reason) => RootForm::Unsupported(reason),
         None if tcx.generics_of(def_id).requires_monomorphization(tcx) => RootForm::Generic,
@@ -436,7 +445,7 @@ fn root_form(tcx: TyCtxt<'_>, def_id: LocalDefId, contract: Contract) -> RootFor
 fn unsupported_reason(
     tcx: TyCtxt<'_>,
     def_id: LocalDefId,
-    contract: Contract,
+    contract: &Contract,
 ) -> Option<&'static str> {
     match tcx.def_kind(def_id) {
         DefKind::AssocFn if tcx.trait_of_assoc(def_id.to_def_id()).is_some() => {

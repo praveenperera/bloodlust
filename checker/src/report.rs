@@ -196,7 +196,7 @@ impl Violation {
 
     /// Returns every reason `inferred` does not satisfy `declared`
     ///
-    /// A missing service fact always counts because every contract declares its services. A
+    /// A missing service fact counts whenever source checks are requested. A
     /// missing allocation fact only counts when a zero limit is checked statically, one about
     /// waiting only for `no_block`, and one about variation only for `deterministic`
     #[cfg_attr(verus_only, verus_spec(violations =>
@@ -204,8 +204,8 @@ impl Violation {
         ensures
             is_sound_set(violations),
             forall|v: Self| #[trigger] violations@.contains(v)
-                <==> proof::is_violation(declared, *inferred, v),))]
-    pub fn all(declared: Contract, inferred: &Inferred) -> BTreeSet<Self> {
+                <==> proof::is_violation(*declared, *inferred, v),))]
+    pub fn all(declared: &Contract, inferred: &Inferred) -> BTreeSet<Self> {
         let forbids_allocation = declared.allocation.check_mode().checks_zero();
 
         let mut violations = BTreeSet::new();
@@ -213,6 +213,9 @@ impl Violation {
         proof! {
             violation_order();
             policy::proof::lemma_all_services();
+        }
+        if !declared.checks_source() {
+            return violations;
         }
         let undeclared = inferred.effects.difference(declared.effects);
         #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -469,6 +472,9 @@ impl Finding {
     verifier::external_derive(Deserialize)
 )]
 pub enum Verdict {
+    /// Only executable conditions were requested
+    #[serde(rename = "run-time-only")]
+    RunTimeOnly,
     /// No violation and no relevant missing fact
     Pass,
     /// At least one finding
@@ -578,7 +584,7 @@ impl RootReport {
         findings: Vec<Finding>,
         exhaustion: Option<Evidence>,
     ) -> Result<Self, ReportError> {
-        let mut unexplained = Violation::all(declared, &inferred);
+        let mut unexplained = Violation::all(&declared, &inferred);
         #[cfg_attr(verus_only, verus_spec(iter => invariant
             is_sound_set(unexplained),
             iterates(iter.seq(), findings@),
@@ -651,8 +657,8 @@ impl RootReport {
     }
 
     /// Returns the declaration found in the source
-    pub const fn declared(&self) -> Contract {
-        self.declared
+    pub const fn declared(&self) -> &Contract {
+        &self.declared
     }
 
     /// Returns what the root can do
@@ -679,9 +685,12 @@ impl RootReport {
     }
 
     /// Returns whether the root satisfies its contract
-    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
+    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes(), verdict == Verdict::RunTimeOnly <==> self.contract().conditions is Only))]
     pub const fn verdict(&self) -> Verdict {
-        if self.findings.is_empty() && self.bounds.findings(self.declared).is_empty() {
+        if !self.declared.checks_source() {
+            return Verdict::RunTimeOnly;
+        }
+        if self.findings.is_empty() && self.bounds.findings(&self.declared).is_empty() {
             Verdict::Pass
         } else {
             Verdict::Fail
@@ -728,7 +737,7 @@ impl TryFrom<RootReportWire> for RootReport {
             wire.exhaustion,
         )?
         .with_bounds(wire.bounds);
-        if wire.bound_findings != report.bounds.findings(report.declared)
+        if wire.bound_findings != report.bounds.findings(&report.declared)
             || verdict != report.verdict()
         {
             return Err(ReportError::DerivedFieldMismatch);
@@ -868,17 +877,19 @@ impl DriverReport {
         self.size
     }
 
-    /// Returns whether every root passes, which also holds without any root
-    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes()))]
+    /// Returns the source verdict, or run-time only if no declaration requests a source check
+    #[cfg_attr(verus_only, verus_spec(verdict => ensures verdict == Verdict::Pass <==> self.passes(), verdict == Verdict::RunTimeOnly <==> !proof::has_source(self.all_roots())))]
     pub fn verdict(&self) -> Verdict {
-        if self.failed_roots() == 0 {
+        if self.failed_roots() != 0 {
+            Verdict::Fail
+        } else if self.has_source() {
             Verdict::Pass
         } else {
-            Verdict::Fail
+            Verdict::RunTimeOnly
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(failed => ensures failed == 0 <==> self.passes()))]
+    #[cfg_attr(verus_only, verus_spec(failed => ensures failed == 0 <==> proof::all_pass(self.roots@,self.roots@.len() as int)))]
     fn failed_roots(&self) -> usize {
         let mut failed = 0;
         #[cfg_attr(verus_only, verus_spec(iter => invariant
@@ -893,6 +904,20 @@ impl DriverReport {
         }
 
         failed
+    }
+
+    #[cfg_attr(verus_only, verus_spec(any => ensures any == proof::has_source(self.roots@)))]
+    fn has_source(&self) -> bool {
+        #[cfg_attr(verus_only, verus_spec(iter => invariant
+            iterates(iter.seq(), self.roots@),
+            forall|i:int| 0 <= i < iter.index() ==> (#[trigger] self.roots@[i]).contract().conditions is Only,
+        ))]
+        for root in &self.roots {
+            if root.declared.checks_source() {
+                return true;
+            }
+        }
+        self.roots.is_empty()
     }
 
     fn stats(&self) -> StatsWire {

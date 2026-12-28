@@ -203,6 +203,7 @@ impl FirstEntry {
             .map(|root| ExpectedRoot {
                 path: root.path,
                 contract: Contract {
+                    conditions: Default::default(),
                     effects: root.effects,
                     allocation: root.allocation,
                     copies: root.copies,
@@ -301,7 +302,7 @@ fn write_contracts(
     let mut contracts = BTreeMap::<&RootPath, [Option<Contract>; 2]>::new();
     for (side, roots) in [old, new].into_iter().enumerate() {
         for root in roots.unwrap_or_default() {
-            contracts.entry(&root.path).or_default()[side] = Some(root.contract);
+            contracts.entry(&root.path).or_default()[side] = Some(root.contract.clone());
         }
     }
     let mut unchanged = 0;

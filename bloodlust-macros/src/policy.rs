@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::condition::Conditions;
 use proc_macro2::{Span, TokenTree};
 use quote::quote;
 use syn::{
@@ -121,10 +122,11 @@ pub struct AllocationClause {
 }
 
 /// A complete contract
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Policy {
     /// Upper bound on the services the function may use
-    pub services: BTreeSet<Service>,
+    pub services: Option<BTreeSet<Service>>,
+    pub conditions: Conditions,
     /// Allocation clause, or `None` to make no claim about allocation
     pub allocation: Option<AllocationClause>,
     /// Maximum logical copies, with zero for no_copy
@@ -140,6 +142,7 @@ pub struct Policy {
 impl Parse for Policy {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
         let mut services = None;
+        let mut conditions = Conditions::default();
         let mut allocation = None;
         let mut steps = false;
         let mut no_block = false;
@@ -151,6 +154,21 @@ impl Parse for Policy {
             let clause = Ident::parse_any(input)?;
 
             match clause.to_string().as_str() {
+                "requires" | "ensures" => {
+                    let args =
+                        arguments(input, &clause, "`requires(n > 0)` or `ensures(|r| r > 0)`")?;
+                    let field = if clause == "requires" {
+                        &mut conditions.requires
+                    } else {
+                        &mut conditions.ensures
+                    };
+                    if field.replace(args.parse()?).is_some() {
+                        return Err(Error::new_spanned(
+                            &clause,
+                            format!("duplicate `{clause}`, combine conditions with `&&`"),
+                        ));
+                    }
+                }
                 "effects" => {
                     let arguments = arguments(input, &clause, "`effects()` or `effects(clock)`")?;
                     if services.is_some() {
@@ -209,7 +227,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `steps` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `requires(...)`, `ensures(...)`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -218,15 +236,23 @@ impl Parse for Policy {
             Ok(())
         })?;
 
-        let services = services.ok_or_else(|| {
-            Error::new(
+        if services.is_none()
+            && (conditions.is_empty()
+                || allocation.is_some()
+                || copies.is_some()
+                || steps
+                || no_block
+                || deterministic)
+        {
+            return Err(Error::new(
                 Span::call_site(),
                 "missing `effects(...)`, write `effects()` when the function uses no service",
-            )
-        })?;
+            ));
+        }
 
         Ok(Self {
             services,
+            conditions,
             allocation,
             copies,
             steps,
@@ -479,7 +505,7 @@ mod tests {
         let policy =
             parse("budget(bytes = 4_096, allocations = 4,), effects(process, fs, clock),").unwrap();
         let services = [Service::Fs, Service::Clock, Service::Process];
-        assert_eq!(policy.services, services.into());
+        assert_eq!(policy.services, Some(services.into()));
         assert_eq!(
             limit(&policy),
             Some(Allocation::Limited(Budget::Both {
@@ -511,6 +537,9 @@ mod tests {
                 "effects(), budget(copies = 1, copies = 2)",
                 "duplicate budget field",
             ),
+            ("requires(n>0), requires(n<5)", "duplicate `requires`"),
+            ("ensures(|_|true), ensures(|_|false)", "duplicate `ensures`"),
+            ("requires(n>0), steps", "missing `effects(...)`"),
             ("effects(), steps, steps", "duplicate `steps`"),
             ("effects(), no_block, no_block", "duplicate `no_block`"),
             ("effects(), no_block()", "expected `,`"),

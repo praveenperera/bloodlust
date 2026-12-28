@@ -4,12 +4,13 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- [`requires` and `ensures`](docs/rules-and-limits.md#conditions) check inputs and normal returns in every build. A contract with only conditions can omit `effects(...)`. The checker reports it as `run-time-only`
 - The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
 - [`cargo bloodlust review`](docs/cli.md#review) shows how the contracts differ from the expectation file and updates it with `--accept`
 - [`no_block`](docs/rules-and-limits.md#waiting) asks the checker to reject every path to an operation that may wait for a lock, another thread, a timer or I/O, with the new code `BL107`. `try_lock`, atomics and waking a thread pass. Channel operations such as `try_recv` fail, because they take a lock inside. The clause is not a time limit
 - [`deterministic`](docs/rules-and-limits.md#sources-of-variation) asks the checker to reject every path to a listed source of variation, with the new code `BL108`. That covers services, hash tables, addresses, atomics and other shared state, float arithmetic, and asking whether storage is left. Integer code, slices, sorting, text, `Vec`, `BTreeMap` and `Rc` pass. A pass means no listed sources of variation, and does not prove equal results
 - Dropping an `RwLock` guard, `Condvar::notify_one`, `Condvar::notify_all`, `Thread::unpark` and `spin_loop` no longer give an unknown
-- Expectation files use schema 2, where `clauses` lists `copies`, `steps`, `no-block` and `deterministic`. `review --accept` updates a file of schema 1
+- Expectation files use schema 2, where `clauses` lists `copies`, `steps`, `no-block`, `deterministic`, `requires` and `ensures`. `review --accept` updates a file of schema 1
 - `inferred.unknowns` in the JSON result can list an entry with the dimension `waiting` for a contract without `no_block`, or `variation` for one without `deterministic`. The contract still passes. [Scripts that require an empty list](docs/cli.md#result-file) have to read `dimension` as well. The dimension `both` is now `all`
 - Reports use schema 4 with rules version 10. Install the matching checker
 - The library of `bloodlust-checker` can bound the stack that a function uses in a finished x86-64 Linux executable. It [follows the machine code](docs/architecture.md#stack-bounds-of-an-executable) of the function and everything that it calls, and gives no bound when it cannot follow all of it. No contract or command uses this yet

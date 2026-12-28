@@ -73,7 +73,7 @@ impl RootReport {
 
     /// The only verdict a consumer receives
     pub open spec fn passes(self) -> bool {
-        self.graph_passes() && self.quantities().satisfies(self.contract())
+        !(self.contract().conditions is Only) && self.graph_passes() && self.quantities().satisfies(self.contract())
     }
 
     /// Whether the findings are exactly the violations of the contract
@@ -89,13 +89,18 @@ impl DriverReport {
 
     /// Whether the verdict on the whole target is a pass
     pub open spec fn passes(self) -> bool {
-        all_pass(self.all_roots(), self.all_roots().len() as int)
+        has_source(self.all_roots()) && all_pass(self.all_roots(), self.all_roots().len() as int)
     }
+}
+
+/// An empty inventory keeps its separate command-level check
+pub open spec fn has_source(roots: Seq<RootReport>) -> bool {
+    roots.len() == 0 || exists|i:int| 0 <= i < roots.len() && !((#[trigger] roots[i]).contract().conditions is Only)
 }
 
 /// Whether the first roots pass
 pub open spec fn all_pass(roots: Seq<RootReport>, end: int) -> bool {
-    forall|i: int| 0 <= i < end ==> (#[trigger] roots[i]).passes()
+    forall|i: int| 0 <= i < end ==> (#[trigger] roots[i]).passes() || roots[i].contract().conditions is Only
 }
 
 impl RootReportWire {

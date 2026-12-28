@@ -141,6 +141,7 @@ pub open spec fn is_closed(nodes: Seq<Node>) -> bool {
 
 /// Whether a contract does not permit a fact
 pub open spec fn is_forbidden(contract: Contract, fact: Fact) -> bool {
+    !(contract.conditions is Only) &&
     match fact {
         Fact::Service(service) => !lists(contract.effects, service),
         Fact::MayAllocate => is_zero(contract.allocation),
@@ -2082,7 +2083,7 @@ pub proof fn a_missing_part_never_passes(
     let fact = Fact::Unknown(missing);
     assert(establishes(nodes[part], fact));
     assert(can(nodes, root.entry.at(), fact));
-    assert(is_forbidden(root.contract, fact));
+    if !(root.contract.conditions is Only) { assert(is_forbidden(root.contract, fact)); }
 }
 
 } // verus!

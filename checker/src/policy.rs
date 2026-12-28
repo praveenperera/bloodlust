@@ -610,12 +610,70 @@ impl AllocationCheckMode {
     }
 }
 
+parsed_string!(
+    /// Token text normalized by the contract macro, compared verbatim during review
+    Predicate,
+    "condition text",
+    |value| !value.is_empty() && value.trim() == value && !value.contains(char::is_control)
+);
+
+/// Run-time checks and whether a source policy accompanies them
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Conditions {
+    /// Only the source policy
+    #[default]
+    None,
+    /// The source policy also applies
+    WithSource(std::sync::Arc<Predicates>),
+    /// No source policy was requested
+    Only(std::sync::Arc<Predicates>),
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Clone for Conditions {
+    #[cfg_attr(verus_only, verus_spec(result => ensures result == *self))]
+    fn clone(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Only(p) => Self::Only(p.clone()),
+            Self::WithSource(p) => Self::WithSource(p.clone()),
+        }
+    }
+}
+
+/// At least one executable condition
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
+pub enum Predicates {
+    /// Check the inputs
+    Requires(Predicate),
+    /// Check the result
+    Ensures(Predicate),
+    /// Check both inputs and result
+    Both(Predicate, Predicate),
+}
+
+impl Conditions {
+    /// Returns the entry and exit expressions, in that order
+    pub fn expressions(&self) -> (Option<&Predicate>, Option<&Predicate>) {
+        match self {
+            Self::None => (None, None),
+            Self::WithSource(p) | Self::Only(p) => match &**p {
+                Predicates::Requires(r) => (Some(r), None),
+                Predicates::Ensures(e) => (None, Some(e)),
+                Predicates::Both(r, e) => (Some(r), Some(e)),
+            },
+        }
+    }
+}
+
 /// Declared upper bound of one root
 ///
-/// Every contract states its services and its allocation policy. All other claims are clauses
+/// Every source contract states its services and its allocation policy. Other claims are clauses
 /// that a function asks for, so files list only the requested ones and a reader of another
 /// version stops at a clause that it does not know
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ContractWire", into = "ContractWire")]
 #[cfg_attr(
     verus_only,
@@ -624,6 +682,8 @@ impl AllocationCheckMode {
     verifier::external_derive(Deserialize)
 )]
 pub struct Contract {
+    /// Conditions evaluated in the program
+    pub conditions: Conditions,
     /// Services the root may use
     pub effects: ServiceSet,
     /// Allocations the root may make
@@ -641,7 +701,8 @@ pub struct Contract {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContractWire {
-    effects: ServiceSet,
+    #[serde(deserialize_with = "Option::deserialize")]
+    effects: Option<ServiceSet>,
     allocation: AllocationPolicy,
     clauses: Vec<ClauseWire>,
 }
@@ -654,12 +715,25 @@ enum ClauseWire {
     Steps {},
     NoBlock {},
     Deterministic {},
+    Requires { text: Predicate },
+    Ensures { text: Predicate },
 }
 
 /// Clause that a contract lists more than once
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("clause `{0}` is listed more than once")]
 pub struct DuplicateClause(&'static str);
+
+/// Invalid combination of requests
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ClauseError {
+    /// A clause occurs twice
+    #[error(transparent)]
+    Duplicate(#[from] DuplicateClause),
+    /// Only executable conditions can omit effects
+    #[error("only a contract with just requires or ensures can omit effects")]
+    MissingEffects,
+}
 
 impl From<Contract> for ContractWire {
     fn from(contract: Contract) -> Self {
@@ -669,32 +743,37 @@ impl From<Contract> for ContractWire {
         let deterministic = contract
             .deterministic
             .then_some(ClauseWire::Deterministic {});
+        let (requires, ensures) = contract.conditions.expressions();
 
         Self {
-            effects: contract.effects,
+            effects: contract.checks_source().then_some(contract.effects),
             allocation: contract.allocation,
             clauses: copies
                 .into_iter()
                 .chain(steps)
                 .chain(no_block)
                 .chain(deterministic)
+                .chain(requires.cloned().map(|text| ClauseWire::Requires { text }))
+                .chain(ensures.cloned().map(|text| ClauseWire::Ensures { text }))
                 .collect(),
         }
     }
 }
 
 impl TryFrom<ContractWire> for Contract {
-    type Error = DuplicateClause;
+    type Error = ClauseError;
 
     fn try_from(wire: ContractWire) -> Result<Self, Self::Error> {
         let mut contract = Self {
-            effects: wire.effects,
+            conditions: Conditions::None,
+            effects: wire.effects.unwrap_or_default(),
             allocation: wire.allocation,
             copies: None,
             steps: false,
             no_block: false,
             deterministic: false,
         };
+        let (mut requires, mut ensures) = (None, None);
         for clause in wire.clauses {
             let (name, is_repeated) = match clause {
                 ClauseWire::Copies { limit } => {
@@ -708,13 +787,52 @@ impl TryFrom<ContractWire> for Contract {
                     "deterministic",
                     std::mem::replace(&mut contract.deterministic, true),
                 ),
+                ClauseWire::Requires { text } => ("requires", requires.replace(text).is_some()),
+                ClauseWire::Ensures { text } => ("ensures", ensures.replace(text).is_some()),
             };
             if is_repeated {
-                return Err(DuplicateClause(name));
+                return Err(DuplicateClause(name).into());
             }
         }
 
-        Ok(contract)
+        contract.with_conditions(wire.effects.is_some(), requires, ensures)
+    }
+}
+
+impl Contract {
+    /// Whether this declaration asks the driver to judge source operations
+    #[cfg_attr(verus_only, verus_spec(checked => ensures checked == !(self.conditions is Only)))]
+    pub const fn checks_source(&self) -> bool {
+        !matches!(self.conditions, Conditions::Only(_))
+    }
+
+    fn with_conditions(
+        mut self,
+        source: bool,
+        requires: Option<Predicate>,
+        ensures: Option<Predicate>,
+    ) -> Result<Self, ClauseError> {
+        let predicates = match (requires, ensures) {
+            (Some(r), Some(e)) => Predicates::Both(r, e),
+            (Some(r), None) => Predicates::Requires(r),
+            (None, Some(e)) => Predicates::Ensures(e),
+            (None, None) if source => return Ok(self),
+            (None, None) => return Err(ClauseError::MissingEffects),
+        };
+        self.conditions = if source {
+            Conditions::WithSource(predicates.into())
+        } else if self.effects.is_empty()
+            && self.allocation == AllocationPolicy::Unlimited
+            && self.copies.is_none()
+            && !self.steps
+            && !self.no_block
+            && !self.deterministic
+        {
+            Conditions::Only(predicates.into())
+        } else {
+            return Err(ClauseError::MissingEffects);
+        };
+        Ok(self)
     }
 }
 
@@ -723,7 +841,9 @@ impl Display for Contract {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut budget = Vec::new();
         let services = self.effects.iter().map(Service::as_str).collect::<Vec<_>>();
-        write!(f, "effects({})", services.join(", "))?;
+        if self.checks_source() {
+            write!(f, "effects({})", services.join(", "))?;
+        }
         match self.allocation {
             AllocationPolicy::Unlimited => {}
             AllocationPolicy::None => f.write_str(", no_alloc")?,
@@ -750,6 +870,14 @@ impl Display for Contract {
         if self.deterministic {
             f.write_str(", deterministic")?;
         }
+        let (requires, ensures) = self.conditions.expressions();
+        let mut sep = if self.checks_source() { ", " } else { "" };
+        for (name, text) in [("requires", requires), ("ensures", ensures)] {
+            if let Some(text) = text {
+                write!(f, "{sep}{name}({text})")?;
+                sep = ", ";
+            }
+        }
 
         Ok(())
     }
@@ -760,6 +888,12 @@ impl Display for Contract {
 /// The driver rejects missing, repeated and unknown fields while it reads the attribute
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerRecord {
+    /// No request for source checks
+    pub run_time_only: bool,
+    /// Normalized entry condition
+    pub requires: Option<String>,
+    /// Normalized exit condition
+    pub ensures: Option<String>,
     /// Value of `schema`
     pub schema: u64,
     /// Names inside `effects(...)`
@@ -783,6 +917,9 @@ pub struct MarkerRecord {
 /// Marker attribute that does not describe a contract
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum MarkerError {
+    /// A combination that the attribute cannot emit
+    #[error(transparent)]
+    Clauses(#[from] ClauseError),
     /// The macro and checker versions do not match
     #[error("marker schema {0} is not supported, expected {MARKER_SCHEMA}")]
     Schema(u64),
@@ -832,14 +969,20 @@ impl TryFrom<MarkerRecord> for Contract {
             _ => return Err(MarkerError::AllocationKind(record.alloc)),
         };
 
-        Ok(Self {
+        let contract = Self {
+            conditions: Conditions::None,
             effects,
             allocation,
             copies: record.copies,
             steps: record.steps,
             no_block: record.no_block,
             deterministic: record.deterministic,
-        })
+        };
+        Ok(contract.with_conditions(
+            !record.run_time_only,
+            record.requires.map(Predicate::try_from).transpose()?,
+            record.ensures.map(Predicate::try_from).transpose()?,
+        )?)
     }
 }
 
@@ -970,7 +1113,7 @@ pub enum ExpectationError {
     DuplicateRoot(RootPath),
     /// A root repeats a clause
     #[error("root `{0}`: {1}")]
-    DuplicateClause(RootPath, DuplicateClause),
+    DuplicateClause(RootPath, ClauseError),
 }
 
 impl ExpectationFile {
@@ -1080,7 +1223,8 @@ struct ExpectationWire {
 #[serde(deny_unknown_fields)]
 struct ExpectedRootWire {
     path: RootPath,
-    effects: ServiceSet,
+    #[serde(deserialize_with = "Option::deserialize")]
+    effects: Option<ServiceSet>,
     allocation: AllocationPolicy,
     clauses: Vec<ClauseWire>,
 }
@@ -1203,6 +1347,21 @@ mod tests {
             },
             "missing field `clauses`",
         );
+        rejected(
+            |v| v["roots"][0]["effects"] = Value::Null,
+            "only a contract with just",
+        );
+        rejected(
+            |v| v["roots"][0]["clauses"] = json!([{"kind":"ensures","text":" "}]),
+            "not a valid condition text",
+        );
+        rejected(
+            |v| {
+                v["roots"][0]["clauses"] =
+                    json!([{"kind":"requires","text":"true"},{"kind":"requires","text":"false"}])
+            },
+            "listed more than once",
+        );
         rejected(|v| v["schema"] = json!(1), "schema 1");
         rejected(|v| v["schema"] = json!(3), "schema 3");
         rejected(|v| v["extra"] = json!(1), "unknown field `extra`");
@@ -1270,6 +1429,9 @@ mod tests {
     #[test]
     fn markers_become_contracts_or_specific_errors() {
         let record = |effects: &[&str], alloc: &str, allocations, bytes| MarkerRecord {
+            run_time_only: false,
+            requires: None,
+            ensures: None,
             schema: 2,
             effects: effects.iter().map(|name| (*name).to_owned()).collect(),
             alloc: alloc.to_owned(),
@@ -1284,6 +1446,7 @@ mod tests {
         assert_eq!(
             Contract::try_from(record(&["clock"], "limited", None, Some(8))),
             Ok(Contract {
+                conditions: Default::default(),
                 copies: None,
                 steps: false,
                 no_block: false,
@@ -1318,6 +1481,7 @@ mod tests {
     #[test]
     fn contracts_list_only_requested_clauses() {
         let contract = Contract {
+            conditions: Default::default(),
             effects: ServiceSet::from_iter([Service::Clock]),
             allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(2), None).unwrap()),
             copies: Some(1),
@@ -1331,13 +1495,14 @@ mod tests {
             "clauses": [{"kind": "copies", "limit": 1}, {"kind": "steps"}, {"kind": "no-block"}, {"kind": "deterministic"}],
         });
 
-        assert_eq!(to_value(contract).unwrap(), stored);
+        assert_eq!(to_value(&contract).unwrap(), stored);
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
             "effects(clock), budget(allocations = 2, copies = 1), steps, no_block, deterministic"
         );
         let plain = Contract {
+            conditions: Default::default(),
             effects: ServiceSet::EMPTY,
             allocation: AllocationPolicy::StaticOnly,
             copies: Some(0),

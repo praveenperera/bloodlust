@@ -579,7 +579,7 @@ fn markers_become_roots_even_when_unused() {
     let roots = checked.0.graph.roots();
     let contract = |path: &str| {
         let root = roots.iter().find(|root| root.path.as_str() == path);
-        root.unwrap().contract
+        root.unwrap().contract.clone()
     };
     let unused = contract("crate::unused_private");
     assert_eq!(
@@ -602,6 +602,22 @@ fn markers_become_roots_even_when_unused() {
 #[test]
 fn malformed_markers_are_protocol_failures() {
     let cases = [
+        (
+            r#"schema = 2, run_time_only, alloc = "unlimited", clauses()"#,
+            "only a contract with just requires",
+        ),
+        (
+            r#"schema = 2, run_time_only, alloc = "none", clauses(requires = "true")"#,
+            "only a contract with just requires",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(requires = "true", requires = "true")"#,
+            "field `requires` is repeated",
+        ),
+        (
+            r#"schema = 2, effects(), alloc = "none", clauses(ensures = "")"#,
+            "not a valid condition text",
+        ),
         (
             r#"schema = 3, effects(), alloc = "none", clauses()"#,
             "marker schema 3 is not supported",

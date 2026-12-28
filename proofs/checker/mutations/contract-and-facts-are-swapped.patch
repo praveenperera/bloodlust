@@ -4,7 +4,7 @@ fails in: all
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
 @@ -180,5 +180,5 @@
-             policy::proof::lemma_all_services();
+             return violations;
          }
 -        let undeclared = inferred.effects.difference(declared.effects);
 +        let undeclared = declared.effects.difference(inferred.effects);

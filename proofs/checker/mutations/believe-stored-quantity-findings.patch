@@ -5,7 +5,7 @@ fails in: try_from
 +++ b/checker/src/report.rs
 @@ -694,4 +694,4 @@
          .with_bounds(wire.bounds);
--        if wire.bound_findings != report.bounds.findings(report.declared)
+-        if wire.bound_findings != report.bounds.findings(&report.declared)
 +        if false
              || verdict != report.verdict()
          {

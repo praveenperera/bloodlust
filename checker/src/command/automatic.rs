@@ -182,7 +182,8 @@ fn check(
         Ok(report) => report,
         Err(error) => return Ok(Some(failure(original, &error, Some(&session.run)))),
     };
-    if !matches!(report, CheckReport::Complete { .. }) {
+    if !matches!(&report, CheckReport::Complete { report, .. } if report.verdict() != crate::report::Verdict::RunTimeOnly)
+    {
         return Err(settings(summary::describe(&report)));
     }
     // keep the run directory alive until rustc has recorded the dependency

@@ -843,3 +843,128 @@ fn main() {}
         "distinct calls at one position and repeated calls",
     )]
 }
+
+#[test]
+fn conditions_keep_their_identity_and_never_supply_source_evidence() {
+    for profile in [Profile::Dev, Profile::Release] {
+        conditions(profile);
+    }
+}
+
+fn conditions(profile: Profile) {
+    let consumer = Consumer::new("conditions");
+    let source = "frame-renderer/src/main.rs";
+    let check = || consumer.check(RENDERER.selection, profile);
+    let expect = |roots| {
+        let inventory = json!({
+            "schema":2, "package":"frame-renderer", "features":[],
+            "target":{"kind":"bin","name":"frame-renderer"}, "roots":roots
+        });
+        consumer.write(RENDERER.selection.expect, &inventory.to_string());
+    };
+    let host = r#"
+        #[bl::contract(requires(n>0), ensures(|r| r == n))]
+        pub fn host(n: u8) -> u8 { eprintln!("log"); n }
+        fn main() {}
+    "#;
+    let executable = json!({
+        "path":"crate::host","effects":null,"allocation":{"kind":"unlimited"},
+        "clauses":[{"kind":"requires","text":"n > 0"},{"kind":"ensures","text":"| r | r == n"}]
+    });
+    expect(json!([executable]));
+    consumer.write(source, host);
+    let result = check();
+    assert_eq!(result.status, Some(2), "{}", result.stderr);
+    assert_eq!(
+        result.result["report"]["verdict"], "run-time-only",
+        "{}",
+        result.stderr
+    );
+    let root = &result.result["report"]["roots"][0];
+    assert_eq!(root["verdict"], "run-time-only");
+    assert_eq!(root["findings"], json!([]));
+    assert_eq!(
+        root["checks"],
+        json!([
+            {"clause":"requires","evidence":"run-time","outcome":"not-run"},
+            {"clause":"ensures","evidence":"run-time","outcome":"not-run"}
+        ])
+    );
+    assert!(!result.stderr.contains("pass crate::host"));
+    assert!(result.stderr.contains("no source claims"));
+
+    for changed in [
+        host.replace("n>0", "n > 1"),
+        host.replace(", ensures(|r| r == n)", ""),
+    ] {
+        consumer.write(source, &changed);
+        let result = check();
+        assert_eq!(result.status, Some(2));
+        assert_eq!(
+            result.result["mismatches"][0]["code"], "BL303",
+            "{}",
+            result.stderr
+        );
+    }
+
+    let combined = r#"
+        #[bl::contract(effects(), no_alloc, steps, no_copy, deterministic, no_block,
+                      requires(n <= 8), ensures(|r| r == n + 1))]
+        pub fn next(n:u8) -> u8 { n+1 }
+    "#;
+    expect(json!([executable,{
+        "path":"crate::next","effects":[],"allocation":{"kind":"none"},
+        "clauses":[{"kind":"copies","limit":0},{"kind":"steps"},{"kind":"no-block"},
+            {"kind":"deterministic"},{"kind":"requires","text":"n <= 8"},
+            {"kind":"ensures","text":"| r | r == n + 1"}]
+    }]));
+    for (body, code) in [
+        ("n+1", None),
+        ("std::thread::park(); n+1", Some("BL107")),
+        ("let _ = std::time::Instant::now(); n+1", Some("BL108")),
+        ("let _ = Box::new(n); n+1", Some("BL102")),
+        ("let _ = [n].to_vec(); n+1", Some("BL104")),
+        ("while std::hint::black_box(false) {} n+1", Some("BL105")),
+        (
+            "unsafe extern \"C\" { safe fn getpid() -> i32; } getpid(); n+1",
+            Some("BL201"),
+        ),
+    ] {
+        consumer.write(source, &format!("{host}{}", combined.replace("n+1", body)));
+        let checked = check();
+        assert_eq!(
+            checked.status,
+            Some(i32::from(code.is_some())),
+            "{body}: {}",
+            checked.stderr
+        );
+        let roots = checked.result["report"]["roots"].as_array().unwrap();
+        let root = roots.iter().find(|r| r["path"] == "crate::next").unwrap();
+        if let Some(code) = code {
+            assert!(
+                root["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["code"] == code),
+                "{body}: {}",
+                checked.stderr
+            );
+        } else {
+            assert_eq!(root["verdict"], "pass");
+            assert!(
+                checked
+                    .stderr
+                    .contains("source checks passed for 1 contract, run-time checks not run")
+            );
+            assert_eq!(root["checks"].as_array().unwrap().len(), 9);
+            for rule in [
+                "support::panic-machinery",
+                "meter::enter-budget",
+                "meter::budget-guard-drop",
+            ] {
+                assert!(root["rule_hits"][rule].as_u64().unwrap() > 0, "{rule}");
+            }
+        }
+    }
+}
