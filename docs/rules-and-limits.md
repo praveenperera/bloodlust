@@ -9,7 +9,7 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 | Answer | What it covers | What it does not cover |
 |---|---|---|
 | **Type guarantee** | Safe code that enters `linear::run` can only return normally with the receipt of a finish or an abort of that scope | Panics, process exit, endless loops, unsafe code, raw owners outside a scope and what the adapter itself does |
-| **Static finding** | A function can reach an operation that its contract excludes, in the build that was checked | A pass is conditional on that compiler, target, profile and feature set, on the rules below and on the [trust assumptions](#trust-assumptions). It is no formal proof and no security boundary |
+| **Static finding** | A function can reach an operation that its contract excludes, or a crate can lose a value that [must be finished](#values-that-must-be-finished), in the build that was checked | A pass is conditional on that compiler, target, profile and feature set, on the rules below and on the [trust assumptions](#trust-assumptions). It is no formal proof and no security boundary |
 | **Runtime result** | What one call requested on one thread, or that a [`linear::Duty`](obligations.md) was dropped before it was fulfilled | Other inputs and other calls. A budget notices excess after it happened. It prevents nothing and rolls nothing back. A duty is silent in [these cases](obligations.md#what-is-not-noticed) |
 | **Unknown** (`BL201`) | A call or fact could not be resolved | It is neither a pass nor evidence of a violation |
 | **Unsupported** (`BL202`) | The code uses a form outside the implemented contract | It is neither a pass nor evidence of a violation |
@@ -31,6 +31,8 @@ A contract does not say that a function always returns the same result, is free 
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
 | `deterministic` | Syntax only | No listed [source of variation](#sources-of-variation), such as an address, hash order, an atomic or float arithmetic |
+
+No clause asks for the check of [values that must be finished](#values-that-must-be-finished). It covers the whole crate.
 
 A frame that allocates only for some inputs passes at run time until such an input arrives. The static check reports it for every input. `fixtures/conditional-growth` shows both.
 
@@ -392,6 +394,25 @@ These differences are outside the clause.
 The checker has no exemption for a crate by its name. Most operations of `arrayvec` 0.7.6 and all tested ones of `either` pass because their code has none of these sources. `ArrayVec::clone` and `extend` fail, because they compare two raw pointers.
 
 A result with such a contract lists the assumption `unlisted-variation`, and the text output repeats what a pass means.
+
+### Values that must be finished
+
+The [guide](obligations.md#find-lost-values-before-the-program-runs) shows how to use the check for `linear::Duty`. A finding is `BL103`. These are its rules.
+
+| Code | Answer |
+|---|---|
+| A normal path drops a value whose type can hold a duty, also inside `Option`, a collection, a closure or a type of another crate | `BL103` |
+| The value goes into `mem::forget`, `ManuallyDrop`, `Rc`, `Arc`, a raw pointer, a trait object, a `static` or a thread-local value | `BL103` |
+| The same drop while the thread unwinds from a panic | Accepted, because a duty is silent there. After `catch_unwind` and on a new thread, normal paths count again |
+| Moving, returning, storing and lending the value, `mem::replace`, `mem::swap`, `Vec::push`, `Vec::pop`, `VecDeque`, collecting into a `Vec` | Accepted. Whatever `replace` or `pop` returns is judged where it goes |
+| A generic function that drops its `T` | Judged for each type that the crate uses it with. If no use has a duty, the result lists it as open |
+| A closure or function that takes the value | Judged where the crate creates it, also when it becomes a `fn` pointer or `dyn Fn` |
+| Library code that moves the value through raw memory and has no review | `BL201`. The [reviewed operations](../checker/src/driver/duties/library.rs) are in the source |
+| Foreign functions, inline assembly, a future that holds the value | `BL201` or `BL202` |
+
+The check looks at types and paths, not at values. A drop of an empty `Option<Upload>` or an empty `Vec<Upload>` is a finding too, because only the program knows that it is empty. [Keep several of them](obligations.md#keep-several-of-them) shows the forms without such a drop.
+
+A pass does not cover a process exit, an endless loop, code of a dependency that creates duties of its own, or a function that fulfils its duty without doing the work.
 
 ### Bare descriptors
 

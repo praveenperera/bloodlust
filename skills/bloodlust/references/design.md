@@ -47,6 +47,8 @@ When code has to call a service in the middle of its work, take a narrow trait o
 
 Use `linear::run` when forgetting the last step loses data or leaves something open, such as a file to commit, a transaction, or an encoder. If dropping is a correct end, use a plain `Drop` type.
 
+A value that is stored, returned or sent to a thread cannot stay in one scope. [Give it a duty](#resources-that-travel) instead.
+
 ```rust
 use bloodlust::linear::{Abort, Closed, Open, Outcome, Resource, run};
 
@@ -186,6 +188,40 @@ error[E0277]: the `?` operator can only be used in a closure that returns `Resul
 ```
 
 **Proven:** safe code that returns normally from `run` has called `finish` or `abort` on that resource once. **Not proven:** that `finish` succeeded, that the caller handled the `Outcome`, or what happens on a panic, `process::exit`, or an endless loop. Match on every `Outcome`. If the resource needs cleanup after a panic, put it in `Drop` too.
+
+## Resources that travel
+
+After 0.3.3, `linear::Duty` in a struct marks a value that has to be finished wherever it goes. A dropped one panics at run time, and `cargo bloodlust check` reports each path that can lose one, without a contract.
+
+```rust,ignore
+use bloodlust::linear::{Duty, Unfinished, drain};
+
+pub struct Upload {
+    rows: Vec<String>,
+    duty: Duty,
+}
+
+impl Upload {
+    pub fn finish(self) -> Result<usize, EmptyUpload> {
+        // the upload is over either way, so the duty ends before the step that can fail
+        let Self { rows, duty } = self;
+        duty.fulfil();
+        if rows.is_empty() { Err(EmptyUpload) } else { Ok(rows.len()) }
+    }
+
+    pub fn abort(self) {
+        self.duty.fulfil();
+    }
+}
+```
+
+- Keep the field private and offer few functions that end the value. Fulfil the duty only there
+- Never use `?` while an open value is in scope. Let a helper borrow it and return the `Result`, then end the value in both arms of a `match`
+- If a failed finish can be tried again, return `Unfinished { value, error }`
+- End a `Vec` with `drain` or `try_drain`, not with a `for` loop. Take an `Option` field out with `let Self { upload, .. } = self;`, not with `take()`
+- Hand values to scoped threads with `linear::Queue`, then `drain` its `into_rest()`. A channel or a spawned closure can drop them
+- Avoid `Rc`, `Arc`, `Box<dyn Trait>`, statics and futures around such a value
+- End a `BufWriter` with `linear::finish_writer`
 
 ## Lists without the heap
 

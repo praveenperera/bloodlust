@@ -4,6 +4,10 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
+- `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
+- [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`
+- An expectation file can list the followed types in `must_finish`. The new code `BL304` means that a build follows others. Such a file needs no contract
 - The JSON result lists every reason for a failure in `findings`, including `BL104`, `BL105` and `BL106`. The field `bound_findings` is gone. Each contract also has [`checks`](docs/cli.md#result-file) with one outcome for every request, so a budget that only the running program can check is visibly `not-run`. `checks` replaces `check_mode`
 - [`cargo bloodlust review`](docs/cli.md#review) shows how the contracts differ from the expectation file and updates it with `--accept`
 - [`no_block`](docs/rules-and-limits.md#waiting) asks the checker to reject every path to an operation that may wait for a lock, another thread, a timer or I/O, with the new code `BL107`. `try_lock`, atomics and waking a thread pass. Channel operations such as `try_recv` fail, because they take a lock inside. The clause is not a time limit

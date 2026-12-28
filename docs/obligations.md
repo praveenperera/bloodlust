@@ -5,9 +5,9 @@ An upload has to be completed or cancelled. A `linear::Duty` in the struct makes
 | Use | When | A value that nobody ends |
 |---|---|---|
 | `linear::run` | One function opens the resource and ends it | **Does not compile.** This is a type guarantee |
-| `linear::Duty` | The value is stored in a struct, returned, or sent to another thread | **Panics** where it is dropped. This is a runtime result, so a path that never runs is not checked |
+| `linear::Duty` | The value is stored in a struct, returned, or sent to another thread | **Fails `cargo bloodlust check`**, also on a path that never runs. Without the checker it panics where it is dropped, on paths that do run |
 
-Choose `run` when both fit. Today `cargo bloodlust check` does not report a dropped duty.
+Choose `run` when both fit.
 
 ## Add a duty
 
@@ -139,7 +139,7 @@ fn main() {
 
 | You have | Write | Because |
 |---|---|---|
-| A `Vec` | `drain(uploads, Upload::abort)` | A `for` loop drops the rest at a `break`, a `return` or a `?` |
+| A `Vec` | `drain(uploads, Upload::abort)` | A `for` loop drops the rest at a `break`, a `return` or a `?`. The checker also reports the empty vector |
 | A `Vec`, and ending one can fail | `try_drain(uploads, Upload::finish)` | It stops at the first error and returns the values it has not seen in an `Unfinished` |
 | An `Option` field | `let Self { upload, .. } = self;`, then `if let Some(upload) = upload` | The field is gone for the compiler too. After `self.upload.take()`, only you know that it is empty |
 | Worker threads | `linear::Queue` with `thread::scope` | A standard channel drops what nobody received. A queue returns it to its owner |
@@ -173,12 +173,76 @@ fn main() {
 
 `receive` returns `None` once every sender is gone, also after a panic. `send` returns the value once every receiver is gone. Both ends borrow the queue, so a detached thread cannot hold one.
 
+## Find lost values before the program runs
+
+`cargo bloodlust check` follows every duty through the whole crate. You add nothing to your code, and no function needs a contract. The check runs as soon as a crate handles a `Duty`.
+
+```rust,ignore
+fn upload(rows: &[&str]) -> Result<usize, UploadError> {
+    let mut upload = Upload::open();
+    send_all(&mut upload, rows)?;
+    upload.finish()
+}
+```
+
+```text
+FAIL whole crate, must finish: bloodlust::linear::Duty
+  BL103: crate::upload can drop an unfinished value (drop of bloodlust::linear::Duty) at src/main.rs:52:33
+    created or received at src/main.rs:51:22
+```
+
+A pass means that no function of the crate has a normal path that drops an open duty, or that puts it where nobody ends it. That includes functions that nothing calls, methods, closures, constants and generic functions for each type they are used with. The panic stays in place for code that was not checked.
+
+| Code | Meaning |
+|---|---|
+| `BL103` | A normal path drops the value, or gives it away to one of the places below |
+| `BL201`, `BL202` | The checker cannot follow the value from here. It fails as well, and proves neither a pass nor a loss |
+
+**Paths count, not values.** The checker does not know that an `Option` is empty after `take()`, or that a vector is empty after a loop. It sees a value of a type that can hold a duty, and reports where that value is dropped. The forms in [Keep several of them](#keep-several-of-them) leave no such path.
+
+### Places that are never accepted
+
+| Operation | Use instead |
+|---|---|
+| `mem::forget`, `ManuallyDrop`, `MaybeUninit`, `Box::leak`, `Box::into_raw`, `ptr::write`, `transmute` | Move the value itself |
+| `Rc::new`, `Arc::new` | One owner, for example a `Queue` between scoped threads. A cycle would keep the value forever |
+| `Box<dyn Trait>` around a value or around a closure that holds one | A generic parameter or an enum |
+| `thread::spawn` with a closure that holds one | `Queue`. A thread that cannot start drops its closure |
+| A `static` or thread-local value that can hold one | A value in the function that ends it |
+| A future that holds one | End the value before the `await`. A caller can drop a future at any time (`BL202`) |
+
+### Generic functions
+
+A function such as `fn close<T, R>(value: T, end: impl FnOnce(T) -> R) -> R` is judged for each type that the crate uses it with. If no use has a duty, the result names the function and what it leaves to its caller. A crate that calls it is judged there.
+
+### Threads to join and writers to flush
+
+Two types of the standard library can be followed in the same way. Ask for them in the manifest of the package.
+
+```toml
+[package.metadata.bloodlust]
+must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
+```
+
+- A `JoinHandle` that is dropped leaves its thread running, and nobody sees its panic. Call `join`
+- A `BufWriter` that is dropped hides the error of its last write. Use `linear::finish_writer`. The error of `into_inner` still owns the writer, so it has to be taken apart as well
+
+Any other name or key is an error. If the crate has no function that holds such a value, the result says `NOT JUDGED` instead of `pass`.
+
+### Notice when the check disappears
+
+An [expectation file](cli.md#expectation-file) lists the followed types in `must_finish`. A build that follows others gives `BL304`, for example after the last duty or the line in the manifest was removed. A crate with this list needs no contract.
+
 ## What is not noticed
 
-- `mem::forget`, `ManuallyDrop` and `Box::leak`, and a reference cycle of `Rc` or `Arc`
-- A value in a `static`, a process exit and an endless loop
-- A drop while the thread unwinds from a panic. A second panic would abort the process, so the duty stays silent
+By the check:
+
+- A process exit and an endless loop
+- A drop while the thread unwinds from a panic
 - A module that fulfils its duty without doing the work
+- What a dependency does with duties of its own
+
+At run time also `mem::forget`, `ManuallyDrop`, `Box::leak`, a reference cycle of `Rc` or `Arc`, and a value in a `static`. While a thread unwinds, a second panic would abort the process, so the duty stays silent.
 
 ## What a panic can do
 

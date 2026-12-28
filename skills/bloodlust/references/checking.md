@@ -151,6 +151,15 @@ The finding names the call to change in your code. The JSON file also gives the 
 
 `BL108` means that a `deterministic` contract reaches a listed source of variation, such as an address, hash order, an atomic or float arithmetic. `variation unknown` means that nobody reviewed the operation, which is no pass.
 
+After 0.3.3, `BL103` means that a normal path of the crate can lose a value with a `linear::Duty`. The line `whole crate, must finish` is separate from the contracts and covers every function, also unused ones. The finding names the drop, where the value came from, and the way through a library or helper. The check knows types and not values, so an empty `Option` or `Vec` that is dropped counts too. [Change the code](design.md#resources-that-travel) so that the last owner ends the value. Never use `mem::forget` or fulfil the duty early to silence it. `NOT JUDGED` means that nothing in the crate can hold such a value.
+
+The manifest can ask for the same check of threads and buffered writers. Only these two names are valid.
+
+```toml
+[package.metadata.bloodlust]
+must-finish = ["std::thread::JoinHandle", "std::io::BufWriter"]
+```
+
 Since 0.3.1, `BL104` means the checker could not fit all logical copies inside the declared limit. Look for buffer clones in helpers and derived implementations. `BL105` shows a cycle that can skip a successful charge. Check every path back to the loop and handle exhaustion. `BL106` means the code creates a new step budget. Pass in the caller's budget or a loan from it.
 
 After 0.3.3, `findings` in the JSON result has every reason for a failure. In 0.3.3 and before, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
@@ -219,7 +228,7 @@ help: restore the contracts, or review the change and update the expectation fil
 result: not judged, the contracts differ from the expectation file
 ```
 
-`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed.
+`BL301` means that a reviewed contract is gone from this build, and `BL302` that a new one hasn't been reviewed. `BL304` means that the build follows other types than `must_finish` in the file lists, for example because the last duty was removed.
 
 ## Exit status and setup errors
 
