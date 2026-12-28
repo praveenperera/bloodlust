@@ -10,7 +10,7 @@ Keep these apart when you read a result. Only the first one is a guarantee of th
 |---|---|---|
 | **Type guarantee** | Safe code that enters `linear::run` can only return normally with the receipt of a finish or an abort of that scope | Panics, process exit, endless loops, unsafe code, raw owners outside a scope and what the adapter itself does |
 | **Static finding** | A function can reach an operation that its contract excludes, in the build that was checked | A pass is conditional on that compiler, target, profile and feature set, on the rules below and on the [trust assumptions](#trust-assumptions). It is no formal proof and no security boundary |
-| **Runtime result** | What one call requested on one thread | Other inputs and other calls. A budget notices excess after it happened. It prevents nothing and rolls nothing back |
+| **Runtime result** | What one call requested on one thread, or that a [`linear::Duty`](obligations.md) was dropped before it was fulfilled | Other inputs and other calls. A budget notices excess after it happened. It prevents nothing and rolls nothing back. A duty is silent in [these cases](obligations.md#what-is-not-noticed) |
 | **Unknown** (`BL201`) | A call or fact could not be resolved | It is neither a pass nor evidence of a violation |
 | **Unsupported** (`BL202`) | The code uses a form outside the implemented contract | It is neither a pass nor evidence of a violation |
 

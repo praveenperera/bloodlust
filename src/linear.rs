@@ -1,4 +1,15 @@
-//! Scoped resources that must be finished or aborted before a normal return
+//! Values that must be finished or aborted
+//!
+//! | Use | When | What happens to a value that nobody ends |
+//! |---|---|---|
+//! | [`run`] | One function opens the resource and ends it | The program does not compile |
+//! | [`Duty`] | The value is stored, returned or sent to another thread | Dropping it panics |
+//!
+//! [`drain`] and [`try_drain`] end a vector of such values, [`Queue`] hands them to other threads,
+//! [`Unfinished`] gives one back after an error, and [`finish_writer`] ends a
+//! [`BufWriter`](std::io::BufWriter)
+//!
+//! # Scopes
 //!
 //! [`run`] lends an [`Open`] handle to a closure that must return the matching [`Closed`]
 //! receipt. Only [`Open::finish`] and [`Open::abort`] produce one, and each consumes the handle
@@ -70,7 +81,7 @@
 //! );
 //! ```
 //!
-//! # What is guaranteed
+//! # What a scope guarantees
 //!
 //! A scope that returns normally has called [`Resource::finish`] or [`Resource::abort`] exactly
 //! once on its own resource. A discarded handle, or the receipt of another scope, does not compile
@@ -83,7 +94,7 @@
 //! }
 //! ```
 //!
-//! # What is not
+//! # What a scope does not guarantee
 //!
 //! - A panic, process exit or endless loop leaves the scope without a receipt. Unwinding drops the
 //!   resource like any other value, so keep emergency cleanup in its `Drop` implementation. A
@@ -92,8 +103,34 @@
 //! - The adapter is trusted. It must keep its owner private, and `finish` and `abort` must do what
 //!   they say
 //! - An [`Outcome`] reports errors. Nothing checks that the caller handles them
+//!
+//! # What a duty does
+//!
+//! A [`Duty`] is noticed at run time. The compiler accepts a program that drops one, and the panic
+//! comes when that path runs. Nothing is reported in these cases
+//!
+//! - [`forget`](std::mem::forget), [`ManuallyDrop`](std::mem::ManuallyDrop) and
+//!   [`Box::leak`] skip every destructor, and so does a cycle of [`Rc`](std::rc::Rc) or
+//!   [`Arc`](std::sync::Arc)
+//! - A value in a `static`, a process exit and an endless loop never reach the destructor
+//! - A thread that already unwinds drops a duty in silence, because a second panic would abort
+//! - Whoever holds the field can fulfil it. Keep it private, and call [`Duty::fulfil`] only where
+//!   the value ends
 
-#![forbid(unsafe_code)]
+// one function of `drain` needs an exception, the other submodules forbid it again
+#![deny(unsafe_code)]
+
+mod drain;
+mod duty;
+mod queue;
+mod writer;
+
+pub use self::{
+    drain::{drain, try_drain},
+    duty::{Duty, Unfinished},
+    queue::{Disconnected, Queue, Receiver, Sender},
+    writer::finish_writer,
+};
 
 use std::marker::PhantomData;
 
