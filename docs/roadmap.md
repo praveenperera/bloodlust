@@ -5,11 +5,56 @@ Bloodlust brings strengths of the [Blood](https://github.com/anomalyco/blood) pr
 | Version | What it adds |
 |---|---|
 | **0.2** | Standard `Vec` and `Box` on a fixed buffer without heap use, a checker that follows the actual allocator of a collection, and Cargo features for picking single capabilities |
-| **0.3** | Contracts on methods and generic functions, budgets for buffer copies and for steps of work, and allocation limits that are proven before the program runs |
-| **0.4** | `no_panic`, `no_block`, stack budgets, checks for hidden sources of different results between runs, values that must be finished wherever they go, and conditions on inputs and results |
-| **0.5** | Policies for the services that each dependency may use, services passed in and replaced in tests, the exact set of errors a function can return, and [results for functions without a contract](#results-without-a-contract) with suggested contracts |
-| **0.6** | Running only the tests that a change can affect, finding regressions in allocations, copies, steps and instructions, limits for work in loops, and rejecting a change that loses an established result |
-| **0.7** | One contract for run-time checks and for provers such as Kani and Verus, and contracts and budgets across Rayon and async tasks |
+| **0.3** | Contracts on methods and generic functions, budgets for buffer copies and for steps of work, and limits on the number of allocations that the checker settles before the program runs. Byte limits are checked at run time |
+| **0.4** | Values that must be finished wherever they go, `no_block`, `no_panic`, conditions on inputs and results, checks for hidden sources of different results between runs, and stack budgets |
+| **0.5** | [Results for functions without a contract](#results-without-a-contract) with suggested contracts, services passed in and replaced in tests, limits on the errors that a function can return, and dependencies that use a service they were not granted |
+| **0.6** | Limits for work in loops, rejecting a change that loses a result you chose to keep, approval of the services of a whole program, a list of the tests that a change can affect, and finding regressions in allocations, copies, steps and instructions |
+| **0.7** | Contracts and budgets across Rayon and async tasks, then one contract for run-time checks and for provers such as Kani and Verus |
+
+## Priorities
+
+The order follows one question: which mistakes get past the compiler, Clippy, the tests and a review when an agent writes most of the code? Such mistakes can sit in a rare path or several calls away from the edit. Text that an agent has to write counts little. Declarations that can become wrong, unclear errors and slow checks count more.
+
+### Available now or in 0.4
+
+Published work is on crates.io. Entries marked 0.4 are built and wait for their release.
+
+| Capability | What it catches | State |
+|---|---|---|
+| Service effects | A helper that starts to read the clock, a file or the network | Published. Services passed in and results without a contract follow in 0.5 |
+| Values that must be finished | An early `?` that skips the final flush, join or commit | Published for values lent to a closure. Everywhere else in 0.4 |
+| `no_alloc` | An allocation that only a long input triggers | Published |
+| `no_block` | A lock or a file read below a callback that must not wait | 0.4 |
+| `no_panic` | An index, an `unwrap` or a formatter that can panic in a rare path. Needs the linked program | 0.4 |
+| Conditions on inputs and results | A wrong assumption between two functions, when the call runs | 0.4 |
+| Allocation and copy budgets | One more `clone` or `collect` after a later edit | Published. Limits for loops follow in 0.6 |
+| Sources of different results | The order of a hash map in an export | 0.4 |
+| Step budgets | A retry loop that skips its charge | Published. Totals follow in 0.6 |
+| Stack budgets | A large frame on a small worker stack. Needs the linked program | 0.4 |
+| Scratch memory | Temporary data on the heap. Lists and boxes in a fixed buffer let such code pass `no_alloc` | Published |
+
+### Work that remains, in order
+
+1. **Results and suggestions for every function (0.5).** One pass over the crate shows allocations, copies and services without a contract, and suggests contracts. A comparison with a saved report shows what changed, without failing the check
+2. **Services passed in and replaced in tests (0.5).** Catches a function that reads the real clock although the caller supplied one
+3. **Limits on returned errors (0.5).** A contract names the variants of your existing error enum that can leave a function. The checker follows `?`, `From` and `match`, and drops a case on each path that handles it. The list is an upper bound: a listed error need not occur. The Rust type stays the same, so a caller's `match` still needs an arm for each variant or a wildcard. If the list is too long, the checker suggests a shorter one
+4. **Services of dependencies (0.5, then 0.6).** First, find a crate that uses a service it was not granted, with the call path. Approval of a whole program comes later, because it needs an answer for every call
+5. **Limits for loops and totals for steps (0.6)**
+6. **Rejecting lost results (0.6).** Only for the results you chose to keep. Measured allocations, copies, steps and instructions are compared separately, through existing benchmark tools
+7. **Tests that a change can affect (0.6).** Starts as advice: it lists what it would skip and still runs everything. Skipping needs evidence from deliberate mistakes in real projects that no failing test is left out
+8. **Contracts across tasks (0.7).** Shared budgets, services and cancellation across Rayon and async tasks. Not another runtime
+9. **One contract for several provers (0.7)**
+
+### Not planned
+
+- **A macro language for errors.** `match`, [`thiserror`](https://docs.rs/thiserror) and [`error_set`](https://docs.rs/error_set) cover the syntax, and the planned check works on the enums they produce
+- **A `Scratch` that falls back to the heap.** Its fixed size is the guarantee
+
+### Speed
+
+A limit keeps a program from getting worse. It does not make the program fast. In four trials on real applications, the one clear gain came from a time profile, not from the checker. A contract can protect such a gain afterwards.
+
+No trial has covered programs that use Bloodlust from the start. A comparison after 0.4 gives agents the same tasks and later changes with and without it. It counts the mistakes that got through and the unfinished tasks, and measures the time for each edit and the speed of the result. An optional prelude with fast default types needs a test of its own, against the standard types and against direct use of the same crates. It has no version until then.
 
 ## Results without a contract
 
@@ -22,7 +67,8 @@ The checker starts at each function with a contract and follows everything it ca
 | Find the services that a function needs | Compares the services used below a contract, also through helpers, with the declared ones | The needed services of every function | 0.5 |
 | Suggest contracts | Nothing | Contracts that already pass the check for this build | 0.5 |
 | Find limits for allocations, copies and steps | Gives an upper limit for heap requests and copies when no loop or recursion repeats them. Checks that loops are charged as steps, without a total | Limits for loops with a known number of rounds or one that depends on the input, and a total for steps | 0.6 |
-| Reject a change that loses a guarantee | Fails when code breaks its contract or when a contract differs from the reviewed file | The same protection for accepted results of functions without a contract | 0.6 |
+| Show what a change did to the results | Nothing | A comparison with a saved report, as information | 0.5 |
+| Reject a change that loses a guarantee | Fails when code breaks its contract or when a contract differs from the reviewed file | The same protection for functions without a contract, for the results you chose to keep | 0.6 |
 
 A suggested contract contains only what already passes the check, and lists the assumptions behind it. If the checker cannot follow something, the result stays unknown and says why. An unknown never turns into a suggestion. You decide which contracts to add.
 
