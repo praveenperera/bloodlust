@@ -2188,46 +2188,59 @@ fn raw_target<'tcx>(
 }
 
 /// Each box adds a compiler pointer and can split one place across two temporaries
-fn through_raw_pointer(body: &Body<'_>, mut pointer: Local) -> bool {
-    // after dereference separation only the first projection can be a dereference
-    for _ in body.local_decls.indices() {
-        if !body.local_decls[pointer].ty.is_raw_ptr() {
-            return false;
-        }
-        let Some(Rvalue::Cast(CastKind::BoxDerefTransmute, Operand::Copy(field), _)) =
-            single_assignment(body, pointer)
-        else {
-            return true;
-        };
-        let source = match single_assignment(body, field.local) {
-            Some(
-                Rvalue::CopyForDeref(place) | Rvalue::Use(Operand::Copy(place), WithRetag::No),
-            ) => place,
-            _ => field,
-        };
-        if !source.is_indirect() {
-            return false;
-        }
-        pointer = source.local;
+fn through_raw_pointer(body: &Body<'_>, pointer: Local) -> bool {
+    if !body.local_decls[pointer].ty.is_raw_ptr() {
+        return false;
     }
-    // a cycle cannot prove that the write only goes through a box
-    true
+    let mut pending = vec![pointer];
+    let mut seen = HashSet::new();
+    // after dereference separation only the first projection can be a dereference
+    while let Some(pointer) = pending.pop() {
+        if !seen.insert(pointer) {
+            continue;
+        }
+        let mut sources = assignments(body, pointer).peekable();
+        if (1..=body.arg_count).contains(&pointer.as_usize()) || sources.peek().is_none() {
+            return true;
+        }
+        for source in sources {
+            let Rvalue::Cast(CastKind::BoxDerefTransmute, Operand::Copy(field), _) = source else {
+                return true;
+            };
+            if field.is_indirect() {
+                if body.local_decls[field.local].ty.is_raw_ptr() {
+                    pending.push(field.local);
+                }
+                continue;
+            }
+            for value in assignments(body, field.local) {
+                if let Rvalue::CopyForDeref(place)
+                | Rvalue::Use(Operand::Copy(place), WithRetag::No) = value
+                    && place.is_indirect()
+                    && body.local_decls[place.local].ty.is_raw_ptr()
+                {
+                    pending.push(place.local);
+                }
+            }
+        }
+    }
+    false
 }
 
-/// Only a unique assignment identifies a compiler temporary
-fn single_assignment<'a, 'tcx>(body: &'a Body<'tcx>, local: Local) -> Option<&'a Rvalue<'tcx>> {
-    let mut assignments = body
-        .basic_blocks
+/// Optimization can duplicate the block that assigns a compiler temporary
+fn assignments<'a, 'tcx>(
+    body: &'a Body<'tcx>,
+    local: Local,
+) -> impl Iterator<Item = &'a Rvalue<'tcx>> {
+    body.basic_blocks
         .iter()
         .flat_map(|data| &data.statements)
-        .filter_map(|statement| match &statement.kind {
+        .filter_map(move |statement| match &statement.kind {
             StatementKind::Assign(assignment) if assignment.0.as_local() == Some(local) => {
                 Some(&assignment.1)
             }
             _ => None,
-        });
-    let source = assignments.next()?;
-    assignments.next().is_none().then_some(source)
+        })
 }
 
 /// Finds where a value entered a function, following moves from local to local
