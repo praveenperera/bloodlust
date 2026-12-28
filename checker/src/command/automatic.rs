@@ -126,7 +126,8 @@ fn check(
         return Ok(None);
     }
     let (root, project) = Project::load().map_err(settings)?;
-    if !options.named(package, &project.package, &project.target) {
+    // a script can change CARGO_PKG_NAME. Only the compiler input can rule out a namesake
+    if !options.has_crate_name(&project.target) {
         return Ok(None);
     }
     let source = options
@@ -169,6 +170,11 @@ fn check(
     {
         // an example and a binary can share both their crate name and their crate type
         return Ok(None);
+    }
+    if package != Some(project.package.as_str()) {
+        return Err(settings(
+            "CARGO_PKG_NAME differs from the reviewed package. Remove the conflicting rustc-env directive",
+        ));
     }
     if !options.selects(package, &project.package, &project.target) {
         return Err(settings("unrecognized crate type for the reviewed target"));

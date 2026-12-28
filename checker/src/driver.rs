@@ -158,6 +158,8 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, DriverError> {
+    // SAFETY: the driver has not started the compiler or any other threads
+    unsafe { wrapper::restore_library_path()? };
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--bloodlust-diagnostics")

@@ -1,4 +1,4 @@
-//! Entry point of the compiler driver that Cargo runs as `RUSTC_WRAPPER`
+//! Entry point of the compiler driver that replaces Cargo's wrapper
 //!
 //! It keeps the allocator supplied by the compiler and never installs its own
 

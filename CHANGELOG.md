@@ -4,6 +4,7 @@ All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share
 
 ## Unreleased
 
+- Build scripts can set `LD_LIBRARY_PATH` without stopping the checker. Crates see the same path as in a normal Cargo build. Conflicting [compiler or package settings](docs/cli.md#environment-and-cargo-configuration) now stop the check, including a package name that could make automatic checks skip the target
 - [`linear::Duty`](docs/obligations.md) marks a value that must be finished, wherever it is stored or sent. `cargo bloodlust check` follows it through the whole crate and reports each normal path that loses one, with the new code `BL103`. This needs no contract. Without the checker, dropping an open duty panics
 - `linear::Unfinished` returns a value with its error. `drain` and `try_drain` end every value of a vector. `Queue` hands values to scoped threads and returns what nobody received. `finish_writer` reports the write error that dropping a `BufWriter` hides
 - [`must-finish`](docs/obligations.md#threads-to-join-and-writers-to-flush) in the manifest applies the same check to `JoinHandle` and `BufWriter`

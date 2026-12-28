@@ -243,9 +243,6 @@ fn link(
         .args(["--config", "build.rustc-workspace-wrapper=\"\""])
         .args(["--profile", arguments.profile.as_str()])
         .env("CARGO_INCREMENTAL", "0")
-        .env("RUSTC_WRAPPER", &toolchain.driver)
-        .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
-        .env("RUSTC_WORKSPACE_WRAPPER", "")
         .env(MACHINE_REQUEST_ENV, &request_path);
     TargetSelector::Bin(arguments.bin.clone()).apply(&mut command);
     arguments.features.apply(&mut command);

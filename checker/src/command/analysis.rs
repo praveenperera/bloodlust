@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
-    report::{BuildIdentity, DriverReport, DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
+    report::{BuildIdentity, DriverReport, DriverRequest, REQUEST_ENV},
 };
 
 /// Build that did not produce trustworthy evidence
@@ -65,6 +65,16 @@ pub enum AnalysisError {
     /// Cargo exited successfully without saying that the build finished
     #[error("cargo did not confirm that the build finished")]
     UnconfirmedBuild,
+    /// A script replaced a setting that Cargo supplies for the unit
+    #[error(
+        "build script of `{package}` sets `{name}` with rustc-env. Let Cargo supply this setting"
+    )]
+    UnitOverride {
+        /// Package responsible for the setting
+        package: String,
+        /// Conflicting Cargo variable
+        name: String,
+    },
     /// Cargo did not report exactly one artifact for the selected target
     #[error("cargo reported {0} artifacts for {1} instead of one")]
     ArtifactCount(usize, String),
@@ -299,11 +309,6 @@ impl SourceBuild<'_> {
         }
         command
             .args(["--config", "build.rustc-workspace-wrapper=\"\""])
-            .env("RUSTC_WRAPPER", &toolchain.driver)
-            .env("CARGO_BUILD_RUSTC_WRAPPER", &toolchain.driver)
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            // the driver requests markers for the selected unit only, so build scripts must not inherit it
-            .env_remove(EMIT_MARKERS_ENV)
             .env(REQUEST_ENV, &request_path);
         for target in self.targets {
             target.apply(&mut command);
@@ -395,6 +400,7 @@ impl CargoBuild {
         command
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_BUILD_BUILD_DIR", &build);
+        super::launcher::install(&mut command, toolchain, run)?;
         // added after the arguments chose the cache entry, so a terminal and a pipe share one build
         let style = outer.is_none().then(Style::detect);
         command.arg(style.map_or(
@@ -539,6 +545,25 @@ impl Evidence {
                 }
                 // a local script can write outside OUT_DIR, where Cargo cannot verify its output
                 Message::BuildScriptExecuted(script) => {
+                    if let Some((name, _)) = script.env.into_iter().find(|(name, _)| {
+                        matches!(
+                            name.as_str(),
+                            "CARGO"
+                                | "CARGO_INCREMENTAL"
+                                | "CARGO_PKG_NAME"
+                                | "CARGO_PKG_VERSION"
+                                | "CARGO_MANIFEST_DIR"
+                                | "CARGO_PRIMARY_PACKAGE"
+                                | "CARGO_BIN_NAME"
+                                | "CARGO_CRATE_NAME"
+                                | "OUT_DIR"
+                        )
+                    }) {
+                        return Err(AnalysisError::UnitOverride {
+                            package: plan.sources.name(&script.package_id).to_owned(),
+                            name,
+                        });
+                    }
                     if plan.sources.reuse(&script.package_id) != Reuse::Cargo {
                         let name = plan.sources.name(&script.package_id);
                         evidence.editable_scripts.insert(name.to_owned());

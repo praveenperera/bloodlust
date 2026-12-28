@@ -250,7 +250,7 @@ There is no `rust-toolchain.toml`, because rustup would install that toolchain i
 
 ### Driver
 
-Cargo starts the driver instead of `rustc`. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
+Cargo starts the [launcher](#command-and-driver-handshake), which replaces itself with the driver. A selected library can also supply the runtime. The driver then applies both checks in one compilation.
 
 | Invocation | Treatment |
 |---|---|
@@ -407,20 +407,29 @@ Conditions have a kind of `requires` or `ensures` and a `text` field. The macro 
 
 ### Command and driver handshake
 
-The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds. It sets these variables, whatever the caller has in the environment.
+The command runs `cargo check` from the verified toolchain. Rustc writes dependency MIR to metadata, so target crates need no machine code or linking. Host tools such as procedural macros still need full builds.
+
+Cargo can replace a compiler's environment with values from a build script. The command therefore puts a link to `cargo-bloodlust` in the private run directory and gives Cargo that path as its wrapper. The launcher finds the driver path, sysroot and expected settings beside the link, using its program name. A build script cannot redirect this lookup with `rustc-env`. The command checks the archive driver's SHA-256 before the first probe, as for a direct launch.
+
+The launcher compares the settings that the command supplies before it starts the driver. A conflict stops the build and names the variable. The library path is the exception. The launcher puts the verified compiler libraries first and replaces itself with the driver. Before rustc starts, the driver removes exactly that prefix and the private setting that identifies it. This preserves an empty value, an absent value and every byte of a supplied value. The version probe and automatic diagnostics use the same startup code.
 
 | Variable | Value |
 |---|---|
-| `RUSTC`, `CARGO` | Absolute paths of the verified compiler and its Cargo |
+| `RUSTC` | Absolute path of the verified compiler |
+| `CARGO` | Path of the selected Cargo. Cargo supplies its own executable path to the compiler, even when started through a script |
 | `SYSROOT` | Sysroot of that compiler |
-| `LD_LIBRARY_PATH` | `lib` in that sysroot, in front of an inherited value. The driver finds the compiler libraries there |
+| `LD_LIBRARY_PATH` | Cargo's value, including any change from the package's build script |
+| `BLOODLUST_DRIVER_LIB` | Set by the launcher to the sysroot's `lib` directory for driver startup only. A package cannot supply it |
 | `RUSTUP_AUTO_INSTALL` | `0` |
-| `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of `bloodlust-driver` |
-| `RUSTC_WORKSPACE_WRAPPER` | Empty |
+| `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` | Path of the link for this run |
+| `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` | Empty and unset, respectively |
 | `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` | Private dependency cache for this selection |
 | `CARGO_INCREMENTAL` | `0` for explicit checks. Automatic checks preserve Cargo's profile |
-| `BLOODLUST_EMIT_MARKERS` | Removed. The [driver](#marker-attribute-schema-2) sets it only for the selected unit |
-| `BLOODLUST_DRIVER_REQUEST` | Path of the request file |
+| `RUSTC_BOOTSTRAP` | Unset |
+| `BLOODLUST_EMIT_MARKERS`, `BLOODLUST_MARKER_TOOL` | Unset. The [driver](#marker-attribute-schema-2) sets both only for a selected unit |
+| `BLOODLUST_DRIVER_REQUEST`, `BLOODLUST_MACHINE_REQUEST` | Path of the request file for source analysis or for linking, respectively. The other is unset |
+
+The command also checks Cargo's build script records. It rejects directives that set `CARGO`, `CARGO_INCREMENTAL`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `CARGO_MANIFEST_DIR`, `CARGO_PRIMARY_PACKAGE`, `CARGO_BIN_NAME`, `CARGO_CRATE_NAME` or `OUT_DIR`. In automatic mode the outer wrapper matches the compiler's crate name and source path before it checks the package name. A changed package variable therefore cannot make the wrapper skip the selected file. The wrapper also checks any `BLOODLUST_DRIVER` override against the one at enable time.
 
 The analysis driver sets its own incremental directory for the selected unit.
 It keeps rustc queries under that unit's output directory in the verified

@@ -573,6 +573,10 @@ A script that rewrites another crate can run after Cargo has read that crate. Ev
 
 ## Environment and Cargo configuration
 
+Build scripts can set `LD_LIBRARY_PATH` with `cargo:rustc-env`. The crate sees the same value with `env!` and `option_env!` as in a normal Cargo build. Without that directive the caller's path applies. You do not need to add the compiler libraries to it.
+
+Leave the [compiler settings and Cargo unit identity](architecture.md#command-and-driver-handshake) to Cargo and Bloodlust. A conflicting `rustc-env` directive stops the check. If you change `BLOODLUST_DRIVER` after enabling automatic checks, run `cargo bloodlust disable` and then `cargo bloodlust enable` with the new setting.
+
 | Setting | Behavior |
 |---|---|
 | `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and their `CARGO_BUILD_` forms | Status 2 when set and not empty |

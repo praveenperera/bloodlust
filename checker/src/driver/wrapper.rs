@@ -2,15 +2,16 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 pub(super) use bloodlust_checker::command::unit::UnitOptions;
 use bloodlust_checker::{
-    command::unit::Requests,
+    command::unit::{DRIVER_LIB, Requests},
     policy::{CompilerCommit, InvalidValue},
     report::{DriverRequest, EMIT_MARKERS_ENV, REQUEST_ENV},
 };
@@ -21,6 +22,8 @@ use super::{DriverError, runtime::Candidate, utf8_env};
 /// Invocation that does not follow the wrapper convention or the handshake
 #[derive(Debug, Error)]
 pub enum WrapperError {
+    #[error("the driver library path does not match the launcher")]
+    LibraryPath,
     #[error("expected the path of rustc as the first argument, as Cargo passes it")]
     MissingCompiler,
     #[error("`{0}` is not valid UTF-8")]
@@ -39,6 +42,33 @@ pub enum WrapperError {
     MissingCommit,
     #[error("the wrapped compiler reported an invalid commit")]
     InvalidCommit(#[from] InvalidValue),
+}
+
+/// Give rustc exactly the value supplied by Cargo, including empty or absent values
+///
+/// # Safety
+///
+/// Call before any other thread can read the environment
+pub(super) unsafe fn restore_library_path() -> Result<(), WrapperError> {
+    let Some(lib) = env::var_os(DRIVER_LIB) else {
+        // a direct invocation supplies its own loader path
+        return Ok(());
+    };
+    let path = env::var_os("LD_LIBRARY_PATH").ok_or(WrapperError::LibraryPath)?;
+    let suffix = path
+        .as_bytes()
+        .strip_prefix(lib.as_bytes())
+        .ok_or(WrapperError::LibraryPath)?;
+    // SAFETY: the caller owns the environment until the compiler starts
+    unsafe {
+        match suffix {
+            [] => env::remove_var("LD_LIBRARY_PATH"),
+            [b':', rest @ ..] => env::set_var("LD_LIBRARY_PATH", OsStr::from_bytes(rest)),
+            _ => return Err(WrapperError::LibraryPath),
+        }
+        env::remove_var(DRIVER_LIB);
+    }
+    Ok(())
 }
 
 /// One run of the wrapper

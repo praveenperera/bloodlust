@@ -30,6 +30,7 @@ mod config;
 mod diagnostics;
 mod environment;
 mod executable;
+mod launcher;
 mod messages;
 mod obligations;
 mod output;
@@ -139,6 +140,9 @@ impl From<&CheckReport> for CheckStatus {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CommandError {
+    /// Cargo could not start the verified driver for this unit
+    #[error("cannot launch bloodlust-driver: {0}")]
+    Launcher(io::Error),
     /// Automatic checks cannot be configured or run
     #[error("automatic check: {0}")]
     Automatic(String),
@@ -261,6 +265,9 @@ pub enum CommandError {
 ///
 /// Fails when no judgment could be made. A `check` also records the failure in its result file
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, CommandError> {
+    if let Some(path) = launcher::path() {
+        return Err(CommandError::Launcher(launcher::exec(&path, args)));
+    }
     match arguments::parse(args) {
         Ok(Invocation::Enable(expect)) => automatic::enable(expect),
         Ok(Invocation::Disable) => automatic::disable(),

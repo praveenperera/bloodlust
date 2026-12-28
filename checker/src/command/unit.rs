@@ -13,6 +13,9 @@ use crate::{
     report::DriverRequest,
 };
 
+/// Library directory added to the loader path only while starting the driver
+pub const DRIVER_LIB: &str = "BLOODLUST_DRIVER_LIB";
+
 /// How Cargo separates the selected targets from dependencies of host tools
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -167,10 +170,14 @@ impl UnitOptions {
         self.test && self.types.is_empty() && self.is_check()
     }
 
+    /// Crate name from the compiler arguments, independent of the package environment
+    pub(super) fn has_crate_name(&self, target: &Target) -> bool {
+        self.name.as_deref() == Some(&target.name.as_str().replace('-', "_"))
+    }
+
     /// Whether this unit has the reviewed package and Rust crate name
     pub fn named(&self, package: Option<&str>, reviewed: &PackageName, target: &Target) -> bool {
-        package == Some(reviewed.as_str())
-            && self.name.as_deref() == Some(&target.name.as_str().replace('-', "_"))
+        package == Some(reviewed.as_str()) && self.has_crate_name(target)
     }
 
     /// Whether any requested output matches the reviewed Cargo target

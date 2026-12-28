@@ -4,6 +4,21 @@ use std::{env, ffi::OsString};
 
 use thiserror::Error;
 
+use crate::{
+    machine::MACHINE_REQUEST_ENV,
+    report::{EMIT_MARKERS_ENV, REQUEST_ENV},
+};
+
+/// Start every build with these unset. Only the command can select a request
+pub(super) const RESERVED: [&str; 6] = [
+    REQUEST_ENV,
+    MACHINE_REQUEST_ENV,
+    EMIT_MARKERS_ENV,
+    "BLOODLUST_MARKER_TOOL",
+    "RUSTC_BOOTSTRAP",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+];
+
 /// Pinned compiler to use instead of searching for one
 pub(super) const PIN_RUSTC: &str = "BLOODLUST_PIN_RUSTC";
 

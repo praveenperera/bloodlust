@@ -2,9 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    env,
-    ffi::OsString,
-    fs, io,
+    env, fs, io,
     path::{self, Path, PathBuf},
     process::Command,
 };
@@ -177,7 +175,7 @@ pub(super) struct Toolchain {
     pub(super) pin: Pin,
     pub(super) rustc: PathBuf,
     pub(super) cargo: PathBuf,
-    sysroot: PathBuf,
+    pub(super) sysroot: PathBuf,
     pub(super) driver: PathBuf,
 }
 
@@ -242,7 +240,7 @@ impl Toolchain {
         toolchain.verify_driver()?;
 
         // a driver without its compiler libraries fails here with a clear cause
-        let mut probe = Command::new(&toolchain.driver);
+        let mut probe = super::launcher::driver(&toolchain.driver, &toolchain.sysroot);
         probe.arg(&toolchain.rustc).arg("-vV");
         toolchain.apply(&mut probe);
         let version = ask(DRIVER_NAME, &mut probe).map_err(|error| {
@@ -307,7 +305,7 @@ impl Toolchain {
     }
 
     pub(super) fn diagnostic_driver(&self, report: &Path) -> Command {
-        let mut command = Command::new(&self.driver);
+        let mut command = super::launcher::driver(&self.driver, &self.sysroot);
         self.apply(&mut command);
         command
             .arg("--bloodlust-diagnostics")
@@ -317,18 +315,13 @@ impl Toolchain {
     }
 
     fn apply(&self, command: &mut Command) {
-        let mut libraries = OsString::from(self.sysroot.join("lib"));
-        if let Some(inherited) = environment::var("LD_LIBRARY_PATH") {
-            libraries.push(":");
-            libraries.push(inherited);
+        for name in environment::RESERVED {
+            command.env_remove(name);
         }
-
         command
-            .env_remove("RUSTC_BOOTSTRAP")
             .env("RUSTC", &self.rustc)
             .env("CARGO", &self.cargo)
             .env("SYSROOT", &self.sysroot)
-            .env("LD_LIBRARY_PATH", libraries)
             .env("RUSTUP_AUTO_INSTALL", "0");
     }
 }
