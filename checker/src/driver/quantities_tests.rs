@@ -185,7 +185,7 @@ fn transfers_survive_mir_optimization() {
 }
 
 #[test]
-fn pure_assembly_hides_steps_and_copies_in_its_own_frame() {
+fn pure_assembly_hides_steps_and_what_it_does_in_its_own_frame() {
     let roots = reports(analyze(
         &r#"
         use std::arch::asm;
@@ -260,14 +260,13 @@ fn pure_assembly_hides_steps_and_copies_in_its_own_frame() {
         assert_eq!(counts(name), [&finite(0); 3], "{name}");
     }
     assert_eq!(counts("beside"), [&finite(1), &finite(1), &finite(0)]);
-    // a copy into the block's own frame breaks none of its promises
+    // copying into its own frame and moving contents there breaks none of the block's promises
     for name in ["frame", "own_memory"] {
         let [allocations, copies, relocations] = counts(name);
-        assert_eq!([allocations, relocations], [&finite(0); 2], "{name}");
-        assert!(
-            matches!(copies, Count::Unknown { .. }),
-            "{name}: {copies:?}"
-        );
+        assert_eq!(allocations, &finite(0), "{name}");
+        for count in [copies, relocations] {
+            assert!(matches!(count, Count::Unknown { .. }), "{name}: {count:?}");
+        }
     }
     for name in ["nomem", "readonly", "plain", "both", "target"] {
         for count in counts(name) {
