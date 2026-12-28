@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 use super::{
-    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitRecord},
+    build::{BuildDigest, ENTRY_TABLE_MAGIC, FileDigest, UnitBuild, UnitRecord},
     image::{Image, ImageError, Word},
     stack::{StackBound, bound},
     value::Value,
@@ -23,6 +23,7 @@ const TABLE: u64 = HEADER + 8;
 pub struct Artifact<'data> {
     image: Image<'data>,
     executable: FileDigest,
+    main: UnitBuild,
     entries: Vec<Entry>,
 }
 
@@ -80,6 +81,14 @@ pub enum EvidenceError {
     /// Table without a record, which another build of the crate left behind
     #[error("the executable has entries of build {0}, which no record describes")]
     Unrecorded(BuildDigest),
+    /// Two contracts of one crate that a reader could not tell apart
+    #[error("`{package}` has more than one contract at `{path}`")]
+    Repeated {
+        /// Package of the crate
+        package: PackageName,
+        /// Path of both functions
+        path: RootPath,
+    },
     /// Linked crate whose table is not in the executable
     #[error("the executable has no entries of `{package}` from the recorded build")]
     Missing {
@@ -120,6 +129,17 @@ impl<'data> Artifact<'data> {
             return Err(EvidenceError::Compilers);
         }
 
+        for UnitRecord { build, .. } in records {
+            let mut paths = BTreeSet::new();
+            let mut contracts = build.contracts.iter();
+            if let Some(root) = contracts.find(|root| !paths.insert(&root.path)) {
+                return Err(EvidenceError::Repeated {
+                    package: build.package.clone(),
+                    path: root.path.clone(),
+                });
+            }
+        }
+
         let image = Image::parse(bytes)?;
         let mut tables = tables(&image)?;
         let mut entries = Vec::new();
@@ -150,8 +170,14 @@ impl<'data> Artifact<'data> {
         Ok(Self {
             image,
             executable,
+            main: main.clone(),
             entries,
         })
+    }
+
+    /// Whether a crate of the same build is a part of this file
+    pub fn contains(&self, build: &UnitBuild) -> bool {
+        build.is_part_of(&self.main)
     }
 
     /// Follows the machine code of every entry, in the order of the records

@@ -10,6 +10,21 @@ use std::{
 
 /// Replaces `path` in one step, so a reader finds the old or the new content but never a part
 pub(super) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    // a private Cargo configuration must stay private across an edit
+    let mode = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => metadata.permissions().mode() & 0o777,
+        _ => 0o666,
+    };
+
+    replace_with_mode(path, content, mode)
+}
+
+/// Does the same as [`replace`] for a program that people can start
+pub(super) fn replace_executable(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace_with_mode(path, content, 0o777)
+}
+
+fn replace_with_mode(path: &Path, content: &[u8], mode: u32) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
@@ -22,11 +37,6 @@ pub(super) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut temporary = name.to_owned();
     temporary.push(format!(".{}.tmp", process::id()));
     let temporary = directory.join(temporary);
-    // a private Cargo configuration must stay private across an edit
-    let mode = match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() => metadata.permissions().mode() & 0o777,
-        _ => 0o666,
-    };
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)

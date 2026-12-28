@@ -88,6 +88,9 @@ pub enum DiagnosticCode {
     /// A root that must not block can wait
     #[serde(rename = "BL107")]
     PotentialWait,
+    /// The bound of a function in the executable is larger than its stack limit
+    #[serde(rename = "BL109")]
+    StackLimit,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -115,6 +118,7 @@ impl DiagnosticCode {
             Self::UnmeteredCycle => "BL105",
             Self::FreshBudget => "BL106",
             Self::PotentialWait => "BL107",
+            Self::StackLimit => "BL109",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",

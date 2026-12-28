@@ -1,6 +1,11 @@
 //! Resolution of the selected package and target through Cargo metadata
 
-use std::{collections::BTreeSet, fs, io, process::Command};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use cargo_metadata::{
     CrateType, DependencyKind, Metadata, MetadataCommand, PackageId, TargetKind as CargoKind,
@@ -9,7 +14,7 @@ use cargo_metadata::{
 use thiserror::Error;
 
 use super::{
-    arguments::{FeatureSelection, Packages, Selection, TargetSelector},
+    arguments::{BuildArguments, FeatureSelection, Packages, Selection, TargetSelector},
     process::{self, Deadline, ProcessError},
     run_directory::RunDirectory,
     sources::Sources,
@@ -111,6 +116,8 @@ pub(super) struct SelectedUnit {
     pub(super) target: Target,
     /// Cargo's own description, compared with the built artifact
     pub(super) cargo_target: cargo_metadata::Target,
+    /// Directory of the manifest, as Cargo passes it to the compiler
+    pub(super) directory: PathBuf,
     /// Workspace features for early rejection of impossible single-target expectations only
     pub(super) resolved_features: FeatureSet,
     pub(super) requirement: Requirement,
@@ -201,7 +208,115 @@ pub(super) struct BuildPlan {
     pub(super) other_libraries: Vec<(PackageId, cargo_metadata::Target)>,
     /// Cargo can replay scripts from immutable registry releases under its build contract
     pub(super) sources: Sources,
-    pub(super) workspace: std::path::PathBuf,
+    pub(super) workspace: PathBuf,
+}
+
+/// Asks Cargo for the packages and features of the workspace, without a change to the lockfile
+fn locked_metadata(
+    manifest: &Path,
+    features: &FeatureSelection,
+    toolchain: &Toolchain,
+    run: &RunDirectory,
+    deadline: Deadline,
+) -> Result<Metadata, SelectionError> {
+    let mut command = toolchain.cargo();
+    command
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .args(["--filter-platform", toolchain.pin.host.as_str()])
+        .arg("--manifest-path")
+        .arg(manifest)
+        // no code is compiled here, and a configured wrapper must not run
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "");
+    features.apply(&mut command);
+
+    let output = run.path("metadata.json");
+    process::run("cargo metadata", &mut command, &output, deadline)
+        .map_err(SelectionError::Metadata)?;
+
+    Ok(MetadataCommand::parse(fs::read_to_string(output)?)?)
+}
+
+/// One executable, with the libraries of the workspace that Cargo can build for it
+pub(super) struct ExecutablePlan {
+    pub(super) plan: BuildPlan,
+    pub(super) executable: PackageId,
+    /// Where Cargo puts the files of this workspace
+    pub(super) target_directory: PathBuf,
+}
+
+impl ExecutablePlan {
+    pub(super) fn resolve(
+        arguments: &BuildArguments,
+        toolchain: &Toolchain,
+        run: &RunDirectory,
+        deadline: Deadline,
+    ) -> Result<Self, SelectionError> {
+        let BuildArguments {
+            manifest_path,
+            package,
+            bin,
+            features,
+            ..
+        } = arguments;
+        let metadata = locked_metadata(manifest_path, features, toolchain, run, deadline)?;
+        let selector = TargetSelector::Bin(bin.clone());
+        let mut units = Vec::new();
+        let mut packages = Vec::new();
+        let mut executable = None;
+        for member in metadata.workspace_packages() {
+            let name = PackageName::try_from(member.name.to_string())?;
+            packages.push(member.id.clone());
+            for target in &member.targets {
+                let is_executable = name == *package && selector.selects(target);
+                if is_executable && executable.replace(member.id.clone()).is_some() {
+                    return Err(SelectionError::AmbiguousTarget {
+                        package: name,
+                        target: selector.describe(),
+                    });
+                }
+                // Cargo builds another kind of library only for the build itself. If one ends up
+                // in the program, it has no matching request and ends the run
+                let is_library = target
+                    .crate_types
+                    .iter()
+                    .any(|kind| matches!(kind, CrateType::Lib | CrateType::RLib))
+                    && TargetSelector::Lib.selects(target);
+                let (kind, requirement) = match (is_executable, is_library) {
+                    (true, _) => (TargetKind::Bin, Requirement::Required),
+                    (false, true) => (TargetKind::Lib, Requirement::IfBuilt),
+                    (false, false) => continue,
+                };
+                units.push(SelectedUnit::new(
+                    &metadata,
+                    member,
+                    &name,
+                    target,
+                    kind,
+                    requirement,
+                )?);
+            }
+        }
+        let Some(executable) = executable else {
+            return Err(SelectionError::MissingTarget {
+                package: package.clone(),
+                target: selector.describe(),
+            });
+        };
+
+        Ok(Self {
+            plan: BuildPlan {
+                units,
+                packages,
+                unsupported: Vec::new(),
+                other_libraries: Vec::new(),
+                sources: Sources::new(&metadata, toolchain, run, deadline),
+                workspace: metadata.workspace_root.into_std_path_buf(),
+            },
+            executable,
+            target_directory: metadata.target_directory.into_std_path_buf(),
+        })
+    }
 }
 
 impl BuildPlan {
@@ -212,21 +327,8 @@ impl BuildPlan {
         run: &RunDirectory,
         deadline: Deadline,
     ) -> Result<Self, SelectionError> {
-        let mut command = toolchain.cargo();
-        command
-            .args(["metadata", "--format-version", "1", "--locked"])
-            .args(["--filter-platform", toolchain.pin.host.as_str()])
-            .arg("--manifest-path")
-            .arg(&selection.manifest_path)
-            // no code is compiled here, and a configured wrapper must not run
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "");
-        selection.features.apply(&mut command);
-
-        let output = run.path("metadata.json");
-        process::run("cargo metadata", &mut command, &output, deadline)
-            .map_err(SelectionError::Metadata)?;
-        let metadata = MetadataCommand::parse(fs::read_to_string(output)?)?;
+        let (manifest, features) = (&selection.manifest_path, &selection.features);
+        let metadata = locked_metadata(manifest, features, toolchain, run, deadline)?;
         let members = metadata.workspace_packages();
         let names = match &selection.packages {
             Packages::Workspace => members
@@ -376,6 +478,11 @@ impl SelectedUnit {
         Ok(Self {
             package_id: package.id.clone(),
             requirement,
+            directory: package
+                .manifest_path
+                .parent()
+                .map(|directory| directory.as_std_path().to_owned())
+                .unwrap_or_default(),
             package: name.clone(),
             target: Target {
                 kind,

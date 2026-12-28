@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use cargo_metadata::{Artifact, Message, TargetKind as CargoKind, diagnostic::DiagnosticLevel};
@@ -63,7 +64,9 @@ pub enum AnalysisError {
     #[error("cargo reported {0} artifacts for {1} instead of one")]
     ArtifactCount(usize, String),
     /// Cargo built a target with no corresponding driver request
-    #[error("cargo built {0} without a matching driver request")]
+    #[error(
+        "cargo built {0} without a matching driver request. A library needs the `rlib` crate type"
+    )]
     UnexpectedArtifact(String),
     /// Cargo reused an earlier artifact
     #[error("cargo reused an earlier build of the selected target, so it was not analyzed")]
@@ -145,7 +148,6 @@ pub(super) fn analyze(
     outer: Option<&UnitOptions>,
 ) -> Result<Analysis, AnalysisError> {
     let request_path = run.path("request.json");
-    let messages_path = run.path("messages.jsonl");
     // --target changes which flags reach host tools, even for the host triple
     let explicit = outer.is_none_or(|options| options.target().is_some());
     let mut requests = plan
@@ -226,76 +228,15 @@ pub(super) fn analyze(
         (false, profile) => profile_name(profile),
     };
     command.args(["--profile", profile]);
-    let cache = match Build::acquire(&command, toolchain, run, deadline, plan.sources.key) {
-        Ok(build) => Some(build),
-        Err(Refused::Unavailable(error)) => {
-            super::print_error(&format!(
-                "warning: cannot use dependency cache ({error}), using a temporary build\n"
-            ));
-            None
-        }
-        Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
+    let build = CargoBuild {
+        program: "cargo check",
+        command,
+        is_explicit: explicit,
     };
-    let root = cache.as_ref().map_or_else(|| run.path(""), Build::root);
-    let target = root.join("target");
-    let build = root.join("build");
-    command
-        .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_BUILD_BUILD_DIR", &build);
-    // added after the arguments chose the cache entry, so a terminal and a pipe share one build
-    let style = outer.is_none().then(Style::detect);
-    command.arg(style.map_or(
-        std::ffi::OsStr::new("--message-format=json"),
-        Style::message_format,
-    ));
-    let stderr_path = run.path("messages.txt");
-    let transcript = Transcript {
-        stdout: &messages_path,
-        stderr: (!style.is_some_and(Style::has_progress)).then_some(stderr_path.as_path()),
-    };
-    let result = process::run_shown(
-        "cargo check",
-        &mut command,
-        &transcript,
-        deadline,
-        |shown| {
-            if let Some(style) = style {
-                style.show(shown)
-            }
-        },
-    );
-    let target_dirs = [target, build].map(|dir| {
-        if explicit {
-            dir.join(toolchain.pin.host.as_str())
-        } else {
-            dir
-        }
-    });
-    let evidence = Evidence::read(plan, &messages_path, &target_dirs, harness);
-    if let Err(error) = result {
-        // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
-        // complete stream before keeping any dependencies of an unsuccessful build
-        if matches!(&error, ProcessError::Failed { status, .. } if status.code() == Some(101))
-            && let Ok(evidence) = evidence
-            && evidence.finished == Some(false)
-            && evidence.compiler_error
-        {
-            evidence.publish(cache, plan, style.is_some());
-        } else if outer.is_some()
-            && let Ok(text) = fs::read_to_string(stderr_path)
-            && !text.trim().is_empty()
-        {
-            return Err(AnalysisError::Cargo(format!("{error}\n{text}")));
-        }
-        return Err(AnalysisError::Build {
-            source: error,
-            diagnostics: super::diagnostics::failure(&messages_path),
-        });
-    }
-    let evidence = evidence?;
+    let compiled = build.run(plan, toolchain, run, deadline, outer)?;
     let mut analysis = Analysis::default();
     for (request, unit) in requests.into_iter().zip(&plan.units) {
-        match evidence.built_artifact(unit, &request.report_path)? {
+        match compiled.artifact(unit, &request.report_path)? {
             Some(artifact) => {
                 let features = parse_features(artifact.features.clone())?;
                 let arguments = request.report_path.with_extension("arguments.json");
@@ -322,8 +263,129 @@ pub(super) fn analyze(
             }
         }
     }
-    evidence.publish(cache, plan, style.is_some());
+    compiled.publish();
     Ok(analysis)
+}
+
+/// Cargo command that runs the driver as the compiler, without an output directory yet
+pub(super) struct CargoBuild {
+    pub(super) program: &'static str,
+    pub(super) command: Command,
+    /// Whether the command has `--target`
+    pub(super) is_explicit: bool,
+}
+
+/// Successful build whose directory no other run can change
+pub(super) struct Compiled<'a> {
+    plan: &'a BuildPlan,
+    cache: Option<Build>,
+    evidence: Evidence,
+    shows_notes: bool,
+}
+
+impl Compiled<'_> {
+    /// Finds the output of one unit, or nothing when Cargo had no use for it
+    ///
+    /// `report` is the file that the driver writes for this unit
+    pub(super) fn artifact(
+        &self,
+        unit: &SelectedUnit,
+        report: &Path,
+    ) -> Result<Option<&Artifact>, AnalysisError> {
+        self.evidence.built_artifact(unit, report)
+    }
+
+    /// Keeps the dependencies for the next run
+    pub(super) fn publish(self) {
+        self.evidence
+            .publish(self.cache, self.plan, self.shows_notes);
+    }
+}
+
+impl CargoBuild {
+    /// Runs Cargo in a private directory and requires a complete record of what it built
+    pub(super) fn run<'a>(
+        self,
+        plan: &'a BuildPlan,
+        toolchain: &Toolchain,
+        run: &RunDirectory,
+        deadline: Deadline,
+        outer: Option<&UnitOptions>,
+    ) -> Result<Compiled<'a>, AnalysisError> {
+        let Self {
+            program,
+            mut command,
+            is_explicit,
+        } = self;
+        let messages_path = run.path("messages.jsonl");
+        let cache = match Build::acquire(&command, toolchain, run, deadline, plan.sources.key) {
+            Ok(build) => Some(build),
+            Err(Refused::Unavailable(error)) => {
+                super::print_error(&format!(
+                    "warning: cannot use dependency cache ({error}), using a temporary build\n"
+                ));
+                None
+            }
+            Err(Refused::Failed(error)) => return Err(AnalysisError::Cache(error)),
+        };
+        let root = cache.as_ref().map_or_else(|| run.path(""), Build::root);
+        let target = root.join("target");
+        let build = root.join("build");
+        command
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_BUILD_DIR", &build);
+        // added after the arguments chose the cache entry, so a terminal and a pipe share one build
+        let style = outer.is_none().then(Style::detect);
+        command.arg(style.map_or(
+            std::ffi::OsStr::new("--message-format=json"),
+            Style::message_format,
+        ));
+        let stderr_path = run.path("messages.txt");
+        let transcript = Transcript {
+            stdout: &messages_path,
+            stderr: (!style.is_some_and(Style::has_progress)).then_some(stderr_path.as_path()),
+        };
+        let result = process::run_shown(program, &mut command, &transcript, deadline, |shown| {
+            if let Some(style) = style {
+                style.show(shown)
+            }
+        });
+        let target_dirs = [target, build].map(|dir| {
+            if is_explicit {
+                dir.join(toolchain.pin.host.as_str())
+            } else {
+                dir
+            }
+        });
+        let harness = outer.is_some_and(UnitOptions::harness);
+        let evidence = Evidence::read(plan, &messages_path, &target_dirs, harness);
+        if let Err(error) = result {
+            // Cargo exits 101 even for signals in a child. Require rustc diagnostics and a
+            // complete stream before keeping any dependencies of an unsuccessful build
+            if matches!(&error, ProcessError::Failed { status, .. } if status.code() == Some(101))
+                && let Ok(evidence) = evidence
+                && evidence.finished == Some(false)
+                && evidence.compiler_error
+            {
+                evidence.publish(cache, plan, style.is_some());
+            } else if outer.is_some()
+                && let Ok(text) = fs::read_to_string(stderr_path)
+                && !text.trim().is_empty()
+            {
+                return Err(AnalysisError::Cargo(format!("{error}\n{text}")));
+            }
+            return Err(AnalysisError::Build {
+                source: error,
+                diagnostics: super::diagnostics::failure(&messages_path),
+            });
+        }
+        Ok(Compiled {
+            plan,
+            cache,
+            evidence: evidence?,
+            shows_notes: style.is_some(),
+        })
+    }
 }
 
 fn read_report(
@@ -578,7 +640,7 @@ pub(super) const fn profile_name(profile: Profile) -> &'static str {
     }
 }
 
-fn at(path: &Path) -> impl FnOnce(io::Error) -> AnalysisError {
+pub(super) fn at(path: &Path) -> impl FnOnce(io::Error) -> AnalysisError {
     let path = path.to_owned();
     move |source| AnalysisError::File { path, source }
 }

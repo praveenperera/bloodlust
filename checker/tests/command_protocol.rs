@@ -2032,13 +2032,96 @@ fn invalid_arguments_are_refused_before_anything_runs() {
 }
 
 #[test]
+fn a_build_names_one_executable_and_one_profile() {
+    const BUILD: [&str; 12] = [
+        "build",
+        "--manifest-path",
+        "Cargo.toml",
+        "--json",
+        "result.json",
+        "--expect",
+        "expect.json",
+        "--release",
+        "-p",
+        "frame-demo",
+        "--bin",
+        "frame-demo",
+    ];
+    let with = |extra: &[&'static str]| [&BUILD, extra].concat();
+    let one_bin = "`build` needs exactly one `--bin`";
+    let cases = [
+        (BUILD[..10].to_vec(), one_bin),
+        (with(&["--bin", "other"]), one_bin),
+        (
+            with(&["-p", "other"]),
+            "`build` needs exactly one `--package`",
+        ),
+        (with(&["--lib"]), "unknown option `--lib` for `build`"),
+        (
+            with(&["--workspace"]),
+            "unknown option `--workspace` for `build`",
+        ),
+        (
+            with(&["--profile", "small"]),
+            "`--release` and `--profile` cannot be combined",
+        ),
+        (
+            [&BUILD[..7], &BUILD[8..], &["--profile=../x"]].concat(),
+            "the value of `--profile` is invalid",
+        ),
+        (with(&["--target", HOST]), "`--target` is not supported"),
+        (
+            with(&["--artifact", "x"]),
+            "unknown option `--artifact` for `build`",
+        ),
+        (
+            [&BUILD[..5], &BUILD[7..]].concat(),
+            "`--expect` is required",
+        ),
+    ];
+    for (args, reason) in &cases {
+        let setup = Setup::new("build-usage");
+        setup.run(args).tool_failure(reason);
+        assert_eq!(setup.calls(), "", "{args:?}");
+    }
+
+    let mut wrapped = Setup::new("build-wrapper");
+    wrapped
+        .env
+        .push(("RUSTC_WRAPPER".to_owned(), "sccache".to_owned()));
+    wrapped.run(&BUILD).tool_failure("wrapper conflict");
+    assert_eq!(wrapped.calls(), "");
+
+    let setup = Setup::new("verify-usage");
+    let report = "result.json";
+    for (args, reason) in [
+        (&["verify"][..], "`--artifact` is required"),
+        (&["verify", "--artifact", "x"], "`--report` is required"),
+        (
+            &["verify", "--artifact", "x", "--release"],
+            "unknown option `--release` for `verify`",
+        ),
+        (
+            &["verify", "--artifact", "x", "--report", report],
+            "cannot read `x`",
+        ),
+        (
+            &["verify", "--artifact", report, "--report", report],
+            "is no complete report of `cargo bloodlust build`",
+        ),
+    ] {
+        setup.run(args).unrecorded_failure(reason);
+    }
+}
+
+#[test]
 fn failures_without_a_usable_result_file_still_have_status_2() {
     let mut twice = CHECK.to_vec();
     twice.extend(["--json", "other.json"]);
     let cases: [(&[&str], &str); 5] = [
         (&[], "a subcommand is missing"),
         (&["bloodlust"], "a subcommand is missing"),
-        (&["bloodlust", "verify"], "unknown subcommand `verify`"),
+        (&["bloodlust", "judge"], "unknown subcommand `judge`"),
         (&CHECK[..11], "`--json` is required"),
         (&twice, "`--json` is given more than once"),
     ];

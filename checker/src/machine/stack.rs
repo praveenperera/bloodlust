@@ -6,6 +6,7 @@ use std::{
 };
 
 use iced_x86::{Decoder, DecoderOptions, Register};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
@@ -33,7 +34,8 @@ const MAX_ROUNDS: usize = 16;
 /// Bytes that one function can use below the stack pointer at its entry
 ///
 /// The return address of the entry itself belongs to the caller and does not count
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum StackBound {
     /// No execution uses more
     Within {
@@ -47,7 +49,8 @@ pub enum StackBound {
 }
 
 /// Function on the path to the deepest point
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Frame {
     /// Function name, or its address in a stripped executable
     pub function: String,
@@ -56,7 +59,8 @@ pub struct Frame {
 }
 
 /// First code that could not be followed
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Gap {
     /// What is missing
     pub reason: GapReason,
@@ -67,7 +71,13 @@ pub struct Gap {
 }
 
 /// Why no bound exists
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "detail",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
 pub enum GapReason {
     /// Code in a dynamic library
     #[error("`{0}` comes from another file")]
@@ -113,7 +123,8 @@ pub enum GapReason {
 }
 
 /// Answer to the question whether an entry stays within a limit
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Judgment {
     /// No execution uses more than the limit
     Pass,

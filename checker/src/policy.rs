@@ -108,6 +108,24 @@ parsed_string!(
 );
 
 parsed_string!(
+    /// Name of a Cargo profile, which can be one of the project
+    ProfileName,
+    "profile name",
+    is_cargo_name
+);
+
+impl From<Profile> for ProfileName {
+    fn from(profile: Profile) -> Self {
+        let name = match profile {
+            Profile::Dev => "dev",
+            Profile::Release => "release",
+        };
+
+        Self(name.to_owned())
+    }
+}
+
+parsed_string!(
     /// Name of a Cargo feature
     FeatureName,
     "feature name",

@@ -1,6 +1,11 @@
 //! One reviewed entry and one named outcome for each target of a shared build
 
-use serde::{Deserialize, Serialize, de::Error as _};
+use std::collections::BTreeSet;
+
+use serde::{
+    Deserialize, Serialize,
+    de::{Error as _, IgnoredAny},
+};
 use serde_json::{Value, value::RawValue};
 
 use super::{
@@ -10,7 +15,10 @@ use super::{
     summary, write_result,
 };
 use crate::{
-    policy::{ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target},
+    policy::{
+        ExpectationFile, ExpectationSchema, ExpectedRoot, FeatureSet, PackageName, Target,
+        TargetKind,
+    },
     report::{CheckReport, DriverReport, ReportSchema, Verdict},
 };
 
@@ -39,6 +47,32 @@ pub(super) fn parse_entries<T>(
             parse(entry).map_err(|error| entry_error(file, entry, parse, error))
         })
         .collect()
+}
+
+/// Reads a file for one target or for several, and refuses a second entry for the same target
+pub(super) fn parse_any(file: &[u8]) -> serde_json::Result<Vec<Entry>> {
+    #[derive(Deserialize)]
+    struct Shape {
+        targets: Option<IgnoredAny>,
+    }
+
+    let shape: Shape = serde_json::from_slice(file)?;
+    let entries = if shape.targets.is_some() {
+        parse_entries(file, Entry::parse)?
+    } else {
+        vec![Entry::parse(file)?]
+    };
+    let mut seen = BTreeSet::new();
+    for (package, target) in entries.iter().map(Entry::identity) {
+        if !seen.insert((package, target.kind == TargetKind::Bin, &target.name)) {
+            let name = label(package, target);
+            return Err(serde_json::Error::custom(format!(
+                "{name} is listed more than once"
+            )));
+        }
+    }
+
+    Ok(entries)
 }
 
 impl Inventory {

@@ -326,8 +326,15 @@ fn profiles_and_linkers() {
                     .collect::<BTreeMap<_, _>>();
                 assert_eq!(bounds.len(), 5, "{profile} {flags}");
                 assert_eq!(bounds["leaf"], (leaf, 1), "{profile} {flags}");
-                assert_eq!(bounds["private::{impl#0 private::Mixer}::mix"], (mix, 2), "{profile} {flags}");
-                assert!(bounds.contains_key("{impl#0 Unused}::never"), "{profile} {flags}");
+                assert_eq!(
+                    bounds["private::{impl#0 private::Mixer}::mix"],
+                    (mix, 2),
+                    "{profile} {flags}"
+                );
+                assert!(
+                    bounds.contains_key("{impl#0 Unused}::never"),
+                    "{profile} {flags}"
+                );
             });
         }
     });
@@ -506,6 +513,47 @@ fn damaged_sections() {
     let truncated = forge(&built, |bytes| bytes.truncate(100));
     let opened = Artifact::open(&truncated.bytes, &truncated.records);
     assert!(matches!(opened, Err(EvidenceError::Image(_))), "{opened:?}");
+}
+
+#[test]
+fn records_of_jump_tables() {
+    let workspace = Workspace::new("jump-tables");
+    let path = workspace.path("app.rs");
+    let arms = |first: u32| {
+        (0..8)
+            .map(|arm| format!("{arm} => call::<{}>(),", first + arm))
+            .collect::<String>()
+    };
+    let text = format!(
+        "#[inline(never)] fn call<const N: u32>() {{ std::hint::black_box(N); }}
+        #[entry] fn one(n: u32) {{ match n {{ {} _ => {{}} }} }}
+        #[entry] fn two(n: u32) {{ match n {{ {} _ => {{}} }} }}
+        fn main() {{ let n = std::hint::black_box(3); one(n); two(n); }}",
+        arms(0),
+        arms(8)
+    );
+    fs::write(&path, text).unwrap();
+    let built = workspace.compile("tables", &path, &["-Copt-level=2"]);
+    let tables = section(&built.bytes, ".llvm_jump_table_sizes");
+    assert!(tables.len() >= 32, "one record: {tables:?}");
+    let open = |address: u64| {
+        let forged = forge(&built, |bytes| {
+            for (index, count) in [3_u64, 4].into_iter().enumerate() {
+                let record = tables.start + 16 * index;
+                bytes[record..record + 8].copy_from_slice(&address.to_le_bytes());
+                bytes[record + 8..record + 16].copy_from_slice(&count.to_le_bytes());
+            }
+        });
+        Artifact::open(&forged.bytes, &forged.records).map(drop)
+    };
+
+    // a linker writes address zero for each table of a function that it removed
+    assert_eq!(open(0), Ok(()));
+    let contradiction = open(4096);
+    assert!(
+        matches!(contradiction, Err(EvidenceError::Image(_))),
+        "{contradiction:?}"
+    );
 }
 
 #[test]

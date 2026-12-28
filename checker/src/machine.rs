@@ -8,6 +8,7 @@
 mod build;
 mod evidence;
 mod image;
+mod report;
 mod stack;
 mod state;
 mod step;
@@ -20,5 +21,9 @@ pub use self::{
     },
     evidence::{Artifact, EntryStack, EvidenceError},
     image::ImageError,
+    report::{
+        BuildReport, ExecutableReport, RootStack, TargetIdentity, TargetMismatch, TargetStacks,
+        VerifyError,
+    },
     stack::{Frame, Gap, GapReason, Judgment, StackBound},
 };

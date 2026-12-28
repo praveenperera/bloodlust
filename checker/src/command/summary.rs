@@ -1,6 +1,9 @@
 //! Plain text explanation of a result, which never relies on color
 
-use std::fmt::{self, Write};
+use std::{
+    fmt::{self, Write},
+    path::Path,
+};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -8,10 +11,14 @@ use serde_json::Value;
 use super::analysis::{describe_features, describe_target, profile_name};
 use crate::{
     graph::{EdgeKind, EdgePath, Owner, SourceLocation, UNREVIEWED_WAIT, UnknownDimension},
+    machine::{
+        BuildReport, ExecutableReport, Frame, Gap, GapReason, Judgment, RootStack, StackBound,
+        TargetIdentity, TargetMismatch, TargetStacks, UnitBuild,
+    },
     policy::{AllocationCheckMode, AllocationPolicy, Contract},
     quantities::{Count, Movement, Position, Quantities},
     report::{
-        CallerOperation, CheckReport, CheckScope, DriverReport, Evidence, Finding,
+        CallerOperation, CheckReport, CheckScope, DiagnosticCode, DriverReport, Evidence, Finding,
         InventoryMismatch, Outcome, RootReport, Verdict, Violation, Witness, WitnessStep,
     },
     work::Coverage,
@@ -97,6 +104,197 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
             "result: fail, {violated} of {roots} {noun} violated, {undecided} could not be decided"
         ),
     }
+}
+
+/// Explains the stack limits of one executable
+pub(super) fn describe_executable(report: &BuildReport) -> String {
+    let mut text = String::new();
+    // writing to a string cannot fail
+    let _ = match report {
+        BuildReport::Complete {
+            report, not_built, ..
+        } => write_executable(&mut text, report, not_built),
+        BuildReport::InventoryMismatch { targets, .. } => {
+            write_target_mismatches(&mut text, targets)
+        }
+    };
+
+    text
+}
+
+/// Confirms that a file still has the results of its report
+pub(super) fn describe_verified(report: &ExecutableReport, path: &Path) -> String {
+    let mut text = String::new();
+    let _ =
+        write_stacks(&mut text, report).and_then(|()| write_stack_result(&mut text, report, path));
+
+    text
+}
+
+fn write_executable(
+    out: &mut String,
+    report: &ExecutableReport,
+    not_built: &[TargetIdentity],
+) -> fmt::Result {
+    write_stacks(out, report)?;
+    // Cargo builds a library before it knows whether the program mentions it
+    let unlinked = report
+        .targets()
+        .iter()
+        .filter(|target| !target.in_executable && target.build.limits().next().is_some());
+    let unlinked = unlinked.map(|target| (&target.build.package, &target.build.target));
+    let absent = not_built
+        .iter()
+        .map(|other| (&other.package, &other.target));
+    for (package, target) in unlinked.chain(absent) {
+        writeln!(
+            out,
+            "not judged: package `{package}`, {} has stack limits, but it is no part of this executable",
+            describe_target(target)
+        )?;
+    }
+    writeln!(
+        out,
+        "scope: stack limits in this file only. Run `cargo bloodlust check` for all other clauses."
+    )?;
+    write_stack_result(out, report, &report.path)
+}
+
+fn write_stacks(out: &mut String, report: &ExecutableReport) -> fmt::Result {
+    for target in report.targets() {
+        let TargetStacks { build, stacks, .. } = target;
+        if stacks.is_empty() {
+            continue;
+        }
+        writeln!(
+            out,
+            "bloodlust: package `{}`, {}, {} profile, features {}",
+            build.package,
+            describe_target(&build.target),
+            report.profile(),
+            describe_features(&build.features),
+        )?;
+        for root in stacks {
+            write_stack(out, root, build)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn write_stack(out: &mut String, root: &RootStack, build: &UnitBuild) -> fmt::Result {
+    let (path, limit) = (root.path(), root.limit());
+    let code = root.code().map(DiagnosticCode::as_str).unwrap_or_default();
+    match root.bound() {
+        StackBound::Within { bytes, path: calls } => {
+            if root.outcome() == Judgment::Pass {
+                writeln!(out, "pass {path}")?;
+                writeln!(out, "  stack: at most {bytes} of {limit} bytes")?;
+            } else {
+                writeln!(out, "FAIL {path}")?;
+                writeln!(
+                    out,
+                    "  {code} the bound of {bytes} bytes exceeds the limit of {limit}"
+                )?;
+            }
+            for Frame { function, bytes } in calls {
+                writeln!(out, "    {bytes:>6} {function}")?;
+            }
+        }
+        StackBound::Unknown(gap) => {
+            writeln!(out, "UNKNOWN {path}")?;
+            writeln!(
+                out,
+                "  {code} no bound for the limit of {limit} bytes: {}",
+                gap.reason
+            )?;
+            for function in &gap.path {
+                writeln!(out, "    {function}")?;
+            }
+            if let Some(help) = stack_help(gap, root, build) {
+                writeln!(out, "  help: {help}")?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Says what a person can change, where that is known
+fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static str> {
+    if build.inputs.optimize == "No" {
+        return Some("this build is not optimized. `--release` usually gives a bound");
+    }
+    if gap.path.iter().any(|name| name.contains("panicking::")) {
+        let mut contracts = build.contracts.iter();
+        let contract = &contracts.find(|known| known.path == *root.path())?.contract;
+        let has_guard = matches!(
+            contract.allocation.check_mode(),
+            AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
+        );
+        return Some(if has_guard {
+            "a path that can panic has no bound, and the run-time guard of this contract can panic. `no_alloc(static)` has no guard"
+        } else {
+            "a path that can panic has no bound. Remove the panic, for example with `get` instead of an index"
+        });
+    }
+
+    match &gap.reason {
+        GapReason::Import(name) if name.starts_with("mem") => Some(
+            "clearing or copying many bytes calls the C library. A small fixed size needs no call",
+        ),
+        GapReason::Import(_) => {
+            Some("code in a dynamic library cannot be followed. Avoid this call")
+        }
+        GapReason::IndirectCall | GapReason::IndirectJump => Some(
+            "a call through a function pointer or trait object can lead anywhere. Use a direct or generic call",
+        ),
+        GapReason::Recursion => Some("replace the recursion with a loop"),
+        _ => None,
+    }
+}
+
+fn write_stack_result(out: &mut String, report: &ExecutableReport, path: &Path) -> fmt::Result {
+    let count = |judgment| {
+        let outcomes = report.stacks().map(RootStack::outcome);
+        outcomes.filter(|outcome| *outcome == judgment).count()
+    };
+    let total = report.stacks().count();
+    let noun = if total == 1 {
+        "stack limit"
+    } else {
+        "stack limits"
+    };
+    match report.verdict() {
+        Verdict::Pass if total == 1 => {
+            writeln!(out, "result: pass, 1 stack limit holds in this file")?
+        }
+        Verdict::Pass => writeln!(
+            out,
+            "result: pass, all {total} stack limits hold in this file"
+        )?,
+        Verdict::Fail => writeln!(
+            out,
+            "result: fail, {} of {total} {noun} exceeded, {} without a bound",
+            count(Judgment::Exceeded),
+            count(Judgment::Unknown)
+        )?,
+    }
+    writeln!(out, "file: {}", path.display())?;
+    writeln!(out, "sha256: {}", report.executable())
+}
+
+fn write_target_mismatches(out: &mut String, targets: &[TargetMismatch]) -> fmt::Result {
+    for target in targets {
+        writeln!(
+            out,
+            "bloodlust: package `{}`, {}",
+            target.package,
+            describe_target(&target.target)
+        )?;
+        write_differences(out, target.mismatches.as_slice())?;
+    }
+    write_mismatch_result(out)
 }
 
 /// Counts the contracts that only a finished executable can judge completely
@@ -554,6 +752,11 @@ fn write_mismatches(
     report: &DriverReport,
 ) -> fmt::Result {
     write_header(out, report)?;
+    write_differences(out, mismatches)?;
+    write_mismatch_result(out)
+}
+
+pub(super) fn write_differences(out: &mut String, mismatches: &[InventoryMismatch]) -> fmt::Result {
     for mismatch in mismatches {
         let code = mismatch.code().as_str();
         match mismatch {
@@ -578,6 +781,10 @@ fn write_mismatches(
         }
     }
 
+    Ok(())
+}
+
+pub(super) fn write_mismatch_result(out: &mut String) -> fmt::Result {
     writeln!(
         out,
         "help: restore the contracts, or review the change and update the expectation file. \
