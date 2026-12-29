@@ -67,8 +67,8 @@ Options:
 
 Exit status:
   0  Every expected contract passed or the requested report was produced
-  1  Every expected contract was judged and at least one failed
-  2  A check failed to run, differed from review or judged no contracts
+  1  A contract failed, a value can be lost or a selected fact was lost
+  2  A check could not run, the build differs or the inputs are invalid
 ";
 
 /// Parsed command line

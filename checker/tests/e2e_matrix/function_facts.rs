@@ -417,7 +417,16 @@ fn facts_require_keeps_the_selected_promises_across_edits() {
         {"function":"crate::buffer","facts":["allocation-bound"]},
         {"function":"crate::work","facts":["copies","services"]}
     ]}"#;
-    let args = ["--against", "old", "--require", "keep", "--json", "new"];
+    let args = [
+        "--against",
+        "old",
+        "--require",
+        "keep",
+        "--json",
+        "new",
+        "--function",
+        "crate::top",
+    ];
     consumer.write(file, "compile_error!(\"broken\");");
     for bad in [format!("{keep} true"), keep.replace("top", "missing")] {
         consumer.write("keep", &bad);

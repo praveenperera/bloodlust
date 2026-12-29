@@ -56,7 +56,9 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
         &Session::open(&arguments.selection)?,
         arguments.suggest.then_some(&arguments.functions),
     )?;
-    let view = View::select(&report, &arguments.functions).map_err(|error| match json {
+    let reports =
+        std::iter::once(&report).chain(comparison.as_ref().map(differences::Plan::baseline));
+    let view = View::select(reports, &arguments.functions).map_err(|error| match json {
         Some(path) => record_failure(path, error),
         None => error,
     })?;
@@ -140,20 +142,22 @@ enum View<'a> {
 }
 
 impl<'a> View<'a> {
-    fn select(report: &'a FactsReport, filters: &BTreeSet<RootPath>) -> Result<Self, CommandError> {
+    fn select(
+        reports: impl Iterator<Item = &'a FactsReport>,
+        filters: &BTreeSet<RootPath>,
+    ) -> Result<Self, CommandError> {
         if filters.is_empty() {
             return Ok(Self::Summary);
         }
-        let paths: BTreeSet<_> = report
-            .bodies()
-            .iter()
-            .map(|b| &b.key.path)
-            .chain(
-                report
-                    .gaps()
-                    .iter()
-                    .filter_map(|g| g.key.as_ref().map(|k| &k.path)),
-            )
+        let paths: BTreeSet<_> = reports
+            .flat_map(|report| {
+                report.bodies().iter().map(|b| &b.key.path).chain(
+                    report
+                        .gaps()
+                        .iter()
+                        .filter_map(|g| g.key.as_ref().map(|k| &k.path)),
+                )
+            })
             .collect();
         let mut selected = BTreeSet::new();
         for filter in filters {

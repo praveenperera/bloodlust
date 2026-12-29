@@ -121,7 +121,7 @@ Select one package with `-p` or `--package` and one target with `--lib` or `--bi
 
 The first line identifies the build. The summary gives one line per function as written. It lists services and upper bounds on allocation requests and logical copies. The marks `wait`, `variation` and `unknown` flag possible waits, sources of variation and missing facts. The mark `caller` means the generic function leaves some work to its caller.
 
-Use `--function` with a function path or a module prefix for details, including closures and concrete instances. Repeat the option to select more paths. Each path must match a function or gap. A module prefix matches whole segments, so `crate::clock` does not select `crate::clockwise`.
+Use `--function` with a function path or a module prefix for details, including closures and concrete instances. Repeat the option to select more paths. Each path must match a function or gap in the target or the baseline. This lets you see a removed function in a comparison. A module prefix matches whole segments, so `crate::clock` does not select `crate::clockwise`.
 
 ```sh
 cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib \

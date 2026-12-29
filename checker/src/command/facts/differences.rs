@@ -188,22 +188,20 @@ impl<'a> Plan<'a> {
         out: &mut String,
         new: &'a FactsReport,
     ) -> Result<CheckStatus, JudgeAgain> {
-        let (old, review) = match self {
-            Self::Advice(old) => {
+        let old = self.baseline();
+        let review = match self {
+            Self::Advice(_) => {
                 let Comparison {
                     changes,
                     assumptions,
                 } = compare(old, new)?;
-                (
-                    old,
-                    Review {
-                        assumptions,
-                        functions: BTreeMap::new(),
-                        advice: changes,
-                    },
-                )
+                Review {
+                    assumptions,
+                    functions: BTreeMap::new(),
+                    advice: changes,
+                }
             }
-            Self::Required(selection) => (selection.baseline(), selection.check(new)?),
+            Self::Required(selection) => selection.check(new)?,
         };
         writeln!(out, "\nChanges since the baseline").unwrap();
         for (assumption, side) in review.assumptions {
@@ -267,6 +265,13 @@ impl<'a> Plan<'a> {
             .unwrap();
         }
         Ok(status)
+    }
+
+    pub(super) fn baseline(&self) -> &'a FactsReport {
+        match self {
+            Self::Advice(old) => old,
+            Self::Required(selection) => selection.baseline(),
+        }
     }
 }
 
