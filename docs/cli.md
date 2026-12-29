@@ -109,6 +109,27 @@ To see which checker is installed and which compiler it needs, use `--version` o
 cargo bloodlust --version
 ```
 
+## `facts`
+
+Use `facts` to find where a function uses a service, requests heap storage or copies a buffer. The command needs no contract or expectation file.
+
+```sh
+cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib --json facts.json
+```
+
+Select one package with `-p` or `--package` and one target with `--lib` or `--bin <name>`. The manifest defaults to `Cargo.toml` in the current directory. Use the same `--features`, `--no-default-features`, `--all-features`, `--release` and `--timeout` options as for [check](#check).
+
+The first line identifies the build. Each entry shows the services and upper bounds on allocation requests and logical copies. Read the entry's own operations first. For each remaining fact, the text gives the first function in report order that supplies it. Follow that name to find the next call. For example, if `top` calls `middle` and only `leaf` calls `to_vec`, the entry for `top` can show the following lines.
+
+```text
+  services: none   allocations: at most 1   copies: at most 1
+  allocation, copy from crate::middle
+```
+
+The last line counts entries with facts and [gaps](rules-and-limits.md#facts-without-contracts). A function as written, a closure and a concrete instance each count separately. A gap names a body for which the checker cannot give facts. An unknown marks missing information within an entry.
+
+Status 0 means the report was produced, even with gaps or unknowns. No contract gets a verdict. Add `--json <path>` to save the [complete report](architecture.md#facts-report-schema-1) as well as print the text. A tool failure gives status 2 and uses the same failure file as `check` when the output path is usable.
+
 ## `check`
 
 Compares the contracts of the selected targets with an expectation file and judges them.
@@ -277,7 +298,7 @@ It needs no sources and no compiler. The status is that of `build` when the file
 
 | Status | Meaning |
 |---|---|
-| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits hold, panic checks are `pass` or `conditional`, and no value that must be finished can be lost. Also a successful `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
+| 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits hold, panic checks are `pass` or `conditional`, and no value that must be finished can be lost. Also a successful `facts`, `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
 | 1 | Everything was judged, and at least one contract failed or a value can be lost |
 | 2 | A tool failed, the inventory differs or nothing was judged. That is a crate that holds no value to finish and has no contract, or only conditions that the running program checks. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 

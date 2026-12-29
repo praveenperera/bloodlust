@@ -142,6 +142,14 @@ The functions that can have the clause are the same as for a [stack limit](#stac
 
 [How a panic is recognized](architecture.md#find-the-start-of-a-panic) describes the method and its assumptions.
 
+## Facts without contracts
+
+[`facts`](cli.md#facts) covers the functions and methods with bodies in one compiled target, closures that the checker can follow, and concrete instances reached in that build. It cannot predict the instances that another crate will use. The definition of a generic function lists the work left to its caller. A generic closure shares its caller context. Its list can include work done only by the enclosing function. For a concrete instance or closure with several known inputs, the report combines the possible facts and takes the larger bound for each count. A missing bound stays unknown.
+
+Counts cover prefixes, including an unwind or a call that never returns. An existing heap guard can reduce the requests counted on a normal return to a caller. The function's own prefix bound still includes requests before the guard checks the result. Adding a contract with a heap budget adds such a guard. `facts` adds none.
+
+Async functions, async blocks and async closures are gaps. Other unsupported forms include unsafe functions, functions with another ABI and default bodies in trait declarations. A closure without a known invocation is a gap. Its creation alone does not run it. The same limits of 50,000 instances and 250,000 edges apply to the whole walk. A local body cut off at a limit is a gap. A limit in a dependency leaves an unknown at the call. A gap or an unknown cannot establish absence of work.
+
 ## Generic functions and methods
 
 Put a contract on a function, an inherent method, an associated function or a method in a trait implementation. The checker examines the definition even if nothing calls it. Type parameters, const parameters and `impl Trait` arguments need no sample values.

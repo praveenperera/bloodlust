@@ -21,6 +21,10 @@ Keep the package's `LD_LIBRARY_PATH`. The driver finds the compiler libraries it
 
 Automatic checks compare the selected crate's environment and the variables rustc records across dependencies. Put shared values in the workspace root configuration or export them before starting Cargo. Use `cargo bloodlust check` if the selected crate or a dependency reads a value that its build script changes on each build, such as a time stamp. If Cargo kept an old build script record, repeat the same check once. If automatic mode cannot verify the parent Cargo process through `/proc`, use `cargo bloodlust check`. `cargo fix` skips automatic checks, and the next `cargo check` can then pass without a check. Use `cargo fix --config 'build.rustc-workspace-wrapper=""'` instead, or run `cargo bloodlust check` afterwards.
 
+## Find work before writing contracts
+
+Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Follow the named callees to the operations. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
+
 ## Inventory, review, check
 
 This is the whole `src/main.rs` of a package called `demo`.

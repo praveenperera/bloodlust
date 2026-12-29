@@ -521,6 +521,25 @@ A build script or procedural macro can read a variable without declaring that in
 
 Cargo gives each build script a private output directory. For a differing `-L native=` argument or a dependency's recorded path, the wrapper requires the same package and exact suffix below that directory. Each directory must belong to its build. The dependency walk must reach the two corresponding script executions as a pair. For local scripts with a package timestamp, the wrapper compares the saved output. It allows the script's own output directory to move in native link search paths and dependency `rustc-env` values. For the selected package it compares the `rustc-env` names in order and checks the values the crate reads separately. Other output must match byte for byte.
 
+### Facts report, schema 1
+
+The driver and `facts --json` use the same object. `schema` is 1. `run_id` identifies this run. `build` contains `package`, `target`, `compiler_commit`, `host`, `features`, `profile` and `rules_version`. The features are the ones Cargo passed to the compiler. `assumptions` lists the limits of the analysis.
+
+`bodies` is an array sorted by `key`. Each body has the following fields.
+
+| Field | Meaning |
+|---|---|
+| `key` | A contract `path`, an array of nested closure numbers in `closures` from outermost to innermost, and printed type and constant `arguments`. Both arrays are empty for the definition as written |
+| `source` | Definition position or `null` |
+| `scope`, `inferred` | The same generic caller operations, services, possible allocation, waiting, variation and unknowns as in a driver report |
+| `counts` | `allocations` and `copies` on all execution prefixes. Each `kind` is `finite` with `maximum`, `repeated` with `recursive` and `cycle`, `overflow`, or `unknown` with `reason` and `at` |
+| `places` | Own operations. Each has a `fact`, an `operation`, a nullable `rule` and `source`, and a `through` array of intermediate names. The fact's `kind` is `service` with `service`, `allocation`, `copy`, `wait`, `variation`, or `unknown` with `unknown` |
+| `runs` | Zero-based indices of the next bodies in this array. A cycle can lead back to the same index |
+
+A call into a dependency owns the facts found there. A callback into a local body can add a `runs` edge. If a call has more precise inputs than the entry for the callee, the report follows the specialized call at that site and includes intermediate names in `through`. This keeps another caller's effects out of the summary.
+
+`gaps` lists `key`, display `name`, nullable `source` and `reason` (`async`, `unused-closure`, `expansion-cap` or `unsupported-form`). Only a gap whose path cannot be expressed has a null key. Each key occurs once across both arrays. On reading a report, the checker verifies this rule, the order and indices, agreement of summaries with reachable places and the presence of evidence for positive counts.
+
 ### Driver report, schema 4
 
 [`checker/tests/golden/driver-report-v4.json`](../checker/tests/golden/driver-report-v4.json) is the reference.
