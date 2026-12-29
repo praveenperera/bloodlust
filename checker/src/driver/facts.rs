@@ -122,6 +122,20 @@ impl Walker<'_> {
             ..
         } = inventory;
 
+        // a cut can hide a path to any callback, including one passed across modules
+        if gaps.iter().any(|g| g.reason == GapReason::ExpansionCap)
+            || summaries.iter().any(|s| {
+                s.unknowns
+                    .iter()
+                    .any(|u| u.reason == UnknownReason::ExpansionCap)
+            })
+        {
+            for gap in &mut gaps {
+                if gap.reason == GapReason::NotFollowed {
+                    gap.reason = GapReason::ExpansionCap;
+                }
+            }
+        }
         entries.retain(|key, entry| {
             if entry.nodes().any(|id| {
                 graph.nodes()[id.index()].sources().iter().any(|source| {
@@ -366,7 +380,7 @@ impl Walker<'_> {
                     key: Some(definition.key(vec![])),
                     name: self.tcx.def_path_str(id),
                     source: definition.source.clone(),
-                    reason: GapReason::UnusedClosure,
+                    reason: GapReason::NotFollowed,
                 });
             }
         }

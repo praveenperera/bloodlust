@@ -142,8 +142,8 @@ pub struct BodyFacts {
 pub enum GapReason {
     /// Body of an `async` function, block or closure
     Async,
-    /// Closure that no function in the report runs
-    UnusedClosure,
+    /// Closure whose execution the checker could not follow
+    NotFollowed,
     /// The analysis stopped at its limit of instances or edges
     ExpansionCap,
     /// Form that cannot have a contract either

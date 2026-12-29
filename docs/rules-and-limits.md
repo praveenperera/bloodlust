@@ -148,7 +148,7 @@ The functions that can have the clause are the same as for a [stack limit](#stac
 
 Counts cover prefixes, including an unwind or a call that never returns. An existing heap guard can reduce the requests counted on a normal return to a caller. The function's own prefix bound still includes requests before the guard checks the result. Adding a contract with a heap budget adds such a guard. `facts` adds none.
 
-Async functions, async blocks and async closures are gaps. Other unsupported forms include unsafe functions, functions with another ABI and default bodies in trait declarations. A closure without a known invocation is a gap. Its creation alone does not run it. The same limits of 50,000 instances and 250,000 edges apply to the whole walk. A local body cut off at a limit is a gap. A limit in a dependency leaves an unknown at the call. A gap or an unknown cannot establish absence of work.
+Async functions, async blocks and async closures are gaps. Other unsupported forms include unsafe functions, functions with another ABI and default bodies in trait declarations. A closure that the walk cannot reach gets `not-followed`. It can still run, for example on another thread. If the walk stops early, an unreached closure gets `expansion-cap` because the missing calls could lead to it. The same limits of 50,000 instances and 250,000 edges apply to the whole walk. A local body cut off at a limit is a gap. A limit in a dependency leaves an unknown at the call. A gap or an unknown cannot establish absence of work.
 
 ## Generic functions and methods
 

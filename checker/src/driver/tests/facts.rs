@@ -208,7 +208,7 @@ fn functions_closures_instances_and_gaps() {
     );
     for (name, reason) in [
         ("future", GapReason::Async),
-        ("unused", GapReason::UnusedClosure),
+        ("unused", GapReason::NotFollowed),
         ("default", GapReason::UnsupportedForm),
         ("raw", GapReason::UnsupportedForm),
     ] {
@@ -467,4 +467,30 @@ fn generic_and_concrete_callers_keep_the_same_owner() {
             .iter()
             .any(|p| p.through.iter().any(|f| f.ends_with("::raw")))
     );
+}
+
+#[test]
+fn closure_gaps_explain_what_the_walk_could_follow() {
+    let opaque = facts(
+        "fn spawned() { std::thread::spawn(|| {std::time::Instant::now();}).join(); }",
+        ExpansionLimits::DEFAULT,
+    );
+    assert_eq!(opaque.gaps().len(), 1);
+    assert_eq!(
+        serde_json::to_string(&opaque.gaps()[0].reason).unwrap(),
+        r#""not-followed""#
+    );
+    let cut = facts(
+        "fn cut() { (|| outside::clock())(); }",
+        ExpansionLimits {
+            instances: 1,
+            edges: 100,
+        },
+    );
+    let closure = cut
+        .gaps()
+        .iter()
+        .find(|g| !g.key.as_ref().unwrap().closures.is_empty())
+        .unwrap();
+    assert_eq!(closure.reason, GapReason::ExpansionCap);
 }
