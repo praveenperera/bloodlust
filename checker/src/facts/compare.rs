@@ -1,0 +1,385 @@
+//! Compare like builds and share one explanation across the bodies it affects
+//!
+//! Paths and type arguments identify bodies across runs. Positions are for display only.
+//! The report has no control flow or call multiplicities. A change in a count alone can
+//! therefore have no more precise explanation than the body whose count changed.
+
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
+
+use super::{
+    BodyFacts, BodyKey, FactsBuild, FactsReport, GapReason, Place, PlaceFact, stored::claims,
+};
+use crate::{graph::UnknownDimension, quantities::Count, report::CheckScope};
+
+/// Part of the build that must match before comparison
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum BuildField {
+    /// Selected Cargo package
+    Package,
+    /// Kind and name of the target
+    Target,
+    /// Compiler revision
+    Compiler,
+    /// Host triple
+    Host,
+    /// Enabled features
+    Features,
+    /// Cargo profile
+    Profile,
+    /// Operation classification rules
+    Rules,
+}
+
+/// The baseline needs a fresh judgment under the new build
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("judge again under the same build (changed fields: {0:?})")]
+pub struct JudgeAgain(BTreeSet<BuildField>);
+
+impl JudgeAgain {
+    /// All mismatches in build order
+    pub fn fields(&self) -> &BTreeSet<BuildField> {
+        &self.0
+    }
+}
+
+pub(super) fn same_build(a: &FactsBuild, b: &FactsBuild) -> Result<(), JudgeAgain> {
+    let mut fields = BTreeSet::new();
+    for (field, differs) in [
+        (BuildField::Package, a.package != b.package),
+        (BuildField::Target, a.target != b.target),
+        (BuildField::Compiler, a.compiler_commit != b.compiler_commit),
+        (BuildField::Host, a.host != b.host),
+        (BuildField::Features, a.features != b.features),
+        (BuildField::Profile, a.profile != b.profile),
+        (BuildField::Rules, a.rules_version != b.rules_version),
+    ] {
+        if differs {
+            fields.insert(field);
+        }
+    }
+    if fields.is_empty() {
+        Ok(())
+    } else {
+        Err(JudgeAgain(fields))
+    }
+}
+
+/// Count without its diagnostic path
+///
+/// A finite number is below any nonnumeric result. Different nonnumeric results
+/// are incomparable. Equal unknowns say only that neither run supplied a bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// Inclusive maximum
+    Finite(u64),
+    /// A loop or recursion can repeat the operation
+    Repeated,
+    /// The bound exceeds the counter
+    Overflow,
+    /// Incomplete analysis
+    Unknown,
+}
+
+impl From<&Count> for Bound {
+    fn from(count: &Count) -> Self {
+        match count {
+            Count::Finite { maximum } => Self::Finite(*maximum),
+            Count::Repeated { .. } => Self::Repeated,
+            Count::Overflow {} => Self::Overflow,
+            Count::Unknown { .. } => Self::Unknown,
+        }
+    }
+}
+
+impl PartialOrd for Bound {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Finite(a), Self::Finite(b)) => a.partial_cmp(b),
+            (Self::Finite(_), _) => Some(Ordering::Less),
+            (_, Self::Finite(_)) => Some(Ordering::Greater),
+            _ if self == other => Some(Ordering::Equal),
+            _ => None,
+        }
+    }
+}
+
+/// Work counted on every prefix of execution
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Metric {
+    /// Requests for heap storage
+    Allocations,
+    /// Logical buffer copies
+    Copies,
+}
+
+impl Metric {
+    pub(super) fn bound(self, body: &BodyFacts) -> Bound {
+        match self {
+            Self::Allocations => (&body.counts.allocations).into(),
+            Self::Copies => (&body.counts.copies).into(),
+        }
+    }
+
+    fn place(self) -> PlaceFact {
+        match self {
+            Self::Allocations => PlaceFact::Allocation {},
+            Self::Copies => PlaceFact::Copy {},
+        }
+    }
+}
+
+/// Difference for a single body
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change<'a> {
+    /// Newly analyzed body
+    New,
+    /// No longer present
+    Gone,
+    /// Still present without a judgment
+    Gap(GapReason),
+    /// Newly reachable fact
+    Added(PlaceFact),
+    /// Previously reachable fact
+    Lost(PlaceFact),
+    /// Changed limit, in baseline and current order
+    Bound(Metric, Bound, Bound),
+    /// Changed work left to a generic caller, in baseline and current order
+    Scope(&'a CheckScope, &'a CheckScope),
+}
+
+/// Report containing the changed operation or call
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    /// A removal
+    Before,
+    /// An addition
+    After,
+}
+
+/// First visible change on a shortest affected path, with positions read from that report
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause<'a> {
+    /// Body appeared, disappeared, became a gap or changed its caller boundary
+    Body(&'a BodyKey),
+    /// Operation by its index in the body's own places
+    Place(Side, &'a BodyKey, usize),
+    /// Call from one body to another
+    Edge(Side, &'a BodyKey, &'a BodyKey),
+    /// The count changed without a corresponding change to a recorded place or edge
+    CountOnly(&'a BodyKey, Metric),
+}
+
+/// Each cause once, with the changes to every affected body
+pub type Differences<'a> = BTreeMap<Cause<'a>, BTreeMap<&'a BodyKey, Vec<Change<'a>>>>;
+
+impl BodyKey {
+    /// Whether this is the function as written, excluding closures and instances
+    pub fn is_definition(&self) -> bool {
+        self.arguments.is_empty() && self.closures.is_empty()
+    }
+}
+
+type Index<'a> = BTreeMap<&'a BodyKey, usize>;
+
+fn index(report: &FactsReport) -> Index<'_> {
+    report
+        .bodies()
+        .iter()
+        .enumerate()
+        .map(|(i, body)| (&body.key, i))
+        .collect()
+}
+
+/// Group changes by their nearest visible cause, ignoring moved lines and run identifiers
+///
+/// # Errors
+///
+/// Returns every field that makes the builds incomparable
+pub fn compare<'a>(
+    before: &'a FactsReport,
+    after: &'a FactsReport,
+) -> Result<Differences<'a>, JudgeAgain> {
+    same_build(before.build(), after.build())?;
+    let old = index(before);
+    let new = index(after);
+    let mut result = Differences::new();
+    let gaps: BTreeMap<_, _> = after
+        .gaps()
+        .iter()
+        .map(|g| (g.name.as_str(), g.reason))
+        .collect();
+    for body in before.bodies() {
+        let key = &body.key;
+        let change = if let Some(&i) = new.get(key) {
+            let current = &after.bodies()[i];
+            if body.scope == current.scope {
+                continue;
+            }
+            Change::Scope(&body.scope, &current.scope)
+        } else if key.is_definition()
+            && let Some(&reason) = gaps.get(key.path.as_str())
+        {
+            Change::Gap(reason)
+        } else {
+            Change::Gone
+        };
+        result
+            .entry(Cause::Body(key))
+            .or_default()
+            .insert(key, vec![change]);
+    }
+    for key in new.keys().filter(|key| !old.contains_key(*key)) {
+        result
+            .entry(Cause::Body(key))
+            .or_default()
+            .insert(key, vec![Change::New]);
+    }
+    trace(Side::After, after, before, &old, &mut result);
+    trace(Side::Before, before, after, &new, &mut result);
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Trace {
+    Fact(PlaceFact),
+    Count(Metric),
+}
+
+impl Trace {
+    fn relevant(self, body: &BodyFacts) -> bool {
+        match self {
+            Self::Fact(fact) => claims(&body.inferred).contains(&fact),
+            Self::Count(metric) => metric.bound(body) != Bound::Finite(0),
+        }
+    }
+
+    fn matches(self, fact: PlaceFact) -> bool {
+        match self {
+            Self::Fact(expected) => fact == expected,
+            Self::Count(metric) => {
+                fact == metric.place()
+                    || matches!(fact,
+                PlaceFact::Unknown { unknown } if unknown.dimension == UnknownDimension::All
+                || (metric == Metric::Allocations && unknown.dimension == UnknownDimension::Allocation))
+            }
+        }
+    }
+}
+
+// match identical operations by occurrence so a second copy at the same site is visible
+fn first_place(trace: Trace, body: &BodyFacts, other: &BodyFacts) -> Option<usize> {
+    fn identity(p: &Place) -> (PlaceFact, &str, &Option<crate::policy::RuleId>, &[String]) {
+        (p.fact, &p.operation, &p.rule, &p.through)
+    }
+    let mut remaining = BTreeMap::new();
+    for p in other.places.iter().filter(|p| trace.matches(p.fact)) {
+        *remaining.entry(identity(p)).or_insert(0_usize) += 1;
+    }
+    body.places.iter().position(|p| {
+        if !trace.matches(p.fact) {
+            return false;
+        }
+        match remaining.get_mut(&identity(p)) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        }
+    })
+}
+
+// work in the report where a fact exists or a bound got worse. The two sides
+// can number the same bodies differently, so only match them by key
+fn trace<'a>(
+    side: Side,
+    report: &'a FactsReport,
+    other: &'a FactsReport,
+    peers: &Index<'_>,
+    result: &mut Differences<'a>,
+) {
+    let bodies = report.bodies();
+    let mut changes = BTreeMap::<Trace, BTreeMap<usize, Change>>::new();
+    for (i, body) in bodies.iter().enumerate() {
+        let Some(&j) = peers.get(&body.key) else {
+            continue;
+        };
+        let peer = &other.bodies()[j];
+        for &fact in claims(&body.inferred).difference(&claims(&peer.inferred)) {
+            let change = match side {
+                Side::After => Change::Added(fact),
+                Side::Before => Change::Lost(fact),
+            };
+            changes
+                .entry(Trace::Fact(fact))
+                .or_default()
+                .insert(i, change);
+        }
+        for metric in [Metric::Allocations, Metric::Copies] {
+            let (here, there) = (metric.bound(body), metric.bound(peer));
+            if here > there || (here.partial_cmp(&there).is_none() && side == Side::After) {
+                let (old, new) = match side {
+                    Side::After => (there, here),
+                    Side::Before => (here, there),
+                };
+                changes
+                    .entry(Trace::Count(metric))
+                    .or_default()
+                    .insert(i, Change::Bound(metric, old, new));
+            }
+        }
+    }
+    for (what, affected) in changes {
+        let mut callers = vec![Vec::new(); bodies.len()];
+        let mut found = vec![None; bodies.len()];
+        let mut pending = VecDeque::new();
+        for &i in affected.keys() {
+            let body = &bodies[i];
+            let peer = &other.bodies()[peers[&body.key]];
+            if let Some(place) = first_place(what, body, peer) {
+                found[i] = Some(Cause::Place(side, &body.key, place));
+            } else {
+                for &next in &body.runs {
+                    let callee = &bodies[next];
+                    if peers
+                        .get(&callee.key)
+                        .is_some_and(|j| peer.runs.contains(j))
+                    {
+                        callers[next].push(i);
+                    } else if what.relevant(callee) {
+                        found[i] = Some(Cause::Edge(side, &body.key, &callee.key));
+                        break;
+                    }
+                }
+            }
+            if found[i].is_some() {
+                pending.push_back(i);
+            }
+        }
+        // one reverse breadth-first walk for all callers, even through recursion
+        while let Some(i) = pending.pop_front() {
+            for &caller in &callers[i] {
+                if found[caller].is_none() {
+                    found[caller] = found[i];
+                    pending.push_back(caller);
+                }
+            }
+        }
+        for (i, change) in affected {
+            let key = &bodies[i].key;
+            let cause = found[i].unwrap_or_else(|| match what {
+                Trace::Count(metric) => Cause::CountOnly(key, metric),
+                Trace::Fact(_) => unreachable!("each changed claim has a reachable source"),
+            });
+            result
+                .entry(cause)
+                .or_default()
+                .entry(key)
+                .or_default()
+                .push(change);
+        }
+    }
+}

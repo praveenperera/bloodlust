@@ -1,0 +1,934 @@
+//! Saved facts and the decisions that a reader can make from them
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bloodlust_checker::{
+    facts::{
+        BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
+        PlaceFact,
+        compare::{Bound, BuildField, Cause, Change, Metric, Side, compare},
+        selection::{Fact, Outcome, Selection, SelectionError},
+        suggest::{Clause, ConfirmationError, Omission, Proposal, Unavailable, suggest},
+    },
+    graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
+    policy::{
+        AllocationLimits, AllocationPolicy, Conditions, Contract, Profile, RunId, Service, Target,
+        TargetKind,
+    },
+    quantities::{Count, Counts, Position, Quantities},
+    report::{
+        BuildIdentity, CallerOperation, CheckScope, DriverReport, Inferred, RULES_VERSION,
+        RootReport,
+    },
+};
+use serde_json::{from_str, from_value, json, to_string, to_value};
+
+const CLOCK: PlaceFact = PlaceFact::Service {
+    service: Service::Clock,
+};
+const HEAP: PlaceFact = PlaceFact::Allocation {};
+const COPY: PlaceFact = PlaceFact::Copy {};
+const WAIT: PlaceFact = PlaceFact::Wait {};
+const VARY: PlaceFact = PlaceFact::Variation {};
+const MISSING: PlaceFact = missing(UnknownDimension::Waiting);
+
+const fn missing(dimension: UnknownDimension) -> PlaceFact {
+    PlaceFact::Unknown {
+        unknown: Unknown {
+            dimension,
+            reason: UnknownReason::OpaqueDependency,
+        },
+    }
+}
+
+fn build() -> FactsBuild {
+    FactsBuild {
+        package: "example".parse().unwrap(),
+        target: Target {
+            kind: TargetKind::Lib,
+            name: "example".parse().unwrap(),
+        },
+        compiler_commit: "a".repeat(40).parse().unwrap(),
+        host: "x86_64-unknown-linux-gnu".parse().unwrap(),
+        features: Default::default(),
+        profile: Profile::Dev,
+        rules_version: RULES_VERSION,
+    }
+}
+
+fn make(
+    build: FactsBuild,
+    bodies: Vec<BodyFacts>,
+    gaps: Vec<Gap>,
+) -> Result<FactsReport, FactsError> {
+    FactsReport::new(
+        RunId::try_from("test".to_owned()).unwrap(),
+        build,
+        bodies,
+        gaps,
+        BTreeSet::new(),
+    )
+}
+
+fn report(bodies: Vec<BodyFacts>) -> FactsReport {
+    make(build(), bodies, vec![]).unwrap()
+}
+
+fn finite(maximum: u64) -> Count {
+    Count::Finite { maximum }
+}
+
+fn position() -> Position {
+    Position {
+        function: "f".into(),
+        site: None,
+    }
+}
+
+fn unknown() -> Count {
+    Count::Unknown {
+        reason: UnknownReason::HandedOver,
+        at: position(),
+    }
+}
+
+fn repeated() -> Count {
+    Count::Repeated {
+        recursive: false,
+        cycle: vec![position()],
+    }
+}
+
+fn place(fact: PlaceFact) -> Place {
+    Place {
+        fact,
+        operation: "op".into(),
+        rule: None,
+        source: None,
+        through: vec![],
+    }
+}
+
+fn body(name: &str, facts: &[PlaceFact], runs: &[usize]) -> BodyFacts {
+    BodyFacts {
+        key: BodyKey {
+            path: format!("crate::{name}").parse().unwrap(),
+            closures: vec![],
+            arguments: vec![],
+        },
+        source: None,
+        scope: CheckScope::Concrete {},
+        inferred: Inferred::default(),
+        counts: BodyCounts {
+            allocations: finite(0),
+            copies: finite(0),
+        },
+        places: facts.iter().copied().map(place).collect(),
+        runs: runs.iter().copied().collect(),
+    }
+}
+
+// enumerate every simple path, including different routes to the same vertex
+fn follow(bodies: &[BodyFacts], index: usize, path: &mut Vec<usize>, result: &mut Inferred) {
+    if path.contains(&index) {
+        return;
+    }
+    path.push(index);
+    for p in &bodies[index].places {
+        match p.fact {
+            PlaceFact::Service { service } => {
+                result.effects.insert(service);
+            }
+            PlaceFact::Allocation {} => result.may_allocate = true,
+            PlaceFact::Wait {} => result.may_wait = true,
+            PlaceFact::Variation {} => result.may_vary = true,
+            PlaceFact::Unknown { unknown } => {
+                result.unknowns.insert(unknown);
+            }
+            PlaceFact::Copy {} => {}
+        }
+    }
+    for &next in &bodies[index].runs {
+        follow(bodies, next, path, result);
+    }
+    path.pop();
+}
+
+fn inferred(mut bodies: Vec<BodyFacts>) -> Vec<BodyFacts> {
+    for index in 0..bodies.len() {
+        let mut summary = Inferred::default();
+        follow(&bodies, index, &mut vec![], &mut summary);
+        bodies[index].inferred = summary;
+    }
+    bodies
+}
+
+#[test]
+fn all_three_body_graphs_agree_with_every_path_and_reject_a_flipped_fact() {
+    for mask in 0..512 {
+        let mut bodies = vec![
+            body("a", &[CLOCK, MISSING], &[]),
+            body("b", &[WAIT, HEAP], &[]),
+            body("c", &[VARY], &[]),
+        ];
+        for (i, entry) in bodies.iter_mut().enumerate() {
+            entry
+                .runs
+                .extend((0..3).filter(|j| mask & (1 << (3 * i + j)) != 0));
+        }
+        let bodies = inferred(bodies);
+        assert_eq!(report(bodies.clone()).bodies(), bodies);
+        for i in 0..3 {
+            let mut broken = bodies.clone();
+            broken[i].inferred.may_wait ^= true;
+            assert_eq!(
+                make(build(), broken, vec![]),
+                Err(FactsError::Summary(bodies[i].key.path.clone(), WAIT))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cycle_and_a_generic_boundary_cannot_supply_missing_places() {
+    let mut a = body("a<T>", &[], &[1]);
+    a.scope = CheckScope::Generic {
+        through_caller: BTreeSet::from([CallerOperation::Drop("T".into())]),
+    };
+    a.counts = BodyCounts {
+        allocations: unknown(),
+        copies: unknown(),
+    };
+    let b = body("b", &[], &[0]);
+    for fact in [CLOCK, WAIT, VARY, HEAP, MISSING] {
+        let mut entries = vec![a.clone(), b.clone()];
+        entries[1].places.push(place(fact));
+        let mut valid = inferred(entries.clone());
+        assert_eq!(report(valid.clone()).bodies(), valid);
+        valid[1].places.clear();
+        for broken in [entries, valid] {
+            assert_eq!(
+                make(build(), broken, vec![]),
+                Err(FactsError::Summary(a.key.path.clone(), fact))
+            );
+        }
+    }
+}
+
+#[test]
+fn positive_bounds_need_places_but_control_flow_can_skip_a_graph_edge() {
+    for fact in [COPY, HEAP] {
+        for count in [finite(2), repeated(), Count::Overflow {}] {
+            let mut a = body("a", &[], &[1]);
+            if fact == COPY {
+                a.counts.copies = count;
+            } else {
+                a.counts.allocations = count;
+            }
+            let entries = inferred(vec![a.clone(), body("b", &[fact], &[0])]);
+            assert_eq!(report(entries.clone()).bodies(), entries);
+            assert_eq!(
+                make(build(), vec![a.clone(), body("b", &[], &[0])], vec![]),
+                Err(FactsError::Count(a.key.path, fact))
+            );
+        }
+    }
+    let mut bad = body("a", &[COPY], &[]);
+    bad.counts.copies = Count::Repeated {
+        recursive: true,
+        cycle: vec![],
+    };
+    assert_eq!(
+        make(build(), vec![bad.clone()], vec![]),
+        Err(FactsError::Count(bad.key.path, COPY))
+    );
+}
+
+#[test]
+fn wire_input_cannot_bypass_checks() {
+    let entries = inferred(vec![body("a", &[CLOCK], &[1]), body("b", &[], &[])]);
+    let valid = report(entries);
+    let wire = to_value(&valid).unwrap();
+    assert_eq!(from_value::<FactsReport>(wire.clone()).unwrap(), valid);
+    for (pointer, value) in [
+        ("/schema", json!(2)),
+        ("/bodies/0/runs", json!([2])),
+        ("/bodies/1/key/path", json!("crate::a")),
+        ("/bodies/0/key/path", json!("crate::z")),
+        ("/bodies/1/inferred/effects", json!(["clock"])),
+        ("/bodies/0/places", json!([])),
+        ("/bodies/0/inferred/effects", json!([])),
+        ("/bodies/0/counts/copies/maximum", json!(1)),
+    ] {
+        let mut broken = wire.clone();
+        *broken.pointer_mut(pointer).unwrap() = value;
+        assert!(from_value::<FactsReport>(broken).is_err(), "{pointer}");
+    }
+    for pointer in [
+        "",
+        "/build",
+        "/bodies/0",
+        "/bodies/0/scope",
+        "/bodies/0/places/0/fact",
+        "/bodies/0/counts/copies",
+    ] {
+        let mut broken = wire.clone();
+        broken.pointer_mut(pointer).unwrap()["extra"] = json!(1);
+        assert!(from_value::<FactsReport>(broken).is_err(), "{pointer}");
+    }
+    let duplicate = to_string(&valid)
+        .unwrap()
+        .replace("\"schema\":1", "\"schema\":1,\"schema\":1");
+    assert!(from_str::<FactsReport>(&duplicate).is_err());
+}
+
+fn location(line: u32) -> SourceLocation {
+    SourceLocation {
+        file: "lib.rs".into(),
+        line: line.try_into().unwrap(),
+        column: 1.try_into().unwrap(),
+    }
+}
+
+#[test]
+fn place_changes_are_shared_through_cycles_in_both_directions() {
+    let entries = vec![
+        body("a", &[], &[1]),
+        body("b", &[], &[0, 2]),
+        body("c", &[], &[]),
+    ];
+    let before = report(entries.clone());
+    let mut changed = entries;
+    let facts = [CLOCK, HEAP, WAIT, VARY, MISSING];
+    changed[2].places.extend(facts.map(place));
+    for entry in &mut changed {
+        entry.counts.allocations = finite(1);
+    }
+    let after = report(inferred(changed));
+    let leaf = &after.bodies()[2].key;
+    for (left, right, side) in [
+        (&before, &after, Side::After),
+        (&after, &before, Side::Before),
+    ] {
+        let differences = compare(left, right).unwrap();
+        assert_eq!(differences.len(), facts.len());
+        for (i, fact) in facts.into_iter().enumerate() {
+            let mut expected = vec![if side == Side::After {
+                Change::Added(fact)
+            } else {
+                Change::Lost(fact)
+            }];
+            if fact == HEAP {
+                let (a, b) = if side == Side::After { (0, 1) } else { (1, 0) };
+                expected.push(Change::Bound(
+                    Metric::Allocations,
+                    Bound::Finite(a),
+                    Bound::Finite(b),
+                ));
+            }
+            assert_eq!(
+                differences[&Cause::Place(side, leaf, i)],
+                after
+                    .bodies()
+                    .iter()
+                    .map(|b| (&b.key, expected.clone()))
+                    .collect()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_changed_edge_explains_a_fact_across_renumbering_and_moved_lines() {
+    let mut old = inferred(vec![
+        body("b", &[], &[1]),
+        body("c", &[], &[]),
+        body("d", &[CLOCK], &[]),
+    ]);
+    old[2].places[0].source = Some(location(1));
+    let before = report(old.clone());
+    old[2].places[0].source = Some(location(90));
+    old[0].source = Some(location(3));
+    assert_eq!(compare(&before, &report(old)).unwrap(), BTreeMap::new());
+    let after = report(inferred(vec![
+        body("a", &[], &[]),
+        body("b", &[], &[2]),
+        body("c", &[], &[3]),
+        body("d", &[CLOCK], &[]),
+    ]));
+    let [a, b, c, d] = std::array::from_fn(|i| &after.bodies()[i].key);
+    assert_eq!(
+        compare(&before, &after).unwrap(),
+        BTreeMap::from([
+            (Cause::Body(a), BTreeMap::from([(a, vec![Change::New])])),
+            (
+                Cause::Edge(Side::After, c, d),
+                BTreeMap::from([
+                    (b, vec![Change::Added(CLOCK)]),
+                    (c, vec![Change::Added(CLOCK)])
+                ])
+            ),
+        ])
+    );
+    assert_eq!(
+        compare(&after, &before).unwrap(),
+        BTreeMap::from([
+            (Cause::Body(a), BTreeMap::from([(a, vec![Change::Gone])])),
+            (
+                Cause::Edge(Side::Before, c, d),
+                BTreeMap::from([
+                    (b, vec![Change::Lost(CLOCK)]),
+                    (c, vec![Change::Lost(CLOCK)])
+                ])
+            ),
+        ])
+    );
+}
+
+#[test]
+fn counts_compare_as_limits_and_keep_unknown_distinct() {
+    let mut a = body("a", &[COPY], &[]);
+    a.counts.copies = finite(1);
+    let key = &a.key;
+    let baseline = report(vec![a.clone()]);
+    for (count, expected) in [
+        (finite(2), Bound::Finite(2)),
+        (repeated(), Bound::Repeated),
+        (unknown(), Bound::Unknown),
+        (Count::Overflow {}, Bound::Overflow),
+    ] {
+        assert!(Bound::Finite(1) < expected);
+        let mut changed = a.clone();
+        changed.counts.copies = count;
+        assert_eq!(
+            compare(&baseline, &report(vec![changed])).unwrap(),
+            BTreeMap::from([(
+                Cause::CountOnly(key, Metric::Copies),
+                BTreeMap::from([(
+                    key,
+                    vec![Change::Bound(Metric::Copies, Bound::Finite(1), expected)]
+                )])
+            )])
+        );
+    }
+    assert_eq!(Bound::Repeated.partial_cmp(&Bound::Unknown), None);
+    let mut more = a.clone();
+    more.places.push(place(COPY));
+    more.counts.copies = finite(2);
+    assert_eq!(
+        compare(&baseline, &report(vec![more])).unwrap(),
+        BTreeMap::from([(
+            Cause::Place(Side::After, key, 1),
+            BTreeMap::from([(
+                key,
+                vec![Change::Bound(
+                    Metric::Copies,
+                    Bound::Finite(1),
+                    Bound::Finite(2)
+                )]
+            )])
+        )])
+    );
+    a.counts.copies = unknown();
+    let first = report(vec![a.clone()]);
+    a.counts.copies = Count::Unknown {
+        reason: UnknownReason::RawFfi,
+        at: Position {
+            function: "other".into(),
+            site: Some(location(2)),
+        },
+    };
+    assert_eq!(compare(&first, &report(vec![a])).unwrap(), BTreeMap::new());
+}
+
+#[test]
+fn a_gap_retains_its_reason_and_a_different_build_needs_a_new_judgment() {
+    let before = report(vec![body("a", &[], &[])]);
+    let key = &before.bodies()[0].key;
+    let gap = Gap {
+        name: "crate::a".into(),
+        source: None,
+        reason: GapReason::Async,
+    };
+    let after = make(build(), vec![], vec![gap]).unwrap();
+    assert_eq!(
+        compare(&before, &after).unwrap(),
+        BTreeMap::from([(
+            Cause::Body(key),
+            BTreeMap::from([(key, vec![Change::Gap(GapReason::Async)])])
+        )])
+    );
+    let mut other = build();
+    other.package = "other".parse().unwrap();
+    other.target.kind = TargetKind::Bin;
+    other.compiler_commit = "b".repeat(40).parse().unwrap();
+    other.features = vec!["extra".parse().unwrap()].try_into().unwrap();
+    other.host = "aarch64-apple-darwin".parse().unwrap();
+    other.profile = Profile::Release;
+    other.rules_version += 1;
+    let other = make(other, vec![], vec![]).unwrap();
+    assert_eq!(
+        compare(&before, &other).unwrap_err().fields(),
+        &BTreeSet::from([
+            BuildField::Package,
+            BuildField::Target,
+            BuildField::Compiler,
+            BuildField::Host,
+            BuildField::Features,
+            BuildField::Profile,
+            BuildField::Rules,
+        ])
+    );
+}
+
+fn select<'a>(base: &'a FactsReport, facts: &[&str]) -> Result<Selection<'a>, SelectionError> {
+    Selection::parse(
+        &json!({"schema":1, "keep":[{"function":"crate::a", "facts":facts}]}).to_string(),
+        base,
+    )
+}
+
+#[test]
+fn selection_refuses_unknown_and_duplicate_promises_before_comparison() {
+    let mut a = body("a", &[MISSING], &[]);
+    a.counts.copies = unknown();
+    let base = report(inferred(vec![a]));
+    assert!(matches!(
+        select(&base, &["copies"]),
+        Err(SelectionError::Unknown(_, Fact::Copies))
+    ));
+    assert!(matches!(
+        select(&base, &["waiting"]),
+        Err(SelectionError::Unknown(_, Fact::Waiting))
+    ));
+    assert!(matches!(
+        select(&base, &["services", "services"]),
+        Err(SelectionError::DuplicateFact(_, Fact::Services))
+    ));
+    assert!(matches!(
+        select(&base, &[]),
+        Err(SelectionError::EmptyFacts(_))
+    ));
+    let input = r#"{"schema":1,"keep":[{"function":"crate::a","facts":["services","variation"]}]}"#;
+    let selection = Selection::parse(input, &base).unwrap();
+    assert_eq!(
+        selection.check(&base).unwrap().functions,
+        BTreeMap::from([(&base.bodies()[0].key.path, Outcome::Kept)])
+    );
+    for bad in [
+        input.replace("schema\":1", "schema\":2"),
+        input.replace("schema\":1", "schema\":1,\"schema\":1"),
+        input.replace("keep", "extra\":1,\"keep"),
+        input.replace("facts", "extra\":1,\"facts"),
+        input.replace("services", "typo"),
+        input.replace("crate::a", "crate::absent"),
+        input.replace("crate::a", "a"),
+        input.replace(
+            "}]}",
+            r#"},{"function":"crate::a","facts":["allocation"]}]}"#,
+        ),
+        r#"{"schema":1,"keep":[]}"#.into(),
+    ] {
+        assert!(Selection::parse(&bad, &base).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn each_selected_loss_names_its_place_and_unselected_changes_stay_advice() {
+    let base = report(vec![body("a", &[], &[1]), body("b", &[], &[])]);
+    let a = &base.bodies()[0].key;
+    let b = &base.bodies()[1].key;
+    for (name, fact, change) in [
+        ("services", CLOCK, Change::Added(CLOCK)),
+        ("allocation", HEAP, Change::Added(HEAP)),
+        ("waiting", WAIT, Change::Added(WAIT)),
+        ("waiting", MISSING, Change::Added(MISSING)),
+        ("variation", VARY, Change::Added(VARY)),
+        (
+            "copies",
+            COPY,
+            Change::Bound(Metric::Copies, Bound::Finite(0), Bound::Finite(1)),
+        ),
+    ] {
+        let mut entries = base.bodies().to_vec();
+        entries[1].places.push(place(fact));
+        if fact == COPY {
+            for entry in &mut entries {
+                entry.counts.copies = finite(1);
+            }
+        }
+        let current = report(inferred(entries));
+        let judgment = select(&base, &[name]).unwrap().check(&current).unwrap();
+        let cause = Cause::Place(Side::After, b, 0);
+        assert_eq!(
+            judgment.functions,
+            BTreeMap::from([(
+                &a.path,
+                Outcome::Lost(BTreeMap::from([(cause, vec![change.clone()])]))
+            )])
+        );
+        assert_eq!(
+            judgment.advice,
+            BTreeMap::from([(cause, BTreeMap::from([(b, vec![change])]))])
+        );
+        let unrelated = select(&base, &[if fact == CLOCK { "waiting" } else { "services" }])
+            .unwrap()
+            .check(&current)
+            .unwrap();
+        assert_eq!(unrelated.functions[&a.path], Outcome::Kept);
+        assert_eq!(unrelated.advice, compare(&base, &current).unwrap());
+    }
+}
+
+#[test]
+fn a_higher_or_unknown_count_fails_but_a_lower_one_passes() {
+    let mut a = body("a", &[HEAP], &[]);
+    a.counts.allocations = finite(3);
+    let base = report(inferred(vec![a.clone()]));
+    let selected = select(&base, &["allocation-bound"]).unwrap();
+    for (limit, expected) in [
+        (finite(4), Bound::Finite(4)),
+        (unknown(), Bound::Unknown),
+        (repeated(), Bound::Repeated),
+    ] {
+        a.counts.allocations = limit;
+        let current = report(inferred(vec![a.clone()]));
+        let review = selected.check(&current).unwrap();
+        assert_eq!(
+            review.functions[&a.key.path],
+            Outcome::Lost(BTreeMap::from([(
+                Cause::CountOnly(&a.key, Metric::Allocations),
+                vec![Change::Bound(
+                    Metric::Allocations,
+                    Bound::Finite(3),
+                    expected
+                )]
+            )]))
+        );
+    }
+    a.counts.allocations = finite(1);
+    let current = report(inferred(vec![a.clone()]));
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&a.key.path],
+        Outcome::Kept
+    );
+    let mut different = build();
+    different.profile = Profile::Release;
+    assert_eq!(
+        selected
+            .check(&make(different, vec![], vec![]).unwrap())
+            .unwrap_err()
+            .fields(),
+        &BTreeSet::from([BuildField::Profile])
+    );
+}
+
+#[test]
+fn only_definitions_are_selected_and_a_rename_is_never_automatic() {
+    let mut instance = body("a", &[], &[]);
+    instance.key.arguments.push("i32".into());
+    let base = report(vec![
+        body("a", &[], &[]),
+        instance.clone(),
+        body("b", &[], &[]),
+    ]);
+    let selected = select(&base, &["services"]).unwrap();
+    let key = &base.bodies()[0].key;
+    let current = report(inferred(vec![
+        instance,
+        body("b", &[], &[]),
+        body("c", &[], &[]),
+        body("d", &[WAIT], &[]),
+    ]));
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&key.path],
+        Outcome::Gone {
+            candidates: vec![&current.bodies()[2].key.path]
+        }
+    );
+    let gap = Gap {
+        name: "crate::a".into(),
+        source: None,
+        reason: GapReason::ExpansionCap,
+    };
+    let current = make(build(), vec![], vec![gap]).unwrap();
+    assert_eq!(
+        selected.check(&current).unwrap().functions[&key.path],
+        Outcome::Lost(BTreeMap::from([(
+            Cause::Body(key),
+            vec![Change::Gap(GapReason::ExpansionCap)]
+        )]))
+    );
+}
+
+fn proposal(report: &FactsReport) -> Proposal<'_> {
+    suggest(report).next().unwrap().unwrap()
+}
+
+#[test]
+fn source_contracts_use_one_budget_and_only_functions_as_written() {
+    let a = body("a", &[], &[]);
+    let mut closure = a.clone();
+    closure.key.closures.push(0);
+    let mut instance = a.clone();
+    instance.key.arguments.push("u8".into());
+    let mut b = body(
+        "b",
+        &[
+            HEAP,
+            COPY,
+            WAIT,
+            VARY,
+            CLOCK,
+            PlaceFact::Service {
+                service: Service::Fs,
+            },
+        ],
+        &[],
+    );
+    b.counts = BodyCounts {
+        allocations: finite(3),
+        copies: finite(2),
+    };
+    let mut c = body("c", &[COPY], &[]);
+    c.counts.copies = finite(1);
+    let report = report(inferred(vec![a, instance, closure, b, c]));
+    let suggestions: Vec<_> = suggest(&report).collect::<Result<_, _>>().unwrap();
+    assert_eq!(suggestions.len(), 3);
+    let a = &suggestions[0];
+    assert_eq!(a.path().as_str(), "crate::a");
+    assert_eq!(
+        a.attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), no_copy, no_block, deterministic)]"
+    );
+    assert_eq!(a.omitted(), &BTreeMap::new());
+    assert_eq!(a.conditional(), &BTreeSet::new());
+    let b = &suggestions[1];
+    assert_eq!(
+        b.attribute(),
+        "#[bloodlust::contract(effects(fs, clock), budget(allocations = 3, copies = 2))]"
+    );
+    assert_eq!(
+        b.contract(),
+        &Contract {
+            conditions: Conditions::None,
+            effects: [Service::Fs, Service::Clock].into_iter().collect(),
+            allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(3), None).unwrap()),
+            copies: Some(2),
+            no_block: false,
+            deterministic: false,
+            no_panic: None,
+            stack: None,
+            steps: false,
+        }
+    );
+    assert_eq!(
+        b.omitted(),
+        &BTreeMap::from([
+            (Clause::NoBlock, Omission::Possible),
+            (Clause::Deterministic, Omission::Possible)
+        ])
+    );
+    assert_eq!(
+        suggestions[2].attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), budget(copies = 1), no_block, deterministic)]"
+    );
+}
+
+#[test]
+fn unknowns_remove_only_supported_dimensions_unless_services_are_missing() {
+    for dimension in [UnknownDimension::All, UnknownDimension::Effects] {
+        let base = report(inferred(vec![body("a", &[missing(dimension)], &[])]));
+        assert_eq!(
+            suggest(&base).next().unwrap().unwrap_err(),
+            Unavailable {
+                path: &base.bodies()[0].key.path,
+                reason: Unknown {
+                    dimension,
+                    reason: UnknownReason::OpaqueDependency
+                },
+            }
+        );
+    }
+    for (dimension, clause, expected) in [
+        (
+            UnknownDimension::Waiting,
+            Clause::NoBlock,
+            "effects(), no_alloc(static), no_copy, deterministic",
+        ),
+        (
+            UnknownDimension::Variation,
+            Clause::Deterministic,
+            "effects(), no_alloc(static), no_copy, no_block",
+        ),
+        (
+            UnknownDimension::Allocation,
+            Clause::Allocation,
+            "effects(), no_copy, no_block, deterministic",
+        ),
+    ] {
+        let base = report(inferred(vec![body("a", &[missing(dimension)], &[])]));
+        let p = proposal(&base);
+        assert_eq!(p.attribute(), format!("#[bloodlust::contract({expected})]"));
+        assert_eq!(
+            p.omitted(),
+            &BTreeMap::from([(
+                clause,
+                Omission::Unknown(Unknown {
+                    dimension,
+                    reason: UnknownReason::OpaqueDependency
+                })
+            )])
+        );
+    }
+    for (count, why) in [
+        (repeated(), Omission::Repeated),
+        (Count::Overflow {}, Omission::Overflow),
+        (unknown(), Omission::MissingCount(UnknownReason::HandedOver)),
+    ] {
+        let mut a = body("a", &[HEAP, COPY], &[]);
+        a.counts = BodyCounts {
+            allocations: count.clone(),
+            copies: count,
+        };
+        let base = report(inferred(vec![a]));
+        let p = proposal(&base);
+        assert_eq!(
+            p.attribute(),
+            "#[bloodlust::contract(effects(), no_block, deterministic)]"
+        );
+        assert_eq!(
+            p.omitted(),
+            &BTreeMap::from([(Clause::Allocation, why), (Clause::Copies, why)])
+        );
+    }
+}
+
+#[test]
+fn caller_work_marks_only_existing_static_clauses_and_a_new_exclusion_is_a_loss() {
+    let mut a = body("a", &[WAIT], &[]);
+    let base = report(inferred(vec![a.clone()]));
+    a.scope = CheckScope::Generic {
+        through_caller: BTreeSet::from([CallerOperation::Call("T::work".into())]),
+    };
+    a.counts = BodyCounts {
+        allocations: unknown(),
+        copies: unknown(),
+    };
+    let updated = report(inferred(vec![a]));
+    let p = proposal(&updated);
+    assert_eq!(
+        p.attribute(),
+        "#[bloodlust::contract(effects(), no_alloc(static), deterministic)]"
+    );
+    assert_eq!(
+        p.conditional(),
+        &BTreeSet::from([Clause::Effects, Clause::Allocation, Clause::Deterministic])
+    );
+    let key = &base.bodies()[0].key;
+    assert_eq!(
+        select(&base, &["services"])
+            .unwrap()
+            .check(&updated)
+            .unwrap()
+            .functions[&key.path],
+        Outcome::Lost(BTreeMap::from([(
+            Cause::Body(key),
+            vec![Change::Scope(
+                &base.bodies()[0].scope,
+                &updated.bodies()[0].scope
+            )]
+        )]))
+    );
+}
+
+fn checked(build: FactsBuild, roots: Vec<RootReport>) -> DriverReport {
+    DriverReport::new(
+        BuildIdentity {
+            run_id: "checked".parse().unwrap(),
+            package: build.package,
+            target: build.target,
+            compiler_commit: build.compiler_commit,
+            host: build.host,
+            features: build.features,
+            profile: build.profile,
+        },
+        roots,
+        BTreeSet::new(),
+        Default::default(),
+        None,
+    )
+    .unwrap()
+}
+
+fn root(p: &Proposal<'_>, allocations: Count, copies: Count) -> RootReport {
+    RootReport::new(
+        p.path().clone(),
+        p.contract().clone(),
+        Inferred::default(),
+        BTreeMap::new(),
+        vec![],
+        None,
+        Default::default(),
+    )
+    .unwrap()
+    .with_bounds(Quantities::Checked {
+        prefixes: Box::new(Counts {
+            allocations,
+            copies,
+            relocations: finite(0),
+        }),
+        returns: None,
+        steps: None,
+        operations: vec![],
+    })
+    .unwrap()
+}
+
+#[test]
+fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() {
+    let mut a = body("a", &[HEAP], &[]);
+    a.counts.allocations = finite(2);
+    let base = report(inferred(vec![a]));
+    let p = || proposal(&base);
+    let pass = root(&p(), finite(2), finite(0));
+    let confirmed = p().confirm(&checked(build(), vec![pass.clone()])).unwrap();
+    assert_eq!(
+        confirmed.proposal().attribute(),
+        "#[bloodlust::contract(effects(), no_copy, budget(allocations = 2), no_block, deterministic)]"
+    );
+    assert_eq!(confirmed.run().as_str(), "checked");
+    assert_eq!(
+        p().confirm(&checked(build(), vec![])).unwrap_err(),
+        ConfirmationError::Missing
+    );
+    let mut other = build();
+    other.profile = Profile::Release;
+    assert!(matches!(
+        p().confirm(&checked(other, vec![pass.clone()])),
+        Err(ConfirmationError::Build(_))
+    ));
+    let other = report(vec![body("a", &[], &[])]);
+    let different = root(&proposal(&other), finite(0), finite(0));
+    assert_eq!(
+        p().confirm(&checked(build(), vec![different])).unwrap_err(),
+        ConfirmationError::Mismatch
+    );
+    assert_eq!(
+        p().confirm(&checked(build(), vec![pass.with_caller(BTreeSet::new())]))
+            .unwrap_err(),
+        ConfirmationError::Mismatch
+    );
+    let failed = root(&p(), finite(2), unknown());
+    assert_eq!(
+        p().confirm(&checked(build(), vec![failed])).unwrap_err(),
+        ConfirmationError::Failed
+    );
+    for count in [unknown(), finite(3)] {
+        let over = root(&p(), count, finite(0));
+        assert_eq!(
+            p().confirm(&checked(build(), vec![over])).unwrap_err(),
+            ConfirmationError::Budget
+        );
+    }
+}
