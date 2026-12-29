@@ -15,7 +15,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::{
-    BodyFacts, FactsReport, PlaceFact,
+    BodyFacts, BodyKey, FactsReport, PlaceFact,
     compare::{Bound, Cause, Change, Comparison, Differences, JudgeAgain, Metric, Side, compare},
 };
 use crate::{
@@ -171,6 +171,8 @@ pub enum Outcome<'a> {
     Lost(BTreeMap<Cause<'a>, Vec<Change<'a>>>),
     /// No matching definition. Candidates need an owner's decision
     Gone {
+        /// Identity of the missing definition in the baseline
+        key: &'a BodyKey,
         /// New functions with the same name or the same summary and bounds
         candidates: Vec<&'a RootPath>,
     },
@@ -197,6 +199,11 @@ fn definitions(report: &FactsReport) -> BTreeMap<&RootPath, &BodyFacts> {
 }
 
 impl<'a> Selection<'a> {
+    /// Report that established the selected facts
+    pub fn baseline(&self) -> &'a FactsReport {
+        self.baseline
+    }
+
     /// Read the complete JSON document against the original report
     ///
     /// # Errors
@@ -288,7 +295,10 @@ impl<'a> Selection<'a> {
                         (!old.contains_key(path) && candidate(previous, body)).then_some(path)
                     })
                     .collect();
-                Outcome::Gone { candidates }
+                Outcome::Gone {
+                    key: &previous.key,
+                    candidates,
+                }
             } else if let Some(changes) = losses.remove(path) {
                 Outcome::Lost(changes)
             } else {

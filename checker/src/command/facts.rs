@@ -44,7 +44,13 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
     if let Some(path) = json {
         output::discard(path).map_err(write_error(path))?;
     }
-    let old = arguments.against.as_deref().map(baseline).transpose()?;
+    let old;
+    let comparison = if let Some(input) = &arguments.against {
+        old = baseline(&input.path)?;
+        Some(differences::Plan::read(&old, input.require.as_deref())?)
+    } else {
+        None
+    };
     let report = analysis::facts(&Session::open(&arguments.selection)?)?;
     let view = View::select(&report, &arguments.functions).map_err(|error| match json {
         Some(path) => record_failure(path, error),
@@ -55,11 +61,12 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
     }
     let mut text = String::new();
     describe(&mut text, &report, view).expect("writing to a string");
-    if let Some(old) = old.as_ref() {
-        differences::describe(&mut text, old, &report)?;
-    }
+    let status = match comparison {
+        Some(plan) => plan.describe(&mut text, &report)?,
+        None => CheckStatus::Pass,
+    };
     print_output(text.as_bytes())?;
-    Ok(CheckStatus::Pass)
+    Ok(status)
 }
 
 fn name(key: &BodyKey) -> String {

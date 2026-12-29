@@ -1,51 +1,17 @@
 //! Explain a change at the position recorded by the build that saw it
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write, path::Path};
 
-use super::{describe_site, label, name, wire_name};
+use super::{CheckStatus, CommandError, describe_site, label, name, wire_name};
 use crate::{
     facts::{
         BodyFacts, BodyKey, FactsReport,
         compare::{Bound, Cause, Change, Comparison, GapChange, JudgeAgain, Metric, Side, compare},
+        selection::{Outcome, Review, Selection},
     },
     graph::SourceLocation,
     report::{CallerOperation, CheckScope},
 };
-
-pub(super) fn describe(
-    out: &mut String,
-    old: &FactsReport,
-    new: &FactsReport,
-) -> Result<(), JudgeAgain> {
-    let Comparison {
-        changes,
-        assumptions,
-    } = compare(old, new)?;
-    writeln!(out, "\nChanges since the baseline").unwrap();
-    for (assumption, side) in assumptions {
-        writeln!(
-            out,
-            "{} assumption: {}",
-            direction(side),
-            wire_name(&assumption)
-        )
-        .unwrap();
-    }
-    let before = Sites::new(old);
-    let after = Sites::new(new);
-    for (cause, affected) in changes {
-        writeln!(out, "{}", explain(cause, &before, &after)).unwrap();
-        for (key, changes) in affected {
-            let details = changes
-                .into_iter()
-                .map(change)
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(out, "  {}: {details}", name(key)).unwrap();
-        }
-    }
-    Ok(())
-}
 
 fn direction(side: Side) -> &'static str {
     match side {
@@ -199,4 +165,118 @@ fn change(change: Change<'_>) -> String {
         }
         Change::Scope(old, new) => format!("scope changed from {} to {}", scope(old), scope(new)),
     }
+}
+
+pub(super) enum Plan<'a> {
+    Advice(&'a FactsReport),
+    Required(Selection<'a>),
+}
+
+impl<'a> Plan<'a> {
+    pub(super) fn read(old: &'a FactsReport, require: Option<&Path>) -> Result<Self, CommandError> {
+        match require {
+            None => Ok(Self::Advice(old)),
+            Some(path) => Selection::parse(&super::read(path)?, old)
+                .map(Self::Required)
+                .map_err(|source| CommandError::InvalidFactSelection {
+                    path: path.into(),
+                    source,
+                }),
+        }
+    }
+
+    pub(super) fn describe(
+        self,
+        out: &mut String,
+        new: &'a FactsReport,
+    ) -> Result<CheckStatus, JudgeAgain> {
+        let (old, review) = match self {
+            Self::Advice(old) => {
+                let Comparison {
+                    changes,
+                    assumptions,
+                } = compare(old, new)?;
+                (
+                    old,
+                    Review {
+                        assumptions,
+                        functions: BTreeMap::new(),
+                        advice: changes,
+                    },
+                )
+            }
+            Self::Required(selection) => (selection.baseline(), selection.check(new)?),
+        };
+        writeln!(out, "\nChanges since the baseline").unwrap();
+        for (assumption, side) in review.assumptions {
+            writeln!(
+                out,
+                "{} assumption: {}",
+                direction(side),
+                wire_name(&assumption)
+            )
+            .unwrap();
+        }
+        // the same operation can break a promise and also affect unselected callers
+        let mut rows = BTreeMap::<_, Vec<String>>::new();
+        let mut status = CheckStatus::Pass;
+        let selected = review.functions.len();
+        for (path, outcome) in review.functions {
+            match outcome {
+                Outcome::Kept => continue,
+                Outcome::Lost(losses) => {
+                    for (cause, changes) in losses {
+                        rows.entry(cause)
+                            .or_default()
+                            .push(format!("lost {path}: {}", details(changes)));
+                    }
+                }
+                Outcome::Gone { key, candidates } => {
+                    let candidates = candidates
+                        .into_iter()
+                        .map(|p| p.as_str())
+                        .collect::<Vec<_>>();
+                    let names = if candidates.is_empty() {
+                        "none".into()
+                    } else {
+                        candidates.join(", ")
+                    };
+                    rows.entry(Cause::Body(key))
+                        .or_default()
+                        .push(format!("lost {path}: gone. Rename candidates: {names}"));
+                }
+            }
+            status = CheckStatus::Findings;
+        }
+        for (cause, affected) in review.advice {
+            let lines = rows.entry(cause).or_default();
+            for (key, changes) in affected {
+                lines.push(format!("{}: {}", name(key), details(changes)));
+            }
+        }
+        let before = Sites::new(old);
+        let after = Sites::new(new);
+        for (cause, lines) in rows {
+            writeln!(out, "{}", explain(cause, &before, &after)).unwrap();
+            for line in lines {
+                writeln!(out, "  {line}").unwrap();
+            }
+        }
+        if status == CheckStatus::Pass && selected != 0 {
+            writeln!(
+                out,
+                "All selected facts kept (functions checked: {selected})"
+            )
+            .unwrap();
+        }
+        Ok(status)
+    }
+}
+
+fn details(changes: Vec<Change<'_>>) -> String {
+    changes
+        .into_iter()
+        .map(change)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

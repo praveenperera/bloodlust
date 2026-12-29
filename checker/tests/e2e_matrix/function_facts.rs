@@ -389,3 +389,155 @@ fn facts_compare_both_sides_and_protect_the_baseline() {
     assert_eq!(failed.status.code(), Some(2));
     assert!(!consumer.fixtures().join("current").exists());
 }
+
+#[test]
+fn facts_require_keeps_the_selected_promises_across_edits() {
+    use super::harness::Consumer;
+    use std::os::unix::fs::symlink;
+    let consumer = Consumer::new("require");
+    let run = |args: &[&str]| {
+        consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["facts", "-p", "matrix-engine", "--lib"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let file = "static-matrix/engine/src/lib.rs";
+    let code = "fn leaf() {}\nfn mid() { leaf() }\npub fn top() { mid() }\n\
+        pub fn buffer() { drop(Box::new(7)); }\n\
+        pub fn work(_f: fn()) {}\npub fn other() {}";
+    consumer.write(file, code);
+    let saved = run(&["--json", "old"]);
+    assert!(saved.status.success(), "{saved:?}");
+    let keep = r#"{"schema":1,"keep":[
+        {"function":"crate::top","facts":["allocation","services","waiting","variation"]},
+        {"function":"crate::buffer","facts":["allocation-bound"]},
+        {"function":"crate::work","facts":["copies","services"]}
+    ]}"#;
+    let args = ["--against", "old", "--require", "keep", "--json", "new"];
+    consumer.write(file, "compile_error!(\"broken\");");
+    for bad in [format!("{keep} true"), keep.replace("top", "missing")] {
+        consumer.write("keep", &bad);
+        let out = run(&args);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            error.contains("invalid fact selection") && !error.contains("broken"),
+            "{error}"
+        );
+    }
+    consumer.write("keep", keep);
+    symlink("keep", consumer.fixtures().join("alias")).unwrap();
+    let missing = run(&["--require=keep"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--against"));
+    for path in ["keep", "alias"] {
+        let out = run(&["--against", "old", "--require=keep", "--json", path]);
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            fs::read_to_string(consumer.fixtures().join(path)).unwrap(),
+            keep
+        );
+    }
+    let check = |edited: &str, status| {
+        consumer.write(file, edited);
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(status), "{edited} {out:?}");
+        let report: FactsReport =
+            serde_json::from_slice(&fs::read(consumer.fixtures().join("new")).unwrap()).unwrap();
+        assert!(report.bodies().len() >= 5);
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_once("Changes since")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    for (from, to, loss, cause) in [
+        (
+            "leaf() {}",
+            "leaf() { drop(Box::new(7)); }",
+            "top: added allocation",
+            "added allocation from",
+        ),
+        (
+            "_f: fn()) {}",
+            "_f: fn()) { let mut x = [0u8]; x.copy_from_slice(&[1]); }",
+            "work: copy bound 0 to 1",
+            "added copy from",
+        ),
+        (
+            "leaf() {}",
+            "leaf() { let _ = std::time::Instant::now(); }",
+            "top: added clock",
+            "added clock from",
+        ),
+        (
+            "Box::new(7)",
+            "(Box::new(7), Box::new(8))",
+            "buffer: allocation bound 1 to 2",
+            "added allocation from",
+        ),
+        (
+            "leaf() {}",
+            "leaf() { std::thread::sleep(std::time::Duration::ZERO); }",
+            "top: added wait",
+            "added wait from",
+        ),
+        (
+            "_f: fn()) {}",
+            "_f: fn()) { _f() }",
+            "work: added unknown",
+            "function-pointer",
+        ),
+        (
+            "pub fn top() { mid() }",
+            "",
+            "top: gone",
+            "Rename candidates: none",
+        ),
+        (
+            "fn top",
+            "fn renamed",
+            "top: gone",
+            "Rename candidates: crate::renamed",
+        ),
+        (
+            "pub fn top",
+            "pub async fn top",
+            "top: now a gap (async)",
+            "lib.rs:3:",
+        ),
+    ] {
+        assert_eq!(code.matches(from).count(), 1);
+        let text = check(&code.replace(from, to), 1);
+        assert!(
+            text.contains(&format!("lost crate::{loss}")) && text.contains(cause),
+            "{text}"
+        );
+        if loss.starts_with("top: added") {
+            assert_eq!(text.matches(cause).count(), 1, "{text}");
+            assert!(
+                text.contains("crate::leaf") && text.contains("crate::mid"),
+                "{text}"
+            );
+        }
+    }
+    for edited in [
+        format!("\n\n{code}"),
+        format!("{code}\npub fn added() {{}}"),
+        code.replace("other() {}", "other() { std::process::abort() }"),
+    ] {
+        let text = check(&edited, 0);
+        assert!(text.contains("All selected facts kept"), "{text}");
+        if edited.contains("abort") {
+            assert!(
+                text.contains("added assumption: process-termination"),
+                "{text}"
+            );
+        }
+    }
+}

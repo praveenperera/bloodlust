@@ -31,7 +31,7 @@ Usage:
       --expect <path> [--json <path>] [--timeout <seconds>]
   cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
-      [--function <path>...] [--against <path>] [--json <path>] [--timeout <seconds>]
+      [--function <path>...] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -58,6 +58,7 @@ Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
 For facts, repeat --function with a function path or module prefix for details.
 Use --against to compare the whole target with saved facts from the same build.
+Add --require to fail if any selected fact is lost.
 
 Options:
   -h, --help     Print this text
@@ -96,10 +97,16 @@ pub(super) struct CheckArguments {
 /// Arguments of `facts`
 #[derive(Debug)]
 pub(super) struct FactsArguments {
-    pub(super) against: Option<PathBuf>,
+    pub(super) against: Option<Baseline>,
     pub(super) functions: BTreeSet<RootPath>,
     pub(super) selection: Selection,
     pub(super) json: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(super) struct Baseline {
+    pub(super) path: PathBuf,
+    pub(super) require: Option<PathBuf>,
 }
 
 /// Arguments of `inventory`
@@ -311,6 +318,7 @@ impl Subcommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Flag {
     Against,
+    Require,
     ManifestPath,
     Function,
     Package,
@@ -341,6 +349,7 @@ impl Flag {
             _ if command == Verify => return None,
             "--function" if command == Facts => Self::Function,
             "--against" if command == Facts => Self::Against,
+            "--require" if command == Facts => Self::Require,
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
             "--workspace" if !matches!(command, Build | Facts) => Self::Workspace,
@@ -366,6 +375,7 @@ impl Flag {
         match self {
             Self::Function => "--function",
             Self::Against => "--against",
+            Self::Require => "--require",
             Self::ManifestPath => "--manifest-path",
             Self::Package => "--package",
             Self::Workspace => "--workspace",
@@ -547,7 +557,10 @@ impl Options {
             }
             _ => {}
         }
-        if matches!(flag, Flag::Against | Flag::Expect | Flag::ManifestPath) {
+        if matches!(
+            flag,
+            Flag::Against | Flag::Require | Flag::Expect | Flag::ManifestPath
+        ) {
             self.inputs.push((flag, PathBuf::from(&value)));
         }
         if self.values.insert(flag, value).is_some() {
@@ -566,8 +579,9 @@ impl Options {
 
     fn replaced_input(&self, json: &Path) -> Option<Flag> {
         self.inputs.iter().find_map(|(flag, input)| {
-            (is_same_entry(json, input) || matches!(flag, Flag::Against) && same_file(json, input))
-                .then_some(*flag)
+            (is_same_entry(json, input)
+                || matches!(flag, Flag::Against | Flag::Require) && same_file(json, input))
+            .then_some(*flag)
         })
     }
 
@@ -576,8 +590,16 @@ impl Options {
         if selection.is_batch() {
             return Err(UsageError::NotOneTarget);
         }
+        let against = if self.has(Flag::Against) || self.has(Flag::Require) {
+            Some(Baseline {
+                path: self.required(Flag::Against)?.into(),
+                require: self.values.get(&Flag::Require).map(PathBuf::from),
+            })
+        } else {
+            None
+        };
         Ok(FactsArguments {
-            against: self.values.get(&Flag::Against).map(PathBuf::from),
+            against,
             selection,
             functions: self.functions.clone(),
             json: self.has(Flag::Json).then(|| self.json()).transpose()?,

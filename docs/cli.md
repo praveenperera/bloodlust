@@ -141,6 +141,25 @@ Status 0 means the report was produced, even with gaps or unknowns. No contract 
 
 Compare the whole target with `--against facts.json`. Each change lists the operation or call and the affected functions. Removed operations use the old positions. Calls and changes without a distinct operation use the function position. The report has no call counts or control flow, so the cause of a bound change can be approximate. Differences are advice (status 0). A different package, target, compiler, host, feature set, profile or rules version means “judge again” (status 2). Save the new facts with a different `--json` path, even for a different build. Links to the input are refused.
 
+### Keep selected facts in CI
+
+Save a baseline, select the facts that matter and commit both files. For example, keep the same services and allocation limit for `fixed` in the clock fixture.
+
+```sh
+cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib --json old.json
+cat > keep.json <<'EOF'
+{"schema":1,"keep":[{"function":"crate::fixed","facts":["services","allocation-bound"]}]}
+EOF
+
+# Run this in CI
+cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib \
+  --against old.json --require keep.json --json current.json
+```
+
+Select each definition once by its full path. Use `services`, `allocation`, `waiting` and `variation` for static facts. These exclude work left to a generic caller. Additional exclusions weaken the guarantee. Use `allocation-bound` and `copies` for the two counts, which include caller work. A selection must be nonempty and every selected fact must be known in the baseline.
+
+Status 0 means all selected facts still hold. New assumptions are shown even then. A new service, capability or unknown in a selected dimension, a higher selected bound, a gap or a missing definition gives status 1. Review possible renames yourself. Other changes remain advice. The text filter never limits the comparison. The command saves the complete new facts even on status 1. Use a different output file from both inputs. A bad file or missing `--against` gives status 2 before the build starts.
+
 ## `check`
 
 Compares the contracts of the selected targets with an expectation file and judges them.
@@ -310,7 +329,7 @@ It needs no sources and no compiler. The status is that of `build` when the file
 | Status | Meaning |
 |---|---|
 | 0 | Something was judged and all of it passed: the source checks of all expected contracts, and the crate-wide check for values that must be finished. One of the two is enough. For `build` and `verify`, all stack limits hold, panic checks are `pass` or `conditional`, and no value that must be finished can be lost. Also a successful `facts`, `inventory`, `--help` or `--version`, and a `review` without a difference or with `--accept` |
-| 1 | Everything was judged, and at least one contract failed or a value can be lost |
+| 1 | At least one contract failed, a value can be lost or `facts --require` found a lost selected fact |
 | 2 | A tool failed, the inventory differs or nothing was judged. That is a crate that holds no value to finish and has no contract, or only conditions that the running program checks. For `build`, also an executable without any stack limit or `no_panic`. Also a `review` that shows a difference |
 
 A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test for the exact status when you expect a finding.

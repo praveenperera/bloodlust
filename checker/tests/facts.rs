@@ -655,6 +655,7 @@ fn only_definitions_are_selected_and_a_rename_is_never_automatic() {
     assert_eq!(
         selected.check(&current).unwrap().functions[&key.path],
         Outcome::Gone {
+            key,
             candidates: vec![&current.bodies()[2].key.path]
         }
     );

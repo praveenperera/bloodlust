@@ -6,7 +6,7 @@
 //!     --expect <path> [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     [--function <path>...] [--against <path>] [--json <path>] [--timeout <seconds>]
+//!     [--function <path>...] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
@@ -99,7 +99,7 @@ pub use self::{
 pub enum CheckStatus {
     /// Everything expected was judged and passed, or a request other than `check` succeeded
     Pass,
-    /// Everything expected was judged, and a contract or the crate-wide check failed
+    /// A contract or the crate-wide check failed, or a selected fact was lost
     Findings,
     /// The run had an error, differed from review or judged nothing
     ToolFailure,
@@ -167,6 +167,14 @@ pub enum CommandError {
     /// The baseline and this build use different settings
     #[error(transparent)]
     JudgeAgain(#[from] crate::facts::compare::JudgeAgain),
+    /// The selection does not name established baseline facts
+    #[error("invalid fact selection `{}`", path.display())]
+    InvalidFactSelection {
+        /// File given by `--require`
+        path: PathBuf,
+        /// Cause
+        source: crate::facts::selection::SelectionError,
+    },
     /// The command line does not select one build
     #[error("invalid arguments, see `cargo bloodlust --help`")]
     Usage(#[from] UsageError),

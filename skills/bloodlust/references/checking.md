@@ -27,6 +27,8 @@ Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspac
 
 Use `--against facts.json` to see changes and all affected functions. Check new assumptions. Use a separate output file. A different build needs a new judgment.
 
+To keep known facts in CI, add `--require keep.json`. For example, use `{"schema":1,"keep":[{"function":"crate::draw","facts":["services","allocation","waiting","variation","allocation-bound","copies"]}]}`. Choose only the facts the owner needs. Status 1 means a selected fact was lost. Check the cause and possible renames before changing either file. Status 2 means the comparison failed.
+
 ## Inventory, review, check
 
 This is the whole `src/main.rs` of a package called `demo`.
