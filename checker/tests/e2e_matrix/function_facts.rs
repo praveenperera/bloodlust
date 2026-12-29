@@ -152,3 +152,57 @@ fn facts_match_every_reviewed_fixture_root() {
         assert_eq!(gaps, 1);
     }
 }
+
+#[test]
+fn moving_anonymous_arguments_keeps_the_same_keys() {
+    use super::harness::Consumer;
+    use bloodlust_checker::facts::compare::{Cause, compare};
+    let consumer = Consumer::new("moved");
+    let code = r#"
+        fn item() {}
+        fn take<T>(_: T) {}
+        fn run(f: impl FnOnce()) { f() }
+        pub fn call() {
+            run(|| item());
+            take((Some(|| 42), [item], async { 1 }));
+        }
+    "#;
+    let read = |source: &str| -> FactsReport {
+        consumer.write("static-matrix/engine/src/lib.rs", source);
+        let json = consumer.path("report.json");
+        let out = consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["facts", "-p", "matrix-engine", "--lib", "--json"])
+            .arg(&json)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&fs::read(json).unwrap()).unwrap()
+    };
+    let before = read(code);
+    let added = read(&format!("// a comment\nfn unrelated() {{}}\n{code}"));
+    let moved = read(&format!("{code}\nfn unrelated() {{}}"));
+    let diff = compare(&before, &added).unwrap();
+    assert_eq!(diff.changes.len(), 1, "{:?}", diff.changes);
+    assert!(
+        matches!(diff.changes.keys().next(),Some(Cause::Body(key)) if key.path.as_str()=="crate::unrelated")
+    );
+    assert_eq!(
+        added.bodies().iter().map(|b| &b.key).collect::<Vec<_>>(),
+        moved.bodies().iter().map(|b| &b.key).collect::<Vec<_>>()
+    );
+    let changes = compare(&added, &moved).unwrap();
+    assert!(changes.changes.is_empty() && changes.assumptions.is_empty());
+    let nested = before
+        .bodies()
+        .iter()
+        .find(|b| b.key.path.as_str() == "crate::take<T>" && !b.key.arguments.is_empty())
+        .unwrap();
+    let ty = &nested.key.arguments[0];
+    assert!(
+        ty.contains("::item") && ty.contains("::call") && !ty.contains(".rs:"),
+        "{ty}"
+    );
+}

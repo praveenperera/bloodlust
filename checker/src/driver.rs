@@ -250,6 +250,14 @@ impl Callbacks for TargetCallbacks {
             config.opts.incremental = None;
             return;
         }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|unit| matches!(unit.request.task, DriverTask::Facts))
+        {
+            // rustc prints definition paths even for closures nested in type arguments
+            config.opts.unstable_opts.span_free_formats = true;
+        }
         // keep rustc's queries inside the verified generation for this unit
         // after_analysis still walks every contract and writes a new report
         config.opts.incremental = config.output_dir.as_ref().map(|dir| dir.join("queries"));
