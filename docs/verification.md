@@ -105,7 +105,7 @@ A missing harness, empty domain, missed cover, timeout or reachable unsupported 
 
 ## The checker
 
-An unknown about allocation fails a contract that limits heap requests. It does not fail a contract without such a limit, or one whose limit above zero has `runtime`, because the source check does not judge those. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. An unknown about variation works the same way with `deterministic`. A target without any contract passes, because there is nothing that could fail.
+An unknown about allocation alone fails a contract that limits heap requests. It does not fail a contract without such a limit, or one whose limits are all above zero and have `runtime`, because the source check does not judge those. An unknown that also covers services fails every contract with source checks. The same holds for an unknown about waiting and a contract without `no_block`. With the clause, both a possible wait and an operation without a review of its waits fail. An unknown about variation works the same way with `deterministic`. A target without any contract passes, because there is nothing that could fail.
 
 The proofs cover heap limits with and without `runtime`. They check that `no_alloc` and a limit of zero select the strict analysis in both forms, that a higher limit without `runtime` fails unless the count on every path is known and within it, and that a missing fact about allocation fails each of them. Tests cover the macro expansion and the text and JSON that name the mode.
 

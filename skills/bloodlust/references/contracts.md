@@ -11,7 +11,7 @@ Use one where a regression would hurt and is easy to miss in review.
 
 Skip it for glue, setup code, and functions whose whole job is I/O. A few contracts at the top of important call trees cover the helpers below them. Every contract needs a reviewed line in the expectation file, so don't annotate everything.
 
-Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. Since 0.6.0, a contract adds no code unless it has `runtime`, a condition or `steps`. Those cost a little on every call, so put them on the function that handles a batch and not on a tiny helper that runs for each item.
+Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. Since 0.6.0, a contract adds no code unless it has `runtime` or a condition. Those cost a little on every call, and so does each `steps.tick()` that you write, so put them on the function that handles a batch and not on a tiny helper that runs for each item.
 
 Each clause promises only what its row below says. `effects()` alone still allows shared state, atomics, locks and panics, so add `no_block`, `no_panic` or `deterministic` when you need them. No clause shows that a result is right for every input. [Test](testing.md) that.
 
@@ -48,7 +48,7 @@ With `requires` alone, a failure points to the contract. Add `#[track_caller]` t
 
 ## Copy and step limits
 
-Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. Since 0.6.0, `budget(allocations = n)` fails with `BL111` when a path can make more requests or a loop can repeat one, and with `BL201` when the checker can't follow a call. In a generic function, a limit above zero has to include the caller's work, so it often fails. `no_alloc` leaves that work to the caller. With `runtime`, a higher bound leaves the limit to the runtime.
+Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. Since 0.6.0, `budget(allocations = n)` fails with `BL111` when the bound is above the limit or a loop can repeat a request, and with `BL201` when the checker can't follow a call. In a generic function, a limit above zero has to include the caller's work, so it often fails. `no_alloc` leaves that work to the caller. With `runtime`, a higher bound leaves the limit to the runtime.
 
 Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 

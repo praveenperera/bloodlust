@@ -18,7 +18,7 @@ Limits on allocations cost nothing at run time. The checker enforces them, and a
 **Changes**
 
 - The new code `BL111` lists the heap requests that go over the limit of a contract
-- `effects`, `no_alloc`, limits on allocations and copies, and the other clauses that only the checker enforces leave the machine code identical. Only `runtime`, `requires`, `ensures` and `steps` cost anything as the program runs. A test compares the assembly with and without them in dev and in release
+- `effects`, `no_alloc`, limits on allocations and copies, and the other clauses that only the checker enforces leave the machine code identical. That includes `steps`, whose charges you write yourself. Only `runtime`, `requires` and `ensures` add code. A test compares the assembly with and without them in dev and in release
 - `budget(allocations = n)` works on a `const fn`, in a library and in a `#![no_std]` crate, because it adds no code
 - `no_alloc` no longer keeps a path to a panic, so it can stand next to `no_panic` and `budget(stack = n)`. `no_alloc(static)` still works and means the same as `no_alloc`
 - [`facts --suggest`](docs/cli.md#choose-a-contract) suggests contracts without run-time checks

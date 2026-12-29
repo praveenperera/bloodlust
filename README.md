@@ -153,7 +153,7 @@ fn main() {
 
 The guard panics on return if the call went over. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs). [Allocators and threads](#allocators-and-threads) explains the setup.
 
-**With `runtime`, only the guard enforces a limit above zero.** The checker reports the bound that it can prove, and a bound over the limit is a note. It still fails `no_alloc(runtime)` and limits of zero when a request is possible. Adding or removing `runtime` changes the [expectation file](docs/cli.md#expectation-file).
+**With `runtime`, only the guard enforces a limit above zero.** The checker reports the bound that it can prove, and a bound over the limit is a note. It still fails `no_alloc(runtime)` and limits of zero when the function itself can make a request. In a [generic function](docs/rules-and-limits.md#generic-functions-and-methods), it leaves the caller’s types to the caller, while the guard counts their requests too. Adding or removing `runtime` changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 

@@ -41,9 +41,9 @@ mod policy;
 /// It checks callbacks and values passed to those calls. The run-time budget includes
 /// all work in the measured body, including work done by the caller’s types
 ///
-/// Limits on copies, on steps and on more than zero heap requests require a bound on the entire
-/// call. A caller-selected method or drop can do unknown work, including running a supplied
-/// callback repeatedly
+/// Limits on copies, and on more than zero heap requests without `runtime`, require a bound on the
+/// entire call. `steps` requires a charge on every cycle in it. A caller-selected method or drop can
+/// do unknown work, including running a supplied callback repeatedly, so it fails these clauses
 ///
 /// `no_copy` means `budget(copies = 0)`. Only `cargo bloodlust check` enforces logical copy limits.
 /// Cloning an owning collection or collecting `a.iter().copied()` counts as a copy. A loop with
