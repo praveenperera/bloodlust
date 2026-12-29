@@ -18,6 +18,7 @@ Results for functions without a contract, contracts suggested from them, and a c
 - [`facts --against old.json`](docs/cli.md#compare-saved-facts) shows what a change did to the results. It names the call or operation behind each difference and lists the functions affected
 - [`facts --against old.json --require keep.json`](docs/cli.md#keep-selected-facts-in-ci) fails with status 1 when a selected result is lost, also when the checker can no longer tell
 - Two items with the same name, one in a module and one in a function, no longer share a path
+- `check` accepts a contract on a function in the array length of a tuple struct field. It stopped with an error before
 - Call paths in the counts of `check` print closures and local functions in type arguments by their definition path, so moving a line does not rename them
 
 ## 0.4.0

@@ -223,7 +223,9 @@ fn is_root_path(value: &str) -> bool {
                 .into_iter()
                 .find_map(|prefix| part.strip_prefix(prefix)?.strip_suffix('}'))
                 .unwrap_or(part);
-            if !is_path_segment(name) {
+            // the length of an array in a tuple field can contain functions
+            let field = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            if !field && !is_path_segment(name) {
                 return false;
             }
             path = rest;

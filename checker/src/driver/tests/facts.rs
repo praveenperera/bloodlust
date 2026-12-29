@@ -518,6 +518,16 @@ fn one_new_call_is_the_only_cause_of_the_counts_it_hides() {
             "fn wait() {}",
             "fn wait() { run(&|| {}) }",
         ),
+        (
+            r#"unsafe extern "C" { fn getpid() -> i32; } unsafe fn raw() { unsafe { getpid(); } }"#,
+            "fn wait() {}",
+            "fn wait() { unsafe { raw() } }",
+        ),
+        (
+            r#"unsafe extern "C" { fn getpid() -> i32; } fn run(f: &dyn Fn()) { f(); unsafe { getpid(); } }"#,
+            "fn wait() {}",
+            "fn wait() { run(&|| {}) }",
+        ),
     ] {
         let before = facts(&format!("{helpers}\n{old}"), ExpansionLimits::DEFAULT);
         let after = facts(&format!("{helpers}\n{new}"), ExpansionLimits::DEFAULT);
@@ -546,6 +556,7 @@ fn functions_in_closures_and_unnamed_constants_stay_apart() {
             let n = const { #[root] fn helper() {} 3 };
             f() + n
         }
+        struct Tuple([u8; { #[root] const fn size() -> usize { 3 } size() }]);
     "#;
     let report = facts(&code.replace("#[root]", ""), ExpansionLimits::DEFAULT);
     let closure = "crate::{fn a}::{closure#0}::helper";
@@ -557,7 +568,12 @@ fn functions_in_closures_and_unnamed_constants_stay_apart() {
             .contains(Service::Clock)
     );
     assert!(body(&report, constant).inferred.effects.is_empty());
-    assert_eq!(super::analyze(&marked(code)).paths(), [closure, constant]);
+    let field = "crate::Tuple::0::{constant#0}::size";
+    assert!(body(&report, field).inferred.effects.is_empty());
+    assert_eq!(
+        super::analyze(&marked(code)).paths(),
+        [closure, constant, field]
+    );
 }
 
 #[test]
