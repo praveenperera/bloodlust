@@ -108,7 +108,7 @@ struct PlacedFinding<V> {
 #[serde(deny_unknown_fields)]
 struct LimitFinding {
     code: DiagnosticCode,
-    violation: LimitViolation,
+    violation: LimitGap,
     paths: Vec<Vec<Position>>,
 }
 
@@ -139,22 +139,25 @@ impl PlacedLimit {
 
 // braced for the same reason
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum LimitViolation {
+#[serde(tag = "kind", deny_unknown_fields)]
+enum LimitGap {
     /// A gap hides heap requests
-    UnknownRequests { reason: UnknownReason },
+    #[serde(rename = "unknown-requests")]
+    Requests { reason: UnknownReason },
     /// A gap hides copies
-    UnknownCopies { reason: UnknownReason },
+    #[serde(rename = "unknown-copies")]
+    Copies { reason: UnknownReason },
     /// A gap hides cycles
-    UnknownSteps { reason: UnknownReason },
+    #[serde(rename = "unknown-steps")]
+    Steps { reason: UnknownReason },
 }
 
-impl LimitViolation {
+impl LimitGap {
     const fn code(self) -> DiagnosticCode {
         match self {
-            Self::UnknownRequests { reason }
-            | Self::UnknownCopies { reason }
-            | Self::UnknownSteps { reason } => reason.code(),
+            Self::Requests { reason } | Self::Copies { reason } | Self::Steps { reason } => {
+                reason.code()
+            }
         }
     }
 }
@@ -202,7 +205,7 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
             site: None,
         }]]
     };
-    let finding = |violation: LimitViolation, mut paths: Vec<Vec<Position>>| {
+    let finding = |violation: LimitGap, mut paths: Vec<Vec<Position>>| {
         if paths.is_empty() {
             paths = whole();
         }
@@ -220,7 +223,7 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
             prefixes, steps, ..
         } => (Some(prefixes.as_ref()), steps.as_ref()),
     };
-    let mut unknown = |count: Option<&Count>, violation: fn(UnknownReason) -> LimitViolation| {
+    let mut unknown = |count: Option<&Count>, violation: fn(UnknownReason) -> LimitGap| {
         match count {
             None => findings.push(finding(violation(UnknownReason::OpaqueDependency), vec![])),
             Some(Count::Unknown { reason, at }) => {
@@ -232,23 +235,22 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
     };
     if required.requests.is_some() {
         unknown(counts.map(|counts| &counts.allocations), |reason| {
-            LimitViolation::UnknownRequests { reason }
+            LimitGap::Requests { reason }
         });
     }
     if required.copies.is_some() {
         unknown(counts.map(|counts| &counts.copies), |reason| {
-            LimitViolation::UnknownCopies { reason }
+            LimitGap::Copies { reason }
         });
     }
     if required.steps.is_some() {
         findings.push(match work.map(|work| &work.coverage) {
-            Some(Coverage::Unknown { reason, at, .. }) => finding(
-                LimitViolation::UnknownSteps { reason: *reason },
-                vec![vec![at.clone()]],
-            ),
+            Some(Coverage::Unknown { reason, at, .. }) => {
+                finding(LimitGap::Steps { reason: *reason }, vec![vec![at.clone()]])
+            }
             Some(_) => return findings,
             None => finding(
-                LimitViolation::UnknownSteps {
+                LimitGap::Steps {
                     reason: UnknownReason::OpaqueDependency,
                 },
                 vec![],
@@ -382,13 +384,13 @@ impl TryFrom<Root> for RootReport {
                         return Err(ReportError::WrongCode(finding.code.as_str()));
                     }
                     match finding.violation {
-                        LimitViolation::UnknownRequests { .. } => {
+                        LimitGap::Requests { .. } => {
                             claim(|claimed| &mut claimed.requests, code)?;
                         }
-                        LimitViolation::UnknownCopies { .. } => {
+                        LimitGap::Copies { .. } => {
                             claim(|claimed| &mut claimed.copies, code)?;
                         }
-                        LimitViolation::UnknownSteps { .. } => {
+                        LimitGap::Steps { .. } => {
                             claim(|claimed| &mut claimed.steps, code)?;
                         }
                     }
