@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 bloodlust = { path = "../.." }
-mimalloc = "0.1"
 
 [lints]
 workspace = true

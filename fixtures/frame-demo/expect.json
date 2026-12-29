@@ -4,8 +4,8 @@
   "target": {"kind": "bin", "name": "frame-demo"},
   "features": [],
   "roots": [
-    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
+    {"path": "crate::draw", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []},
     {"path": "crate::host_time", "effects": ["clock"], "allocation": {"kind": "unlimited"}, "clauses": []},
-    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}, "clauses": []}
+    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited-static-only", "allocations": 1}, "clauses": [{"kind": "copies", "limit": 1}]}
   ]
 }

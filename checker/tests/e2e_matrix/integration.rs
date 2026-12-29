@@ -413,8 +413,8 @@ fn edited_example(profile: Profile) -> Vec<Control> {
     assert!(
         clock.stderr.contains(
             "  BL101: can use the undeclared service `clock`, in 2 places\n    \
-             calls std::time::Instant::now at frame-demo/src/main.rs:20:17\n    \
-             calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17\n    help:"
+             calls std::time::Instant::now at frame-demo/src/main.rs:16:17\n    \
+             calls std::time::Instant::elapsed at frame-demo/src/main.rs:16:17\n    help:"
         ),
         "{}",
         clock.stderr
@@ -424,7 +424,7 @@ fn edited_example(profile: Profile) -> Vec<Control> {
     check();
     consumer.edit(
         EXAMPLE,
-        "#[contract(effects(), no_alloc(runtime))]\nfn draw(",
+        "#[contract(effects(), no_alloc)]\nfn draw(",
         "fn draw(",
     );
     let removed = consumer.check(DEMO_WITH_CLOCK.selection, profile);

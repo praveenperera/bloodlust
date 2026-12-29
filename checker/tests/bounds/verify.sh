@@ -5,9 +5,8 @@ export CARGO_TERM_COLOR=never
 root=$PWD
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-mkdir -p "$temp"/{checker,fixtures/frame-demo}
+mkdir -p "$temp"/checker
 cp -R checker/{src,tests,Cargo.toml,Cargo.lock,toolchain-pin.json} "$temp/checker"
-cp fixtures/frame-demo/expect.json "$temp/fixtures/frame-demo"
 cd "$temp/checker"
 
 paths() { cargo +stable test --locked --test bounds search::; }

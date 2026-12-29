@@ -129,10 +129,10 @@ fn contracts_without_runtime_leave_the_machine_code_identical() {
             .replace("NO_ALLOC", no_alloc)
             .replace("BUDGET", budget)
     };
-    let free = spelled("no_alloc", "budget(allocations = 1, copies = 1)");
+    let free = spelled("no_alloc", "budget(allocations = 1, copies = 1, stack = 4096)");
     let guarded = spelled(
         "no_alloc(runtime)",
-        "budget(allocations = 1, copies = 1, runtime)",
+        "budget(allocations = 1, copies = 1, stack = 4096, runtime)",
     );
     for profile in [&["--release"][..], &[]] {
         let plain = consumer.assembly(&free, profile, &[]);

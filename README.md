@@ -11,7 +11,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 
 - `requires` checks inputs and `ensures` checks results [on each call](docs/rules-and-limits.md#conditions), including in release builds. Use [Kani](docs/verification.md#conditions) to prove the same checks for a range of inputs
 - `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
-- `no_alloc` rules out heap requests. Use `no_alloc(static)` for the checker alone, or `budget(...)` to set a limit
+- `no_alloc` rules out heap requests, and `budget(allocations = n)` limits them. The checker looks at every path, so [your program does no extra work](#what-runs-in-your-program). Add `runtime` to check each call as well
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
 - `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `budget(stack = n)` limits the [stack of a call](docs/rules-and-limits.md#stack-limits), which `cargo bloodlust build` judges in the finished executable
@@ -22,17 +22,16 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 - `linear::Duty` marks a value that has to be finished wherever it goes, and the checker reports each path that loses one
 
-Conditions, runtime budgets and scoped resources work on stable Rust. Static [bounds](docs/counts.md), service and `no_alloc` checks use the private interfaces of a matching stable compiler. Run `cargo bloodlust check` explicitly or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
+Conditions, `runtime` limits and scoped resources work on stable Rust. Service, allocation and [copy](docs/counts.md) checks need `cargo bloodlust`, which uses the private interfaces of a matching stable compiler. Run `cargo bloodlust check` in CI or [enable checks during `cargo check`](docs/cli.md#automatic-checks).
 
 ## Install
 
 ```toml
 [dependencies]
-bloodlust = "0.5"
-mimalloc = "0.1"
+bloodlust = "0.6"
 ```
 
-The library and macros require Rust 1.100 or later. The checker requires Rust 1.101.0. `mimalloc` is just for the example below, and [any global allocator](#allocators-and-threads) works.
+The library and macros require Rust 1.100 or later. The checker requires Rust 1.101.0.
 
 Everything is on by default. To build only part of it, see [Features](#features).
 
@@ -42,10 +41,10 @@ To compile the checker from crates.io, install the compiler development files an
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.5.0 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.6.0 --all-features --locked
 ```
 
-`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.5.0` with `--path checker`.
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.6.0` with `--path checker`.
 
 To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 
@@ -53,8 +52,8 @@ To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlus
 
 | Feature | Gives you | Also builds |
 |---|---|---|
-| `contract` | Conditions, `effects(...)` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
-| `budget` | `Counting`, `prepare_thread`, `check`, `Limits`, and run-time guards | nothing |
+| `contract` | The `contract` attribute, for the checker and for conditions | `bloodlust-macros` and its dependencies, such as `syn` |
+| `budget` | `Counting`, `prepare_counting`, `check`, `Limits`, and `runtime` limits in a contract | nothing |
 | `linear` | `linear::run`, `Duty`, `Queue`, `drain` and `finish_writer` | nothing |
 | `scratch` | `Scratch`, fixed storage for `Vec` and `Box` | nothing |
 | `steps` | [`Steps`](docs/steps.md), a work budget with a recoverable error | nothing |
@@ -63,17 +62,17 @@ All features are on by default.
 
 ```toml
 [dependencies]
-bloodlust = "0.5"
+bloodlust = "0.6"
 ```
 
 To pick individual features, turn the defaults off. This builds only scoped resources, with no dependencies.
 
 ```toml
 [dependencies]
-bloodlust = { version = "0.5", default-features = false, features = ["linear"] }
+bloodlust = { version = "0.6", default-features = false, features = ["linear"] }
 ```
 
-No feature turns another one on. A contract with plain `no_alloc` or an allocation or byte limit needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
+No feature turns another one on. A `runtime` limit needs both `contract` and `budget`. Without `budget` it won't compile.
 
 Features only add. When crates in one build pick different ones, Cargo can build the library once with all of them, and each crate still works.
 
@@ -82,11 +81,7 @@ Features only add. When crates in one build pick different ones, Cargo can build
 ```rust
 use std::time::Instant;
 
-use bloodlust::{Counting, contract, prepare_thread};
-use mimalloc::MiMalloc;
-
-#[global_allocator]
-static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
+use bloodlust::contract;
 
 #[contract(effects(), no_alloc)]
 fn draw(sample: u8, pixels: &mut [u8; 4]) {
@@ -102,14 +97,12 @@ fn host_time() -> Instant {
     Instant::now()
 }
 
-#[contract(effects(), budget(allocations = 4, bytes = 4096))]
+#[contract(effects(), budget(allocations = 1, copies = 1))]
 fn copy_frame(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
 fn main() {
-    prepare_thread().expect("the counting allocator is installed");
-
     let _started = host_time();
     let mut pixels = [0; 4];
     draw(2, &mut pixels);
@@ -117,31 +110,50 @@ fn main() {
 }
 ```
 
-`draw` panics on return if it allocated, and `copy_frame` panics on return if it went over its budget. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs).
+`cargo bloodlust check` fails if `draw` can reach a heap request on any path, or if `copy_frame` can make more than one. A call it can't follow also fails the check.
 
-### Choosing a heap check
+### What runs in your program
 
-Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want to keep your allocator and thread setup unchanged. This works with just the `contract` feature. If another crate re-exports `contract`, you can use this form without a direct dependency on `bloodlust`.
+| Clause | At run time |
+|---|---|
+| `effects`, `no_alloc`, `budget(allocations = n)`, `no_copy`, `budget(copies = n)`, `budget(stack = n)`, `no_block`, `deterministic`, `no_panic` | Nothing. The compiled program is the same with and without them |
+| `requires`, `ensures` | The conditions, on each call |
+| `steps` | The charges you write yourself with `tick` |
+| `no_alloc(runtime)`, `budget(..., runtime)` | A [guard](docs/performance.md) on each call |
 
-```toml
-[dependencies]
-bloodlust = { version = "0.5", default-features = false, features = ["contract"] }
-```
+**The clauses in the first row protect you only where `cargo bloodlust check` runs.** A normal Cargo build checks their spelling. `budget(stack = n)` and `no_panic` need `cargo bloodlust build`.
+
+### Check each call too
+
+Add `runtime` when the limit must also hold in builds that you don't check, or when only a running program can tell. The checker counts requests, not bytes, so a byte limit always needs it.
 
 ```rust
-#[bloodlust::contract(effects(), no_alloc(static))]
-fn draw(sample: u8, pixels: &mut [u8; 4]) {
-    *pixels = [sample ^ 0x55, 7, 3, 255];
+use bloodlust::{Counting, contract, prepare_counting};
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
+
+#[contract(effects(), no_alloc(runtime))]
+fn shade(sample: u8) -> u8 {
+    sample ^ 0x55
 }
 
-let mut pixels = [0; 4];
-draw(2, &mut pixels);
-assert_eq!(pixels, [87, 7, 3, 255]);
+#[contract(effects(), budget(allocations = 4, bytes = 4096, runtime))]
+fn copy_frame(input: &[u8]) -> Vec<u8> {
+    input.to_vec()
+}
+
+fn main() {
+    prepare_counting().expect("the counting allocator is installed");
+
+    assert_eq!(copy_frame(&[shade(2)]), [87]);
+}
 ```
 
-Both forms of `no_alloc` get the same static check. A possible heap request breaks the contract. An unresolved call leaves it undecided. Either result fails the check.
+The guard panics on return if the call went over. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs). [Allocators and threads](#allocators-and-threads) explains the setup.
 
-Choose **`no_alloc`** if you also want a guard on each call, including in builds you don't run through the checker. With `no_alloc(static)`, a normal Cargo build checks syntax only. There's no guard, even when `budget` is enabled. Switching forms changes the [expectation file](docs/cli.md#expectation-file).
+The checker still judges `no_alloc(runtime)` and limits of zero. For a higher limit it reports what it can prove, and the guard decides. Adding or removing `runtime` changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 
@@ -307,9 +319,9 @@ The generic check lists calls through bounds and their supertraits, and drops of
 
 You can also [check collection code before choosing an element type](docs/rules-and-limits.md#library-code-chosen-by-element-type). For example, `items.sort_unstable()` on `&mut [T]` with `T: Ord` can pass `effects()`. The checker follows the library's sorting methods and lists the comparison under `through its caller`.
 
-For a generic function, static `no_alloc` covers the function's own work. The run-time budget counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
+For a generic function, `no_alloc` covers the function's own work. A `runtime` limit counts everything in the [measured body](docs/rules-and-limits.md#what-a-budget-measures), including the caller's implementations.
 
-[Copy limits and step coverage](docs/counts.md#generic-calls) need evidence for the whole call. If the caller chooses how often a callback runs, the checker reports the cost as unknown. A contract on a concrete caller can establish a bound.
+[Allocation limits, copy limits and step coverage](docs/counts.md#generic-calls) need evidence for the whole call. If the caller chooses how often a callback runs, the checker reports the cost as unknown. A contract on a concrete caller can establish a bound.
 
 ### Reading a call path
 
@@ -318,8 +330,8 @@ Say `shade` starts reading the clock with `Instant::now().elapsed()`. Stable Rus
 ```text
 FAIL crate::draw
   BL101: can use the undeclared service `clock`, in 2 places
-    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
-    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::now at frame-demo/src/main.rs:16:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:16:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
@@ -354,14 +366,14 @@ The two commands under [Install](#install) set up a CI runner too.
 
 ## Allocators and threads
 
-For run-time budgets, the final binary wraps its existing global allocator once. Libraries shouldn't install one.
+Only `runtime` limits and `check` need this setup. The final binary wraps its existing global allocator once. Libraries shouldn't install one.
 
 ```rust,ignore
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 static HEAP: Counting<System> = Counting::new(System);
 ```
 
-Every thread that enters a budget has to call `prepare_thread()` first, including worker threads. Without it, the call panics before the body runs. Code that only uses conditions, `effects(...)`, `no_alloc(static)`, copy limits, `steps`, `no_block` or `linear` needs neither step.
+Every thread that enters such a limit has to call `prepare_counting()` first, including worker threads. Without it, the call panics before the body runs.
 
 ## What a result means
 
@@ -373,7 +385,7 @@ Every thread that enters a budget has to call `prepare_thread()` first, includin
 | **Unknown** | The checker couldn't follow a call. Not a pass |
 | **Unsupported** | The code uses a form the checker doesn't handle. Not a pass |
 
-A pass covers only what a contract asks for. `no_block` excludes operations that are known to wait and sets no time limit. `no_panic` holds for one finished executable. `deterministic` excludes the listed sources of variation and doesn't prove equal results. Limits above zero on allocations and bytes are enforced only at run time, after the call has used them. The checker doesn't follow async code or work that a contract hands to another thread.
+A pass covers only what a contract asks for. `no_block` excludes operations that are known to wait and sets no time limit. `no_panic` holds for one finished executable. `deterministic` excludes the listed sources of variation and doesn't prove equal results. A `runtime` limit notices excess after the call has used it. The checker doesn't follow async code or work that a contract hands to another thread.
 
 Bloodlust isn't a security boundary, and it doesn't reproduce the Blood language in Rust.
 
@@ -382,7 +394,7 @@ Bloodlust isn't a security boundary, and it doesn't reproduce the Blood language
 [`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. It also covers general Rust design, performance, and testing, so it doesn't need a second skill. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
 
 ```sh
-npx skills add 'praveenperera/bloodlust#v0.5.0' --skill bloodlust --agent claude-code codex --yes
+npx skills add 'praveenperera/bloodlust#v0.6.0' --skill bloodlust --agent claude-code codex --yes
 ```
 
 This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
@@ -390,7 +402,7 @@ This writes to the current project, so you can commit it for your team. Add `--g
 With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
 
 ```sh
-git clone --depth 1 --branch v0.5.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+git clone --depth 1 --branch v0.6.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
 mkdir -p .claude/skills
 cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
 ```

@@ -1496,12 +1496,12 @@ mod tests {
         ExpectationFile, MarkerError, MarkerRecord, PanicMode, Service, ServiceSet,
     };
 
-    const FRAME_DEMO: &str = include_str!("../../fixtures/frame-demo/expect.json");
+    const GUARDED: &str = include_str!("../tests/golden/expect-guarded.json");
 
     #[test]
-    fn frame_demo_expectations_round_trip() {
-        let original: Value = from_str(FRAME_DEMO).unwrap();
-        let file: ExpectationFile = from_str(FRAME_DEMO).unwrap();
+    fn guarded_expectations_round_trip() {
+        let original: Value = from_str(GUARDED).unwrap();
+        let file: ExpectationFile = from_str(GUARDED).unwrap();
 
         assert_eq!(file.roots().len(), 3);
         assert_eq!(
@@ -1514,7 +1514,7 @@ mod tests {
     #[test]
     fn invalid_expectations_are_rejected() {
         fn rejected(edit: impl FnOnce(&mut Value), message: &str) {
-            let mut value: Value = from_str(FRAME_DEMO).unwrap();
+            let mut value: Value = from_str(GUARDED).unwrap();
             edit(&mut value);
             let error = from_value::<ExpectationFile>(value)
                 .unwrap_err()

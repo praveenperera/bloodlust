@@ -568,16 +568,21 @@ package: _stable-check _pin-check
         [[ -s "$out/$name/README.md" ]]
     done
 
-    # the first example of the README, with the versions that this repository has locked
-    mkdir -p "$out/consumer/src"
+    # the first two examples of the README, with the versions that this repository has locked
+    mkdir -p "$out/consumer/src/bin"
     cd "$out/consumer"
-    awk '/^```rust$/ { inside = 1; next } /^```$/ { if (inside) exit } inside' "$root/README.md" > src/main.rs
+    example() {
+        awk -v wanted="$1" '/^```rust$/ { inside = ++count == wanted; next } /^```$/ { inside = 0 } inside' "$root/README.md"
+    }
+    example 1 > src/main.rs
+    example 2 > src/bin/guarded.rs
     cp "$root/Cargo.lock" .
     printf '%s\n' '[package]' 'name = "consumer"' 'edition = "2024"' '[dependencies]' \
         'bloodlust = "*"' 'mimalloc = "0.1"' '[patch.crates-io]' \
         "bloodlust = { path = \"$out/bloodlust\" }" \
         "bloodlust-macros = { path = \"$out/bloodlust-macros\" }" > Cargo.toml
-    cargo +{{ stable }} run --target-dir "$out/target"
+    cargo +{{ stable }} run --bin consumer --target-dir "$out/target"
+    cargo +{{ stable }} run --bin guarded --target-dir "$out/target"
 
     {{ driver_cargo }} install --path "$out/bloodlust-checker" --all-features --locked --root "$out/installed" \
         --target-dir "$out/target"

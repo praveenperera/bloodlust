@@ -26,7 +26,7 @@ const COMMAND: &str = env!("CARGO_BIN_EXE_cargo-bloodlust");
 const COMMIT: &str = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
 const HOST: &str = "x86_64-unknown-linux-gnu";
 const TOOLCHAIN: &str = "1.101.0-x86_64-unknown-linux-gnu";
-const EXPECT: &str = include_str!("../../fixtures/frame-demo/expect.json");
+const EXPECT: &str = include_str!("golden/expect-guarded.json");
 const PACKAGE_ID: &str = "path+file:///work/frame-demo#0.0.0";
 const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -407,7 +407,7 @@ fn root(path: &str, effects: &Value, allocation: &Value, checks: &[Value]) -> Va
     })
 }
 
-/// Report that satisfies the expectation file of the `frame-demo` fixture
+/// Report that satisfies [`EXPECT`]
 fn passing_report() -> Value {
     let limited = json!({"kind": "limited", "allocations": 4, "bytes": 4096});
     let services = check("services", "source", "pass");
