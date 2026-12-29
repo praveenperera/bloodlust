@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     num::NonZeroU64,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -31,7 +31,7 @@ Usage:
       --expect <path> [--json <path>] [--timeout <seconds>]
   cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
-      [--function <path>...] [--json <path>] [--timeout <seconds>]
+      [--function <path>...] [--against <path>] [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -57,6 +57,7 @@ Commands:
 Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
 For facts, repeat --function with a function path or module prefix for details.
+Use --against to compare the whole target with saved facts from the same build.
 
 Options:
   -h, --help     Print this text
@@ -95,6 +96,7 @@ pub(super) struct CheckArguments {
 /// Arguments of `facts`
 #[derive(Debug)]
 pub(super) struct FactsArguments {
+    pub(super) against: Option<PathBuf>,
     pub(super) functions: BTreeSet<RootPath>,
     pub(super) selection: Selection,
     pub(super) json: Option<PathBuf>,
@@ -308,6 +310,7 @@ impl Subcommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Flag {
+    Against,
     ManifestPath,
     Function,
     Package,
@@ -337,6 +340,7 @@ impl Flag {
             "--report" if command == Verify => Self::Report,
             _ if command == Verify => return None,
             "--function" if command == Facts => Self::Function,
+            "--against" if command == Facts => Self::Against,
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
             "--workspace" if !matches!(command, Build | Facts) => Self::Workspace,
@@ -361,6 +365,7 @@ impl Flag {
     const fn name(self) -> &'static str {
         match self {
             Self::Function => "--function",
+            Self::Against => "--against",
             Self::ManifestPath => "--manifest-path",
             Self::Package => "--package",
             Self::Workspace => "--workspace",
@@ -434,11 +439,13 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     }
 
     let (mut options, error) = Options::scan(args, command);
-    if command == Subcommand::Facts {
+    if command == Subcommand::Facts && !options.has(Flag::ManifestPath) {
+        options
+            .inputs
+            .push((Flag::ManifestPath, "Cargo.toml".into()));
         options
             .values
-            .entry(Flag::ManifestPath)
-            .or_insert_with(|| "Cargo.toml".into());
+            .insert(Flag::ManifestPath, "Cargo.toml".into());
     }
     // an error can come before `--json`, and the file must not keep an older result
     let json = options.values.get(&Flag::Json).map(PathBuf::from);
@@ -462,6 +469,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
 /// Repeated selectors form sets, all other options occur at most once
 #[derive(Default)]
 struct Options {
+    // even repeated inputs must survive an error written to --json
+    inputs: Vec<(Flag, PathBuf)>,
     functions: BTreeSet<RootPath>,
     packages: BTreeSet<PackageName>,
     targets: BTreeSet<TargetSelector>,
@@ -538,6 +547,9 @@ impl Options {
             }
             _ => {}
         }
+        if matches!(flag, Flag::Against | Flag::Expect | Flag::ManifestPath) {
+            self.inputs.push((flag, PathBuf::from(&value)));
+        }
         if self.values.insert(flag, value).is_some() {
             return Err(UsageError::Repeated(flag.name()));
         }
@@ -553,10 +565,9 @@ impl Options {
     }
 
     fn replaced_input(&self, json: &Path) -> Option<Flag> {
-        [Flag::Expect, Flag::ManifestPath].into_iter().find(|flag| {
-            self.values
-                .get(flag)
-                .is_some_and(|input| is_same_entry(json, Path::new(input)))
+        self.inputs.iter().find_map(|(flag, input)| {
+            (is_same_entry(json, input) || matches!(flag, Flag::Against) && same_file(json, input))
+                .then_some(*flag)
         })
     }
 
@@ -566,6 +577,7 @@ impl Options {
             return Err(UsageError::NotOneTarget);
         }
         Ok(FactsArguments {
+            against: self.values.get(&Flag::Against).map(PathBuf::from),
             selection,
             functions: self.functions.clone(),
             json: self.has(Flag::Json).then(|| self.json()).transpose()?,
@@ -737,6 +749,11 @@ fn split_inline_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
         ),
         None => (arg, None),
     }
+}
+
+fn same_file(output: &Path, input: &Path) -> bool {
+    matches!((output.metadata(), input.metadata()), (Ok(a), Ok(b))
+        if (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// Returns whether replacing the directory entry `output` would replace `input`

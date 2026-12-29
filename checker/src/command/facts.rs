@@ -1,8 +1,12 @@
 //! Human-readable index of a complete facts report
 
+mod differences;
+
 use std::{
     collections::BTreeSet,
     fmt::{self, Write},
+    fs,
+    path::Path,
 };
 
 use super::{
@@ -21,25 +25,38 @@ use crate::{
     report::{CallerOperation, CheckScope},
 };
 
+fn read(path: &Path) -> Result<String, CommandError> {
+    fs::read_to_string(path).map_err(|source| CommandError::ReadEvidence {
+        path: path.into(),
+        source,
+    })
+}
+
+fn baseline(path: &Path) -> Result<FactsReport, CommandError> {
+    serde_json::from_str(&read(path)?).map_err(|source| CommandError::InvalidBaseline {
+        path: path.into(),
+        source,
+    })
+}
+
 pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandError> {
     let json = arguments.json.as_deref();
     if let Some(path) = json {
         output::discard(path).map_err(write_error(path))?;
     }
-    let (report, text) = Session::open(&arguments.selection)
-        .and_then(|session| {
-            let report = analysis::facts(&session)?;
-            let view = View::select(&report, &arguments.functions)?;
-            let mut text = String::new();
-            describe(&mut text, &report, view).expect("writing to a string");
-            Ok((report, text))
-        })
-        .map_err(|error| match json {
-            Some(path) => record_failure(path, error),
-            None => error,
-        })?;
+    let old = arguments.against.as_deref().map(baseline).transpose()?;
+    let report = analysis::facts(&Session::open(&arguments.selection)?)?;
+    let view = View::select(&report, &arguments.functions).map_err(|error| match json {
+        Some(path) => record_failure(path, error),
+        None => error,
+    })?;
     if let Some(path) = json {
         write_result(path, &report)?;
+    }
+    let mut text = String::new();
+    describe(&mut text, &report, view).expect("writing to a string");
+    if let Some(old) = old.as_ref() {
+        differences::describe(&mut text, old, &report)?;
     }
     print_output(text.as_bytes())?;
     Ok(CheckStatus::Pass)

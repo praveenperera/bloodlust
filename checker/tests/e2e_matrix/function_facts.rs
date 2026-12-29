@@ -302,3 +302,90 @@ fn function_filters_show_the_work_and_keep_all_json() {
     };
     assert!(message.contains("crate::cloc"), "{message}");
 }
+
+#[test]
+fn facts_compare_both_sides_and_protect_the_baseline() {
+    use super::harness::Consumer;
+    use std::os::unix::fs::symlink;
+    let consumer = Consumer::new("against");
+    let run = |args: &[&str]| {
+        consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["facts", "-p", "matrix-engine", "--lib"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let file = "static-matrix/engine/src/lib.rs";
+    consumer.write(
+        file,
+        "fn leaf() { std::time::Instant::now(); }\npub fn top() { leaf() }",
+    );
+    assert!(run(&["--json", "old"]).status.success());
+    let old = consumer.fixtures().join("old");
+    let saved = fs::read(&old).unwrap();
+    symlink("old", consumer.fixtures().join("link")).unwrap();
+    fs::hard_link(&old, consumer.fixtures().join("hard")).unwrap();
+    for alias in ["./old", "static-matrix/../old", "link", "hard"] {
+        for extra in [&[][..], &["--against", "other"], &["--bad"]] {
+            let mut args = vec!["--against=old", "--json", alias];
+            args.extend(extra);
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert_eq!(fs::read(consumer.fixtures().join(alias)).unwrap(), saved);
+        }
+    }
+    assert!(consumer.fixtures().join("link").is_symlink());
+    consumer.write(
+        file,
+        "\n\nfn leaf() { std::thread::sleep(std::time::Duration::ZERO); }\npub fn top() { leaf() }",
+    );
+    let out = run(&["--against", "old", "--json", "new"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let changes = text.split_once("Changes since").unwrap().1;
+    for (what, site) in [
+        ("removed clock from", "lib.rs:1:"),
+        ("added wait from", "lib.rs:3:"),
+    ] {
+        assert_eq!(changes.matches(what).count(), 1, "{changes}");
+        let part = changes.split_once(what).unwrap().1;
+        assert!(part.lines().next().unwrap().contains(site), "{part}");
+        assert!(
+            part.lines().nth(1).unwrap().contains("crate::leaf"),
+            "{part}"
+        );
+        assert!(
+            part.lines().nth(2).unwrap().contains("crate::top"),
+            "{part}"
+        );
+    }
+    let mut baseline: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    baseline["build"]["rules_version"] = 999.into();
+    baseline["build"]["package"] = "other".into();
+    consumer.write("old", &baseline.to_string());
+    let mismatch = run(&["--against", "old", "--json", "current"]);
+    assert_eq!(mismatch.status.code(), Some(2));
+    let error = String::from_utf8(mismatch.stderr).unwrap();
+    assert!(
+        error.contains("judge again") && error.contains("Package") && error.contains("Rules"),
+        "{error}"
+    );
+    let report: FactsReport =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join("current")).unwrap()).unwrap();
+    assert!(report.bodies().iter().all(|b| b.inferred.may_wait));
+    consumer.write(file, "compile_error!(\"broken\");");
+    consumer.write("old", &format!("{} false", baseline));
+    let bad = run(&["--against", "old"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let error = String::from_utf8(bad.stderr).unwrap();
+    assert!(
+        error.contains("invalid baseline") && !error.contains("broken"),
+        "{error}"
+    );
+    let failed = run(&["--against", "new", "--json", "current"]);
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(!consumer.fixtures().join("current").exists());
+}

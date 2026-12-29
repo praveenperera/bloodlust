@@ -137,7 +137,9 @@ Read the entry's own operations first. For each remaining fact, the text gives t
 
 The totals cover the whole target even with a filter. The last line counts entries with facts and [gaps](rules-and-limits.md#facts-without-contracts). A function as written, a closure and a concrete instance each count separately. A gap names a body for which the checker cannot give facts. An unknown marks missing information within an entry.
 
-Status 0 means the report was produced, even with gaps or unknowns. No contract gets a verdict. Add `--json <path>` to save the [complete report](architecture.md#facts-report-schema-1) regardless of the text filter. A tool failure gives status 2 and uses the same failure file as `check` when the output path is usable.
+Status 0 means the report was produced, even with gaps or unknowns. No contract gets a verdict. Add `--json <path>` to save the [complete report](architecture.md#facts-report-schema-1) regardless of the text filter. A failed build gives status 2 and leaves no report. An invalid option or filter can produce a tool failure file.
+
+Compare the whole target with `--against facts.json`. Each change lists the operation or call and the affected functions. Removed operations use the old positions. Calls and changes without a distinct operation use the function position. The report has no call counts or control flow, so the cause of a bound change can be approximate. Differences are advice (status 0). A different package, target, compiler, host, feature set, profile or rules version means “judge again” (status 2). Save the new facts with a different `--json` path, even for a different build. Links to the input are refused.
 
 ## `check`
 

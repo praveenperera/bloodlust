@@ -6,7 +6,7 @@
 //!     --expect <path> [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     [--function <path>...] [--json <path>] [--timeout <seconds>]
+//!     [--function <path>...] [--against <path>] [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
@@ -156,6 +156,17 @@ pub enum CommandError {
     /// A requested path matches no function or gap
     #[error("no function or gap matches `{0}` in this target")]
     NoFunction(RootPath),
+    /// Saved facts cannot be used as a baseline
+    #[error("invalid baseline `{}`", path.display())]
+    InvalidBaseline {
+        /// File given by `--against`
+        path: PathBuf,
+        /// Cause
+        source: serde_json::Error,
+    },
+    /// The baseline and this build use different settings
+    #[error(transparent)]
+    JudgeAgain(#[from] crate::facts::compare::JudgeAgain),
     /// The command line does not select one build
     #[error("invalid arguments, see `cargo bloodlust --help`")]
     Usage(#[from] UsageError),
@@ -221,10 +232,10 @@ pub enum CommandError {
     /// The report of `build` does not describe the file next to it
     #[error("the report does not match the executable")]
     Verify(#[from] VerifyError),
-    /// A file given to `verify` cannot be read
+    /// An input report cannot be read
     #[error("cannot read `{}`", path.display())]
     ReadEvidence {
-        /// File given by `--artifact` or `--report`
+        /// Path supplied by the user
         path: PathBuf,
         /// Cause
         source: io::Error,
