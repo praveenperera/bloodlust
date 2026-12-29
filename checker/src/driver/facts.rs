@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
-    facts::{BodyFacts, BodyKey, FactsBuild, FactsReport, Gap, GapReason, Place, PlaceFact},
+    facts::{
+        BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place, PlaceFact,
+    },
     graph::{self, Fact, Graph, NodeId, Site, Source, SourceLocation, UnknownReason},
     policy::{AllocationPolicy, RootPath},
     quantities::Count,
@@ -61,9 +63,21 @@ fn include(bound: &mut Count, alternative: Count) {
 
 #[derive(Default)]
 struct Inventory {
+    names: HashSet<BodyKey>,
     definitions: HashMap<LocalDefId, Definition>,
     entries: BTreeMap<BodyKey, Entry>,
     gaps: Vec<Gap>,
+}
+
+impl Inventory {
+    // reserve even an unreached closure before grouping calls by key
+    fn claim(&mut self, key: &BodyKey) -> Result<(), FactsError> {
+        if self.names.insert(key.clone()) {
+            Ok(())
+        } else {
+            Err(FactsError::Order(key.path.clone()))
+        }
+    }
 }
 
 impl Walker<'_> {
@@ -79,7 +93,7 @@ impl Walker<'_> {
                 self.tcx.def_kind(id),
                 DefKind::Fn | DefKind::AssocFn | DefKind::Closure
             ) {
-                self.register(&mut inventory, id);
+                self.register(&mut inventory, id)?;
             }
         }
         self.expand_all()?;
@@ -177,7 +191,7 @@ impl Walker<'_> {
         )?)
     }
 
-    fn register(&mut self, inventory: &mut Inventory, id: LocalDefId) {
+    fn register(&mut self, inventory: &mut Inventory, id: LocalDefId) -> Result<(), FactsError> {
         let tcx = self.tcx;
         let source = self.location(tcx.def_span(id));
         let mut owner = id.to_def_id();
@@ -198,7 +212,7 @@ impl Walker<'_> {
                     CoroutineSource::Fn | CoroutineSource::Closure
                 ))
             ) {
-                return;
+                return Ok(());
             }
             while tcx.def_kind(owner) == DefKind::Closure {
                 closures.push(tcx.def_key(owner).disambiguated_data.disambiguator);
@@ -208,19 +222,20 @@ impl Walker<'_> {
         }
         let Ok(path) = marker::root_path(tcx, owner.expect_local()) else {
             inventory.gaps.push(gap(None, GapReason::UnsupportedForm));
-            return;
+            return Ok(());
         };
         let key = BodyKey {
             path: path.clone(),
             closures: closures.clone(),
             arguments: vec![],
         };
+        inventory.claim(&key)?;
         if closure
             && (tcx.is_coroutine(id.to_def_id())
                 || tcx.type_of(id).skip_binder().is_coroutine_closure())
         {
             inventory.gaps.push(gap(Some(key), GapReason::Async));
-            return;
+            return Ok(());
         }
         if !closure {
             let form = marker::root_form(tcx, id, AllocationPolicy::Unlimited);
@@ -231,11 +246,11 @@ impl Walker<'_> {
                     GapReason::UnsupportedForm
                 };
                 inventory.gaps.push(gap(Some(key), reason));
-                return;
+                return Ok(());
             }
             if self.nodes.len() >= self.limits.instances {
                 inventory.gaps.push(gap(Some(key), GapReason::ExpansionCap));
-                return;
+                return Ok(());
             }
             let node = self.start(owner, &path, form).expect("supported function");
             inventory.entries.insert(
@@ -259,6 +274,7 @@ impl Walker<'_> {
                 source,
             },
         );
+        Ok(())
     }
 
     fn instances(&self, inventory: &mut Inventory) {
@@ -414,4 +430,22 @@ fn evidence(
         }
     }
     (places, runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BodyKey, Inventory};
+
+    #[test]
+    fn repeated_definition_is_an_error_before_grouping_calls() {
+        let mut inventory = Inventory::default();
+        let key = BodyKey {
+            path: "crate::clock::now".parse().unwrap(),
+            closures: vec![0],
+            arguments: vec![],
+        };
+        inventory.claim(&key).unwrap();
+        let error = inventory.claim(&key).unwrap_err();
+        assert!(error.to_string().contains("crate::clock::now"));
+    }
 }
