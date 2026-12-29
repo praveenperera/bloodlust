@@ -39,6 +39,8 @@ jobs:
             pin: true
           - recipe: checker
             pin: true
+          - recipe: automatic
+            pin: true
           - recipe: skill
             pin: true
           - recipe: downstream

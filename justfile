@@ -343,15 +343,23 @@ _checker-matrix:
         {{ pinned }} fetch --manifest-path "$workspace/Cargo.toml" --locked
     done
     {{ driver_cargo }} test --manifest-path checker/Cargo.toml --all-features --locked -- --show-output | tee "$log"
+    if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
+        echo "error: the matrix of consumers did not run completely" >&2
+        exit 1
+    fi
+
+# check consumers through plain Cargo commands, with the checker attached to their workspace
+[script]
+automatic: _stable-check _pin-check
+    for workspace in . checker fixtures; do
+        {{ pinned }} fetch --manifest-path "$workspace/Cargo.toml" --locked
+    done
+    {{ driver_cargo }} build --manifest-path checker/Cargo.toml --all-features --locked
     out=$({{ pinned }} metadata --manifest-path checker/Cargo.toml --format-version 1 --no-deps | jq -er .target_directory)
     sysroot=$({{ pin_env }} rustc +{{ pin_channel }} --print sysroot)
     bash checker/tests/automatic.sh "$out/debug" "$sysroot"
     bash checker/tests/automatic-regressions.sh "$out/debug" "$sysroot"
     bash checker/tests/driver-start.sh "$out/debug" "$sysroot"
-    if ! grep -Eq '^total: expected ([1-9][0-9]*), ran \1$' "$log"; then
-        echo "error: the matrix of consumers did not run completely" >&2
-        exit 1
-    fi
 
 # unknowns of contracts that promise nothing about waits or variation, which still pass
 fixed_storage_unknowns := '''[
@@ -811,7 +819,7 @@ _ci-check:
     fi
 
 # run every acceptance gate
-accept: fmt-check clippy check stable features checker skill downstream miri package
+accept: fmt-check clippy check stable features checker automatic skill downstream miri package
     @if [ -s docs/performance.md ]; then echo "accepted, measurements are recorded in docs/performance.md"; else echo "accepted, but docs/performance.md is missing, run \`just measure\` separately"; fi
 
 # install every compiler needed to build the driver archive

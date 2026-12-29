@@ -84,9 +84,10 @@ Miri has a pin of its own at the top of the `justfile`. It checks the library an
 
    ```sh
    just checker
+   just automatic
    ```
 
-   This repeats every example that must pass and every one that must fail, in both profiles, and compares the codes and call paths. It also requires that no positive example has an unknown operation.
+   The first repeats every example that must pass and every one that must fail, in both profiles, and compares the codes and call paths. It also requires that no positive example has an unknown operation. The second runs the checker through plain Cargo commands.
 
    Check the copy inventories in `checker/src/driver/copies_tests.rs`. Review new clone receivers, collection implementations, iterators with hidden copy adaptors and library loops that can transfer elements. Check the callers of private transfer helpers too. A changed body can need a new decision even if its path is unchanged.
 
