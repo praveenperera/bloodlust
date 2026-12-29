@@ -593,6 +593,12 @@ fn closures_in_unnamed_constants_belong_to_the_code_around_them() {
         const Shared: fn() = const { || {} };
         struct Holder([(); { let _ = || {}; 0 }]);
         enum Flavor { Vanilla = { let _ = || {}; 0 } }
+        fn lengths(_: [u8; { let _ = || {}; 3 }]) {
+            struct Local([u8; { let _ = || {}; 3 }]);
+            let _: [u8; { let _ = || {}; 3 }] = [0; { let _ = || {}; 3 }];
+            sized::<{ let _ = || {}; 3 }>();
+        }
+        fn sized<const N: usize>() {}
         fn a() {
             let run = || {
                 let run = const { const { || { std::time::Instant::now(); } } };
@@ -706,6 +712,34 @@ fn a_generic_caller_lists_a_callback_of_a_helper_that_copies_itself() {
     let places = &body(&report, "crate::generic<T>").places;
     assert_eq!(places.len(), 1);
     assert_eq!(places[0].fact, PlaceFact::Copy {});
+}
+
+#[test]
+fn a_generic_caller_lists_a_callback_that_repeats_the_operation_of_a_helper() {
+    let report = facts(
+        "
+        fn pointer() -> fn() {
+            std::time::Instant::now();
+            || { std::time::Instant::now(); }
+        }
+        fn generic<T>(_: &T) -> fn() { pointer() }",
+        ExpansionLimits::DEFAULT,
+    );
+    let generic = body(&report, "crate::generic<T>");
+    let runs: Vec<_> = generic
+        .runs
+        .iter()
+        .map(|&i| &report.bodies()[i].key)
+        .collect();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].path.as_str(), "crate::pointer");
+    assert_eq!(runs[0].closures, [numbered(&[], 0)]);
+    let service = Service::Clock;
+    let facts: Vec<_> = generic.places.iter().map(|place| place.fact).collect();
+    assert_eq!(
+        facts,
+        [PlaceFact::Service { service }, PlaceFact::Variation {}]
+    );
 }
 
 #[test]
