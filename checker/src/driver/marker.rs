@@ -17,7 +17,7 @@ use rustc_ast::{
 };
 use rustc_attr_ir::{AttrArgs, AttrItem, Attribute};
 use rustc_hir::{Constness, HirId, Node, def::DefKind, def_id::LocalDefId};
-use rustc_hir_id::definitions::DefPathData;
+use rustc_hir_id::definitions::{DefPathData, DefPathDataName};
 use rustc_interface::{DEFAULT_QUERY_PROVIDERS, interface::Config};
 use rustc_middle::ty::{
     GenericParamDefKind, TyCtxt,
@@ -435,9 +435,34 @@ impl<'a> Tokens<'a> {
 }
 
 /// Builds the path of an item from its definition, so re-exports and aliases have no influence
+pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
+    let mut path = definition_path(tcx, def_id);
+    if matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+        let parameters = tcx
+            .generics_of(def_id)
+            .own_params
+            .iter()
+            .filter_map(|param| match param.kind {
+                GenericParamDefKind::Lifetime => None,
+                GenericParamDefKind::Type {
+                    synthetic: true, ..
+                } => Some(format!("impl#{}", param.index)),
+                GenericParamDefKind::Type { .. } => Some(param.name.to_string()),
+                GenericParamDefKind::Const { .. } => Some(format!("const {}", param.name)),
+            })
+            .collect::<Vec<_>>();
+        if !parameters.is_empty() {
+            path.push_str(&format!("<{}>", parameters.join(", ")));
+        }
+    }
+
+    RootPath::try_from(path)
+}
+
+/// Names a definition without its parameters, different for every definition of the crate
 ///
 /// The compiler number distinguishes even impls whose printed types coincide
-pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath, InvalidValue> {
+pub(super) fn definition_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> String {
     let mut segments = Vec::new();
     let mut current = def_id.to_def_id();
     while let Some(parent) = tcx.opt_parent(current) {
@@ -455,13 +480,20 @@ pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath,
             }
             DefPathData::ForeignMod => {}
             data => {
-                let name = match data.get_opt_name() {
-                    Some(name) if key.disambiguator != 0 => format!("{name}#{}", key.disambiguator),
-                    Some(name) => name.to_string(),
-                    None => format!("anonymous_{}", key.disambiguator),
+                let name = match data.name() {
+                    DefPathDataName::Named(name) if key.disambiguator != 0 => {
+                        format!("{name}#{}", key.disambiguator)
+                    }
+                    DefPathDataName::Named(name) => name.to_string(),
+                    // closures and constants in one body are numbered separately
+                    DefPathDataName::Anon { namespace } => {
+                        format!("{{{namespace}#{}}}", key.disambiguator)
+                    }
                 };
                 // modules and values can share a name, even when both contain functions
-                let segment = if current == def_id.to_def_id() {
+                let segment = if current == def_id.to_def_id()
+                    || matches!(data.name(), DefPathDataName::Anon { .. })
+                {
                     name
                 } else {
                     match tcx.def_kind(current) {
@@ -478,29 +510,30 @@ pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath,
     }
     segments.push("crate".to_owned());
     segments.reverse();
-    if matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
-        let parameters = tcx
-            .generics_of(def_id)
-            .own_params
-            .iter()
-            .filter_map(|param| match param.kind {
-                GenericParamDefKind::Lifetime => None,
-                GenericParamDefKind::Type {
-                    synthetic: true, ..
-                } => Some(format!("impl#{}", param.index)),
-                GenericParamDefKind::Type { .. } => Some(param.name.to_string()),
-                GenericParamDefKind::Const { .. } => Some(format!("const {}", param.name)),
-            })
-            .collect::<Vec<_>>();
-        if !parameters.is_empty() {
-            segments
-                .last_mut()
-                .unwrap()
-                .push_str(&format!("<{}>", parameters.join(", ")));
-        }
-    }
+    segments.join("::")
+}
 
-    RootPath::try_from(segments.join("::"))
+/// Whether an item is defined in the body of a function, constant or static
+pub(super) fn is_in_body(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
+    let mut current = def_id.to_def_id();
+    while let Some(parent) = tcx.opt_parent(current) {
+        let anonymous = |id| matches!(tcx.def_kind(id), DefKind::Closure | DefKind::AnonConst);
+        if !anonymous(current)
+            && (anonymous(parent)
+                || matches!(
+                    tcx.def_kind(parent),
+                    DefKind::Fn
+                        | DefKind::AssocFn
+                        | DefKind::Const
+                        | DefKind::AssocConst
+                        | DefKind::Static { .. }
+                ))
+        {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 pub(super) fn root_form(

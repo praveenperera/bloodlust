@@ -11,8 +11,12 @@ use bloodlust_checker::{
     quantities::Count,
     report::{Assumption, BuildIdentity, CheckScope, RULES_VERSION},
 };
-use rustc_hir::{CoroutineKind, CoroutineSource, def::DefKind, def_id::LocalDefId};
-use rustc_middle::ty::{InstanceKind, TypeVisitableExt};
+use rustc_hir::{
+    CoroutineKind, CoroutineSource,
+    def::DefKind,
+    def_id::{DefId, LocalDefId},
+};
+use rustc_middle::ty::{ExistentialPredicate, InstanceKind, Ty, TyCtxt, TyKind, TypeVisitableExt};
 
 use super::super::{DriverError, marker};
 use super::{Context, Invocation, Walker, printed};
@@ -350,7 +354,7 @@ impl Walker<'_> {
                     .iter()
                     .filter_map(|arg| {
                         arg.as_type()
-                            .map(printed)
+                            .map(|ty| argument(self.tcx, ty))
                             .or_else(|| arg.as_const().map(|value| value.to_string()))
                     })
                     .collect()
@@ -383,6 +387,70 @@ impl Walker<'_> {
                     reason: GapReason::NotFollowed,
                 });
             }
+        }
+    }
+}
+
+/// Prints a type argument so that different definitions stay different
+///
+/// The compiler leaves out what separates items in function bodies, such as `now` in
+/// `mod clock` and in `fn clock`. A type that mentions one also lists all its local definitions
+fn argument<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    let mut definitions = Vec::new();
+    mentioned(ty, &mut definitions);
+    let text = printed(ty);
+    let local: Vec<_> = definitions.iter().filter_map(|id| id.as_local()).collect();
+    if !local.iter().any(|&id| marker::is_in_body(tcx, id)) {
+        return text;
+    }
+    let paths: Vec<_> = local
+        .into_iter()
+        .map(|id| marker::definition_path(tcx, id))
+        .collect();
+    format!("{text} ({})", paths.join(", "))
+}
+
+fn mentioned<'tcx>(ty: Ty<'tcx>, found: &mut Vec<DefId>) {
+    let mut parts = ty.walk();
+    while let Some(part) = parts.next() {
+        let Some(ty) = part.as_type() else {
+            continue;
+        };
+        // the captured types of a closure are not part of its name
+        let parents = match *ty.kind() {
+            TyKind::Closure(id, args) => {
+                found.push(id);
+                args.as_closure().parent_args().to_vec()
+            }
+            TyKind::CoroutineClosure(id, args) => {
+                found.push(id);
+                args.as_coroutine_closure().parent_args().to_vec()
+            }
+            TyKind::Coroutine(id, args) => {
+                found.push(id);
+                args.as_coroutine().parent_args().to_vec()
+            }
+            TyKind::Adt(definition, _) => {
+                found.push(definition.did());
+                continue;
+            }
+            TyKind::FnDef(id, _) | TyKind::Foreign(id) => {
+                found.push(id);
+                continue;
+            }
+            TyKind::Dynamic(predicates, ..) => {
+                found.extend(predicates.iter().map(|p| match p.skip_binder() {
+                    ExistentialPredicate::Trait(bound) => bound.def_id,
+                    ExistentialPredicate::Projection(bound) => bound.def_id,
+                    ExistentialPredicate::AutoTrait(id) => id,
+                }));
+                continue;
+            }
+            _ => continue,
+        };
+        parts.skip_current_subtree();
+        for ty in parents.iter().filter_map(|arg| arg.as_type()) {
+            mentioned(ty, found);
         }
     }
 }
