@@ -181,7 +181,7 @@ impl<'a> Proposal<'a> {
     }
 }
 
-/// One unconfirmed suggestion or reason per function, excluding closures and instances
+/// One unconfirmed suggestion or reason per function with facts, excluding closures and instances
 pub fn suggest(
     report: &FactsReport,
 ) -> impl Iterator<Item = Result<Proposal<'_>, Unavailable<'_>>> {

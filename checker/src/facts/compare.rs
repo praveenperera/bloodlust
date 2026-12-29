@@ -3,6 +3,9 @@
 //! Paths and type arguments identify bodies across runs. Positions are for display only.
 //! The report has no control flow or call multiplicities. A change in a count alone can
 //! therefore have no more precise explanation than the body whose count changed.
+//! For an unknown count, match the reason independently of the static dimension.
+//! Prefer its site within that body. Dependency calls can hide the actual site,
+//! so identical operations with the same reason can remain indistinguishable.
 
 use std::{
     cmp::Ordering,
@@ -12,7 +15,11 @@ use std::{
 use super::{
     BodyFacts, BodyKey, FactsBuild, FactsReport, GapReason, Place, PlaceFact, stored::claims,
 };
-use crate::{graph::UnknownDimension, quantities::Count, report::CheckScope};
+use crate::{
+    graph::UnknownReason,
+    quantities::Count,
+    report::{Assumption, CheckScope},
+};
 
 /// Part of the build that must match before comparison
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -69,8 +76,9 @@ pub(super) fn same_build(a: &FactsBuild, b: &FactsBuild) -> Result<(), JudgeAgai
 
 /// Count without its diagnostic path
 ///
-/// A finite number is below any nonnumeric result. Different nonnumeric results
-/// are incomparable. Equal unknowns say only that neither run supplied a bound.
+/// A representable number is below every other result. Overflow still has a
+/// finite bound, so it is below repetition. Unknown is incomparable with both.
+/// Equal unknowns say only that neither run supplied a bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
     /// Inclusive maximum
@@ -100,6 +108,8 @@ impl PartialOrd for Bound {
             (Self::Finite(a), Self::Finite(b)) => a.partial_cmp(b),
             (Self::Finite(_), _) => Some(Ordering::Less),
             (_, Self::Finite(_)) => Some(Ordering::Greater),
+            (Self::Overflow, Self::Repeated) => Some(Ordering::Less),
+            (Self::Repeated, Self::Overflow) => Some(Ordering::Greater),
             _ if self == other => Some(Ordering::Equal),
             _ => None,
         }
@@ -116,11 +126,15 @@ pub enum Metric {
 }
 
 impl Metric {
-    pub(super) fn bound(self, body: &BodyFacts) -> Bound {
+    fn count(self, body: &BodyFacts) -> &Count {
         match self {
-            Self::Allocations => (&body.counts.allocations).into(),
-            Self::Copies => (&body.counts.copies).into(),
+            Self::Allocations => &body.counts.allocations,
+            Self::Copies => &body.counts.copies,
         }
+    }
+
+    pub(super) fn bound(self, body: &BodyFacts) -> Bound {
+        self.count(body).into()
     }
 
     fn place(self) -> PlaceFact {
@@ -165,7 +179,7 @@ pub enum Change<'a> {
     Scope(&'a CheckScope, &'a CheckScope),
 }
 
-/// Report containing the changed operation or call
+/// Report containing the changed operation, call or assumption
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     /// A removal
@@ -185,12 +199,23 @@ pub enum Cause<'a> {
     Place(Side, &'a BodyKey, usize),
     /// Call from one body to another
     Edge(Side, &'a BodyKey, &'a BodyKey),
-    /// The count changed without a corresponding change to a recorded place or edge
+    /// No visible place or edge explains the count. Follow unchanged calls with
+    /// the same change direction and kind of evidence to their terminal bodies.
+    /// Use the smallest terminal key, including across and within recursive groups.
     CountOnly(&'a BodyKey, Metric),
 }
 
 /// Each cause once, with the changes to every affected body
 pub type Differences<'a> = BTreeMap<Cause<'a>, BTreeMap<&'a BodyKey, Vec<Change<'a>>>>;
+
+/// All changes between comparable reports
+#[derive(Debug, PartialEq, Eq)]
+pub struct Comparison<'a> {
+    /// Assumptions removed from or added to the target, without attribution to bodies
+    pub assumptions: BTreeMap<Assumption, Side>,
+    /// Changes to bodies and gaps, grouped by cause
+    pub changes: Differences<'a>,
+}
 
 impl BodyKey {
     /// Whether this is the function as written, excluding closures and instances
@@ -239,7 +264,7 @@ fn gaps(report: &FactsReport) -> BTreeMap<Identity<'_>, GapReason> {
 pub fn compare<'a>(
     before: &'a FactsReport,
     after: &'a FactsReport,
-) -> Result<Differences<'a>, JudgeAgain> {
+) -> Result<Comparison<'a>, JudgeAgain> {
     same_build(before.build(), after.build())?;
     let old = index(before);
     let new = index(after);
@@ -298,13 +323,23 @@ pub fn compare<'a>(
     }
     trace(Side::After, after, before, &old, &mut result);
     trace(Side::Before, before, after, &new, &mut result);
-    Ok(result)
+    let mut assumptions = BTreeMap::new();
+    for (side, here, there) in [(Side::Before, before, after), (Side::After, after, before)] {
+        for &assumption in here.assumptions().difference(there.assumptions()) {
+            assumptions.insert(assumption, side);
+        }
+    }
+    Ok(Comparison {
+        assumptions,
+        changes: result,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Trace {
     Fact(PlaceFact),
     Count(Metric),
+    Unknown(Metric, UnknownReason),
 }
 
 impl Trace {
@@ -312,17 +347,18 @@ impl Trace {
         match self {
             Self::Fact(fact) => claims(&body.inferred).contains(&fact),
             Self::Count(metric) => metric.bound(body) != Bound::Finite(0),
+            Self::Unknown(metric, expected) => {
+                matches!(metric.count(body), Count::Unknown { reason, .. } if *reason == expected)
+            }
         }
     }
 
     fn matches(self, fact: PlaceFact) -> bool {
         match self {
             Self::Fact(expected) => fact == expected,
-            Self::Count(metric) => {
-                fact == metric.place()
-                    || matches!(fact,
-                PlaceFact::Unknown { unknown } if unknown.dimension == UnknownDimension::All
-                || (metric == Metric::Allocations && unknown.dimension == UnknownDimension::Allocation))
+            Self::Count(metric) => fact == metric.place(),
+            Self::Unknown(_, reason) => {
+                matches!(fact, PlaceFact::Unknown { unknown } if unknown.reason == reason)
             }
         }
     }
@@ -337,18 +373,32 @@ fn first_place(trace: Trace, body: &BodyFacts, other: &BodyFacts) -> Option<usiz
     for p in other.places.iter().filter(|p| trace.matches(p.fact)) {
         *remaining.entry(identity(p)).or_insert(0_usize) += 1;
     }
-    body.places.iter().position(|p| {
-        if !trace.matches(p.fact) {
-            return false;
+    let preferred = match trace {
+        Trace::Unknown(metric, _) => match metric.count(body) {
+            Count::Unknown { at, .. } => at.site.as_ref(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut first = None;
+    for (index, p) in body
+        .places
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| trace.matches(p.fact))
+    {
+        if let Some(n) = remaining.get_mut(&identity(p))
+            && *n > 0
+        {
+            *n -= 1;
+            continue;
         }
-        match remaining.get_mut(&identity(p)) {
-            Some(n) if *n > 0 => {
-                *n -= 1;
-                false
-            }
-            _ => true,
+        if preferred.is_none() || preferred == p.source.as_ref() {
+            return Some(index);
         }
-    })
+        first.get_or_insert(index);
+    }
+    first
 }
 
 // work in the report where a fact exists or a bound got worse. The two sides
@@ -379,13 +429,17 @@ fn trace<'a>(
         }
         for metric in [Metric::Allocations, Metric::Copies] {
             let (here, there) = (metric.bound(body), metric.bound(peer));
-            if here > there || (here.partial_cmp(&there).is_none() && side == Side::After) {
+            if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
                 let (old, new) = match side {
                     Side::After => (there, here),
                     Side::Before => (here, there),
                 };
+                let trace = match metric.count(body) {
+                    Count::Unknown { reason, .. } => Trace::Unknown(metric, *reason),
+                    _ => Trace::Count(metric),
+                };
                 changes
-                    .entry(Trace::Count(metric))
+                    .entry(trace)
                     .or_default()
                     .insert(i, Change::Bound(metric, old, new));
             }
@@ -427,18 +481,87 @@ fn trace<'a>(
                 }
             }
         }
+        if let Trace::Count(metric) | Trace::Unknown(metric, _) = what {
+            share_counts(
+                metric,
+                bodies,
+                affected.keys().copied(),
+                &callers,
+                &mut found,
+            );
+        }
         for (i, change) in affected {
             let key = &bodies[i].key;
-            let cause = found[i].unwrap_or_else(|| match what {
-                Trace::Count(metric) => Cause::CountOnly(key, metric),
-                Trace::Fact(_) => unreachable!("each changed claim has a reachable source"),
-            });
+            let cause = found[i].expect("changed claims have evidence and counts have a cause");
             result
                 .entry(cause)
                 .or_default()
                 .entry(key)
                 .or_default()
                 .push(change);
+        }
+    }
+}
+
+// Kosaraju's first pass on the reverse edges puts callees before callers
+// in reverse finish order. Use an explicit stack for long chains of helpers
+fn share_counts<'a>(
+    metric: Metric,
+    bodies: &'a [BodyFacts],
+    affected: impl Iterator<Item = usize>,
+    callers: &[Vec<usize>],
+    found: &mut [Option<Cause<'a>>],
+) {
+    let mut pending = vec![false; bodies.len()];
+    let mut order = Vec::new();
+    let mut stack = Vec::new();
+    for start in affected {
+        if found[start].is_some() || pending[start] {
+            continue;
+        }
+        pending[start] = true;
+        stack.push((start, callers[start].iter()));
+        while let Some((i, incoming)) = stack.last_mut() {
+            if let Some(&caller) = incoming.next() {
+                if found[caller].is_none() && !pending[caller] {
+                    pending[caller] = true;
+                    stack.push((caller, callers[caller].iter()));
+                }
+            } else {
+                order.push(*i);
+                stack.pop();
+            }
+        }
+    }
+
+    // each pass through the loop assigns one strongly connected component.
+    // A new edge to another affected body would already be a visible cause
+    let mut group = Vec::new();
+    for start in order.into_iter().rev() {
+        if !pending[start] {
+            continue;
+        }
+        pending[start] = false;
+        group.push(start);
+        let mut exits = None;
+        let mut first = &bodies[start].key;
+        let mut cursor = 0;
+        while cursor < group.len() {
+            let body = &bodies[group[cursor]];
+            first = first.min(&body.key);
+            for &callee in &body.runs {
+                if pending[callee] {
+                    pending[callee] = false;
+                    group.push(callee);
+                } else if let Some(Cause::CountOnly(key, _)) = found[callee] {
+                    exits = Some(exits.map_or(key, |previous: &BodyKey| previous.min(key)));
+                }
+            }
+            cursor += 1;
+        }
+        let cause = Cause::CountOnly(exits.unwrap_or(first), metric);
+        for i in group.drain(..) {
+            found[i] = Some(cause);
         }
     }
 }
