@@ -215,3 +215,6 @@ fn facts_of_one_target_need_no_contract_or_review() {
         ));
     }
 }
+
+#[path = "e2e_matrix/function_facts.rs"]
+mod function_facts;

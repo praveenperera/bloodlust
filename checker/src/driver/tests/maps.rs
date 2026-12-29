@@ -2,7 +2,7 @@
 
 use super::{
     Checked, ExpansionLimits, Service, Source, UnknownReason, Workspace, analyze, analyze_with,
-    build_graph, marked,
+    marked,
 };
 
 const OPERATIONS: &str = r#"
@@ -329,7 +329,7 @@ fn table_set_entry_on_compilers_with_the_feature() {
     for level in [0, 3] {
         let flags = ["--edition=2024".into(), format!("-Copt-level={level}")];
         let checked = Workspace::new().compile_with_flags(&source, &flags, |tcx| {
-            Checked(build_graph(tcx, ExpansionLimits::DEFAULT).unwrap())
+            Checked::new(tcx, ExpansionLimits::DEFAULT).unwrap()
         });
         checked.root("crate::fixed").assert(&[], true, &[]);
         checked

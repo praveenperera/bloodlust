@@ -22,7 +22,7 @@ use bloodlust_checker::{
     policy::{AllocationPolicy, FeatureSet, Profile, Service, Target, TargetKind},
     report::{
         Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, DriverRequest,
-        DriverTask, GraphSize, ProgramPart,
+        DriverTask, GraphSize, ProgramPart, RootReport,
     },
 };
 use rustc_driver::{Callbacks, Compilation};
@@ -30,7 +30,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 
 use super::{
-    Analysis, DriverError, build_graph, duties, marker, rules, runtime,
+    DriverError, build_graph, duties, marker, rules, runtime,
     walk::ExpansionLimits,
     wrapper::{CargoUnit, Invocation, Unit, UnitOptions},
 };
@@ -299,11 +299,9 @@ fn try_analyze_in(
     source: &Source<'_>,
     limits: ExpansionLimits,
 ) -> Result<Checked, String> {
-    workspace
-        .compile(source, |tcx| {
-            build_graph(tcx, limits).map_err(|error: DriverError| error.to_string())
-        })
-        .map(Checked)
+    workspace.compile(source, |tcx| {
+        Checked::new(tcx, limits).map_err(|error| error.to_string())
+    })
 }
 
 fn analyze(text: &str) -> Checked {
@@ -322,7 +320,11 @@ fn analyze_with(workspace: &Workspace, text: &str, dependencies: &[&str]) -> Che
     try_analyze_in(workspace, &source, ExpansionLimits::DEFAULT).unwrap()
 }
 
-struct Checked(Analysis);
+struct Checked {
+    graph: Graph,
+    assumptions: BTreeSet<Assumption>,
+    reports: Vec<RootReport>,
+}
 
 /// Everything reachable from one root
 struct Reached<'a> {
@@ -331,12 +333,28 @@ struct Reached<'a> {
 }
 
 impl Checked {
-    fn graph_reports(&self) -> Vec<bloodlust_checker::report::RootReport> {
-        Analysis::graph_reports(&self.0.graph, &self.0.callers, &self.0.input.cold)
+    fn new(tcx: TyCtxt<'_>, limits: ExpansionLimits) -> Result<Self, DriverError> {
+        let checked = build_graph(tcx, limits)?;
+        let reports = checked.input.reports(&checked.graph, &checked.callers)?;
+        // tiny limits intentionally cut the two walks at different points
+        if limits.instances == ExpansionLimits::DEFAULT.instances
+            && limits.edges == ExpansionLimits::DEFAULT.edges
+        {
+            facts::compare_controls(tcx, &reports);
+        }
+        Ok(Self {
+            graph: checked.graph,
+            assumptions: checked.assumptions,
+            reports,
+        })
+    }
+
+    fn graph_reports(&self) -> &[RootReport] {
+        &self.reports
     }
 
     fn root(&self, path: &str) -> Reached<'_> {
-        let graph = &self.0.graph;
+        let graph = &self.graph;
         let root = graph
             .roots()
             .iter()
@@ -361,7 +379,7 @@ impl Checked {
     }
 
     fn paths(&self) -> Vec<&str> {
-        let roots = self.0.graph.roots();
+        let roots = self.graph.roots();
 
         roots.iter().map(|root| root.path.as_str()).collect()
     }
@@ -583,7 +601,7 @@ fn markers_become_roots_even_when_unused() {
         ]
     );
 
-    let roots = checked.0.graph.roots();
+    let roots = checked.graph.roots();
     let contract = |path: &str| {
         let root = roots.iter().find(|root| root.path.as_str() == path);
         root.unwrap().contract.clone()
@@ -799,12 +817,7 @@ fn clauses_about_an_executable_need_functions_with_one_body() {
             .replace("LIMIT", limited),
     );
     assert_eq!(checked.paths().len(), 2);
-    let limits = checked
-        .0
-        .graph
-        .roots()
-        .iter()
-        .map(|root| root.contract.stack);
+    let limits = checked.graph.roots().iter().map(|root| root.contract.stack);
     assert!(limits.eq([Some(64), Some(64)]));
 }
 
@@ -968,16 +981,14 @@ fn pure_and_preallocated_functions_are_clean() {
         checked.root(path).assert(&[], false, &[]);
     }
     assert_eq!(checked.paths().len(), 17);
-    assert!(checked.0.assumptions.contains(&Assumption::PanicMachinery));
+    assert!(checked.assumptions.contains(&Assumption::PanicMachinery));
     assert!(
         checked
-            .0
             .assumptions
             .contains(&Assumption::AllocatorInternals)
     );
     assert!(
         !checked
-            .0
             .assumptions
             .contains(&Assumption::MeterInstrumentation)
     );
@@ -1463,7 +1474,6 @@ fn only_the_verified_runtime_artifact_is_reviewed() {
         );
         assert!(
             checked
-                .0
                 .assumptions
                 .contains(&Assumption::MeterInstrumentation)
         );
@@ -1540,7 +1550,6 @@ fn substituted_dependencies_never_exempt_unchanged_runtime_sources() {
             assert!(quiet.services().contains(&Service::Fs), "{}", quiet.dump());
             assert!(
                 !checked
-                    .0
                     .assumptions
                     .contains(&Assumption::MeterInstrumentation)
             );
@@ -1782,7 +1791,7 @@ fn recursion_terminates() {
         #[root] fn draw() -> bool { even(4) }",
     ));
     checked.root("crate::draw").assert(&[], false, &[]);
-    assert_eq!(checked.0.graph.nodes().len(), 3);
+    assert_eq!(checked.graph.nodes().len(), 3);
 }
 
 #[test]
@@ -3306,7 +3315,7 @@ fn arithmetic_has_no_service_but_cpu_state_is_unknown() {
     checked
         .root("crate::impure")
         .assert(&[], false, &[UnknownReason::InlineAssembly]);
-    assert!(checked.0.assumptions.contains(&Assumption::PureAssembly));
+    assert!(checked.assumptions.contains(&Assumption::PureAssembly));
 }
 
 #[test]

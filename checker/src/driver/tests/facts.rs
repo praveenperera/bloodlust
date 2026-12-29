@@ -5,14 +5,15 @@ use bloodlust_checker::{
     graph::UnknownReason,
     policy::Service,
     quantities::{Count, Quantities},
-    report::CheckScope,
+    report::{CheckScope, RootReport},
 };
 
-use super::super::walk::Walker;
+use super::super::{marker, walk::Walker};
 use super::{
     BuildIdentity, ExpansionLimits, FeatureSet, Source, TargetKind, Workspace, build_graph, marked,
     request,
 };
+use rustc_middle::ty::TyCtxt;
 
 fn facts(text: &str, limits: ExpansionLimits) -> FactsReport {
     let workspace = Workspace::new();
@@ -31,19 +32,73 @@ fn facts(text: &str, limits: ExpansionLimits) -> FactsReport {
         dependencies: &["outside"],
         is_inlined: false,
     };
-    workspace.compile(&source, |tcx| {
-        let request = request(TargetKind::Lib, workspace.0.join("report.json"));
-        let build = BuildIdentity {
-            run_id: request.run_id,
-            package: request.package,
-            target: request.target,
-            compiler_commit: "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25".parse().unwrap(),
-            host: request.host,
-            features: FeatureSet::default(),
-            profile: request.profile,
+    workspace.compile(&source, |tcx| collect(tcx, limits))
+}
+
+fn collect(tcx: TyCtxt<'_>, limits: ExpansionLimits) -> FactsReport {
+    let request = request(TargetKind::Lib, "/test/report.json".into());
+    let build = BuildIdentity {
+        run_id: request.run_id,
+        package: request.package,
+        target: request.target,
+        compiler_commit: "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25".parse().unwrap(),
+        host: request.host,
+        features: FeatureSet::default(),
+        profile: request.profile,
+    };
+    Walker::new(tcx, limits).facts(build).unwrap()
+}
+
+pub(super) fn compare_controls(tcx: TyCtxt<'_>, roots: &[RootReport]) {
+    let report = collect(tcx, ExpansionLimits::DEFAULT);
+    for root in roots {
+        let path = root.path();
+        if root
+            .inferred()
+            .unknowns
+            .iter()
+            .any(|u| u.reason == UnknownReason::UnsupportedRoot)
+        {
+            // markers can also be put on non-functions and on const fns with a run-time guard
+            let marker = marker::discover(tcx)
+                .unwrap()
+                .into_iter()
+                .find(|m| &m.path == path)
+                .unwrap();
+            assert!(matches!(marker.form, marker::RootForm::Unsupported(_)));
+            if tcx.hir_maybe_body_owned_by(marker.def_id).is_some()
+                && !tcx.is_const_fn(marker.def_id.to_def_id())
+            {
+                assert!(
+                    report.gaps().iter().any(|gap| gap
+                        .key
+                        .as_ref()
+                        .is_some_and(|key| &key.path == path && key.is_definition())),
+                    "{path}"
+                );
+            }
+            continue;
+        }
+        let found = body(&report, path.as_str());
+        assert_eq!(root.inferred(), &found.inferred, "{path}");
+        assert_eq!(root.scope(), &found.scope, "{path}");
+        let Quantities::Checked { prefixes, .. } = root.bounds() else {
+            panic!("{path}")
         };
-        Walker::new(tcx, limits).facts(build).unwrap()
-    })
+        for (checked, actual) in [
+            (&prefixes.allocations, &found.counts.allocations),
+            (&prefixes.copies, &found.counts.copies),
+        ] {
+            // walking more roots can select another witness of the same repeating work
+            if let (Count::Repeated { recursive: a, .. }, Count::Repeated { recursive: b, .. }) =
+                (checked, actual)
+            {
+                assert_eq!(a, b, "{path}");
+            } else {
+                assert_eq!(checked, actual, "{path}");
+            }
+        }
+    }
 }
 
 fn body<'a>(report: &'a FactsReport, name: &str) -> &'a BodyFacts {

@@ -8,11 +8,8 @@ use bloodlust_checker::{
 
 use super::{Checked, Workspace, analyze, analyze_with, marked};
 
-fn reports(Checked(analysis): Checked) -> Vec<RootReport> {
-    analysis
-        .input
-        .reports(&analysis.graph, &analysis.callers)
-        .unwrap()
+fn reports(checked: Checked) -> Vec<RootReport> {
+    checked.reports
 }
 
 fn result<'a>(reports: &'a [RootReport], name: &str) -> &'a Quantities {
@@ -599,7 +596,6 @@ fn work_inside_the_global_allocator_is_an_assumption_of_the_result() {
         ));
         assert_eq!(
             checked
-                .0
                 .assumptions
                 .contains(&Assumption::AllocatorInternals),
             assumed,

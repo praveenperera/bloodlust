@@ -1586,3 +1586,8 @@ fn one_place_can_lose_two_types() {
         "{text}"
     );
 }
+
+/// Runs either source command with the same installed binaries and pin
+pub(super) fn source_command() -> Command {
+    clean_command(&binary(COMMAND))
+}
