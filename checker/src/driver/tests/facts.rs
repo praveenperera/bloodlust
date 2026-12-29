@@ -577,6 +577,42 @@ fn functions_in_closures_and_unnamed_constants_stay_apart() {
 }
 
 #[test]
+fn closures_in_unnamed_constants_have_a_key() {
+    let report = facts(
+        r#"
+        static NAMED: fn() = || {};
+        static INLINE: fn() = const { || {} };
+        fn a() { let run = const { || { std::time::Instant::now(); } }; run(); }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    let gaps: Vec<_> = report
+        .gaps()
+        .iter()
+        .map(|gap| (gap.key.as_ref().unwrap(), gap.reason))
+        .map(|(key, reason)| (key.path.as_str(), &key.closures[..], reason))
+        .collect();
+    assert_eq!(
+        gaps,
+        [
+            ("crate::NAMED", &[0][..], GapReason::NotFollowed),
+            (
+                "crate::{static INLINE}::{constant#0}",
+                &[0],
+                GapReason::NotFollowed
+            ),
+        ]
+    );
+    let called = report
+        .bodies()
+        .iter()
+        .find(|b| b.key.path.as_str() == "crate::{fn a}::{constant#0}")
+        .unwrap();
+    assert_eq!(called.key.closures, [0]);
+    assert!(called.inferred.effects.contains(Service::Clock));
+}
+
+#[test]
 fn arguments_defined_in_bodies_keep_their_instances_apart() {
     let report = facts(
         r#"
