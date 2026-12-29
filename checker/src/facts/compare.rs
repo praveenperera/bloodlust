@@ -73,8 +73,9 @@ pub(super) fn same_build(a: &FactsBuild, b: &FactsBuild) -> Result<(), JudgeAgai
 
 /// Count without its diagnostic path
 ///
-/// A finite number is below any nonnumeric result. Different nonnumeric results
-/// are incomparable. Equal unknowns say only that neither run supplied a bound.
+/// A representable number is below every other result. Overflow still has a
+/// finite bound, so it is below repetition. Unknown is incomparable with both.
+/// Equal unknowns say only that neither run supplied a bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
     /// Inclusive maximum
@@ -104,6 +105,8 @@ impl PartialOrd for Bound {
             (Self::Finite(a), Self::Finite(b)) => a.partial_cmp(b),
             (Self::Finite(_), _) => Some(Ordering::Less),
             (_, Self::Finite(_)) => Some(Ordering::Greater),
+            (Self::Overflow, Self::Repeated) => Some(Ordering::Less),
+            (Self::Repeated, Self::Overflow) => Some(Ordering::Greater),
             _ if self == other => Some(Ordering::Equal),
             _ => None,
         }

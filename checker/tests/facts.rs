@@ -1059,3 +1059,47 @@ fn kept_services_still_show_changes_in_assumptions_and_gaps() {
         );
     }
 }
+
+#[test]
+fn losing_a_finite_overflow_bound_is_a_loss_for_either_count() {
+    let with = |count: Count| {
+        let mut a = body("a", &[HEAP, COPY], &[]);
+        a.counts = BodyCounts {
+            allocations: count.clone(),
+            copies: count,
+        };
+        report(inferred(vec![a]))
+    };
+    let overflow = with(Count::Overflow {});
+    let looped = with(repeated());
+    let missing = with(unknown());
+    let key = &overflow.bodies()[0].key;
+    for (name, metric) in [
+        ("copies", Metric::Copies),
+        ("allocation-bound", Metric::Allocations),
+    ] {
+        for (old, new, before, after) in [
+            (&overflow, &looped, Bound::Overflow, Bound::Repeated),
+            (&overflow, &missing, Bound::Overflow, Bound::Unknown),
+            (&looped, &missing, Bound::Repeated, Bound::Unknown),
+        ] {
+            let review = select(old, &[name]).unwrap().check(new).unwrap();
+            assert_eq!(
+                review.functions[&key.path],
+                Outcome::Lost(BTreeMap::from([(
+                    Cause::CountOnly(key, metric),
+                    vec![Change::Bound(metric, before, after)]
+                )]))
+            );
+        }
+        let reverse = select(&looped, &[name]).unwrap().check(&overflow).unwrap();
+        assert_eq!(reverse.functions[&key.path], Outcome::Kept);
+        assert_eq!(reverse.advice, compare(&looped, &overflow).unwrap().changes);
+    }
+    assert!(Bound::Finite(u64::MAX) < Bound::Overflow);
+    assert!(Bound::Overflow < Bound::Repeated);
+    for bound in [Bound::Overflow, Bound::Repeated] {
+        assert_eq!(bound.partial_cmp(&Bound::Unknown), None);
+        assert_eq!(Bound::Unknown.partial_cmp(&bound), None);
+    }
+}
