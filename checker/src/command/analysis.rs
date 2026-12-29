@@ -17,7 +17,8 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    arguments::{FeatureSelection, Packages, Selection, TargetSelector},
+    Session,
+    arguments::{FeatureSelection, Packages, TargetSelector},
     cache::{Build, Refused},
     messages::Style,
     process::{self, Deadline, ProcessError, Transcript},
@@ -30,8 +31,9 @@ use super::{
     unit::{Requests, UnitOptions},
 };
 use crate::{
+    facts::FactsReport,
     policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
-    report::{BuildIdentity, DriverReport, DriverRequest, DriverTask, REQUEST_ENV},
+    report::{BuildIdentity, DriverReport, DriverRequest, DriverTask, REQUEST_ENV, RULES_VERSION},
 };
 
 /// Build that did not produce trustworthy evidence
@@ -163,15 +165,18 @@ impl Skipped {
     }
 }
 
-/// Checks the whole selection in one Cargo build and verifies one report per built unit
-pub(super) fn analyze(
-    selection: &Selection,
-    plan: &BuildPlan,
-    toolchain: &Toolchain,
-    run: &RunDirectory,
-    deadline: Deadline,
+fn compile<'a>(
+    session: &'a Session<'_>,
     outer: Option<&super::automatic::OuterUnit>,
-) -> Result<Analysis, AnalysisError> {
+    task: impl Fn(&SelectedUnit) -> DriverTask,
+) -> Result<(Compiled<'a>, Vec<DriverRequest>), AnalysisError> {
+    let Session {
+        selection,
+        plan,
+        run,
+        deadline,
+        toolchain,
+    } = session;
     let requests = plan
         .units
         .iter()
@@ -187,11 +192,7 @@ pub(super) fn analyze(
             target: unit.target.clone(),
             host: toolchain.pin.host.clone(),
             profile: selection.profile,
-            task: DriverTask::Check {
-                must_finish: unit.must_finish.clone(),
-                can_receive_duty: unit.can_receive_duty,
-                program_part: None,
-            },
+            task: task(unit),
         })
         .collect();
     let check = SourceBuild {
@@ -213,7 +214,22 @@ pub(super) fn analyze(
         },
         outer: outer.map(|unit| &unit.options),
     };
-    let (compiled, requests) = check.run(requests, plan, toolchain, run, deadline)?;
+    check.run(requests, plan, toolchain, run, *deadline)
+}
+
+/// Checks the whole selection in one Cargo build and verifies one report per built unit
+pub(super) fn analyze(
+    session: &Session<'_>,
+    outer: Option<&super::automatic::OuterUnit>,
+) -> Result<Analysis, AnalysisError> {
+    let Session {
+        plan, toolchain, ..
+    } = session;
+    let (compiled, requests) = compile(session, outer, |unit| DriverTask::Check {
+        must_finish: unit.must_finish.clone(),
+        can_receive_duty: unit.can_receive_duty,
+        program_part: None,
+    })?;
     let mut analysis = Analysis::default();
     for (request, unit) in requests.into_iter().zip(&plan.units) {
         match compiled.artifact(unit, &request.report_path)? {
@@ -244,6 +260,44 @@ pub(super) fn analyze(
     }
     compiled.publish();
     Ok(analysis)
+}
+
+/// Requires a fresh artifact for the single selection, with its exact compiler inputs
+pub(super) fn facts(session: &Session<'_>) -> Result<FactsReport, AnalysisError> {
+    let (compiled, requests) = compile(session, None, |_| DriverTask::Facts)?;
+    let ([unit], [request]) = (&session.plan.units[..], &requests[..]) else {
+        return Err(AnalysisError::ArtifactCount(
+            requests.len(),
+            "the facts report".into(),
+        ));
+    };
+    let artifact = compiled
+        .artifact(unit, &request.report_path)?
+        .ok_or_else(|| AnalysisError::MissingReport(request.package.to_string()))?;
+    let features = parse_features(artifact.features.clone())?;
+    let (expected, report): (_, FactsReport) = read_output(request, features, &session.toolchain)?;
+    let build = report.build();
+    verify_identity(
+        &expected,
+        &BuildIdentity {
+            run_id: report.run_id().clone(),
+            package: build.package.clone(),
+            target: build.target.clone(),
+            compiler_commit: build.compiler_commit.clone(),
+            host: build.host.clone(),
+            features: build.features.clone(),
+            profile: build.profile,
+        },
+    )?;
+    if build.rules_version != RULES_VERSION {
+        return Err(AnalysisError::ForeignReport {
+            field: "rules version",
+            expected: RULES_VERSION.to_string(),
+            found: build.rules_version.to_string(),
+        });
+    }
+    compiled.publish();
+    Ok(report)
 }
 
 /// One `cargo check` with the driver as the compiler
@@ -463,16 +517,13 @@ impl CargoBuild {
     }
 }
 
-pub(super) fn read_report(
-    request: DriverRequest,
+fn read_output<T: serde::de::DeserializeOwned>(
+    request: &DriverRequest,
     features: FeatureSet,
     toolchain: &Toolchain,
-) -> Result<DriverReport, AnalysisError> {
-    let DriverTask::Check { must_finish, .. } = request.task else {
-        unreachable!("check requested a contract report")
-    };
-    let report_path = request.report_path;
-    let content = match fs::read(&report_path) {
+) -> Result<(BuildIdentity, T), AnalysisError> {
+    let report_path = &request.report_path;
+    let content = match fs::read(report_path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(AnalysisError::MissingReport(format!(
@@ -481,18 +532,29 @@ pub(super) fn read_report(
                 describe_target(&request.target)
             )));
         }
-        Err(error) => return Err(at(&report_path)(error)),
+        Err(error) => return Err(at(report_path)(error)),
     };
-    let report: DriverReport =
-        serde_json::from_slice(&content).map_err(AnalysisError::InvalidReport)?;
+    let report = serde_json::from_slice(&content).map_err(AnalysisError::InvalidReport)?;
     let expected = BuildIdentity {
-        run_id: request.run_id,
-        package: request.package,
-        target: request.target,
+        run_id: request.run_id.clone(),
+        package: request.package.clone(),
+        target: request.target.clone(),
         compiler_commit: toolchain.pin.commit.clone(),
-        host: request.host,
+        host: request.host.clone(),
         features,
         profile: request.profile,
+    };
+    Ok((expected, report))
+}
+
+pub(super) fn read_report(
+    request: DriverRequest,
+    features: FeatureSet,
+    toolchain: &Toolchain,
+) -> Result<DriverReport, AnalysisError> {
+    let (expected, report): (_, DriverReport) = read_output(&request, features, toolchain)?;
+    let DriverTask::Check { must_finish, .. } = request.task else {
+        unreachable!("check requested a contract report")
     };
     verify_identity(&expected, report.build())?;
     let followed = report

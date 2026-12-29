@@ -170,6 +170,8 @@ pub struct FactsReport {
     bodies: Vec<BodyFacts>,
     gaps: Vec<Gap>,
     assumptions: BTreeSet<Assumption>,
+    // a reachable copy can have an unknown count and no flag in Inferred
+    may_copy: Vec<bool>,
 }
 
 impl FactsReport {
@@ -186,7 +188,7 @@ impl FactsReport {
         gaps: Vec<Gap>,
         assumptions: BTreeSet<Assumption>,
     ) -> Result<Self, FactsError> {
-        stored::verify(&bodies)?;
+        let may_copy = stored::verify(&bodies)?;
 
         Ok(Self {
             run_id,
@@ -194,6 +196,7 @@ impl FactsReport {
             bodies,
             gaps,
             assumptions,
+            may_copy,
         })
     }
 
@@ -210,6 +213,14 @@ impl FactsReport {
     /// Returns every body with facts, in the order of their keys
     pub fn bodies(&self) -> &[BodyFacts] {
         &self.bodies
+    }
+
+    pub(crate) fn reachable(&self, index: usize) -> BTreeSet<PlaceFact> {
+        let mut facts = stored::claims(&self.bodies[index].inferred);
+        if self.may_copy[index] {
+            facts.insert(PlaceFact::Copy {});
+        }
+        facts
     }
 
     /// Returns every body without facts

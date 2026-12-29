@@ -29,6 +29,9 @@ Usage:
   cargo bloodlust check --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       --expect <path> [--json <path>] [--timeout <seconds>]
+  cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
+      [--release] [--features <list>] [--no-default-features] [--all-features]
+      [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -45,6 +48,7 @@ Commands:
   enable     Run the reviewed target check during cargo check (default expect.json)
   disable    Remove the automatic check from this project
   check      Compare the contracts with a reviewed expectation file and judge them
+  facts      Show services, allocation and copy bounds for every function of one target
   inventory  Print an expectation file for the contracts in the source
   review     Show how the contracts differ from the expectation file, and update it with --accept
   build      Build one executable and judge stack limits and `no_panic` in exactly that file
@@ -58,7 +62,7 @@ Options:
   -V, --version  Print the version of the checker and its pinned toolchain
 
 Exit status:
-  0  Every expected contract was judged and passed
+  0  Every expected contract passed or the requested report was produced
   1  Every expected contract was judged and at least one failed
   2  A check failed to run, differed from review or judged no contracts
 ";
@@ -72,6 +76,7 @@ pub(super) enum Invocation {
     Help,
     Version,
     Check(CheckArguments),
+    Facts(FactsArguments),
     Inventory(InventoryArguments),
     Review(ReviewArguments),
     Build(BuildArguments),
@@ -83,6 +88,13 @@ pub(super) enum Invocation {
 pub(super) struct CheckArguments {
     pub(super) selection: Selection,
     pub(super) expect: PathBuf,
+    pub(super) json: Option<PathBuf>,
+}
+
+/// Arguments of `facts`
+#[derive(Debug)]
+pub(super) struct FactsArguments {
+    pub(super) selection: Selection,
     pub(super) json: Option<PathBuf>,
 }
 
@@ -185,12 +197,12 @@ pub(super) enum FeatureSelection {
 pub enum UsageError {
     /// No subcommand was given
     #[error(
-        "a subcommand is missing, expected `check`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
+        "a subcommand is missing, expected `check`, `facts`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
     )]
     MissingCommand,
     /// The subcommand does not exist
     #[error(
-        "unknown subcommand `{0}`, expected `check`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
+        "unknown subcommand `{0}`, expected `check`, `facts`, `inventory`, `review`, `build`, `verify`, `enable` or `disable`"
     )]
     UnknownCommand(String),
     /// The subcommand does not have this option
@@ -222,6 +234,9 @@ pub enum UsageError {
     /// Neither `--lib` nor `--bin` was given
     #[error("select one target with `--lib` or `--bin <name>`")]
     NoTarget,
+    /// A facts report describes one target
+    #[error("`facts` needs one package and one target, selected with `--lib` or `--bin <name>`")]
+    NotOneTarget,
     /// `build` was given several packages or executables, or none
     #[error("`build` needs exactly one `{0}`, because its contracts are about one executable")]
     NotOneExecutable(&'static str),
@@ -269,6 +284,7 @@ impl From<UsageError> for Rejected {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subcommand {
     Check,
+    Facts,
     Inventory,
     Review,
     Build,
@@ -279,6 +295,7 @@ impl Subcommand {
     const fn name(self) -> &'static str {
         match self {
             Self::Check => "check",
+            Self::Facts => "facts",
             Self::Inventory => "inventory",
             Self::Review => "review",
             Self::Build => "build",
@@ -310,7 +327,7 @@ enum Flag {
 
 impl Flag {
     fn parse(name: &str, command: Subcommand) -> Option<Self> {
-        use Subcommand::{Build, Check, Inventory, Review, Verify};
+        use Subcommand::{Build, Check, Facts, Inventory, Review, Verify};
 
         let flag = match name {
             "--artifact" if command == Verify => Self::Artifact,
@@ -318,7 +335,7 @@ impl Flag {
             _ if command == Verify => return None,
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
-            "--workspace" if command != Build => Self::Workspace,
+            "--workspace" if !matches!(command, Build | Facts) => Self::Workspace,
             "--lib" if command != Build => Self::Lib,
             "--bin" => Self::Bin,
             "--release" => Self::Release,
@@ -326,8 +343,8 @@ impl Flag {
             "--no-default-features" => Self::NoDefaultFeatures,
             "--all-features" => Self::AllFeatures,
             "--timeout" => Self::Timeout,
-            "--expect" if command != Inventory => Self::Expect,
-            "--json" if matches!(command, Check | Build) => Self::Json,
+            "--expect" if !matches!(command, Facts | Inventory) => Self::Expect,
+            "--json" if matches!(command, Check | Build | Facts) => Self::Json,
             "--out" if command == Inventory => Self::Out,
             "--accept" if command == Review => Self::Accept,
             "--profile" if command == Build => Self::Profile,
@@ -395,6 +412,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     }
     let command = match command.to_str() {
         Some("check") => Subcommand::Check,
+        Some("facts") => Subcommand::Facts,
         Some("inventory") => Subcommand::Inventory,
         Some("review") => Subcommand::Review,
         Some("build") => Subcommand::Build,
@@ -410,7 +428,13 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         return Ok(Invocation::Help);
     }
 
-    let (options, error) = Options::scan(args, command);
+    let (mut options, error) = Options::scan(args, command);
+    if command == Subcommand::Facts {
+        options
+            .values
+            .entry(Flag::ManifestPath)
+            .or_insert_with(|| "Cargo.toml".into());
+    }
     // an error can come before `--json`, and the file must not keep an older result
     let json = options.values.get(&Flag::Json).map(PathBuf::from);
     if let Some(error) = error {
@@ -420,6 +444,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
 
     let parsed = match command {
         Subcommand::Check => options.check().map(Invocation::Check),
+        Subcommand::Facts => options.facts().map(Invocation::Facts),
         Subcommand::Inventory => options.inventory().map(Invocation::Inventory),
         Subcommand::Review => options.review().map(Invocation::Review),
         Subcommand::Build => options.build().map(Invocation::Build),
@@ -522,6 +547,17 @@ impl Options {
             self.values
                 .get(flag)
                 .is_some_and(|input| is_same_entry(json, Path::new(input)))
+        })
+    }
+
+    fn facts(&self) -> Result<FactsArguments, UsageError> {
+        let selection = self.selection()?;
+        if selection.is_batch() {
+            return Err(UsageError::NotOneTarget);
+        }
+        Ok(FactsArguments {
+            selection,
+            json: self.has(Flag::Json).then(|| self.json()).transpose()?,
         })
     }
 

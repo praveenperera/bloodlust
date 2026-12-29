@@ -62,7 +62,7 @@ fn supported(count: &Count, reachable: bool) -> bool {
     }
 }
 
-pub(super) fn verify(bodies: &[BodyFacts]) -> Result<(), FactsError> {
+pub(super) fn verify(bodies: &[BodyFacts]) -> Result<Vec<bool>, FactsError> {
     if let Some([_, body]) = bodies
         .array_windows::<2>()
         .find(|[first, second]| first.key >= second.key)
@@ -95,6 +95,7 @@ pub(super) fn verify(bodies: &[BodyFacts]) -> Result<(), FactsError> {
             }
         }
     }
+    let mut may_copy = Vec::with_capacity(bodies.len());
     for (body, mut reachable) in bodies.iter().zip(evidence) {
         // caller-selected operations are outside both the places and the static
         // summary of a generic entry. Its own work needs exactly the same evidence
@@ -111,11 +112,12 @@ pub(super) fn verify(bodies: &[BodyFacts]) -> Result<(), FactsError> {
                 PlaceFact::Allocation {},
             ));
         }
+        may_copy.push(copies);
         if !supported(&body.counts.copies, copies) {
             return Err(FactsError::Count(body.key.path.clone(), PlaceFact::Copy {}));
         }
     }
-    Ok(())
+    Ok(may_copy)
 }
 
 #[derive(Serialize, Deserialize)]

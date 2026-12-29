@@ -153,3 +153,65 @@ fn run_all(jobs: Vec<Job>) -> (Vec<Control>, Vec<String>) {
 
 #[path = "e2e_matrix/quantities.rs"]
 mod quantities;
+
+#[test]
+fn facts_of_one_target_need_no_contract_or_review() {
+    use bloodlust_checker::{
+        facts::{FactsReport, GapReason},
+        report::CheckReport,
+    };
+    use std::fs;
+    let consumer = harness::Consumer::new("facts");
+    consumer.write(
+        "clock-control/src/lib.rs",
+        r#"
+        fn leaf(x: &[u8]) -> Vec<u8> { x.to_vec() }
+        fn middle() { leaf(b"bytes"); }
+        pub fn top() { std::time::Instant::now(); middle(); }
+        pub async fn future() {}
+    "#,
+    );
+    let json = consumer.path("facts.json");
+    let run = |args: &[&str]| {
+        consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["facts", "--package", "clock-control", "--lib"])
+            .args(args)
+            .arg("--json")
+            .arg(&json)
+            .output()
+            .unwrap()
+    };
+    let mut previous = None;
+    for _ in 0..2 {
+        let out = run(&[]);
+        assert!(out.status.success(), "{out:?}");
+        let report: FactsReport = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+        assert_eq!(report.build().package.as_str(), "clock-control");
+        assert_eq!(report.bodies().len(), 3);
+        assert_eq!(report.gaps()[0].reason, GapReason::Async);
+        assert_ne!(previous.as_ref(), Some(report.run_id()));
+        previous = Some(report.run_id().clone());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let top = text.split_once("crate::top").unwrap().1;
+        assert!(
+            top.contains("services: clock   allocations: at most 1   copies: at most 1"),
+            "{text}"
+        );
+        assert!(
+            top.find("clock from").unwrap()
+                < top.find("allocation, copy from crate::middle").unwrap()
+        );
+        assert!(text.contains("3 functions, 1 gap\n"), "{text}");
+    }
+    for args in [["--bin", "extra"], ["-p", "extra"], ["--expect", "unused"]] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(matches!(
+            serde_json::from_slice::<CheckReport>(&fs::read(&json).unwrap()).unwrap(),
+            CheckReport::ToolFailure { .. }
+        ));
+    }
+}

@@ -4,6 +4,9 @@
 //! cargo bloodlust check --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     --expect <path> [--json <path>] [--timeout <seconds>]
+//! cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
+//!     [--release] [--features <list>] [--no-default-features] [--all-features]
+//!     [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
@@ -30,6 +33,7 @@ mod config;
 mod diagnostics;
 mod environment;
 mod executable;
+mod facts;
 mod launcher;
 mod messages;
 mod obligations;
@@ -285,6 +289,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<CheckStatus, Comm
             Ok(CheckStatus::Pass)
         }
         Ok(Invocation::Check(arguments)) => run_check(&arguments),
+        Ok(Invocation::Facts(arguments)) => facts::run(&arguments),
         Ok(Invocation::Inventory(arguments)) => run_inventory(&arguments),
         Ok(Invocation::Review(arguments)) => review::run(&arguments),
         Ok(Invocation::Build(arguments)) => executable::build(&arguments),
@@ -470,14 +475,7 @@ impl<'a> Session<'a> {
         if self.plan.units.is_empty() {
             return Ok(analysis::Analysis::default());
         }
-        analysis::analyze(
-            self.selection,
-            &self.plan,
-            &self.toolchain,
-            &self.run,
-            self.deadline,
-            outer,
-        )
+        analysis::analyze(self, outer)
     }
 }
 
