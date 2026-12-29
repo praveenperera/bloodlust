@@ -175,21 +175,12 @@ impl<'tcx> Walker<'tcx> {
         }
         self.expand_all()?;
         self.instances(&mut inventory);
-        // a generic caller visits closed helpers in a separate context to find
-        // callbacks. Keep both walks, but share the owner of equal evidence
-        let mut peers = HashMap::new();
-        for (&call, &helper) in &self.nodes {
-            if call.context == Context::Helper
-                && call.instance.def_id().is_local()
-                && let Some(&ordinary) = self.nodes.get(&Invocation {
-                    context: Context::Concrete,
-                    ..call
-                })
-            {
-                peers.insert(helper, ordinary);
-                peers.insert(ordinary, helper);
-            }
-        }
+        let helpers: HashMap<_, _> = self
+            .nodes
+            .iter()
+            .filter(|(call, _)| call.instance.def_id().is_local())
+            .filter_map(|(call, &helper)| Some((self.ordinary(call)?, helper)))
+            .collect();
         let tcx = self.tcx;
         let analysis = self.finish()?;
         let graph = &analysis.graph;
@@ -231,18 +222,20 @@ impl<'tcx> Walker<'tcx> {
             }
             true
         });
+        let copies = reaches_copy(graph);
         let mut positions = HashMap::new();
         for (index, entry) in entries.values().enumerate() {
-            let peer = peers
-                .get(&entry.id)
-                .copied()
-                .filter(|id| summaries[id.index()] == summaries[entry.id.index()]);
             // an edge to a union would give the caller facts from other calls
-            if entry.other_inputs.iter().all(|id| Some(*id) == peer) {
-                positions.insert(entry.id, index);
-                if let Some(id) = peer {
-                    positions.insert(id, index);
-                }
+            if !entry.other_inputs.is_empty() {
+                continue;
+            }
+            positions.insert(entry.id, index);
+            // the extra walk of a helper can find more, which then belongs to its caller
+            let facts = |id: NodeId| (&summaries[id.index()], copies[id.index()]);
+            if let Some(&helper) = helpers.get(&entry.id)
+                && facts(helper) == facts(entry.id)
+            {
+                positions.insert(helper, index);
             }
         }
         let solved = analysis.input.solve(graph)?;
@@ -419,12 +412,28 @@ impl<'tcx> Walker<'tcx> {
         Ok(())
     }
 
+    /// Finds the walk without callbacks of generic callers, if this is the walk with them
+    fn ordinary(&self, call: &Invocation<'tcx>) -> Option<NodeId> {
+        if call.context != Context::Helper {
+            return None;
+        }
+        self.nodes
+            .get(&Invocation {
+                context: Context::Concrete,
+                ..*call
+            })
+            .copied()
+    }
+
     fn instances(&self, inventory: &mut Inventory) {
         let mut reached = HashSet::new();
         // the same body may also run with call-specific inputs, such as a known vtable
         let mut nodes: Vec<_> = self.nodes.iter().collect();
         nodes.sort_unstable_by_key(|(_, id)| id.index());
         for (call, &node) in nodes {
+            if self.ordinary(call).is_some() {
+                continue;
+            }
             let InstanceKind::Item(def) = call.instance.def else {
                 continue;
             };
@@ -567,6 +576,33 @@ fn place_fact(fact: Fact) -> Option<PlaceFact> {
         Fact::Unknown(unknown) => PlaceFact::Unknown { unknown },
         Fact::MayExhaust | Fact::NewBudget => return None,
     })
+}
+
+/// Which nodes can lead to a copy. A summary leaves this to the counts, which a call without
+/// a known target does not change
+fn reaches_copy(graph: &Graph) -> Vec<bool> {
+    let nodes = graph.nodes();
+    let mut callers = vec![Vec::new(); nodes.len()];
+    let mut found = vec![false; nodes.len()];
+    let mut pending = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        for edge in node.edges() {
+            callers[edge.callee.index()].push(index);
+        }
+        if node.sources().iter().any(|s| s.fact == Fact::MayCopy) {
+            found[index] = true;
+            pending.push(index);
+        }
+    }
+    while let Some(index) = pending.pop() {
+        for &caller in &callers[index] {
+            if !found[caller] {
+                found[caller] = true;
+                pending.push(caller);
+            }
+        }
+    }
+    found
 }
 
 // stop at the next reported body, including a callback back into the local crate

@@ -635,6 +635,43 @@ fn closures_in_unnamed_constants_belong_to_the_function_around_them() {
 }
 
 #[test]
+fn a_generic_caller_adds_no_work_to_a_closure_that_returns_a_pointer() {
+    let code = "
+        fn copy(to: &mut [u8; 4], from: &[u8; 4]) {
+            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr(), 4) }
+        }
+        type Copy = fn(&mut [u8; 4], &[u8; 4]);
+        fn pointer() -> Copy { (|| copy as Copy)() }
+        fn instance<const N: usize>() -> Copy { copy as Copy }
+        fn instances() -> Copy { instance::<1>() }";
+    let caller = "
+        fn generic<T>(_: &T) -> Copy { instances(); pointer() }";
+    let before = facts(code, ExpansionLimits::DEFAULT);
+    let after = facts(&format!("{code}{caller}"), ExpansionLimits::DEFAULT);
+    let work = |report: &FactsReport, body: &BodyFacts| {
+        let runs = body.runs.iter().map(|&i| report.bodies()[i].key.clone());
+        // each sample has its own folder
+        let places = body.places.iter().map(|place| {
+            let line = place.source.as_ref().map(|source| source.line);
+            (
+                place.fact,
+                place.operation.clone(),
+                line,
+                place.through.clone(),
+            )
+        });
+        (places.collect::<Vec<_>>(), runs.collect::<Vec<_>>())
+    };
+    assert_eq!(before.bodies().len(), 6);
+    for body in before.bodies() {
+        let same = after.bodies().iter().find(|b| b.key == body.key).unwrap();
+        assert_eq!(work(&after, same), work(&before, body), "{:?}", body.key);
+        let copies = body.key.path.as_str() == "crate::copy";
+        assert_eq!(body.runs.is_empty() && !body.places.is_empty(), copies);
+    }
+}
+
+#[test]
 fn arguments_defined_in_bodies_keep_their_instances_apart() {
     let report = facts(
         r#"
