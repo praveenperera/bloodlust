@@ -222,7 +222,7 @@ impl<'tcx> Walker<'tcx> {
             }
             true
         });
-        let copies = reaches_copy(graph);
+        let operations = Operations::new(graph);
         let mut positions = HashMap::new();
         for (index, entry) in entries.values().enumerate() {
             // an edge to a union would give the caller facts from other calls
@@ -231,9 +231,9 @@ impl<'tcx> Walker<'tcx> {
             }
             positions.insert(entry.id, index);
             // the extra walk of a helper can find more, which then belongs to its caller
-            let facts = |id: NodeId| (&summaries[id.index()], copies[id.index()]);
             if let Some(&helper) = helpers.get(&entry.id)
-                && facts(helper) == facts(entry.id)
+                && summaries[helper.index()] == summaries[entry.id.index()]
+                && operations.reached(helper) == operations.reached(entry.id)
             {
                 positions.insert(helper, index);
             }
@@ -354,6 +354,18 @@ impl<'tcx> Walker<'tcx> {
                 });
             }
             closures.reverse();
+            // a constant of a type, such as an array length in a field, cannot run a closure
+            // or pass it on
+            if !matches!(
+                tcx.def_kind(owner),
+                DefKind::Fn
+                    | DefKind::AssocFn
+                    | DefKind::Const
+                    | DefKind::AssocConst
+                    | DefKind::Static { .. }
+            ) {
+                return Ok(());
+            }
         }
         let Ok(path) = marker::root_path(tcx, owner.expect_local()) else {
             inventory.gaps.push(gap(None, GapReason::UnsupportedForm));
@@ -578,31 +590,46 @@ fn place_fact(fact: Fact) -> Option<PlaceFact> {
     })
 }
 
-/// Which nodes can lead to a copy. A summary leaves this to the counts, which a call without
-/// a known target does not change
-fn reaches_copy(graph: &Graph) -> Vec<bool> {
-    let nodes = graph.nodes();
-    let mut callers = vec![Vec::new(); nodes.len()];
-    let mut found = vec![false; nodes.len()];
-    let mut pending = Vec::new();
-    for (index, node) in nodes.iter().enumerate() {
-        for edge in node.edges() {
-            callers[edge.callee.index()].push(index);
+/// Operations that can appear in a report, numbered by fact, name and call site
+struct Operations<'a> {
+    graph: &'a Graph,
+    numbers: Vec<Vec<usize>>,
+}
+
+impl<'a> Operations<'a> {
+    fn new(graph: &'a Graph) -> Self {
+        let mut known = BTreeMap::new();
+        let mut numbers = Vec::new();
+        for node in graph.nodes() {
+            let places = node.sources().into_iter().filter_map(|source| {
+                let site = source.site.map(|site| site.id);
+                Some((place_fact(source.fact)?, source.operation, site))
+            });
+            let places = places.map(|place| {
+                let next = known.len();
+                *known.entry(place).or_insert(next)
+            });
+            numbers.push(places.collect());
         }
-        if node.sources().iter().any(|s| s.fact == Fact::MayCopy) {
-            found[index] = true;
-            pending.push(index);
-        }
+        Self { graph, numbers }
     }
-    while let Some(index) = pending.pop() {
-        for &caller in &callers[index] {
-            if !found[caller] {
-                found[caller] = true;
-                pending.push(caller);
+
+    fn reached(&self, from: NodeId) -> BTreeSet<usize> {
+        let nodes = self.graph.nodes();
+        let mut seen = vec![false; nodes.len()];
+        seen[from.index()] = true;
+        let mut pending = vec![from];
+        let mut found = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            found.extend(&self.numbers[id.index()]);
+            for edge in nodes[id.index()].edges() {
+                if !std::mem::replace(&mut seen[edge.callee.index()], true) {
+                    pending.push(edge.callee);
+                }
             }
         }
+        found
     }
-    found
 }
 
 // stop at the next reported body, including a callback back into the local crate

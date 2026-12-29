@@ -584,11 +584,15 @@ fn functions_in_closures_and_unnamed_constants_stay_apart() {
 }
 
 #[test]
-fn closures_in_unnamed_constants_belong_to_the_function_around_them() {
+fn closures_in_unnamed_constants_belong_to_the_code_around_them() {
     let report = facts(
         r#"
         static NAMED: fn() = || {};
         static INLINE: fn() = const { || {} };
+        type Shared = [(); { let _ = || {}; 0 }];
+        const Shared: fn() = const { || {} };
+        struct Holder([(); { let _ = || {}; 0 }]);
+        enum Flavor { Vanilla = { let _ = || {}; 0 } }
         fn a() {
             let run = || {
                 let run = const { const { || { std::time::Instant::now(); } } };
@@ -615,6 +619,11 @@ fn closures_in_unnamed_constants_belong_to_the_function_around_them() {
             ),
             (
                 "crate::INLINE",
+                vec![numbered(&[0], 0)],
+                GapReason::NotFollowed
+            ),
+            (
+                "crate::Shared",
                 vec![numbered(&[0], 0)],
                 GapReason::NotFollowed
             ),
@@ -669,6 +678,34 @@ fn a_generic_caller_adds_no_work_to_a_closure_that_returns_a_pointer() {
         let copies = body.key.path.as_str() == "crate::copy";
         assert_eq!(body.runs.is_empty() && !body.places.is_empty(), copies);
     }
+}
+
+#[test]
+fn a_generic_caller_lists_a_callback_of_a_helper_that_copies_itself() {
+    let report = facts(
+        "
+        type Copy = fn(&mut [u8; 4], &[u8; 4]);
+        fn extra(to: &mut [u8; 4], from: &[u8; 4]) {
+            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr(), 4) }
+        }
+        fn pointer(to: &mut [u8; 4], from: &[u8; 4]) -> Copy {
+            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr(), 4) }
+            extra
+        }
+        fn generic<T>(_: &T, to: &mut [u8; 4], from: &[u8; 4]) -> Copy { pointer(to, from) }
+        fn concrete(to: &mut [u8; 4], from: &[u8; 4]) -> Copy { pointer(to, from) }",
+        ExpansionLimits::DEFAULT,
+    );
+    let runs = |path| {
+        let runs = body(&report, path).runs.iter();
+        runs.map(|&i| report.bodies()[i].key.path.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs("crate::concrete"), ["crate::pointer"]);
+    assert_eq!(runs("crate::generic<T>"), ["crate::extra"]);
+    let places = &body(&report, "crate::generic<T>").places;
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].fact, PlaceFact::Copy {});
 }
 
 #[test]
