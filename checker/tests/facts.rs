@@ -6,7 +6,7 @@ use bloodlust_checker::{
     facts::{
         BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
         PlaceFact,
-        compare::{Bound, BuildField, Cause, Change, Metric, Side, compare},
+        compare::{Bound, BuildField, Cause, Change, GapChange, Metric, Side, compare},
         selection::{Fact, Outcome, Selection, SelectionError},
         suggest::{Clause, ConfirmationError, Omission, Proposal, Unavailable, suggest},
     },
@@ -446,7 +446,8 @@ fn a_gap_retains_its_reason_and_a_different_build_needs_a_new_judgment() {
     let before = report(vec![body("a", &[], &[])]);
     let key = &before.bodies()[0].key;
     let gap = Gap {
-        name: "crate::a".into(),
+        key: Some(key.clone()),
+        name: "a".into(),
         source: None,
         reason: GapReason::Async,
     };
@@ -647,7 +648,8 @@ fn only_definitions_are_selected_and_a_rename_is_never_automatic() {
         }
     );
     let gap = Gap {
-        name: "crate::a".into(),
+        key: Some(key.clone()),
+        name: "a".into(),
         source: None,
         reason: GapReason::ExpansionCap,
     };
@@ -931,4 +933,60 @@ fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() 
             ConfirmationError::Budget
         );
     }
+}
+
+#[test]
+fn gaps_match_instances_by_key_and_unkeyed_bodies_by_name() {
+    let mut instance = body("f", &[], &[]);
+    instance.key.closures = vec![2];
+    instance.key.arguments = vec!["u8".into()];
+    let key = &instance.key;
+    let reason = GapReason::ExpansionCap;
+    let gap = Gap {
+        name: "f".into(),
+        key: Some(key.clone()),
+        source: None,
+        reason,
+    };
+    assert!(matches!(
+        make(build(), vec![instance.clone()], vec![gap.clone()]),
+        Err(FactsError::Order(_))
+    ));
+    assert!(matches!(
+        make(build(), vec![], vec![gap.clone(), gap.clone()]),
+        Err(FactsError::Order(_))
+    ));
+    let empty = report(vec![]);
+    let analyzed = report(vec![instance.clone()]);
+    let unknown = make(build(), vec![], vec![gap.clone()]).unwrap();
+    for (a, b, expected) in [
+        (&analyzed, &unknown, Change::Gap(reason)),
+        (&unknown, &analyzed, Change::Resolved(reason)),
+        (
+            &empty,
+            &unknown,
+            Change::GapChanged(GapChange::Added(reason)),
+        ),
+        (
+            &unknown,
+            &empty,
+            Change::GapChanged(GapChange::Removed(reason)),
+        ),
+    ] {
+        assert_eq!(
+            compare(a, b).unwrap(),
+            BTreeMap::from([(Cause::Body(key), BTreeMap::from([(key, vec![expected])]))])
+        );
+    }
+    let unkeyed = make(build(), vec![], vec![Gap { key: None, ..gap }]).unwrap();
+    assert!(
+        compare(&empty, &unkeyed)
+            .unwrap()
+            .contains_key(&Cause::UnkeyedGap("f", GapChange::Added(reason)))
+    );
+    assert!(
+        compare(&unkeyed, &empty)
+            .unwrap()
+            .contains_key(&Cause::UnkeyedGap("f", GapChange::Removed(reason)))
+    );
 }

@@ -165,7 +165,7 @@ fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
         writeln!(
             out,
             "gap: {}{} ({})",
-            gap.name,
+            gap.key.as_ref().map_or_else(|| gap.name.clone(), name),
             describe_site(gap.source.as_ref()),
             wire_name(&gap.reason)
         )?;

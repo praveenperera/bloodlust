@@ -153,6 +153,8 @@ pub enum GapReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gap {
+    /// Identity of the body, absent only when its path cannot be represented
+    pub key: Option<BodyKey>,
     /// Name for a reader
     pub name: String,
     /// Position of its definition, or `None` in generated code without one
@@ -179,8 +181,7 @@ impl FactsReport {
     ///
     /// # Errors
     ///
-    /// Fails when the bodies are not sorted or repeat a key, or when one names a body that is not in
-    /// the list
+    /// Fails on repeated keys, unsorted bodies, missing edges or inconsistent evidence
     pub fn new(
         run_id: RunId,
         build: FactsBuild,
@@ -188,7 +189,7 @@ impl FactsReport {
         gaps: Vec<Gap>,
         assumptions: BTreeSet<Assumption>,
     ) -> Result<Self, FactsError> {
-        let may_copy = stored::verify(&bodies)?;
+        let may_copy = stored::verify(&bodies, &gaps)?;
 
         Ok(Self {
             run_id,

@@ -171,6 +171,17 @@ fn functions_closures_instances_and_gaps() {
 
 #[test]
 fn expansion_limits_leave_gaps() {
+    let dependency = facts(
+        "fn local() { outside::clock(); }",
+        ExpansionLimits {
+            instances: 2,
+            edges: 100,
+        },
+    );
+    assert!(dependency.gaps().is_empty());
+    assert!(body(&dependency, "crate::local").places.iter().any(|p|
+        matches!(p.fact, PlaceFact::Unknown { unknown } if unknown.reason == UnknownReason::ExpansionCap)));
+
     for limits in [
         ExpansionLimits {
             instances: 1,
@@ -187,7 +198,7 @@ fn expansion_limits_leave_gaps() {
             report
                 .gaps()
                 .iter()
-                .all(|g| g.reason == GapReason::ExpansionCap)
+                .all(|g| g.key.is_some() && g.reason == GapReason::ExpansionCap)
         );
         assert!(report.bodies().iter().all(|b| {
             b.inferred

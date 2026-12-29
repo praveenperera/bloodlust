@@ -21,6 +21,9 @@ pub enum FactsError {
     /// A key is repeated or out of order
     #[error("`{0}` is repeated or out of order")]
     Order(RootPath),
+    /// Two gaps without a key share a name
+    #[error("gap without a key named `{0}` occurs twice")]
+    DuplicateGap(String),
     /// A body runs one that the report does not have
     #[error("`{0}` runs a body that is not in the report")]
     MissingBody(RootPath),
@@ -62,12 +65,23 @@ fn supported(count: &Count, reachable: bool) -> bool {
     }
 }
 
-pub(super) fn verify(bodies: &[BodyFacts]) -> Result<Vec<bool>, FactsError> {
+pub(super) fn verify(bodies: &[BodyFacts], gaps: &[Gap]) -> Result<Vec<bool>, FactsError> {
     if let Some([_, body]) = bodies
         .array_windows::<2>()
         .find(|[first, second]| first.key >= second.key)
     {
         return Err(FactsError::Order(body.key.path.clone()));
+    }
+    let mut keys = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for gap in gaps {
+        if let Some(key) = &gap.key {
+            if !keys.insert(key) || bodies.binary_search_by(|body| body.key.cmp(key)).is_ok() {
+                return Err(FactsError::Order(key.path.clone()));
+            }
+        } else if !names.insert(&gap.name) {
+            return Err(FactsError::DuplicateGap(gap.name.clone()));
+        }
     }
     let mut callers = vec![Vec::new(); bodies.len()];
     let mut evidence = vec![BTreeSet::new(); bodies.len()];

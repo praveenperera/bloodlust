@@ -70,19 +70,18 @@ impl Walker<'_> {
             ..
         } = inventory;
 
-        // a limit in a dependency also has to leave a named gap
-        let mut stopped = HashSet::new();
-        for (index, node) in graph.nodes().iter().enumerate() {
-            if node.sources().iter().any(|source| matches!(source.fact, Fact::Unknown(u) if u.reason == UnknownReason::ExpansionCap)) {
-                stopped.insert(index);
+        entries.retain(|key, entry| {
+            if graph.nodes()[entry.id.index()].sources().iter().any(|source| matches!(source.fact, Fact::Unknown(u) if u.reason == UnknownReason::ExpansionCap)) {
                 gaps.push(Gap {
-                    name: node.label.clone(),
-                    source: None,
+                    key: Some(key.clone()),
+                    name: graph.nodes()[entry.id.index()].label.clone(),
+                    source: entry.source.clone(),
                     reason: GapReason::ExpansionCap,
                 });
+                return false;
             }
-        }
-        entries.retain(|_, entry| !stopped.contains(&entry.id.index()));
+            true
+        });
         let positions: HashMap<_, _> = entries
             .values()
             .enumerate()
@@ -140,13 +139,15 @@ impl Walker<'_> {
         let tcx = self.tcx;
         let source = self.location(tcx.def_span(id));
         let mut owner = id.to_def_id();
-        let gap = |reason| Gap {
+        let gap = |key, reason| Gap {
+            key,
             name: tcx.def_path_str(id),
             source: source.clone(),
             reason,
         };
         let mut closures = Vec::new();
-        if tcx.def_kind(id) == DefKind::Closure {
+        let closure = tcx.def_kind(id) == DefKind::Closure;
+        if closure {
             // the outer function or async closure already names its generated coroutine
             if matches!(
                 tcx.coroutine_kind(id),
@@ -157,10 +158,6 @@ impl Walker<'_> {
             ) {
                 return;
             }
-            if tcx.is_coroutine(owner) || tcx.type_of(id).skip_binder().is_coroutine_closure() {
-                inventory.gaps.push(gap(GapReason::Async));
-                return;
-            }
             while tcx.def_kind(owner) == DefKind::Closure {
                 closures.push(tcx.def_key(owner).disambiguated_data.disambiguator);
                 owner = tcx.parent(owner);
@@ -168,10 +165,22 @@ impl Walker<'_> {
             closures.reverse();
         }
         let Ok(path) = marker::root_path(tcx, owner.expect_local()) else {
-            inventory.gaps.push(gap(GapReason::UnsupportedForm));
+            inventory.gaps.push(gap(None, GapReason::UnsupportedForm));
             return;
         };
-        if closures.is_empty() {
+        let key = BodyKey {
+            path: path.clone(),
+            closures: closures.clone(),
+            arguments: vec![],
+        };
+        if closure
+            && (tcx.is_coroutine(id.to_def_id())
+                || tcx.type_of(id).skip_binder().is_coroutine_closure())
+        {
+            inventory.gaps.push(gap(Some(key), GapReason::Async));
+            return;
+        }
+        if !closure {
             let form = marker::root_form(tcx, id, AllocationPolicy::Unlimited);
             if matches!(form, marker::RootForm::Unsupported(_)) {
                 let reason = if tcx.asyncness(id).is_async() {
@@ -179,19 +188,14 @@ impl Walker<'_> {
                 } else {
                     GapReason::UnsupportedForm
                 };
-                inventory.gaps.push(gap(reason));
+                inventory.gaps.push(gap(Some(key), reason));
                 return;
             }
             if self.nodes.len() >= self.limits.instances {
-                inventory.gaps.push(gap(GapReason::ExpansionCap));
+                inventory.gaps.push(gap(Some(key), GapReason::ExpansionCap));
                 return;
             }
             let node = self.start(owner, &path, form).expect("supported function");
-            let key = BodyKey {
-                path: path.clone(),
-                closures: vec![],
-                arguments: vec![],
-            };
             inventory.entries.insert(
                 key,
                 Entry {
@@ -270,6 +274,7 @@ impl Walker<'_> {
                 && !reached.contains(&id)
             {
                 inventory.gaps.push(Gap {
+                    key: Some(definition.key(vec![])),
                     name: self.tcx.def_path_str(id),
                     source: definition.source.clone(),
                     reason: GapReason::UnusedClosure,

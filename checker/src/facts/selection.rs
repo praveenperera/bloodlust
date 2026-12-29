@@ -98,7 +98,12 @@ impl Fact {
                     }
             }
             Change::Gap(_) => true,
-            Change::Scope(..) | Change::New | Change::Gone | Change::Lost(_) => false,
+            Change::Scope(..)
+            | Change::Resolved(_)
+            | Change::GapChanged(..)
+            | Change::New
+            | Change::Gone
+            | Change::Lost(_) => false,
         }
     }
 }
@@ -237,6 +242,10 @@ impl<'a> Selection<'a> {
         let mut gone = BTreeSet::new();
         let mut advice = Differences::new();
         for (cause, affected) in changes {
+            if matches!(cause, Cause::UnkeyedGap(..)) {
+                advice.insert(cause, affected);
+                continue;
+            }
             for (key, differences) in affected {
                 let selected = self.selected.get(&key.path).filter(|_| key.is_definition());
                 for change in differences {

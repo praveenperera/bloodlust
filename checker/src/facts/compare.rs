@@ -131,6 +131,17 @@ impl Metric {
     }
 }
 
+/// Change between two reports in which neither gave this body facts
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GapChange {
+    /// New gap
+    Added(GapReason),
+    /// No longer present
+    Removed(GapReason),
+    /// Different reason, in baseline and current order
+    Reason(GapReason, GapReason),
+}
+
 /// Difference for a single body
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -140,6 +151,10 @@ pub enum Change<'a> {
     Gone,
     /// Still present without a judgment
     Gap(GapReason),
+    /// Previously without a judgment, now analyzed
+    Resolved(GapReason),
+    /// A gap appeared, disappeared or changed reason
+    GapChanged(GapChange),
     /// Newly reachable fact
     Added(PlaceFact),
     /// Previously reachable fact
@@ -164,6 +179,8 @@ pub enum Side {
 pub enum Cause<'a> {
     /// Body appeared, disappeared, became a gap or changed its caller boundary
     Body(&'a BodyKey),
+    /// An unrepresentable path has no affected key, so both states are recorded here
+    UnkeyedGap(&'a str, GapChange),
     /// Operation by its index in the body's own places
     Place(Side, &'a BodyKey, usize),
     /// Call from one body to another
@@ -193,6 +210,27 @@ fn index(report: &FactsReport) -> Index<'_> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Identity<'a> {
+    Key(&'a BodyKey),
+    Name(&'a str),
+}
+
+fn gaps(report: &FactsReport) -> BTreeMap<Identity<'_>, GapReason> {
+    report
+        .gaps()
+        .iter()
+        .map(|gap| {
+            (
+                gap.key
+                    .as_ref()
+                    .map_or(Identity::Name(&gap.name), Identity::Key),
+                gap.reason,
+            )
+        })
+        .collect()
+}
+
 /// Group changes by their nearest visible cause, ignoring moved lines and run identifiers
 ///
 /// # Errors
@@ -206,11 +244,8 @@ pub fn compare<'a>(
     let old = index(before);
     let new = index(after);
     let mut result = Differences::new();
-    let gaps: BTreeMap<_, _> = after
-        .gaps()
-        .iter()
-        .map(|g| (g.name.as_str(), g.reason))
-        .collect();
+    let old_gaps = gaps(before);
+    let new_gaps = gaps(after);
     for body in before.bodies() {
         let key = &body.key;
         let change = if let Some(&i) = new.get(key) {
@@ -219,9 +254,7 @@ pub fn compare<'a>(
                 continue;
             }
             Change::Scope(&body.scope, &current.scope)
-        } else if key.is_definition()
-            && let Some(&reason) = gaps.get(key.path.as_str())
-        {
+        } else if let Some(&reason) = new_gaps.get(&Identity::Key(key)) {
             Change::Gap(reason)
         } else {
             Change::Gone
@@ -232,10 +265,36 @@ pub fn compare<'a>(
             .insert(key, vec![change]);
     }
     for key in new.keys().filter(|key| !old.contains_key(*key)) {
+        let change = old_gaps
+            .get(&Identity::Key(key))
+            .copied()
+            .map_or(Change::New, Change::Resolved);
         result
             .entry(Cause::Body(key))
             .or_default()
-            .insert(key, vec![Change::New]);
+            .insert(key, vec![change]);
+    }
+    for &id in old_gaps.keys().chain(new_gaps.keys()) {
+        let a = old_gaps.get(&id).copied();
+        let b = new_gaps.get(&id).copied();
+        let change = match (a, b) {
+            (None, Some(b)) => GapChange::Added(b),
+            (Some(a), None) => GapChange::Removed(a),
+            (Some(a), Some(b)) if a != b => GapChange::Reason(a, b),
+            _ => continue,
+        };
+        match id {
+            Identity::Key(key) if old.contains_key(key) || new.contains_key(key) => {}
+            Identity::Key(key) => {
+                result
+                    .entry(Cause::Body(key))
+                    .or_default()
+                    .insert(key, vec![Change::GapChanged(change)]);
+            }
+            Identity::Name(name) => {
+                result.entry(Cause::UnkeyedGap(name, change)).or_default();
+            }
+        }
     }
     trace(Side::After, after, before, &old, &mut result);
     trace(Side::Before, before, after, &new, &mut result);
