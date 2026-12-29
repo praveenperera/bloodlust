@@ -14,6 +14,7 @@ use crate::{
         CheckStatus,
         config::{config, document, paths},
         output, read_expectation,
+        selection::Linked,
     },
     policy::{ExpectationFile, PackageName, Target},
 };
@@ -107,7 +108,7 @@ pub(in crate::command) fn enable(expect: PathBuf) -> Result<CheckStatus, Command
     conflicts(&root).map_err(settings)?;
     let reviewed = read_expectation(&expect, ExpectationFile::parse)?;
     let selection = Selection::automatic(&root, &reviewed);
-    let session = Session::open_for(&selection, None)?;
+    let session = Session::open_for(&selection, None, Linked::Normal)?;
     super::require_same(
         "target",
         super::describe_target(reviewed.target()),

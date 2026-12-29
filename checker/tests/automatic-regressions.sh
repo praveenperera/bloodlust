@@ -661,6 +661,48 @@ all|features)
     ;;
 esac
 case ${3:-all} in
+all|harness)
+    # the harness also links the development dependencies, and one of them can hand it a duty
+    cp Cargo.toml base
+    mkdir -p feeder/src
+    printf '[package]\nname="feeder"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nbloodlust={path="%s"}\n' "$repo" >feeder/Cargo.toml
+    cat >feeder/src/lib.rs <<'RS'
+pub struct Token(bloodlust::linear::Duty);
+impl Token { pub fn end(self) { self.0.fulfil() } }
+pub trait Sink { fn take<T>(&self, value: T, end: fn(T)); }
+pub fn feed(sink: &impl Sink) { sink.take(Token(bloodlust::linear::Duty::new()), Token::end) }
+RS
+    printf '\n[dev-dependencies]\nfeeder={path="feeder"}\n' >>Cargo.toml
+    harness_test() {
+        source_file ''
+        cat >>src/lib.rs <<RS
+#[cfg(test)]
+mod tests {
+    struct Eat;
+    impl feeder::Sink for Eat { fn take<T>(&self, value: T, end: fn(T)) { let _ = (value, end); } }
+    #[test]
+    fn feeds() { $1 }
+}
+RS
+    }
+    harness_test ''
+    cargo metadata --format-version 1 >/dev/null
+    cargo bloodlust enable
+    cargo check -q -p probe --profile test
+    harness_test 'feeder::feed(&Eat)'
+    cargo check -q -p probe
+    # the reviewed file follows nothing yet, so the followed type is the first difference
+    reject harness-followed BL304 cargo check -p probe --profile test
+    cp expect.json reviewed
+    jq '.must_finish = ["bloodlust::linear::Duty"]' reviewed >expect.json
+    reject harness-duty BL103 cargo check -p probe --profile test
+    mv reviewed expect.json
+    cargo bloodlust disable
+    mv base Cargo.toml
+    source_file ''
+    ;;
+esac
+case ${3:-all} in
 all|profiles)
     source_file '#[cfg(debug_assertions)] let _ = std::time::Instant::now();'
     printf '[build]\nprofile = "release"\n' >.cargo/config.toml

@@ -353,6 +353,81 @@ fn pointer(n: u64) -> u64 {
     unsafe { TARGET(n) ^ 1 }
 }
 
+type Compare = unsafe extern "C" fn(*const u8, *const u8, usize) -> i32;
+
+unsafe extern "C" {
+    fn memcmp(left: *const u8, right: *const u8, size: usize) -> i32;
+    static INSIDE_IMPORT: Compare;
+}
+
+// SAFETY: the name and the section belong to this program
+core::arch::global_asm!(
+    ".section .data.rel.ro.inside_import, \"aw\", @progbits",
+    ".p2align 3",
+    ".globl INSIDE_IMPORT",
+    "INSIDE_IMPORT: .quad memcmp + 4",
+    ".text",
+);
+
+/// Has the signature of the import beside it and starts a panic
+unsafe extern "C" fn compare_and_panic(_: *const u8, _: *const u8, size: usize) -> i32 {
+    let _ = panic::catch_unwind(|| assert!(size == 0, "local"));
+    0
+}
+
+static IMPORT_FIRST: [Compare; 2] = [memcmp, compare_and_panic];
+static IMPORT_SECOND: [Compare; 2] = [compare_and_panic, memcmp];
+
+/// Chooses a constant slot without a jump and calls what is in it
+fn call_one_of(usual: &'static Compare, other: &'static Compare, n: u64) -> u64 {
+    let bytes = [n as u8; 8];
+    let mut result = 0u64;
+    // SAFETY: both functions follow the ABI, and their pointers name one readable byte
+    unsafe {
+        asm!(
+            "cmp {n}, 3",
+            "cmove r8, {other}",
+            "call qword ptr [r8]",
+            n = in(reg) n,
+            inout("r8") std::ptr::from_ref(usual) => _,
+            other = in(reg) std::ptr::from_ref(other),
+            inout("rdi") bytes.as_ptr() => _,
+            inout("rsi") bytes.as_ptr() => _,
+            inout("rdx") 1usize => _,
+            inout("rax") result,
+            clobber_abi("C"),
+        );
+    }
+    result
+}
+
+/// Calls the C library or a function that panics, in both orders of their slots
+#[entry]
+#[inline(never)]
+fn import_first(n: u64) -> u64 {
+    call_one_of(&IMPORT_FIRST[0], &IMPORT_FIRST[1], n)
+}
+
+#[entry]
+#[inline(never)]
+fn import_second(n: u64) -> u64 {
+    call_one_of(&IMPORT_SECOND[1], &IMPORT_SECOND[0], n)
+}
+
+/// Would continue inside of a reviewed import, on a path that no input takes
+#[entry]
+#[inline(never)]
+fn import_with_offset(n: u64) -> u64 {
+    let stack: u64;
+    // SAFETY: this only reads the stack pointer, which is never zero
+    unsafe { asm!("mov {}, rsp", out(reg) stack, options(nomem, nostack, preserves_flags)) };
+    if stack != 0 {
+        return n;
+    }
+    // SAFETY: nothing gets here
+    unsafe { INSIDE_IMPORT(&0, &0, 1) as u64 }
+}
+
 /// A panic that is found although other code on the way is unknown
 #[entry]
 #[inline(never)]
@@ -553,7 +628,7 @@ fn kernel(n: u64) -> u64 {
 
 /// Runs one function, or prints the names of all without an argument
 fn main() {
-    const FUNCTIONS: [(&str, fn(u64) -> u64); 56] = [
+    const FUNCTIONS: [(&str, fn(u64) -> u64); 59] = [
         ("kernel", kernel),
         ("twice", twice),
         ("located", located),
@@ -602,6 +677,9 @@ fn main() {
         ("library_math_other", library_math_other),
         ("pointer", pointer),
         ("pointer_and_panic", pointer_and_panic),
+        ("import_first", import_first),
+        ("import_second", import_second),
+        ("import_with_offset", import_with_offset),
         ("stopped", stopped),
         ("illegal", illegal),
         ("breakpoint", breakpoint),

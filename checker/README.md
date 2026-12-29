@@ -15,6 +15,8 @@ RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --all-
 
 The command uses `cargo check`. A [private cache](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#dependency-cache) holds dependency builds and compiler query results for selected targets. Bloodlust analyzes each selected target every time. Use `--workspace` or repeat `-p`, `--lib` and `--bin` to check several targets in one build. Run `cargo build` separately for code generation and linking.
 
+That build judges no contract about the finished program. For stack limits and `no_panic`, run [`cargo bloodlust build`](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#build). The result holds for the file that it writes, and `cargo bloodlust verify` checks later that the file is still the same.
+
 With a reviewed `expect.json`, run `cargo bloodlust enable` to show violations and unknowns as compiler errors during `cargo check`. Run `cargo bloodlust disable` to remove the project setting.
 
 Automatic checks use Linux `/proc` to read the initial environment of the parent Cargo process. If access is restricted, use `cargo bloodlust check`. Put shared environment settings in the workspace root configuration so both builds see them. `cargo fix` skips automatic checks, and the next `cargo check` can then pass without a check. Prevent that with `cargo fix --config 'build.rustc-workspace-wrapper=""'`, or run `cargo bloodlust check` afterwards.

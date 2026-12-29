@@ -25,6 +25,7 @@ use super::{
     arguments::{DEFAULT_TIMEOUT, FeatureSelection, Packages, TargetSelector},
     describe_target, judge, read_expectation, require_same,
     run_directory::RunDirectory,
+    selection::Linked,
     summary,
     unit::UnitOptions,
 };
@@ -180,7 +181,12 @@ fn check(original: &mut Command, args: &[OsString]) -> Result<Option<CheckStatus
         .as_deref()
         .ok_or_else(|| settings("missing --out-dir"))?;
     selection.profile = dependencies::profile(output).map_err(settings)?;
-    let session = Session::open_for(&selection, Some(Path::new(original.get_program())))?;
+    let linked = if options.harness() {
+        Linked::Harness
+    } else {
+        Linked::Normal
+    };
+    let session = Session::open_for(&selection, Some(Path::new(original.get_program())), linked)?;
     if source.canonicalize().map_err(settings)?
         != session.plan.units[0]
             .cargo_target
