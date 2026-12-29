@@ -529,7 +529,7 @@ The driver and `facts --json` use the same object. `schema` is 1. `run_id` ident
 
 | Field | Meaning |
 |---|---|
-| `key` | A contract `path`, an array of nested closure numbers in `closures` from outermost to innermost, and printed type and constant `arguments`. Both arrays are empty for the definition as written. Function items, closures and coroutines in type arguments use definition paths, so moving a line does not rename them |
+| `key` | A contract `path`, an array of nested closure numbers in `closures` from outermost to innermost, and printed type and constant `arguments`. Both arrays are empty for the definition as written. Function items, closures and coroutines in type arguments use definition paths, so moving a line does not rename them. Both `check` and `facts` use these paths in count witnesses |
 | `source` | Definition position or `null` |
 | `scope`, `inferred` | The same generic caller operations, services, possible allocation, waiting, variation and unknowns as in a driver report |
 | `counts` | `allocations` and `copies` on all execution prefixes. Each `kind` is `finite` with `maximum`, `repeated` with `recursive` and `cycle`, `overflow`, or `unknown` with `reason` and `at` |
