@@ -2,6 +2,27 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## 0.6.0
+
+Limits on allocations cost nothing at run time. The checker enforces them, and a check of each call is now something you ask for.
+
+**Upgrade**
+
+- `no_alloc` and `budget(allocations = n)` no longer add a check to your program. Only `cargo bloodlust check` enforces them. To keep the check of each call, write `no_alloc(runtime)` or `budget(allocations = n, bytes = m, runtime)`
+- A limit on `bytes` needs `runtime`, because the checker does not know sizes. Without it, the contract does not compile
+- `prepare_thread` is now `prepare_counting`. The old name still works and gives a deprecation warning that explains the change. Contracts without `runtime` need neither this call nor the `Counting` allocator, so you can remove both if nothing else uses them
+- With an existing expectation file, `check` stops with `BL303` and names each contract that lost its run-time check. Run [`cargo bloodlust review`](docs/cli.md#review) to see the list, add `runtime` where you want the check back, and accept the rest
+- `budget(allocations = n)` can now fail the source check. The checker has to show the limit for every path, including unwinding. It reports a higher count as `BL111` and a count that it cannot limit as `BL201`, such as a request in a loop. Restructure the code or add `runtime`
+- Install the checker of the same version. Reports use schema 5 with rules version 11. Expectation files keep schema 2. Save new facts for [`--against`](docs/cli.md#compare-saved-facts), because reports from different rules cannot be compared
+
+**Changes**
+
+- The new code `BL111` lists the heap requests that go over the limit of a contract
+- Contracts without `runtime` leave the machine code identical. A test compares the assembly with and without them in dev and in release
+- `budget(allocations = n)` works on a `const fn`, in a library and in a `#![no_std]` crate, because it adds no code
+- `no_alloc` no longer keeps a path to a panic, so it can stand next to `no_panic` and `budget(stack = n)`. `no_alloc(static)` still works and means the same as `no_alloc`
+- [`facts --suggest`](docs/cli.md#choose-a-contract) suggests contracts without run-time checks
+
 ## 0.5.0
 
 Results for functions without a contract, contracts suggested from them, and a check that fails when a change loses a result you chose to keep.

@@ -11,7 +11,7 @@ Use one where a regression would hurt and is easy to miss in review.
 
 Skip it for glue, setup code, and functions whose whole job is I/O. A few contracts at the top of important call trees cover the helpers below them. Every contract needs a reviewed line in the expectation file, so don't annotate everything.
 
-Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. A runtime guard costs a little on every call, so put it on the function that handles a batch and not on a tiny helper that runs for each item.
+Settle the [algorithm and storage](performance.md) first. A contract keeps a design from getting worse, and can't make a slow one fast. Since 0.6.0, a contract adds no code unless it has `runtime`, a condition or `steps`. Those cost a little on every call, so put them on the function that handles a batch and not on a tiny helper that runs for each item.
 
 Each clause promises only what its row below says. `effects()` alone still allows shared state, atomics, locks and panics, so add `no_block`, `no_panic` or `deterministic` when you need them. No clause shows that a result is right for every input. [Test](testing.md) that.
 
@@ -21,9 +21,10 @@ Each clause promises only what its row below says. `effects()` alone still allow
 |---|---|---|---|
 | Check inputs and results in every build | `requires(n < 255), ensures(\|r\| r == n + 1)` | Panics on failure | Records both checks as `not-run` |
 | Only the named services are reachable | `effects(clock)`, or `effects()` for none | Checks the syntax only | Follows every call |
-| No heap request, guarded in every build | `effects(), no_alloc` | Panics after a call that made one | Fails when a request is possible |
-| No heap request, without any setup | `effects(), no_alloc(static)` | Checks the syntax only | Fails when a request is possible |
-| A bounded number or size of requests | `effects(), budget(allocations = 1, bytes = 4096)` | Panics after a call that went over | Reports a bound, and leaves the limit to the runtime |
+| No heap request | `effects(), no_alloc` | Checks the syntax only | Fails when a request is possible |
+| A bounded number of requests | `effects(), budget(allocations = 1)` | Checks the syntax only | Fails when a path can make more, or when it can't tell |
+| No heap request, also checked on each call | `effects(), no_alloc(runtime)` | Panics after a call that made one | Fails when a request is possible |
+| A bounded size, or a count that the checker can't limit | `effects(), budget(allocations = 1, bytes = 4096, runtime)` | Panics after a call that went over | Reports a bound, and leaves the limit to the runtime |
 | A bounded number of buffer copies | `effects(), budget(copies = 1)`, or `no_copy` for none | Checks the syntax only | Fails when a path can copy more |
 | No wait for a lock, a thread, a timer or I/O | `effects(), no_block` | Checks the syntax only | Fails when an operation may wait |
 | No listed source of variation, such as addresses or hash order | `effects(), deterministic` | Checks the syntax only | Fails when an operation may vary |
@@ -35,7 +36,9 @@ Each clause promises only what its row below says. `effects()` alone still allow
 
 Only contracts with just conditions can omit `effects(...)`. The services are `fs`, `net`, `stdio`, `clock`, `env`, and `process`. Leave out `no_alloc` and a heap `budget` when you make no claim about the heap. The checker then judges only the services, and notes possible allocation in its JSON file.
 
-Prefer zero when it's possible, because it's the only heap limit that the checker judges. Take `no_alloc(static)` only where the checker runs in CI, because nothing else enforces it. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+Prefer `no_alloc` when it's possible, then `budget(allocations = n)`. Run the checker in CI, because without `runtime` nothing else enforces them. Add `runtime` only for a size, for a count that the checker can't limit, such as a request in a loop, or where nobody runs the checker. Use `check` in tests, for measurements, and where the caller needs the value even though the call went over.
+
+Before 0.6.0, `no_alloc` and a heap `budget` always checked each call at run time, only `no_alloc(static)` did not, and `prepare_counting` was called `prepare_thread`. Read the version in `Cargo.lock` first.
 
 ## Conditions
 
@@ -45,7 +48,7 @@ With `requires` alone, a failure points to the contract. Add `#[track_caller]` t
 
 ## Copy and step limits
 
-Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. A higher bound leaves a positive heap limit to the runtime.
+Since 0.3.1, `no_copy` and `budget(copies = n)` need the checker. They cover all paths, including cleanup. A copy limit alone needs no allocator setup. A call to `to_vec` counts once even for a long slice. Cloning the elements can copy more buffers. The checker also reports a bound for heap requests when it can prove one. Since 0.6.0, `budget(allocations = n)` fails with `BL111` when a path can make more requests, and with `BL201` when the checker finds no bound. With `runtime`, a higher bound leaves the limit to the runtime.
 
 Since 0.3.1, collecting `a.iter().copied()`, `a.iter().cloned()` or `s.bytes()` counts once per destination collection, even through `take` or `rev`. For example, `unzip` into two vectors counts twice. A user iterator defines its own output, even if its `next` method forwards a `Copied` iterator. A loop with `push`, `s.chars().collect()`, `a.iter().map(|x| *x).collect()` and exchanging two slices with `swap_with_slice` do not count. Arrays are values. Cloning a `Box<[T; N]>` can allocate without a buffer copy. Check for copies inside each element too.
 
@@ -55,7 +58,7 @@ The checker does not look inside the global allocator. When a result lists `allo
 
 ## Code that must not wait
 
-Since 0.4.0, `budget(stack = n)` limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of plain `no_alloc`, so write `no_alloc(static)` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. With `ensures` or `#[track_caller]`, the larger bound of the direct call and the function pointer adapter counts. The adapter of a `dyn Fn` call belongs to the caller and can copy large arguments, so pass those by reference. A condition that can still panic leaves the bound unknown.
+Since 0.4.0, `budget(stack = n)` limits the bytes that a call uses with everything that it calls, in one executable on x86-64 Linux. It suits a thread with a small stack or a callback. Put it on the outermost function that has to fit, because the code of an inlined function belongs to its caller. The function cannot be generic or async. A path that can panic has no bound, and neither has the guard of `no_alloc(runtime)`, so leave out `runtime` and use `get` instead of an index. See [Checking](checking.md#stack-limits). Include `effects(...)` with a stack limit. The checks and the closure of `ensures` count toward it. With `ensures` or `#[track_caller]`, the larger bound of the direct call and the function pointer adapter counts. The adapter of a `dyn Fn` call belongs to the caller and can copy large arguments, so pass those by reference. A condition that can still panic leaves the bound unknown.
 
 Since 0.4.0, `no_panic` excludes panics and also needs `cargo bloodlust build`. It includes both `requires` and `ensures` if their panic paths remain. A pass means that no call in that executable starts a panic, not even one that is caught. It does not exclude an abort, an endless loop or running out of memory. Use `get`, `checked_div`, `try_reserve` and patterns instead of an index, `/`, `push` and `unwrap`. Sorting, formatting, locks and most trait objects don't pass. See [Checking](checking.md#no-panic).
 
@@ -84,21 +87,21 @@ A plain read uses the input, even when it reads atomic storage through `as_ptr` 
 
 ## Where it can go
 
-A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use `effects` and `no_alloc(static)`.
+A contract needs a safe, synchronous function or method with a body and the Rust ABI. Type, lifetime and const parameters and `impl Trait` arguments work. A `const fn` can use every clause that adds no code, such as `effects`, `no_alloc` and `budget(allocations = n)`.
 
-A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. The checker follows the possible library implementations of `to_vec`, `extend_from_slice`, slice comparisons, sorting and collecting from a slice. A `Copy` type can still have a hand-written `Clone`, so `to_vec` can give an unknown copy count. To copy elements directly, use `slice.iter().copied().collect::<Vec<_>>()`. For `to_string` on a generic `Display` or `collect` on an arbitrary iterator, a concrete caller can resolve an unknown.
+A generic contract checks the body with its declared bounds. Read the operations listed under `through its caller`. To check those implementations too, put a contract on a concrete caller. Use one as well for allocation limits, copy limits and `steps` when the caller's code runs inside, because their cost is unknown in the generic function. The checker follows the possible library implementations of `to_vec`, `extend_from_slice`, slice comparisons, sorting and collecting from a slice. A `Copy` type can still have a hand-written `Clone`, so `to_vec` can give an unknown copy count. To copy elements directly, use `slice.iter().copied().collect::<Vec<_>>()`. For `to_string` on a generic `Display` or `collect` on an arbitrary iterator, a concrete caller can resolve an unknown.
 
 ## Set up the allocator and threads
 
-Code with only `effects(...)`, `no_alloc(static)`, `linear` or `Scratch` needs no setup. `no_alloc`, a heap `budget`, and `check` need two things, or they stop before the body runs.
+Only `runtime` limits and `check` need a setup. Skip this section for everything else. They need two things, or they stop before the body runs.
 
 1. The final executable wraps its existing global allocator in `Counting`, once. Each test, example, and benchmark is an executable of its own
-2. Every thread that enters a budget calls `prepare_thread()` first
+2. Every thread that enters such a call uses `prepare_counting()` first
 
 ```rust
 use std::thread;
 
-use bloodlust::{Counting, contract, prepare_thread};
+use bloodlust::{Counting, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -109,7 +112,7 @@ struct Mixer {
 }
 
 impl Mixer {
-    #[contract(effects(), no_alloc)]
+    #[contract(effects(), no_alloc(runtime))]
     fn mix(&self, samples: &mut [i16]) {
         for sample in samples {
             *sample = sample.saturating_mul(self.gain);
@@ -118,7 +121,7 @@ impl Mixer {
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
+    prepare_counting().expect("Counting is the global allocator");
 
     let mixer = Mixer { gain: 2 };
     let (mut left, mut right) = ([1, 2, 3], [20_000, 5, 6]);
@@ -126,7 +129,7 @@ fn main() {
     thread::scope(|scope| {
         scope.spawn(|| {
             // a prepared parent does not prepare its children
-            prepare_thread().expect("Counting is the global allocator");
+            prepare_counting().expect("Counting is the global allocator");
             mixer.mix(&mut right);
         });
     });
@@ -134,27 +137,27 @@ fn main() {
 }
 ```
 
-- A test runner starts each test on its own thread, so call `prepare_thread()` in every test that enters a budget
+- A test runner starts each test on its own thread, so call `prepare_counting()` in every test that enters a `runtime` limit
 - Prepare the workers of a pool in its start hook, such as `start_handler` in Rayon or `on_thread_start` in Tokio
 - A budget sees only its own thread. Work handed to a pool isn't counted
 
-**In a library,** `no_alloc` and a heap `budget` reach your users: a call panics in every program that doesn't install `Counting`. Publish contracts with `effects(...)`, alone or with `no_alloc(static)`. They cost nothing at run time and need only `bloodlust = { version = "0.4", default-features = false, features = ["contract"] }`. For guards in your own tests, put `no_alloc` or `budget` behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc))]`, and turn that feature on in the check and in your tests.
+**In a library,** a `runtime` limit reaches your users: a call panics in every program that doesn't install `Counting`. Publish contracts without it. They cost nothing at run time and need only `bloodlust = { version = "0.6", default-features = false, features = ["contract"] }`. For guards in your own tests, put the `runtime` limit behind an optional feature with `#[cfg_attr(feature = "contracts", bloodlust::contract(effects(), no_alloc(runtime)))]`, and turn that feature on in the check and in your tests.
 
-**In an application,** `no_alloc` and a heap `budget` stay active in release builds. A call that breaks its limit panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, use `no_alloc(static)` and run the checker in CI.
+**In an application,** a `runtime` limit stays active in release builds. A call that breaks it panics in production, and `Counting` adds work to every heap request of the program. Say so when you add one. If a panic there is worse than the allocation, leave out `runtime` and run the checker in CI.
 
 | Message | Cause |
 |---|---|
-| `this thread is not prepared` | The thread didn't call `prepare_thread()` |
+| `this thread is not prepared` | The thread didn't call `prepare_counting()` |
 | `the probe allocation was not observed` | This executable has no `Counting` allocator, wraps it twice, or has two versions of `bloodlust`. See `cargo tree -d` |
 
 ## Measure, then choose a limit
 
-Never guess a budget. Run the real function through `check` with the largest input that it accepts, in the profile you ship. First remove requests that aren't needed, then take the limit from a bound that the input can't exceed, such as a type that refuses more.
+For a number of requests, read the bound that `cargo bloodlust check` or [`facts`](checking.md) prints, and take the lowest limit that you mean to keep. For a size, never guess. Run the real function through `check` with the largest input that it accepts, in the profile you ship. First remove requests that aren't needed, then take the limit from a bound that the input can't exceed, such as a type that refuses more.
 
 ```rust
 use std::{alloc::System, fmt::Write};
 
-use bloodlust::{Counting, Limits, Run, Usage, check, contract, prepare_thread};
+use bloodlust::{Counting, Limits, Run, Usage, check, contract, prepare_counting};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
@@ -182,7 +185,7 @@ fn render_growing(table: &Table<'_>) -> String {
 }
 
 /// Reserves once, and takes its budget from the bounds of a table: 64 rows of 32 bytes
-#[contract(effects(), budget(allocations = 1, bytes = 2048))]
+#[contract(effects(), budget(allocations = 1, bytes = 2048, runtime))]
 fn render(table: &Table<'_>) -> String {
     let mut out = String::with_capacity(table.0.len() * MAX_ROW_BYTES);
     write_rows(&mut out, table);
@@ -205,7 +208,7 @@ fn measure<T>(body: impl FnOnce() -> T) -> Usage {
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
+    prepare_counting().expect("Counting is the global allocator");
 
     let rows = [("twenty-characters-ab", u32::MAX); MAX_ROWS + 1];
     assert!(Table::new(&rows).is_none());
@@ -227,23 +230,23 @@ render: 1 request, 2048 bytes
 
 Each `alloc` and `realloc` is one request, and a `realloc` adds its whole new size. Freeing gives nothing back, so this isn't peak memory. Destructors of parameters run after the count has ended, but the checker still judges them.
 
-Keep a test that goes over the limit, so you know that the budget works.
+Keep a test that goes over a `runtime` limit, so you know that it works.
 
 ```rust,should_panic
 use std::alloc::System;
 
-use bloodlust::{Counting, contract, prepare_thread};
+use bloodlust::{Counting, contract, prepare_counting};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
 
-#[contract(effects(), budget(allocations = 1, bytes = 4096))]
+#[contract(effects(), budget(allocations = 1, bytes = 4096, runtime))]
 fn copy_frame(frame: &[u8]) -> Vec<u8> {
     frame.to_vec()
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
+    prepare_counting().expect("Counting is the global allocator");
     assert_eq!(copy_frame(&[7; 4096]).len(), 4096);
     copy_frame(&[7; 6000]);
 }

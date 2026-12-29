@@ -23,4 +23,4 @@ Design for the whole workload. Place contracts where a regression would hurt. Pr
 - [Checking](references/checking.md) to inspect facts and protect them in CI. Suggestions need an owner's decision.
 - [Testing](references/testing.md) for tests and proofs
 
-Runtime budgets cover measured calls. A pass covers one build. Unknown never passes. Fix code before changing contracts.
+Runtime limits cover measured calls and need the word `runtime`. A pass covers one build. Unknown never passes. Fix code before changing contracts.

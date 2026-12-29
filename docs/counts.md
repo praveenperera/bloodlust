@@ -4,7 +4,7 @@ The checker reports two upper bounds on heap requests in the checked build. A fi
 
 A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
 
-- **On return** counts work up to a normal return. A caller can rely on a callee's runtime limit for the part of the call inside its guard. If the callee exceeds the limit, its guard panics. The callee's own report shows what its body could do before this check.
+- **On return** counts work up to a normal return. A caller can rely on a callee's `runtime` limit for the part of the call inside its guard. If the callee exceeds the limit, its guard panics. The callee's own report shows what its body could do before this check.
 - **All prefixes** includes work before a panic, during cleanup and in calls that never finish. A guard that checks only on return cannot reduce this number.
 
 A parameter's destructor runs outside the guard. It counts on both paths where it can run. The checker uses a guard only when it sees the runtime entry with a constant limit and can isolate the guarded region. A direct request to `System` bypasses the global meter, so it prevents this reduction. The meter itself, panic machinery and panic hooks are outside these counts. So is the work inside the global allocator.
@@ -13,11 +13,19 @@ The [input and result checks](rules-and-limits.md#conditions) run inside a heap 
 
 The checker adds sequential requests and takes the largest alternative at a branch. Each possible growth counts even when the capacity is sufficient. For example, reserving 128 bytes for a string and appending two short strings normally costs one request. The upper bound is three. The checker makes no claim about the number of bytes.
 
-A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The text gives each loop or recursion a number, shows the counted place and adds a second position when there is one. For a loop, this is its earliest position in the same file. For recursion, it is the next position on the path, which can be in another file. Counts with the same explanation share a number. Use `--json result.json` for the full cycle in each repeated count. Missing code and arithmetic overflow also give no number. A positive runtime limit still applies in each case. A bound above it is a note. The static zero-allocation rule still rejects any possible request.
+A loop or recursive call that can repeat a request gives no numeric bound, even with a fixed trip count. The text gives each loop or recursion a number, shows the counted place and adds a second position when there is one. For a loop, this is its earliest position in the same file. For recursion, it is the next position on the path, which can be in another file. Counts with the same explanation share a number. Use `--json result.json` for the full cycle in each repeated count. Missing code and arithmetic overflow also give no number. A positive `runtime` limit still applies in each case, and a bound above it is a note. The static zero-allocation rule still rejects any possible request.
+
+## Limit heap requests
+
+`#[contract(effects(), budget(allocations = 2))]` allows at most two heap requests on any path, including a panic. `no_alloc` means none. Only the checker enforces these limits, and [the program has no extra code](../README.md#what-runs-in-your-program). A bound above the limit or a cycle that can repeat a request fails with `BL111`. A call that the checker cannot follow fails with `BL201`.
+
+The limit applies to the number under **all prefixes**. Suggested contracts use the same number. When a function needs a loop of requests or a [caller's implementation](#generic-calls), the checker has no bound to offer. Move the allocation out of the loop, reserve the space first in the caller, or write `budget(allocations = n, runtime)` and let a guard count.
+
+`runtime` changes what the checker does with a limit above zero. The guard then decides, and a bound over the limit is only a note.
 
 ## Generic calls
 
-Counts and step coverage include the work of the caller's implementations. A generic function can prove a limit when it only borrows a parameter. If it calls a method selected by the caller, the method can run a callback any number of times. A caller-selected destructor can also do unknown work. The checker reports `handed-over` at the call or drop. Copy limits and `steps` then fail. A positive heap limit still applies at run time.
+Counts and step coverage include the work of the caller's implementations. A generic function can prove a limit when it only borrows a parameter. If it calls a method selected by the caller, the method can run a callback any number of times. A caller-selected destructor can also do unknown work. The checker reports `handed-over` at the call or drop. Limits on heap requests and copies and `steps` then fail. A limit with `runtime` still applies at run time.
 
 When the standard library chooses between implementations, the checker takes the largest count across the possible paths. For example, `slice.to_vec()` can call a hand-written `Clone::clone` even with `T: Copy`. The generic copy count is unknown. For `slice.iter().copied().collect::<Vec<_>>()`, the iterator copies the elements directly and the checker counts one buffer copy.
 

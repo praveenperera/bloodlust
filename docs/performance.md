@@ -2,10 +2,12 @@
 
 The original studies compare Bloodlust with plain Rust. The follow-up tests compare two versions of Bloodlust. All runs used the same machine on December 26 or 27, 2026.
 
+**Every guard in this document is a run-time check that you ask for with `runtime`.** The tests ran before 0.6.0, when each `no_alloc` and `budget(...)` had one. Their `no_alloc` is `no_alloc(runtime)` today, `budget(...)` is `budget(..., runtime)`, and `prepare_thread` is `prepare_counting`. Without `runtime`, both add nothing to the program, like `effects()`.
+
 - **A call to an empty function takes about 11 ns with a guard and 17 ns with two,** and less than 1 ns without one. On a function that takes 2 µs, that is too small to separate from noise. A copy of a few hundred bytes took 32 ns with a guard and 17 ns without. In 0.3.1, an empty guard took 14 ns, two took 28 ns and the guarded copy took 38 ns ([paired guard tests](#guards-and-checks)).
 - **A guard can also move the code behind it.** In the ordinary release build, a hot loop in the same function as its guard ran 48% slower in two of three guarded programs. The loop had landed on a slow address. The same loop is just as slow there without a guard.
 - **The `Counting` wrapper costs too little to measure when nothing is counted.** With one or four threads, the difference from plain copies was within noise, and the intervals allow at most 0.9 ns per allocation. In 0.3.1 it cost about 3 ns with four threads ([copy test](#allocation-accounting-after-031)).
-- **`effects()` alone costs nothing at run time.** It adds no guard.
+- **`effects()`, `no_alloc` and a limit on allocations cost nothing at run time** unless you add `runtime`. A test compiles the same functions with and without them, in dev and in release, and requires identical assembly.
 - **The scoped protocol of `linear::run` adds no cost.**
 - **One tick per byte added 0.132 ns per byte in the ordinary release build** of the [word scan](#work-budgets). A single tick per word was too small to separate from noise.
 - **Lists in `Scratch` cost about as much as lists on the heap.** For real cache keys, new lists take about 3% longer than new lists on the heap. Lists that are kept and used again take about 1% longer than the same lists on the heap. A program that only fills one list with `try_push` takes 1.7 times as long as with `push` on the heap. [Lists in fixed storage](#lists-in-fixed-storage) has the details.

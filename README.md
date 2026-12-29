@@ -273,14 +273,14 @@ pass crate::copy_frame
   allocation requests on return: at most 1
   logical copies on return: at most 1
   relocations on return: at most 0
-  proven: at most 1 heap request, 4 allowed
   allocation requests including unwind and unfinished calls: at most 1
   logical copies on all paths (independent of machine traffic): at most 1
   relocations on all paths: at most 0
+  proven: within 1 heap request
+  proven: within 1 logical copy
   copies slice via alloc::slice::[]::to_vec
-    frame_demo::copy_frame at frame-demo/src/main.rs:30:5
-  note: only the runtime checks the byte limit
-assumes: panic-machinery, process-termination, allocator-internals, meter-instrumentation
+    frame_demo::copy_frame at frame-demo/src/main.rs:26:5
+assumes: panic-machinery, process-termination, allocator-internals
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, all 3 contracts hold
 ```

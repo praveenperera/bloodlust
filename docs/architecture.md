@@ -32,7 +32,7 @@ The wrapper compares the source path with the selected Cargo target. It follows 
 `bloodlust` exports exactly these names. [`tests/public_api.rs`](../tests/public_api.rs) holds the signatures in place.
 
 - `contract`
-- `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_thread`
+- `Counting`, `Excess`, `IncompleteReason`, `Limits`, `Run`, `SetupError`, `Usage`, `check`, `prepare_counting`
 - `CollectResult`, `Rejected`, `Scratch`, `ScratchFull`, `ScratchVecExt`
 - `Steps`, `StepsExhausted`
 - `linear::{Abort, Closed, Open, Outcome, Resource, run}`
@@ -53,7 +53,7 @@ The wrapper compares the source path with the selected Cargo target. It follows 
 
 A new capability gets its own feature, which is on by default. `just features` fails when the default is not everything.
 
-For plain `no_alloc` and allocation or byte limits, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
+For a limit with `runtime`, `bloodlust-macros` always writes a call of `__private::guard!`. With `budget`, that macro opens the window. Without it, it is a compile error at the clause that names the missing feature. The library that answers is the one that the program calls, also when Cargo builds it a second time with other features for a build script. A new clause that needs a feature follows the same pattern.
 
 [`tests/features.rs`](../tests/features.rs) builds each case. During a check, a missing feature is the same compile error, so the command ends with status 2 and judges nothing.
 
@@ -63,7 +63,7 @@ For [conditions](rules-and-limits.md#conditions), the macro parses each expressi
 
 The emitted code binds each scalar to a primitive type from a local import of the standard library. A user type with the same spelling fails that assignment before it can supply an operator. Conversions name both primitive types and the standard `From` trait. Slice lengths use the slice type directly. Tag checks match standard variants by value. Checked integer operations leave the whole expression with `false` on failure. The optional input helper uses the same generated expression. No guard gives the compiler an unchecked assumption.
 
-A contract with a run-time budget expands to this shape. A contract with only `effects(...)` or with `no_alloc(static)` gets only the first, disabled statement. The compiler removes it and leaves the original body. Neither form needs a path to the runtime, so both work through a re-export of the attribute.
+A contract with a `runtime` limit expands to this shape. Any other contract without conditions gets only the first, disabled statement. The compiler removes it and leaves the original body. Such a contract needs no path to the runtime, so it works through a re-export of the attribute. [`tests/static_contracts.rs`](../tests/static_contracts.rs) compiles one program with and without these contracts and requires identical assembly, with and without optimization.
 
 ```rust,ignore
 fn draw(/* unchanged */) -> Output {
@@ -83,10 +83,10 @@ fn draw(/* unchanged */) -> Output {
 
 | Clause | `Limits` |
 |---|---|
-| `no_alloc` | `Limits::NONE` |
-| `budget(allocations = n)` | `Limits::requests(n)` |
-| `budget(bytes = b)` | `Limits::bytes(b)` |
-| `budget(allocations = n, bytes = b)` | `Limits::both(n, b)` |
+| `no_alloc(runtime)` | `Limits::NONE` |
+| `budget(allocations = n, runtime)` | `Limits::requests(n)` |
+| `budget(bytes = b, runtime)` | `Limits::bytes(b)` |
+| `budget(allocations = n, bytes = b, runtime)` | `Limits::both(n, b)` |
 
 - The first statement tells a second contract that the function already has one. Attributes are expanded one after the other, and a macro cannot resolve the name under which another one was imported. The compiler removes the statement before it resolves names, runs lints or generates code, and it declares no name.
 - Both names use mixed-site hygiene, so the body cannot see them. The guard has a real name, because `_` would drop it at once.
@@ -125,7 +125,7 @@ Unprepared -> Probing -> Ready -> Measuring -> Ready
      +-- failed -+
 ```
 
-- `prepare_thread` sends one request of an unusual size through the global allocator. The thread is ready only when this copy of the crate saw exactly that request, exactly once. A missing wrapper, a second wrapper and another copy of the crate all fail.
+- `prepare_counting` sends one request of an unusual size through the global allocator. The thread is ready only when this copy of the crate saw exactly that request, exactly once. A missing wrapper, a second wrapper and another copy of the crate all fail.
 - The outermost scope starts at zero. An inner scope takes a snapshot, so a request is stored once and counts for every enclosing scope.
 - An overflow, a lost thread local or a scope that closes out of order replaces the totals with a reason. The reason stays until the outermost scope closes, and nothing can compare it with a limit.
 - `check` returns the value of the body in every case. The guard of a contract panics instead.
@@ -187,6 +187,7 @@ service = "fs" | "net" | "stdio" | "clock" | "env" | "process"
 alloc   = 'alloc = "unlimited"'
         | 'alloc = "none"'
         | 'alloc = "none-static-only"'
+        | 'alloc = "limited-static-only", allocations = ' u64
         | 'alloc = "limited"' [ ", allocations = " u64 ] [ ", bytes = " u64 ]
 clauses = "clauses(" [ clause { ", " clause } ] ")"
 clause  = "copies = " u64 | "steps" | "no_block" | "deterministic"
@@ -201,6 +202,7 @@ u64     = unsuffixed decimal integer literal
 #[bloodlust_check::v2(schema = 2, effects(clock), alloc = "unlimited", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none", clauses())]
 #[bloodlust_check::v2(schema = 2, effects(), alloc = "none-static-only", clauses())]
+#[bloodlust_check::v2(schema = 2, effects(), alloc = "limited-static-only", allocations = 1, clauses(copies = 1))]
 #[bloodlust_check::v2(schema = 2, effects(fs, env), alloc = "limited", allocations = 4, bytes = 4096, clauses(copies = 1, steps))]
 ```
 
@@ -212,9 +214,9 @@ The macro writes fields in this order, services in the order of the `service` ru
 |---|---|
 | A second marker on one item, a repeated, missing or unknown field or clause, a suffixed or out-of-range number | Driver, while reading the attribute into `MarkerRecord` |
 | Another schema, an unknown or repeated service, an unknown `alloc` kind | `Contract::try_from(MarkerRecord)` |
-| Any kind except `limited` with a heap limit, `limited` without one | `Contract::try_from(MarkerRecord)` |
+| A heap limit on `none`, `none-static-only` or `unlimited`, bytes on `limited-static-only`, a limited kind without a limit | `Contract::try_from(MarkerRecord)` |
 
-A rejected marker is a protocol failure with exit status 2, never an absent contract. `budget(allocations = 0, bytes = 0)` stays `limited`. It enforces the same as `no_alloc`, but counts as a different declaration.
+A rejected marker is a protocol failure with exit status 2, never an absent contract. `none` and `limited` have a guard in the program, and the kinds with `static-only` have none. `budget(allocations = 0, bytes = 0, runtime)` stays `limited`. It enforces the same as `no_alloc(runtime)`, but counts as a different declaration.
 
 Each selected target has its own contract roots. Dependencies outside the selection compile without markers. The checker follows their contracted functions like any other call.
 
@@ -349,7 +351,7 @@ The places to change are the operations with that fact in reachable local functi
 
 After `graph::analyze` judges the full graph, `graph::explain` searches again without cleanup edges or paths through functions marked `#[cold]`. A call to a reviewed leaf remains eligible because it is the operation itself. A path from this search can replace the original only for the same fact and the same compiler place number. Unpositioned places keep their original paths. The preference is outside the proof of propagation.
 
-`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding. `Fact::MayCopy` and `Fact::NewBudget` give the places for `BL104` and `BL106`, and only contracts that limit them search for these. See [counts and step coverage](#counts-and-step-coverage).
+`Fact::MayExhaust` marks a call that ends the program when an allocator has no storage left. It is searched in the same way, but reported as `exhaustion` instead of a finding. `Fact::MayAllocate`, `Fact::MayCopy` and `Fact::NewBudget` give the places for `BL111`, `BL104` and `BL106`, and only contracts that limit them search for these. See [counts and step coverage](#counts-and-step-coverage).
 
 [`checker/tests/graph_analysis.rs`](../checker/tests/graph_analysis.rs) compares verdicts and paths with a second, independent implementation.
 
@@ -385,6 +387,7 @@ The report keeps the counts for `returns` and `prefixes` in `bounds`, with `step
 | `BL108` | A root with `deterministic` can reach a listed source of variation | 1 |
 | `BL109` | The bound in the executable is larger than the stack limit | 1 |
 | `BL110` | A path in the executable leads from a function with `no_panic` to the start of a panic | 1 |
+| `BL111` | The number of heap requests exceeds a limit without `runtime`, repeats or overflows | 1 |
 | `BL201` | A relevant call or fact is unresolved | 1 |
 | `BL202` | A relevant form is unsupported | 1 |
 | `BL301` | An expected root was not found | 2 |
@@ -408,7 +411,7 @@ Conditions have a kind of `requires` or `ensures` and a `text` field. The macro 
 
 [`clock-control`](../fixtures/clock-control/expect.json) shows generic paths. A containing function, constant or static contributes a segment such as `{fn clock}`, `{const X}` or `{static Y}`. A closure or an unnamed constant in between contributes `{closure#0}` or `{constant#0}`. A compiler number goes inside the braces, as in `{fn clock#1}`. A module or trait keeps its name. The final name includes its own type and const parameters in order, such as `borrowed<C, const N>`. An anonymous argument has a parameter index such as `impl#0`. Lifetimes are erased. An implementation contributes its compiler number and target, for example `{impl#1 <dispatch::Offset<C, N> as Clock>}`. A closing brace inside the target is escaped as `%7D`. Reordering implementations can change their numbers. Review the new paths with `inventory`.
 
-`allocation` is `{"kind": "unlimited"}`, `{"kind": "none"}` for plain `no_alloc`, `{"kind": "none-static-only"}` for `no_alloc(static)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both. The checker compares the full declaration so removing a run-time guard requires review.
+`allocation` is `{"kind": "unlimited"}`, `{"kind": "none-static-only"}` for `no_alloc`, `{"kind": "limited-static-only"}` with `allocations` for `budget(allocations = n)`, `{"kind": "none"}` for `no_alloc(runtime)`, or `{"kind": "limited"}` with `allocations`, `bytes`, or both for a budget with `runtime`. The checker compares the full declaration so removing a guard requires review.
 
 ### Command and driver handshake
 
@@ -483,7 +486,7 @@ The request file contains a `DriverRequest` or an array of requests with a commo
 
 ```json
 {
-  "schema": 4,
+  "schema": 5,
   "run_id": "5f0c2a9e",
   "report_path": "/run/directory/report.json",
   "package": "frame-demo",
@@ -542,7 +545,7 @@ A call into a dependency owns the facts found there. A callback into a local bod
 
 `gaps` lists `key`, display `name`, nullable `source` and `reason` (`async`, `not-followed`, `expansion-cap` or `unsupported-form`). Only a gap whose path cannot be expressed has a null key. Each key occurs once across both arrays. On reading a report, the checker verifies this rule, the order and indices, agreement of summaries with reachable places and the presence of evidence for positive counts.
 
-### Driver report, schema 4
+### Driver report, schema 5
 
 [`checker/tests/golden/driver-report-v5.json`](../checker/tests/golden/driver-report-v5.json) is the reference.
 
@@ -552,7 +555,7 @@ A call into a dependency owns the facts found there. A callback into a local bod
 | `run_id`, `package`, `target`, `host`, `profile` | Copied from the request |
 | `compiler_commit`, `features` | Observed by the driver |
 | `roots[]` | `path`, `declared`, `checks`, `scope`, `inferred`, `rule_hits`, `findings`, `exhaustion`, `bounds`, `verdict` |
-| `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. The run-time budget includes them when they run inside the guard |
+| `roots[].scope` | `{"kind":"concrete"}` or `{"kind":"generic","through_caller":[{"call":"<C as Clock>::tick"},{"drop":"C"}]}`. The latter lists the distinct operations excluded from the static service and zero-allocation checks. Counts and step coverage include them. A `runtime` limit includes them when they run inside the guard |
 | `roots[].checks[]` | `clause`, `evidence` and `outcome` for each request of the contract. See [Result file](cli.md#result-file) |
 | `roots[].findings[]` | `code` and `violation`, with `sources`, `omitted` and `witnesses` for services, allocation, waiting, variation, a copy limit, a cycle that skips the charge and a new budget. Gaps in counts and step coverage have only `paths` |
 | `roots[].exhaustion` | `null`, or the `sources`, `omitted` and `witnesses` of calls that end the program when storage runs out. It has no influence on the verdict |

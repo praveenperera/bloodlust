@@ -36,15 +36,9 @@ To keep known facts in CI, add `--require keep.json`. For example, use `{"schema
 This is the whole `src/main.rs` of a package called `demo`.
 
 ```rust
-use std::{
-    alloc::System,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use bloodlust::{Counting, contract, prepare_thread};
-
-#[global_allocator]
-static HEAP: Counting<System> = Counting::new(System);
+use bloodlust::contract;
 
 /// Dims a frame to black within one second
 #[contract(effects(), no_alloc)]
@@ -61,8 +55,6 @@ fn brightness(started: Instant, now: Instant) -> u8 {
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
-
     let started = Instant::now();
     let mut pixels = [9, 255];
     fade(started, started + Duration::from_millis(500), &mut pixels);
@@ -83,14 +75,14 @@ cargo bloodlust inventory --manifest-path Cargo.toml -p demo --bin demo --releas
   "target": {"kind": "bin", "name": "demo"},
   "features": [],
   "roots": [
-    {"path": "crate::fade", "effects": [], "allocation": {"kind": "none"}, "clauses": []}
+    {"path": "crate::fade", "effects": [], "allocation": {"kind": "none-static-only"}, "clauses": []}
   ]
 }
 ```
 
 The path of a contract includes its modules, as in `crate::video::fade`.
 
-The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. After a change to a contract, run `cargo bloodlust review` with the selection options and `--expect expect.json`. It shows each difference and leaves the file alone. Add `--accept` only after someone has read that difference, because it approves whatever the code says now. Never use it to make a check pass. `inventory --out` never replaces a file. `no_alloc(static)` has the kind `none-static-only`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
+The file says what the source declares, including contracts that fail. Read each line, ask whether the function should be allowed exactly that, and commit the file. After a change to a contract, run `cargo bloodlust review` with the selection options and `--expect expect.json`. It shows each difference and leaves the file alone. Add `--accept` only after someone has read that difference, because it approves whatever the code says now. Never use it to make a check pass. `inventory --out` never replaces a file. `no_alloc` has the kind `none-static-only`, and `no_alloc(runtime)` has `none`. A limit on requests has `limited-static-only`, or `limited` with `runtime`. `check` compares the values and ignores the layout, so don't compare the file with the output of `inventory` as text.
 
 The result goes to standard error, after Cargo's progress, and to the JSON file if you give `--json`. Since 0.3.1 the checker also prints the six count lines shown below. Earlier versions omit them.
 
@@ -109,14 +101,14 @@ pass crate::fade
   allocation requests including unwind and unfinished calls: at most 0
   logical copies on all paths (independent of machine traffic): at most 0
   relocations on all paths: at most 0
-assumes: panic-machinery, meter-instrumentation
+assumes: panic-machinery
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: pass, 1 contract holds
 ```
 
 In this build, no path from `fade` reaches a service or a heap request under the listed assumptions. This says nothing about other builds, correct output or freedom from panics.
 
-Since 0.3.1 the first three counts cover normal returns. The next three include unwinding and unfinished calls. A logical copy duplicates a buffer and leaves the source usable. A relocation moves its contents. Neither count measures machine instructions. If the checker cannot prove a positive request limit, the runtime still checks it. Only the runtime checks byte limits.
+Since 0.3.1 the first three counts cover normal returns. The next three include unwinding and unfinished calls. A logical copy duplicates a buffer and leaves the source usable. A relocation moves its contents. Neither count measures machine instructions. Since 0.6.0, `budget(allocations = n)` needs a bound within the limit on every path. With `runtime`, a higher or missing bound passes and the running program checks the limit. Only the running program checks byte limits.
 
 Run `cargo build` as well. The command runs `cargo check`, so a pass doesn't mean that the program links. It also misses errors that only appear during code generation, such as a failed constant assertion in a generic function that no contract reaches.
 
@@ -133,7 +125,7 @@ Let the helper read the clock itself.
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -20,3 +20,3 @@
+@@ -14,3 +14,3 @@
  fn brightness(started: Instant, now: Instant) -> u8 {
 -    let elapsed = now.duration_since(started).as_millis();
 +    let elapsed = now.max(Instant::now()).duration_since(started).as_millis();
@@ -146,7 +138,7 @@ Stable Rust still builds and runs the program. The check exits with 1.
 bloodlust: package `demo`, bin `demo`, release profile, features []
 FAIL crate::fade
   BL101: can use the undeclared service `clock`, in 1 place
-    calls std::time::Instant::now at src/main.rs:21:27
+    calls std::time::Instant::now at src/main.rs:15:27
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
   allocation requests on return: at most 0
   logical copies on return: at most 0
@@ -154,7 +146,7 @@ FAIL crate::fade
   allocation requests including unwind and unfinished calls: at most 0
   logical copies on all paths (independent of machine traffic): at most 0
   relocations on all paths: at most 0
-assumes: panic-machinery, meter-instrumentation
+assumes: panic-machinery
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 1 of 1 contract violated, 0 could not be decided
 ```
@@ -181,7 +173,7 @@ Since 0.3.1, `BL104` means the checker could not fit all logical copies inside t
 
 A bound for one call cannot show whether you can reuse a buffer across calls. Use a heap profile to find repeated allocations. Put a contract on the inner loop.
 
-Since 0.4.0, `findings` in the JSON result has every reason for a failure. Before 0.4.0, `BL104` to `BL106` are in `bound_findings`. `checks` has one outcome for each request of the contract. `not-run` marks a run-time budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
+Since 0.4.0, `findings` in the JSON result has every reason for a failure. Before 0.4.0, `BL104` to `BL106` are in `bound_findings`. Since 0.6.0, `BL111` means that a path can make more heap requests than `budget(allocations = n)` allows. It lists the places in your code. Remove a request, or reserve once. `BL201` for the same limit means that the checker found no bound, often because a loop or recursion repeats a request. `checks` has one outcome for each request of the contract. `not-run` marks a `runtime` budget, which only the running program checks. Read `verdict` to decide whether a contract passed.
 
 A `requires` or `ensures` check always has evidence `run-time` and outcome `not-run`. Review changes to the expression like other contract changes. With `effects: null` the verdict is `run-time-only`. A target with only those contracts exits 2, unless the crate-wide check found a value that must be finished. A mixed target judges only the contracts with source checks.
 
@@ -192,7 +184,7 @@ The checker follows a call through `dyn` when it can trace the reference to one 
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -13,3 +13,5 @@
+@@ -7,3 +7,5 @@
  fn fade(started: Instant, now: Instant, pixels: &mut [u8]) {
 -    let level = brightness(started, now);
 +    let curve: &dyn Fn(Instant, Instant) -> u8 =
@@ -205,21 +197,21 @@ The checker follows a call through `dyn` when it can trace the reference to one 
 bloodlust: package `demo`, bin `demo`, release profile, features []
 UNKNOWN crate::fade
   BL201: services and allocation unknown because of `dynamic-dispatch`, in 1 place
-    dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:16:17
+    dynamic call of <dyn core::ops::function::Fn(std::time::Instant, std::time::Instant) -> u8 as core::ops::function::Fn<(std::time::Instant, std::time::Instant)>>::call - virtual#5 at src/main.rs:10:17
     help: replace the operation with a direct call that can be followed, or move it out of the contract
   allocation requests on return: unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
+    demo::fade at src/main.rs:10:17
   logical copies on return: unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
+    demo::fade at src/main.rs:10:17
   relocations on return: unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
+    demo::fade at src/main.rs:10:17
   allocation requests including unwind and unfinished calls: unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
+    demo::fade at src/main.rs:10:17
   logical copies on all paths (independent of machine traffic): unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
+    demo::fade at src/main.rs:10:17
   relocations on all paths: unknown (dynamic-dispatch)
-    demo::fade at src/main.rs:16:17
-assumes: panic-machinery, meter-instrumentation
+    demo::fade at src/main.rs:10:17
+assumes: panic-machinery
 scope: contracts only. Run `cargo build` to check code generation and linking.
 result: fail, 0 of 1 contract violated, 1 could not be decided
 ```
@@ -233,7 +225,7 @@ Someone declares the clock instead of fixing the helper. The check exits with 2 
 ```diff
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -11,3 +11,3 @@
+@@ -5,3 +5,3 @@
  /// Dims a frame to black within one second
 -#[contract(effects(), no_alloc)]
 +#[contract(effects(clock), no_alloc)]
@@ -292,7 +284,7 @@ Use `no_panic(if_valid)` with `requires(...)` in the same contract when the call
 use bloodlust::contract;
 
 /// Reads the length in front of a message, and nothing when it is too short
-#[contract(effects(), no_alloc(static), no_panic)]
+#[contract(effects(), no_alloc, no_panic)]
 fn message(bytes: &[u8]) -> Option<&[u8]> {
     let (size, rest) = bytes.split_first_chunk::<2>()?;
     rest.get(..usize::from(u16::from_be_bytes(*size)))
@@ -304,7 +296,7 @@ fn main() {
 }
 ```
 
-`BL110` lists up to 16 places that can panic with the known source lines and the calls to them. Change the code there, for example to `get`, a checked operation or a condition that the compiler understands. `BL201` means that some code could not be followed, such as a lock or a call from `write!` through an unresolved trait object or function pointer. `format!` gives `BL110` because it can panic on a formatting error. Don't call either result a false alarm without a reason from the source. Only a `--release` build is worth judging, because other builds keep checks that never fail. Next to plain `no_alloc`, the finding is the run-time guard, so write `no_alloc(static)`.
+`BL110` lists up to 16 places that can panic with the known source lines and the calls to them. Change the code there, for example to `get`, a checked operation or a condition that the compiler understands. `BL201` means that some code could not be followed, such as a lock or a call from `write!` through an unresolved trait object or function pointer. `format!` gives `BL110` because it can panic on a formatting error. Don't call either result a false alarm without a reason from the source. Only a `--release` build is worth judging, because other builds keep checks that never fail. Next to `no_alloc(runtime)`, the finding is the run-time guard, so leave out `runtime`.
 
 A pass covers only panics. It says nothing about aborts, endless loops, signals or the stack.
 

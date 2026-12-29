@@ -6,7 +6,7 @@ A function with `#[contract(effects(), no_alloc)]` can still build lists. It use
 |---|---|
 | [Borrowed slices](#borrow-a-buffer) | One or two results of one type, or lengths that you can compute first. This is the simplest way, and nothing can go wrong with cleanup. |
 | [`Scratch`](#several-lists-in-one-buffer) | Several results with different types and lengths that are only known at the end. You get ordinary `Vec` and `Box` values, and a full buffer is an error that you can handle. |
-| [An arena crate](#use-an-arena-directly) | You do not know a useful maximum, and asking the heap for more is acceptable. Such a function needs a budget instead of `no_alloc`. |
+| [An arena crate](#use-an-arena-directly) | You do not know a useful maximum, and asking the heap for more is acceptable. Such a function cannot have `no_alloc`. |
 
 If allocating is acceptable in the first place, vectors on the heap that you clear and use again are the simplest fast choice. They beat new lists in all of our [measurements](performance.md#lists-in-fixed-storage). Lists in `Scratch` that you clear and use again were as fast with the ordinary methods.
 
@@ -15,11 +15,8 @@ If allocating is acceptable in the first place, vectors on the heap that you cle
 `Scratch` lends out a buffer in blocks. A shared reference to it is an allocator for the standard `Vec` and `Box`. This function sorts the fields of a line into numbers and text without knowing how many of each there are.
 
 ```rust
-use std::{alloc::System, mem::MaybeUninit};
-use bloodlust::{Counting, Scratch, ScratchFull, ScratchVecExt, contract, prepare_thread};
-
-#[global_allocator]
-static HEAP: Counting<System> = Counting::new(System);
+use std::mem::MaybeUninit;
+use bloodlust::{Scratch, ScratchFull, ScratchVecExt, contract};
 
 pub struct Fields<'s> {
     pub numbers: Vec<u32, &'s Scratch<'s>>,
@@ -40,7 +37,6 @@ pub fn parse<'s>(space: &'s Scratch<'_>, line: &str) -> Result<Fields<'s>, Scrat
 }
 
 fn main() {
-    prepare_thread().unwrap();
     let mut buffer = [MaybeUninit::uninit(); 64];
     let mut space = Scratch::new(&mut buffer);
 
@@ -156,11 +152,7 @@ Size the buffer for the parts that must fit **at the same time**, and pass a sep
 The [prefix search](../fixtures/scratch-memory/src/lib.rs) ignores ASCII case. It keeps `ru` in the first two bytes. The words `Rust`, `dust` and `RUBY` each use the next four bytes in turn. Six bytes suffice for the whole search.
 
 ```rust
-use std::alloc::System;
-use bloodlust::{Counting, contract, prepare_thread};
-
-#[global_allocator]
-static HEAP: Counting<System> = Counting::new(System);
+use bloodlust::contract;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Short {
@@ -189,7 +181,6 @@ pub fn count_matches(space: &mut [u8], prefix: &[u8], words: &[&[u8]]) -> Result
 }
 
 fn main() {
-    prepare_thread().unwrap();
     let mut space = [0; 6];
     let words: &[&[u8]] = &[b"Rust", b"dust", b"RUBY"];
     assert_eq!(count_matches(&mut space, b"Ru", words), Ok(2));
@@ -219,12 +210,12 @@ If you use a vector as the buffer, pass `&mut buffer[..]` after setting its leng
 ## Read the result
 
 - **Scratch space ran out.** With five bytes, `Ru` fits but `Rust` does not. The search returns `Err(Short::Word)`. A prefix too large for the whole buffer gives `Err(Short::Prefix)`. Neither error requests heap storage. The caller can immediately reuse every byte. Ending a borrow leaves earlier writes in place and runs no element destructors. The owner still drops its elements.
-- **The heap budget was exceeded.** Append `-- --heap` to the run command. The binary's `count_with_heap` creates a vector inside its contract. The request goes through, then the contract panics on return. Checking the binary with `--bin scratch-memory` and [its expectation file](../fixtures/scratch-memory/expect-heap.json) gives `BL102` for a possible allocation.
-- **The checker lacks information.** For example, `BL201` means the checker could not resolve an operation. This fails a zero-budget check even if a particular run records zero requests. It does not establish that an allocation occurred.
+- **The function used the heap.** The example program uses `no_alloc(runtime)`, so a run also shows this. Append `-- --heap` to the run command. The binary's `count_with_heap` creates a vector inside its contract. The request goes through, then the contract panics on return. Checking the binary with `--bin scratch-memory` and [its expectation file](../fixtures/scratch-memory/expect-heap.json) gives `BL102` for a possible allocation.
+- **The checker lacks information.** For example, `BL201` means the checker could not resolve an operation. This fails a `no_alloc` check even if a particular run records zero requests. It does not establish that an allocation occurred.
 
 ## Use an arena directly
 
-These observations are for a 64-byte value, default crate features, Rust 1.101.0 in release mode on x86-64 Linux and the [pinned checker](../checker/toolchain-pin.json). With space ready, all three calls passed `no_alloc` at run time with zero requests. When the arena had to grow, each call panicked on return. The checker found a possible allocation in all three, because it follows their code to the heap.
+These observations are for a 64-byte value, default crate features, Rust 1.101.0 in release mode on x86-64 Linux and the [pinned checker](../checker/toolchain-pin.json). With space ready, all three calls passed `no_alloc(runtime)` with zero requests. When the arena had to grow, each call panicked on return. The checker found a possible allocation in all three, because it follows their code to the heap.
 
 | Crate | Requests / bytes on growth through `Counting<MiMalloc>` | Lifetime and cleanup |
 |---|---|---|

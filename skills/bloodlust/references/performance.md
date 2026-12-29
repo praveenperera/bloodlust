@@ -43,14 +43,14 @@ The number of requests, the bytes requested, the memory kept between calls and t
 - Write into the final buffer. One `write!` into a `String` that you keep replaces a `format!` for every row
 - Write into a slice from the caller when a function must not allocate. An ordinary `Vec::push` can always grow, so the checker refuses it under `no_alloc` even after `reserve`. For several lists, see [Lists without the heap](#lists-without-the-heap)
 - Consider `mimalloc` as the global allocator of a new executable where it's supported. Keep the allocator that a project has already chosen. A library never sets one
-- Since Rust 1.100, `Vec` and `Box` can take an allocator of their own, as in `Vec::new_in(System)`. Such a request bypasses a budget, because `Counting` sees only the global allocator. The checker still reports it
+- Since Rust 1.100, `Vec` and `Box` can take an allocator of their own, as in `Vec::new_in(System)`. Such a request bypasses a `runtime` limit, because `Counting` sees only the global allocator. The checker still reports it
 
 A test can hold such a claim. Here a second pass over known words requests nothing.
 
 ```rust
 use std::{alloc::System, collections::HashMap};
 
-use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
@@ -66,7 +66,7 @@ fn count(counts: &mut HashMap<String, u32>, text: &str) {
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
+    prepare_counting().expect("Counting is the global allocator");
 
     let mut counts = HashMap::new();
     count(&mut counts, "to be or not to be");
@@ -90,12 +90,9 @@ Pick the simplest storage that fits.
 Keep a list and `clear` it instead of making a new one when you can. That was the fastest choice on the heap and in `Scratch`, where kept lists take about the same time as on the heap with `push` and `extend`. A list in `Scratch` can be kept until its `Scratch` is reset or its scope ends.
 
 ```rust
-use std::{alloc::System, mem::MaybeUninit};
+use std::mem::MaybeUninit;
 
-use bloodlust::{Counting, Scratch, ScratchFull, ScratchVecExt, contract, prepare_thread};
-
-#[global_allocator]
-static HEAP: Counting<System> = Counting::new(System);
+use bloodlust::{Scratch, ScratchFull, ScratchVecExt, contract};
 
 /// Lists that borrow the buffer of the caller
 struct Batch<'s> {
@@ -119,8 +116,6 @@ fn sort_out<'s>(space: &'s Scratch<'_>, samples: &[i32]) -> Result<Batch<'s>, Sc
 }
 
 fn main() {
-    prepare_thread().expect("Counting is the global allocator");
-
     let mut buffer = [MaybeUninit::uninit(); 64];
     let mut space = Scratch::new(&mut buffer);
     let batch = sort_out(&space, &[5, -1, 7]).expect("three samples fit");
@@ -151,7 +146,7 @@ fn main() {
 - Bound every queue, by bytes when items differ in size. Decide what happens when it's full
 - Keep blocking calls and long computations off the threads of an async runtime
 - Count the threads of all pools together. A parallel library inside a parallel loop can start far more than the machine has
-- A budget counts only its own thread, so put the contract on the work of one worker and [prepare that thread](contracts.md#set-up-the-allocator-and-threads)
+- A contract covers the work of one thread, so put it on what one worker does. A `runtime` limit also needs [each worker prepared](contracts.md#set-up-the-allocator-and-threads)
 
 ## Measure a claim
 
@@ -162,7 +157,7 @@ fn main() {
 5. Look at peak memory and at a small input too, because a gain on large inputs can cost both
 
 - Fewer requests or copies don't prove a faster program or lower peak memory use
-- `no_alloc`, a heap `budget` and `Counting` also run in release builds. Measure with them if you ship them. `effects(...)` and `no_alloc(static)` add nothing at run time
+- `runtime` limits and `Counting` also run in release builds. Measure with them if you ship them. Since 0.6.0, `effects(...)`, `no_alloc` and `budget(allocations = n)` add nothing at run time
 - Ask for a measured gain of the whole program before you add unsafe code, SIMD by hand or an allocator of your own. First try slices of equal length, `chunks_exact` and iterators, which the compiler can often turn into vector code
 - Don't ship `target-cpu=native` to other machines. They can lack the instructions
 - When a gain depends on fewer requests or copies, protect it with a contract. Time limits in CI are noisy, so treat them as a hint

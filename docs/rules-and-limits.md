@@ -25,9 +25,10 @@ A contract does not say that a function always returns the same result, or that 
 | [`requires` and `ensures`](#conditions) | Panic on a false input or result check, also in release builds | Records each condition as `run-time`, `not-run` |
 | `effects(...)` | Syntax only | Declare every service the function reaches within the [static check](#generic-functions-and-methods) |
 | No allocation clause | No claim | Allocation is reported in the result file, but never judged |
-| `no_alloc(static)` | Syntax only, no guard | No heap request within the [static check](#generic-functions-and-methods) |
-| `no_alloc`, or a budget with a zero limit | Panics after the body when it made a request | No heap request within the [static check](#generic-functions-and-methods) |
-| Positive request or byte limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
+| `no_alloc`, `budget(allocations = 0)` | Syntax only | No heap request within the [static check](#generic-functions-and-methods) |
+| `budget(allocations = n)` | Syntax only | Requires a finite [bound on requests](counts.md#limit-heap-requests) on every path, including unwinding |
+| `no_alloc(runtime)`, or a zero limit with `runtime` | Panics after the body when it made a request | No heap request within the [static check](#generic-functions-and-methods) |
+| `budget(allocations = n, bytes = m, runtime)` with positive limits | Panics after the body when it went over a limit | Reports bounds on requests. A bound over the limit is a note |
 | `no_copy`, `budget(copies = n)` | Syntax only | Requires a finite [copy bound](counts.md) on every path, including unwinding |
 | `steps` | Each explicit charge can return `StepsExhausted` | [Checks every cycle](counts.md#check-every-loop) and rejects fresh budgets |
 | `no_block` | Syntax only | No known operation that may [wait](#waiting) for a lock, another thread, a timer or I/O |
@@ -72,7 +73,7 @@ Include `effects(...)` when you combine a condition with a [stack limit](#stack-
 `budget(stack = n)` limits the bytes of stack that a call uses, together with everything that it calls. It fits next to the other limits, as in `budget(allocations = 4, stack = 2048)`. The limit exists only for [`cargo bloodlust build`](cli.md#build). The program has no guard for it.
 
 ```rust
-#[contract(effects(), no_alloc(static), budget(stack = 256))]
+#[contract(effects(), no_alloc, budget(stack = 256))]
 fn decode(packet: &[u8; 32], mask: u8) -> Option<u32> {
 ```
 
@@ -84,7 +85,7 @@ The compiler decides how much stack a function needs, so only the machine code o
 - **Code that was inlined into a caller belongs to the limit of that caller.** The compiler can also make further copies of a small function, for example in another crate. The limit is about the copy that `build` keeps in the file for it. Put the limit on the outermost function that has to fit, such as the entry of a thread or a callback
 - To choose the size of a thread, add what the standard library and the kernel use before and next to your function. Signal handlers can run on the same stack
 - A path that can panic has no bound today, because the panic hook can run any code. An index, a division or `unwrap` that the compiler cannot rule out gives an unknown. Use `get`, checked arithmetic or a fixed size
-- The run-time guard of `no_alloc` and of heap budgets can panic. Use `no_alloc(static)` next to a stack limit
+- The guard of a `runtime` limit can panic. Leave `runtime` out next to a stack limit
 - Recursion, calls through function pointers and most trait objects, and calls of dynamic libraries have no bound. For a large copy or cleared memory, the compiler calls `memcpy` or `memset` of the C library
 - Code without optimization rarely has a bound
 
@@ -97,7 +98,7 @@ A function with a stack limit needs one body. The macro refuses type and const p
 `no_panic` says that a call of this function in one finished executable cannot start or resume a Rust panic, not even one that it would catch itself. [`cargo bloodlust build`](cli.md#build) judges it, and the program has no guard for it. It includes any check of `requires` or `ensures` that can still panic. For example, `requires(n > 0)` on a `u64` input can fail with zero. The compiler can remove `ensures(|r| r == n)` from a function that returns `n`.
 
 ```rust
-#[contract(effects(), no_alloc(static), budget(stack = 256), no_panic)]
+#[contract(effects(), no_alloc, budget(stack = 256), no_panic)]
 fn reading(packet: &[u8; 32], index: usize) -> Option<u8> {
 ```
 
@@ -134,7 +135,7 @@ What to expect in practice:
 - The C library is known for copying, comparing and filling memory. Calls to `malloc` and related functions are unknown if the executable imports or defines an allocator hook. Before glibc 2.34 these hooks could run program code. The version recorded for `malloc` does not tell the checker which glibc will run
 - The checker recognizes specific versions of numeric functions such as `sin` and, from glibc 2.29 on, `exp`, `ln` and `powf`. Others, such as `atan2`, can call `matherr` in the program. Numeric imports are also unknown when the executable supplies `__errno_location`, `memset` or `memmove`, which older math libraries can call
 - Plain `no_panic` allows recursion and long loops when all of their code is known
-- The run-time guard of `no_alloc` and of heap budgets can panic, so it is a finding. Use `no_alloc(static)`
+- The guard of a `runtime` limit can panic, so it is a finding. Leave `runtime` out
 - A build without optimization has checks for arguments that never fail. Use `--release`
 - A program without the standard library, with its own `#[panic_handler]`, gets no answer, because the compiler can copy a short handler into any function
 
@@ -154,7 +155,7 @@ Async functions, async blocks and async closures are gaps. Other unsupported for
 
 Put a contract on a function, an inherent method, an associated function or a method in a trait implementation. The checker examines the definition even if nothing calls it. Type parameters, const parameters and `impl Trait` arguments need no sample values.
 
-For a generic function, `effects()` says the function uses no service of its own. Static `no_alloc` says it makes no heap request of its own. These checks include helpers, closures and destructors. Work that depends on the caller appears under `through its caller`.
+For a generic function, `effects()` says the function uses no service of its own. `no_alloc` says it makes no heap request of its own. These checks include helpers, closures and destructors. Work that depends on the caller appears under `through its caller`.
 
 - A call through a trait bound written on the function or its `impl`, including its supertraits. The trait, receiver and trait arguments must match. For example, `C: Clock` covers `<C as Clock>::tick`. It cannot cover a call on another parameter. A bound on a helper alone does not count.
 - A call through a bound on an associated type or on `impl Trait` returned by a trait method. The caller must supply the trait that owns the type, directly or through a supertrait. For example, with `C: Clock` and `type Instant: Sub` in `Clock`, subtraction on `C::Instant` uses the caller's implementation. If the type is known, the checker follows it.
@@ -174,15 +175,15 @@ The checker follows function pointers and trait objects in constants, statics an
 
 A concrete contract that calls the same function checks the selected implementations, including default methods and drops. A fixed clock can pass `effects()` where a host clock requires `effects(clock)`. See [clock-control](../fixtures/clock-control/src/lib.rs).
 
-The run-time budget counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip a generic `no_alloc` guard even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
+A `runtime` limit counts **all** requests in the [measured body](#what-a-budget-measures), including requests by the caller's implementations. A callback that allocates can therefore trip the guard of a generic `no_alloc(runtime)` even when the generic definition passes. Parameters that drop after the guard closes remain outside its window.
 
-Choose `no_alloc(static)` for a library whose callers use their own allocator or cannot prepare each thread. Run the checker for each build you rely on. Choose plain `no_alloc` when you also need to catch a heap request during execution. Both forms allow fixed storage, and both fail the check if the checker cannot resolve an allocation.
+Use `no_alloc` where the checker runs for each build you rely on. It fits any library, because callers need no special allocator or thread setup. Add `runtime` when you also need to catch a heap request during execution. Both forms allow fixed storage, and both fail the check if the checker cannot resolve an allocation.
 
-The choice applies to one function. A guarded caller counts requests made inside a `no_alloc(static)` function. A guarded callee still needs `Counting` and a prepared thread, even when its caller uses `no_alloc(static)`.
+The choice applies to one function. A caller with `runtime` counts the requests of every function it calls. A callee with `runtime` needs `Counting` and a prepared thread, even when its caller has no guard.
 
 ## Rules
 
-The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 10, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
+The checker follows calls and destructors through the bodies that the compiler provides. It stops at an operation that has a rule. This is rules version 11, for the reviewed compilers in [`toolchain-pin.json`](../checker/toolchain-pin.json).
 
 Rules for the standard library apply only to the reviewed builds of `core`, `alloc`, `std`, `std_detect` and `hashbrown` in the pinned compiler’s sysroot. A Cargo dependency named `hashbrown` gets none of these rules.
 
@@ -608,7 +609,7 @@ These hold for every result.
 
 ## What a budget measures
 
-A budget counts requests that reach the installed `Counting` allocator on the thread of the call. Each `alloc`, `alloc_zeroed` and `realloc` is one request. A `realloc` adds its entire new size, also when the block shrinks. A failed request counts too. Freeing changes nothing.
+This is about limits with `runtime`. Such a budget counts requests that reach the installed `Counting` allocator on the thread of the call. Each `alloc`, `alloc_zeroed` and `realloc` is one request. A `realloc` adds its entire new size, also when the block shrinks. A failed request counts too. Freeing changes nothing.
 
 | Part of a call | Measured at run time | Checked statically |
 |---|---|---|
@@ -618,7 +619,7 @@ A budget counts requests that reach the installed `Counting` allocator on the th
 | **Destructors of parameters** | **No** | **Yes** |
 | Destructor of the returned value | No | No, it belongs to the caller |
 
-**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc` whose concrete parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
+**Parameters differ.** They are dropped after the runtime guard has closed. A function with `no_alloc(runtime)` whose concrete parameter allocates in its destructor therefore returns normally at run time, and fails the static check with `BL102`. Borrow the value to keep that cost out of the function. An enclosing `check` also counts it.
 
 These are not measured.
 
@@ -638,7 +639,7 @@ A contract needs a synchronous, safe function with the Rust ABI and a body. The 
 
 - Trait declarations without a body
 - `async fn`, `unsafe fn`, variadic functions and other ABIs
-- A budget or `no_alloc` on a `const fn`. A run-time guard cannot run in a constant expression. Use `effects(...)` alone or with `no_alloc(static)`.
+- A `runtime` limit on a `const fn`. A guard cannot run in a constant expression
 - More than one contract on a function, under whatever name the attribute was imported
 
 Put a contract on the implementation. A trait method with a default body looks like an implementation to the attribute macro. The checker rejects a contract there with `BL202` because an override can replace the body.
@@ -701,14 +702,14 @@ An unknown says which facts it hides. One that can affect services fails every c
 
 | Message | Cause and fix |
 |---|---|
-| `this thread is not prepared` | Call `prepare_thread()` at the start of the thread. Every worker needs its own call, also when its parent is prepared |
+| `this thread is not prepared` | Call `prepare_counting()` at the start of the thread. Every worker needs its own call, also when its parent is prepared |
 | `the probe allocation was not observed` | The final executable has no `Counting` global allocator, wraps it twice, or installed the one of another copy of the crate. Look for two versions with `cargo tree -d` |
-| `not allowed at this nesting depth` | `prepare_thread()` was called inside a measured call. Move it to the start of the thread |
+| `not allowed at this nesting depth` | `prepare_counting()` was called inside a measured call. Move it to the start of the thread |
 | `cannot start while the thread is unwinding` | A destructor called a function with a budget during a panic. Do not measure there |
 | `measured scopes closed out of order` | A guard was forgotten or outlived its scope. Do not call the hidden functions of the crate |
 | `contract budget exceeded` | The call finished, but took more than the budget. Use `check` when you need the value or its error |
 
-A test runner starts every test on a thread of its own. Call `prepare_thread()` in each test that uses a budget.
+A test runner starts every test on a thread of its own. Call `prepare_counting()` in each test that calls a function with a `runtime` limit.
 
 ### Stale and unexpected builds
 

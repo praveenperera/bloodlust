@@ -148,7 +148,7 @@ cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib
 
 `--suggest` shows what the code does now. You decide what it should promise. The command never edits source or copies the project. It checks one proposal per matching function definition with enough facts, skipping existing contracts and code that a macro wrote, such as a derived `Clone`. Omit `--function` to cover the whole target. Each suggestion starts with the function's position. Read the attribute, omitted clauses and reasons, then the clauses that depend on the caller. The last line lists the [assumptions](rules-and-limits.md#trust-assumptions) behind all of them. Unknown services prevent a proposal because every source contract needs `effects(...)`. A failed proposal appears as a suggestion defect with the reason. Other proposals still get checked. There is no retry with weaker clauses.
 
-Confirmation uses the same source checks as `check` on the same compiler input as the facts. It includes the generic caller boundary and the [all-prefix counts](counts.md) for proposed limits. It does not test macro expansion, run the code or add a guard. A positive allocation budget also needs a known count within the limit. Pasting it adds a run-time check on normal return with the `budget` feature, a [counting allocator and thread setup](../README.md#allocators-and-threads). `no_alloc(static)` and copy limits have no run-time guard.
+Confirmation uses the same source checks as `check` on the same compiler input as the facts. It includes the generic caller boundary and the [all-prefix counts](counts.md) for proposed limits. It does not test macro expansion or run the code. Every suggested clause is enforced by the checker alone, so pasting it leaves your program as it is.
 
 Enable the `contract` feature. Use the dependency name from your manifest in place of `bloodlust` if it differs. After adding the attribute, review the inventory and run [check](#check) again. Macro expansion, build settings and [analysis limits](rules-and-limits.md#facts-without-contracts) can affect the result. Suggestions alone never fail a build. The JSON contains the facts for the next comparison.
 
@@ -360,7 +360,7 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
   "roots": [
     {"path": "crate::draw", "effects": [], "allocation": {"kind": "none"}, "clauses": []},
     {"path": "crate::host_time", "effects": ["clock"], "allocation": {"kind": "unlimited"}, "clauses": []},
-    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited", "allocations": 4, "bytes": 4096}, "clauses": []}
+    {"path": "crate::copy_frame", "effects": [], "allocation": {"kind": "limited-static-only", "allocations": 1}, "clauses": [{"kind": "copies", "limit": 1}]}
   ]
 }
 ```
@@ -374,7 +374,16 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 - `clauses` lists every other clause of the contract. `no_copy` is `{"kind": "copies", "limit": 0}`, `budget(copies = 3)` is `{"kind": "copies", "limit": 3}`, `steps` is `{"kind": "steps"}`, `no_block` is `{"kind": "no-block"}` and `budget(stack = 256)` is `{"kind": "stack", "limit": 256}`
 - A condition has a kind and its normalized expression, for example `{"kind":"requires","text":"n > 0"}` or `{"kind":"ensures","text":"| r | r == n"}`. An edit or removal gives `BL303`. Review the text that `inventory` writes
 
-`no_alloc(static)` has `"allocation": {"kind": "none-static-only"}`. Only the checker enforces it, and the summary says there is no run-time guard. Plain `no_alloc` has kind `none`. Switching between them gives `BL303` until you review the change and update the expectation file.
+The kind of `allocation` says who enforces a limit on heap requests.
+
+| Contract | `allocation` | Enforced by |
+|---|---|---|
+| `no_alloc` | `{"kind": "none-static-only"}` | The checker |
+| `budget(allocations = 3)` | `{"kind": "limited-static-only", "allocations": 3}` | The checker |
+| `no_alloc(runtime)` | `{"kind": "none"}` | The checker and a guard in the program |
+| `budget(allocations = 3, bytes = 64, runtime)` | `{"kind": "limited", "allocations": 3, "bytes": 64}` | A guard in the program. The checker also enforces a limit of zero |
+
+Adding or removing `runtime` gives `BL303` until you review the change and update the expectation file. Before 0.6, `no_alloc` and `budget(...)` always had a guard, so [an older file shows each contract that lost it](../CHANGELOG.md#060).
 
 Unknown fields, unknown or repeated clauses, repeated roots, repeated features and repeated services are errors. `clauses` is required, even when it is empty, so a file from an older version cannot read as a contract without clauses.
 
@@ -391,15 +400,15 @@ Unknown fields, unknown or repeated clauses, repeated roots, repeated features a
 ```json
 {
   "result": "inventory-mismatch",
-  "schema": 4,
+  "schema": 5,
   "mismatches": [{"code": "BL301", "path": "crate::draw"}],
   "report": {}
 }
 ```
 
-`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-4). `BL303` also has `expected` and `found`, the two policies.
+`report` is shortened here. Its fields are described in [Driver report](architecture.md#driver-report-schema-5). `BL303` also has `expected` and `found`, the two policies.
 
-For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. The run-time budget includes all work inside the measured body. A concrete caller checks the selected implementations.
+For a generic definition, `scope.through_caller` lists the calls and drops that depend on the caller. The static service and zero-allocation checks exclude the implementations the caller selects. They still check callbacks, implementations and destructors supplied to those calls by the function. A `runtime` limit includes all work inside the measured body. A concrete caller checks the selected implementations.
 
 The `bounds` field covers the whole call. A caller-selected operation can give `unknown (handed-over)` for counts and step coverage even when the service check passes. The report gives the site of that operation. See [generic calls](counts.md#generic-calls).
 
@@ -421,7 +430,7 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | Clause | Requested by |
 |---|---|
 | `services` | `effects(...)` |
-| `allocation` | `no_alloc`, `no_alloc(static)`, `budget(allocations = n)`, `budget(bytes = n)` |
+| `allocation` | `no_alloc`, `budget(allocations = n)`, and both with `runtime` or a byte limit |
 | `copies` | `no_copy`, `budget(copies = n)` |
 | `steps` | `steps` |
 | `no-block` | `no_block` |
@@ -444,11 +453,11 @@ Each contract has a `verdict` and one entry in `checks` for every request it mak
 | `unsupported` | The code uses a form the checker does not support |
 | `not-run` | Nothing in this run could judge it |
 
-For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, run-time budgets and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
+For a contract that requests source checks, the verdict is `pass` only when every `source` outcome is `pass` or `conditional`. Stack limits, `no_panic`, `runtime` limits and conditions remain `not-run`. The label `pass (source only)` excludes these checks. A contract without `effects(...)` has verdict `run-time-only`. It makes no source claims and contributes to neither the pass nor the failure count. A target with only these contracts also has verdict `run-time-only`, unless the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) found a value to follow. A check that judged nothing exits 2.
 
-`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a copy limit (`BL104`), an unmetered cycle (`BL105`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
+`findings` has all reasons for a failure. A finding about services, allocation, waiting, variation, a request limit (`BL111`), a copy limit (`BL104`), an unmetered cycle (`BL105`) or a new budget (`BL106`) names every place to change in the checked crate. `sources` is their number, and `witnesses` has a call path for each one. The number left out, `omitted`, is always zero. If two of your calls reach the same copy in a library, both are places.
 
-The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone.
+The limit counts how often a copy can run, and `sources` counts where. A copy in a loop is one place, and the loop is in `bounds.prefixes.copies.cycle`. The violation `copy-limit` lists every place with a copy, including those that would fit in the limit alone. `request-limit` does the same for heap requests, with its loop in `bounds.prefixes.allocations.cycle`.
 
 For `unmetered-cycle`, `sources` counts local loop heads, recursive calls and calls into a dependency that can skip a charge. A call at the head of a loop can share its position with the loop, and both count. The finding repeats the `sources`, `omitted` and `witnesses` in `bounds.steps.coverage.places`. Each witness ends at the function and position of a loop head or recursive call. `bounds.steps.coverage.cycles` keeps one closed path per region. Nested loops can share a region. If coverage is unknown, `cycles` still lists the known paths. The finding then reports the gap.
 
@@ -456,6 +465,7 @@ Findings about gaps in counts or step coverage have `paths` that repeat position
 
 | `violation.kind` | Code | `paths` |
 |---|---|---|
+| `unknown-requests`, with `reason` | `BL201`, `BL202` | The place that hides heap requests |
 | `unknown-copies`, with `reason` | `BL201`, `BL202` | The place that hides copies |
 | `unknown-steps`, with `reason` | `BL201`, `BL202` | The place that hides loops |
 
@@ -558,6 +568,7 @@ A finding gives the sites that can panic.
 | `BL108` | A `deterministic` contract can reach a listed [source of variation](rules-and-limits.md#sources-of-variation) | 1 |
 | `BL109` | The bound in the executable is larger than the [stack limit](rules-and-limits.md#stack-limits) | 1 |
 | `BL110` | A call of a function with [`no_panic`](rules-and-limits.md#no-panic) can start a panic in the executable | 1 |
+| `BL111` | The function can make more heap requests than its `budget(allocations = n)`, or repeat one without a bound | 1 |
 | `BL201` | A call or fact could not be resolved | 1 |
 | `BL202` | The code uses a form that the checker does not support | 1 |
 | `BL301` | An expected contract was not found | 2 |
@@ -574,8 +585,8 @@ In this example, `Instant::now().elapsed()` reads the clock twice. Both calls st
 ```text
 FAIL crate::draw
   BL101: can use the undeclared service `clock`, in 2 places
-    calls std::time::Instant::now at frame-demo/src/main.rs:20:17
-    calls std::time::Instant::elapsed at frame-demo/src/main.rs:20:17
+    calls std::time::Instant::now at frame-demo/src/main.rs:16:17
+    calls std::time::Instant::elapsed at frame-demo/src/main.rs:16:17
     help: move the call to the caller and pass its result in, or declare `clock` and update the expectation file
 ```
 
@@ -607,7 +618,7 @@ UNKNOWN crate::draw
 
 There is no extra line when the call already names the operation or for a storage exhaustion note. For a known service or allocation the checker also skips the extra line if the entire path from the call stays in the standard library. If `Vec::extend_from_slice` calls a dependency's `Clone` implementation that reads the clock, the line shows that implementation and the clock read.
 
-The command shows up to eight places per finding or note. When more remain, the text says how many. Use `--json result.json` for a [path through every place](architecture.md#driver-report-schema-4). Files in the checked package come first, then other workspace packages, then other files. Within each group the order is file, line and column. A place without a position comes last. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
+The command shows up to eight places per finding or note. When more remain, the text says how many. Use `--json result.json` for a [path through every place](architecture.md#driver-report-schema-5). Files in the checked package come first, then other workspace packages, then other files. Within each group the order is file, line and column. A place without a position comes last. For each stored place, follow `steps` from the contract to `operation`. The zero-based index `place` selects the step to change, or the operation itself when the index equals the length of `steps`. The report includes concrete types, rule names, destructors and calls during unwinding.
 
 `UNKNOWN` means all findings for that contract are unresolved or unsupported. `FAIL` means there is a violation, even if another call is unknown. Both give exit status 1. The final count for each contract goes in one group only.
 
@@ -706,7 +717,8 @@ Leave `BLOODLUST_PIN_HOME` unset for normal project selection. An explicit `BLOO
 | `cannot resolve the workspace` | Read the Cargo error above it. Often `Cargo.lock` is missing or outdated, or a feature does not exist |
 | `the expectation file is for another build` | Select the package, target and features that the file names, or use the file for this build |
 | `the build failed` | Fix the compiler error above it. Check that the project uses a supported target and feature set |
-| ``need the `budget` feature of `bloodlust` `` | Add `budget` for a run-time guard. If you want zero heap requests checked only by `cargo bloodlust check`, use `no_alloc(static)` |
+| ``a `runtime` limit needs the `budget` feature of `bloodlust` `` | Add the feature. If `cargo bloodlust check` is enough, remove `runtime` |
+| `a byte limit needs a run-time guard` | Write `budget(bytes = n, runtime)`, or limit `allocations` instead |
 | `wrote no report` | The driver did not recognize the target. Check that both binaries come from the same installation |
 | `rules version ... does not match` | Build both binaries from the same revision |
 | `did not finish within` | Raise `--timeout`. Cargo and its compilers were stopped |

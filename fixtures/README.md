@@ -9,8 +9,8 @@ These packages use `bloodlust` the way another project would. They form their ow
 | `frame-renderer`, `scene`, `palette` | A frame drawn through two crates without allocation. The `inject-*` features hide a file read, a clock read or an allocation behind a branch that ordinary samples never take |
 | `clock-control` | Generic functions and methods with fixed and host clocks, caller bounds, callback counts, destructors and private dispatch |
 | `exporter` | A file that appears only after finish, and disappears after abort |
-| `feature-selection` | `no_alloc(static)` with only `contract`, nested guarded and unguarded calls, fixed storage, heap requests, an unknown call, and a limit without the feature that guards it |
-| `bounded-transform`, `transform-dep` | Positive, zero and measured budgets, also across threads |
+| `feature-selection` | `no_alloc` with only `contract`, nested calls with and without `runtime`, fixed storage, heap requests, an unknown call, and a `runtime` limit without the feature it needs |
+| `bounded-transform`, `transform-dep` | Positive, zero and measured budgets with `runtime`, also across threads |
 | `scratch-memory` | Temporary space borrowed from one buffer. The library holds its contract, and the binary allocates inside one |
 | `packet-agent`, `packet-codec` | Stack limits in an application and its library. The second program has the limits that are exceeded or have no bound, and the third has `no_panic` with and without a pass |
 | `conditional-growth` | A contract that holds on one path only |
