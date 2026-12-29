@@ -6,6 +6,7 @@ use bloodlust_checker::{
     facts::{BodyFacts, BodyKey, FactsBuild, FactsReport, Gap, GapReason, Place, PlaceFact},
     graph::{self, Fact, Graph, NodeId, Site, Source, SourceLocation, UnknownReason},
     policy::{AllocationPolicy, RootPath},
+    quantities::Count,
     report::{Assumption, BuildIdentity, CheckScope, RULES_VERSION},
 };
 use rustc_hir::{CoroutineKind, CoroutineSource, def::DefKind, def_id::LocalDefId};
@@ -33,7 +34,29 @@ impl Definition {
 struct Entry {
     id: NodeId,
     source: Option<SourceLocation>,
-    generic: bool,
+    other_inputs: Vec<NodeId>,
+    callers: BTreeSet<RootPath>,
+}
+
+impl Entry {
+    fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::once(self.id).chain(self.other_inputs.iter().copied())
+    }
+}
+
+// only one invocation runs at a time. Keep a missing bound and its witness
+fn include(bound: &mut Count, alternative: Count) {
+    fn rank(count: &Count) -> (u8, u64) {
+        match count {
+            Count::Finite { maximum } => (0, *maximum),
+            Count::Overflow {} => (1, 0),
+            Count::Repeated { .. } => (2, 0),
+            Count::Unknown { .. } => (3, 0),
+        }
+    }
+    if rank(&alternative) > rank(bound) {
+        *bound = alternative;
+    }
 }
 
 #[derive(Default)]
@@ -71,7 +94,11 @@ impl Walker<'_> {
         } = inventory;
 
         entries.retain(|key, entry| {
-            if graph.nodes()[entry.id.index()].sources().iter().any(|source| matches!(source.fact, Fact::Unknown(u) if u.reason == UnknownReason::ExpansionCap)) {
+            if entry.nodes().any(|id| {
+                graph.nodes()[id.index()].sources().iter().any(|source| {
+                    matches!(source.fact, Fact::Unknown(u) if u.reason == UnknownReason::ExpansionCap)
+                })
+            }) {
                 gaps.push(Gap {
                     key: Some(key.clone()),
                     name: graph.nodes()[entry.id.index()].label.clone(),
@@ -85,33 +112,48 @@ impl Walker<'_> {
         let positions: HashMap<_, _> = entries
             .values()
             .enumerate()
+            // an edge to a union would give the caller facts from other calls
+            .filter(|(_, entry)| entry.other_inputs.is_empty())
             .map(|(i, entry)| (entry.id, i))
             .collect();
-        let counts = analysis
+        let mut bounds = analysis
             .input
-            .counts_for(graph, entries.values().map(|entry| entry.id))?;
+            .counts_for(graph, entries.values().flat_map(Entry::nodes))?
+            .into_iter();
         let bodies = entries
             .into_iter()
-            .zip(counts)
-            .map(|((key, entry), counts)| {
-                let scope = if entry.generic {
-                    CheckScope::Generic {
-                        through_caller: analysis
-                            .callers
-                            .get(&key.path)
-                            .cloned()
-                            .unwrap_or_default(),
-                    }
-                } else {
+            .map(|(key, entry)| {
+                let scope = if entry.callers.is_empty() {
                     CheckScope::Concrete {}
+                } else {
+                    CheckScope::Generic {
+                        through_caller: entry
+                            .callers
+                            .iter()
+                            .flat_map(|root| analysis.callers[root].iter().cloned())
+                            .collect(),
+                    }
                 };
-                let (places, runs) = evidence(graph, &positions, entry.id);
+                let mut inferred = summaries[entry.id.index()].clone();
+                let mut counts = bounds.next().expect("bound for the first invocation");
+                for id in &entry.other_inputs {
+                    let other = &summaries[id.index()];
+                    inferred.effects = inferred.effects.union(other.effects);
+                    inferred.may_allocate |= other.may_allocate;
+                    inferred.may_wait |= other.may_wait;
+                    inferred.may_vary |= other.may_vary;
+                    inferred.unknowns.extend(&other.unknowns);
+                    let next = bounds.next().expect("bound for each invocation");
+                    include(&mut counts.allocations, next.allocations);
+                    include(&mut counts.copies, next.copies);
+                }
+                let (places, runs) = evidence(graph, &positions, entry.nodes());
                 BodyFacts {
                     key,
                     source: entry.source,
                     scope,
                     counts,
-                    inferred: summaries[entry.id.index()].clone(),
+                    inferred,
                     places,
                     runs,
                 }
@@ -201,7 +243,11 @@ impl Walker<'_> {
                 Entry {
                     id: node,
                     source: source.clone(),
-                    generic: form == marker::RootForm::Generic,
+                    other_inputs: vec![],
+                    callers: (form == marker::RootForm::Generic)
+                        .then(|| path.clone())
+                        .into_iter()
+                        .collect(),
                 },
             );
         }
@@ -258,14 +304,19 @@ impl Walker<'_> {
                     .collect()
             };
             if closure || !arguments.is_empty() {
-                inventory
+                let entry = inventory
                     .entries
                     .entry(definition.key(arguments))
+                    .and_modify(|e| e.other_inputs.push(node))
                     .or_insert_with(|| Entry {
                         id: node,
                         source: definition.source.clone(),
-                        generic: generic && matches!(call.context, Context::Generic(..)),
+                        other_inputs: vec![],
+                        callers: BTreeSet::new(),
                     });
+                if generic && let Context::Generic(root, _) = call.context {
+                    entry.callers.insert(self.callers[&root].path.clone());
+                }
             }
         }
         for id in self.tcx.hir_body_owners() {
@@ -300,7 +351,7 @@ fn place_fact(fact: Fact) -> Option<PlaceFact> {
 fn evidence(
     graph: &Graph,
     positions: &HashMap<NodeId, usize>,
-    root: NodeId,
+    roots: impl Iterator<Item = NodeId>,
 ) -> (Vec<Place>, BTreeSet<usize>) {
     let mut runs = BTreeSet::new();
     let mut places = Vec::new();
@@ -322,38 +373,42 @@ fn evidence(
             through: through(),
         });
     };
-    let body = &graph.nodes()[root.index()];
-    for source in body.sources() {
-        add(source, source.site, &Vec::new);
-    }
-    for edge in body.edges() {
-        let mut queue = VecDeque::from([edge.callee]);
-        let mut parent = HashMap::from([(edge.callee, None)]);
-        while let Some(id) = queue.pop_front() {
-            if let Some(&position) = positions.get(&id) {
-                runs.insert(position);
-                continue;
-            }
-            let node = &graph.nodes()[id.index()];
-            for source in node.sources() {
-                add(source, edge.site.as_ref(), &|| {
-                    let mut names = Vec::new();
-                    let mut current = Some(id);
-                    while let Some(at) = current {
-                        let label = &graph.nodes()[at.index()].label;
-                        if at != id || label != source.operation {
-                            names.push(label.clone());
+    for root in roots {
+        let body = &graph.nodes()[root.index()];
+        for source in body.sources() {
+            add(source, source.site, &Vec::new);
+        }
+        for edge in body.edges() {
+            let mut queue = VecDeque::from([edge.callee]);
+            let mut parent = HashMap::from([(edge.callee, None)]);
+            while let Some(id) = queue.pop_front() {
+                if let Some(&position) = positions.get(&id) {
+                    runs.insert(position);
+                    continue;
+                }
+                let node = &graph.nodes()[id.index()];
+                for source in node.sources() {
+                    add(source, edge.site.as_ref(), &|| {
+                        let mut names = Vec::new();
+                        let mut current = Some(id);
+                        while let Some(at) = current {
+                            let label = &graph.nodes()[at.index()].label;
+                            if at != id || label != source.operation {
+                                names.push(label.clone());
+                            }
+                            current = parent[&at];
                         }
-                        current = parent[&at];
+                        names.reverse();
+                        names
+                    });
+                }
+                for next in node.edges() {
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        parent.entry(next.callee)
+                    {
+                        slot.insert(Some(id));
+                        queue.push_back(next.callee);
                     }
-                    names.reverse();
-                    names
-                });
-            }
-            for next in node.edges() {
-                if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry(next.callee) {
-                    slot.insert(Some(id));
-                    queue.push_back(next.callee);
                 }
             }
         }

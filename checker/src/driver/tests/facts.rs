@@ -258,3 +258,51 @@ fn facts_equal_contracts_on_the_same_functions() {
         }
     }
 }
+
+#[test]
+fn one_instance_accounts_for_every_known_receiver() {
+    let report = facts(
+        r#"
+        trait Work { fn run(&self); }
+        struct Plain;
+        struct Heap;
+        impl Work for Plain { fn run(&self) {} }
+        impl Work for Heap { fn run(&self) { let _ = b"abc".to_vec(); } }
+        fn generic<T: Work + ?Sized>(x: &T) { x.run(); }
+        fn clean() { generic::<dyn Work>(&Plain); }
+        fn allocates() { generic::<dyn Work>(&Heap); }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    let mut instances = report
+        .bodies()
+        .iter()
+        .filter(|b| b.key.path.as_str() == "crate::generic<T>" && !b.key.arguments.is_empty());
+    let instance = instances.next().unwrap();
+    assert!(instances.next().is_none());
+    assert!(!body(&report, "crate::clean").inferred.may_allocate);
+    assert!(body(&report, "crate::allocates").inferred.may_allocate);
+    assert!(instance.inferred.may_allocate);
+    assert_eq!(instance.counts.allocations, Count::Finite { maximum: 1 });
+    assert_eq!(instance.counts.copies, Count::Finite { maximum: 1 });
+    assert_eq!(instance.runs.len(), 2);
+}
+
+#[test]
+fn generic_closure_reports_its_caller_context() {
+    let report = facts(
+        r#"
+        trait Work { fn outer(&self); fn inner(&self); }
+        fn both<T: Work>(x: &T) { x.outer(); (|| x.inner())(); }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    let outer = body(&report, "crate::both<T>");
+    let inner = &report.bodies()[*outer.runs.first().unwrap()];
+    assert_eq!(inner.key.closures, [0]);
+    assert_eq!(inner.scope, outer.scope);
+    let CheckScope::Generic { through_caller } = &inner.scope else {
+        panic!()
+    };
+    assert_eq!(through_caller.len(), 2);
+}
