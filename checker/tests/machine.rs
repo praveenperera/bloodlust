@@ -609,7 +609,7 @@ fn refused_builds() {
     fs::write(&path, text).unwrap();
     let built = workspace.compile("known", &path, &[]);
     let names = built.stacks().into_keys().collect::<Vec<_>>();
-    assert_eq!(names, ["known", "twice::inner", "twice::inner#1"]);
+    assert_eq!(names, ["known", "{fn twice}::inner", "{fn twice}::inner#1"]);
 }
 
 /// The added static must not change what the compiler says about a strict crate
