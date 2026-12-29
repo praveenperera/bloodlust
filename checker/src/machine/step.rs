@@ -269,7 +269,8 @@ impl<'image, 'data> Machine<'image, 'data> {
             instruction.mnemonic(),
             Mnemonic::Bt | Mnemonic::Btc | Mnemonic::Btr | Mnemonic::Bts
         ) && instruction.op1_kind() == OpKind::Register;
-        if selects_bit && target.address.is_local() {
+        let is_local = |register| state.register(register).is_local();
+        if selects_bit && (target.address.is_local() || is_local(instruction.op1_register())) {
             target.address = Value::Local;
             target.lowest = Value::Local;
         }
@@ -283,8 +284,11 @@ impl<'image, 'data> Machine<'image, 'data> {
         // without a wrap around the smallest index gives the lowest address
         if address.is_local()
             && !matches!(address, Value::Stack(_))
+            && !is_thread_relative(parts.segment)
             && parts.base.is_gpr64()
             && parts.index.is_gpr64()
+            // the index can also be the address, and its limits then say nothing about the depth
+            && !state.register(parts.index).is_local()
         {
             let (low, high) = state.limits(&state.register(parts.index));
             let scale = u64::from(parts.scale);
@@ -304,9 +308,14 @@ impl<'image, 'data> Machine<'image, 'data> {
     }
 
     fn address(&self, parts: &Parts, state: &State) -> Value {
-        // thread-local storage has its own base that no program value shows
-        if matches!(parts.segment, Register::FS | Register::GS) {
-            return Value::Opaque;
+        // the thread has its own base, but the rest can be the distance from it to the stack
+        if is_thread_relative(parts.segment) {
+            let is_local = |register: Register| match register {
+                Register::None => false,
+                register if register.is_gpr() => state.register(register).is_local(),
+                _ => state.leaked(),
+            };
+            return Value::unknown(is_local(parts.base) || is_local(parts.index));
         }
         // iced already added the instruction pointer to the displacement
         let mut address = match parts.base {
@@ -356,7 +365,17 @@ impl<'image, 'data> Machine<'image, 'data> {
             return Value::unknown(index.is_local());
         }
 
-        start.add(&scaled(&Value::known(low..=high), scale))
+        let addresses = start.add(&scaled(&Value::known(low..=high), scale));
+        // no stack lies in protected memory, but a static can hold one
+        let is_protected = || {
+            let places = self.image.places(&addresses);
+            places.is_some_and(|places| places.iter().all(|&place| self.image.is_protected(place)))
+        };
+        if index.is_local() && !is_protected() {
+            return Value::Local;
+        }
+
+        addresses
     }
 
     /// Reads up to eight bytes, zero-extended
@@ -370,14 +389,21 @@ impl<'image, 'data> Machine<'image, 'data> {
         let Some(places) = self.image.places(&target.address) else {
             return Loaded::Value(state.hidden(&target.address));
         };
+        // a name leads out of this file only when no other place can be read
+        if let &[place] = places
+            && let Some(Word::Import(import)) = self.image.constant(place, size as usize)
+        {
+            return Loaded::Import(import);
+        }
         let mut numbers = Vec::new();
         let mut addresses = Vec::new();
         for &place in places {
             match self.image.constant(place, size as usize) {
                 Some(Word::Number(number)) => numbers.push(number),
                 Some(Word::Address(address)) => addresses.push(address),
-                Some(Word::Import(import)) => return Loaded::Import(import),
-                Some(Word::Unknown) | None => return Loaded::Value(state.hidden(&target.address)),
+                Some(Word::Import(_) | Word::Unknown) | None => {
+                    return Loaded::Value(state.hidden(&target.address));
+                }
             }
         }
         let value = match (numbers.is_empty(), addresses.is_empty()) {
@@ -491,7 +517,13 @@ impl<'image, 'data> Machine<'image, 'data> {
             Mnemonic::Cdqe => plain(sign_extend(state.register(Register::EAX), 32, 64, state)),
             Mnemonic::Lea => {
                 let target = self.memory(instruction, state);
-                let value = target.address.narrow(bits);
+                let index = instruction.memory_index();
+                // the place in a table still tells the part of the address that selected it
+                let value = if index.is_gpr() && state.register(index).is_local() {
+                    Value::unknown(true)
+                } else {
+                    target.address.narrow(bits)
+                };
                 let limits = self.lea_limits(instruction, state, bits);
                 Some((value, limits))
             }
@@ -794,6 +826,11 @@ fn source_width(instruction: &Instruction) -> u32 {
     };
 
     (bytes as u32 * 8).clamp(8, 64)
+}
+
+/// Whether the processor adds the base of the thread to an address
+fn is_thread_relative(segment: Register) -> bool {
+    matches!(segment, Register::FS | Register::GS)
 }
 
 fn is_same_register(instruction: &Instruction) -> bool {

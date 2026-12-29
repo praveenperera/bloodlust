@@ -264,6 +264,27 @@ impl ContractAccess {
     }
 }
 
+/// Dependencies that Cargo links into a selected target itself
+///
+/// Each of them brings only its normal dependencies
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Linked {
+    /// Those of a library or binary
+    Normal,
+    /// Those of its test harness, which also gets the development dependencies
+    Harness,
+}
+
+impl Linked {
+    fn contains(self, kind: DependencyKind) -> bool {
+        match kind {
+            DependencyKind::Normal => true,
+            DependencyKind::Development => self == Self::Harness,
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct BuildPlan {
     pub(super) units: Vec<SelectedUnit>,
     pub(super) packages: Vec<PackageId>,
@@ -368,11 +389,11 @@ impl ExecutablePlan {
                         SelectedUnit::new(
                             &metadata,
                             member,
-                            &name,
                             target,
                             kind,
                             requirement,
                             must_finish,
+                            Linked::Normal,
                         )
                     });
                 match unit {
@@ -414,6 +435,7 @@ impl BuildPlan {
         toolchain: &Toolchain,
         run: &RunDirectory,
         deadline: Deadline,
+        linked: Linked,
     ) -> Result<Self, SelectionError> {
         let (manifest, features) = (&selection.manifest_path, &selection.features);
         let metadata = locked_metadata(manifest, features, toolchain, run, deadline)?;
@@ -478,11 +500,11 @@ impl BuildPlan {
                 let unit = match SelectedUnit::new(
                     &metadata,
                     package,
-                    name,
                     target,
                     selector.kind(),
                     requirement,
                     must_finish.clone(),
+                    linked,
                 ) {
                     Err(SelectionError::UnsupportedLibrary(name)) if selection.is_batch() => {
                         other_libraries.push((package.id.clone(), target.clone()));
@@ -576,12 +598,13 @@ impl SelectedUnit {
     fn new(
         metadata: &Metadata,
         package: &cargo_metadata::Package,
-        name: &PackageName,
         cargo_target: &cargo_metadata::Target,
         kind: TargetKind,
         requirement: Requirement,
         must_finish: BTreeSet<MustFinish>,
+        linked: Linked,
     ) -> Result<Self, SelectionError> {
+        let name = &PackageName::try_from(package.name.to_string())?;
         let is_rust_library = cargo_target
             .crate_types
             .iter()
@@ -618,7 +641,7 @@ impl SelectedUnit {
             }
         }
 
-        let can_receive_duty = links_user_of_runtime(metadata, package, node, kind)
+        let can_receive_duty = links_user_of_runtime(metadata, package, node, kind, linked)
             .ok_or_else(|| SelectionError::Unresolved(name.clone()))?;
 
         Ok(Self {
@@ -645,12 +668,13 @@ impl SelectedUnit {
 /// Returns whether Cargo links a crate into the target that uses the runtime itself, so that it can
 /// create a `Duty`
 ///
-/// These crates are the normal dependencies and, for a binary, the library of its own package
+/// These crates are the linked dependencies and, for a binary, the library of its own package
 fn links_user_of_runtime(
     metadata: &Metadata,
     package: &cargo_metadata::Package,
     node: &cargo_metadata::Node,
     kind: TargetKind,
+    linked: Linked,
 ) -> Option<bool> {
     let graph = metadata.resolve.as_ref()?;
     let links_own_library = kind == TargetKind::Bin
@@ -666,10 +690,7 @@ fn links_user_of_runtime(
         );
     for dep in &node.deps {
         let package = metadata.packages.iter().find(|p| p.id == dep.pkg)?;
-        let is_linked = dep
-            .dep_kinds
-            .iter()
-            .any(|kind| kind.kind == DependencyKind::Normal);
+        let is_linked = dep.dep_kinds.iter().any(|kind| linked.contains(kind.kind));
         // the runtime creates none on its own
         if !is_linked || matches!(package.name.as_str(), "bloodlust" | "bloodlust-macros") {
             continue;
