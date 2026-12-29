@@ -536,7 +536,7 @@ The driver and `facts --json` use the same object. `schema` is 1. `run_id` ident
 | `places` | Own operations. Each has a `fact`, an `operation`, a nullable `rule` and `source`, and a `through` array of intermediate names. The fact's `kind` is `service` with `service`, `allocation`, `copy`, `wait`, `variation`, or `unknown` with `unknown` |
 | `runs` | Zero-based indices of the next bodies in this array. A cycle can lead back to the same index |
 
-A call into a dependency owns the facts found there. A callback into a local body can add a `runs` edge. If a call has more precise inputs than the entry for the callee, the report follows the specialized call at that site and includes intermediate names in `through`. This keeps another caller's effects out of the summary.
+A call into a dependency owns the facts found there. A callback into a local body can add a `runs` edge. A generic caller can share the entry of an ordinary local helper when the inputs and summaries agree. For a different call context, a more precise input or a local body without an entry, the report follows the call at that site. `through` can therefore contain functions of the checked crate as well as dependencies. This keeps another caller's effects out of the summary.
 
 `gaps` lists `key`, display `name`, nullable `source` and `reason` (`async`, `unused-closure`, `expansion-cap` or `unsupported-form`). Only a gap whose path cannot be expressed has a null key. Each key occurs once across both arrays. On reading a report, the checker verifies this rule, the order and indices, agreement of summaries with reachable places and the presence of evidence for positive counts.
 

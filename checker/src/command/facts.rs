@@ -137,13 +137,17 @@ fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
         let mut seen = BTreeSet::new();
         for place in &body.places {
             seen.insert(place.fact);
-            writeln!(
+            write!(
                 out,
                 "  {} from {}{}",
                 label(place.fact),
                 place.operation,
                 describe_site(place.source.as_ref())
             )?;
+            if !place.through.is_empty() {
+                write!(out, " through {}", place.through.join(" -> "))?;
+            }
+            writeln!(out)?;
         }
         for &next in &body.runs {
             if next == index {

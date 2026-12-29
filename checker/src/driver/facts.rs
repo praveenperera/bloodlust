@@ -15,7 +15,7 @@ use rustc_hir::{CoroutineKind, CoroutineSource, def::DefKind, def_id::LocalDefId
 use rustc_middle::ty::{InstanceKind, TypeVisitableExt};
 
 use super::super::{DriverError, marker};
-use super::{Context, Walker, printed};
+use super::{Context, Invocation, Walker, printed};
 
 struct Definition {
     path: RootPath,
@@ -98,6 +98,21 @@ impl Walker<'_> {
         }
         self.expand_all()?;
         self.instances(&mut inventory);
+        // a generic caller visits closed helpers in a separate context to find
+        // callbacks. Keep both walks, but share the owner of equal evidence
+        let mut peers = HashMap::new();
+        for (&call, &helper) in &self.nodes {
+            if call.context == Context::Helper
+                && call.instance.def_id().is_local()
+                && let Some(&ordinary) = self.nodes.get(&Invocation {
+                    context: Context::Concrete,
+                    ..call
+                })
+            {
+                peers.insert(helper, ordinary);
+                peers.insert(ordinary, helper);
+            }
+        }
         let analysis = self.finish()?;
         let graph = &analysis.graph;
         let summaries = graph::summaries(graph);
@@ -123,13 +138,20 @@ impl Walker<'_> {
             }
             true
         });
-        let positions: HashMap<_, _> = entries
-            .values()
-            .enumerate()
+        let mut positions = HashMap::new();
+        for (index, entry) in entries.values().enumerate() {
+            let peer = peers
+                .get(&entry.id)
+                .copied()
+                .filter(|id| summaries[id.index()] == summaries[entry.id.index()]);
             // an edge to a union would give the caller facts from other calls
-            .filter(|(_, entry)| entry.other_inputs.is_empty())
-            .map(|(i, entry)| (entry.id, i))
-            .collect();
+            if entry.other_inputs.iter().all(|id| Some(*id) == peer) {
+                positions.insert(entry.id, index);
+                if let Some(id) = peer {
+                    positions.insert(id, index);
+                }
+            }
+        }
         let mut bounds = analysis
             .input
             .counts_for(graph, entries.values().flat_map(Entry::nodes))?

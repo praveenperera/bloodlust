@@ -87,7 +87,7 @@ pub enum PlaceFact {
 
 /// Place in the source of the checked crate where a fact starts
 ///
-/// Code of a dependency counts at the call that leaves the checked crate
+/// Calls through dependencies and local bodies without a matching entry count at the call site
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
@@ -99,7 +99,7 @@ pub struct Place {
     pub rule: Option<RuleId>,
     /// Position, or `None` in generated code without one
     pub source: Option<SourceLocation>,
-    /// Names of the functions outside of the crate between the place and the operation
+    /// Intermediate functions, including local ones with different inputs or no entry
     pub through: Vec<String>,
 }
 
@@ -131,7 +131,8 @@ pub struct BodyFacts {
     pub places: Vec<Place>,
     /// Positions in [`FactsReport::bodies`] of the bodies that it can run next
     ///
-    /// Code of a dependency between the two bodies is left out
+    /// The edge skips dependencies and local calls without a matching entry. Their operations
+    /// appear at the call site with the intermediate names in [`Place::through`]
     pub runs: BTreeSet<usize>,
 }
 

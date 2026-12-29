@@ -119,7 +119,7 @@ cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib
 
 Select one package with `-p` or `--package` and one target with `--lib` or `--bin <name>`. The manifest defaults to `Cargo.toml` in the current directory. Use the same `--features`, `--no-default-features`, `--all-features`, `--release` and `--timeout` options as for [check](#check).
 
-The first line identifies the build. Each entry shows the services and upper bounds on allocation requests and logical copies. Read the entry's own operations first. For each remaining fact, the text gives the first function in report order that supplies it. Follow that name to find the next call. For example, if `top` calls `middle` and only `leaf` calls `to_vec`, the entry for `top` can show the following lines.
+The first line identifies the build. Each entry shows the services and upper bounds on allocation requests and logical copies. Read the entry's own operations first. For each remaining fact, the text gives the first function in report order that supplies it. Follow that name to find the next call. `through` lists intermediate functions. It can include local functions when a call has more precise inputs, the context changes the result or the function has no entry. For example, if `top` calls `middle` and only `leaf` calls `to_vec`, the entry for `top` can show the following lines.
 
 ```text
   services: none   allocations: at most 1   copies: at most 1

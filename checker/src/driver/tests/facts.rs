@@ -440,3 +440,31 @@ fn item_paths_keep_both_gaps_and_bodies() {
         );
     }
 }
+
+#[test]
+fn generic_and_concrete_callers_keep_the_same_owner() {
+    let report = facts(
+        r#"
+        fn helper() -> Vec<u8> { b"abc".to_vec() }
+        fn generic<T: Clone>(t: &T) { helper(); }
+        fn concrete() { helper(); }
+        unsafe fn raw() { std::time::Instant::now(); }
+        fn calls_raw() { unsafe { raw() } }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    let helper = body(&report, "crate::helper");
+    assert!(helper.places.iter().any(|p| p.fact == PlaceFact::Copy {}));
+    for path in ["crate::generic<T>", "crate::concrete"] {
+        let caller = body(&report, path);
+        assert!(caller.places.is_empty(), "{path}");
+        assert_eq!(caller.runs.len(), 1);
+        assert_eq!(&report.bodies()[*caller.runs.first().unwrap()], helper);
+    }
+    assert!(
+        body(&report, "crate::calls_raw")
+            .places
+            .iter()
+            .any(|p| p.through.iter().any(|f| f.ends_with("::raw")))
+    );
+}
