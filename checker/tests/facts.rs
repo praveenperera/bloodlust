@@ -1745,6 +1745,32 @@ fn only_a_hidden_position_uses_the_first_new_place_with_the_same_reason() {
 }
 
 #[test]
+fn a_witness_in_a_function_without_an_entry_belongs_to_the_call() {
+    let mut other = body("b", &[], &[]);
+    other.places.extend(pure_block(3));
+    other.counts.copies = hidden_by("sample::b", 3);
+    let before = report(inferred(vec![body("a", &[], &[]), other.clone()]));
+    let key = &before.bodies()[0].key;
+    for (through, cause) in [
+        ("sample::raw", Cause::Place(Side::After, key, 0)),
+        ("sample::other", Cause::CountOnly(key, Metric::Copies)),
+    ] {
+        let mut a = body("a", &[], &[]);
+        a.places.extend(pure_block(5));
+        for place in &mut a.places {
+            place.through = vec!["sample::middle".into(), through.into()];
+        }
+        a.counts.copies = hidden_by("sample::raw", 9);
+        let after = report(inferred(vec![a, other.clone()]));
+        let review = select(&before, &["copies"]).unwrap().check(&after).unwrap();
+        let Outcome::Lost(lost) = &review.functions[&key.path] else {
+            panic!("{:?}", review.functions)
+        };
+        assert_eq!(lost.keys().copied().collect::<Vec<_>>(), [cause]);
+    }
+}
+
+#[test]
 fn generated_losses_name_the_inserted_block_on_every_path() {
     // use all graphs on three bodies, including those where the two helpers
     // reach each other. Record the cause when inserting the operation

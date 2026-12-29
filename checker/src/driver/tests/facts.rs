@@ -1,7 +1,10 @@
 //! Compare the unannotated walk with the same bodies checked as contracts
 
 use bloodlust_checker::{
-    facts::{BodyFacts, FactsReport, GapReason, PlaceFact},
+    facts::{
+        BodyFacts, FactsReport, GapReason, PlaceFact,
+        compare::{Cause, Side, compare},
+    },
     graph::UnknownReason,
     policy::Service,
     quantities::{Count, Quantities},
@@ -495,4 +498,42 @@ fn closure_gaps_explain_what_the_walk_could_follow() {
         .find(|g| !g.key.as_ref().unwrap().closures.is_empty())
         .unwrap();
     assert_eq!(closure.reason, GapReason::ExpansionCap);
+}
+
+#[test]
+fn one_new_call_is_the_only_cause_of_the_counts_it_hides() {
+    for (helpers, old, new) in [
+        (
+            r#"unsafe fn raw() { unsafe { std::arch::asm!("nop") } }"#,
+            "fn wait() {}",
+            "fn wait() { unsafe { raw() } }",
+        ),
+        (
+            r#"fn inner<T>(_: &T) { unsafe { std::arch::asm!("nop") } }"#,
+            "fn wait<T>(t: &T) {}",
+            "fn wait<T>(t: &T) { inner(t) }",
+        ),
+        (
+            r#"fn run(f: &dyn Fn()) { f(); unsafe { std::arch::asm!("nop") } }"#,
+            "fn wait() {}",
+            "fn wait() { run(&|| {}) }",
+        ),
+    ] {
+        let before = facts(&format!("{helpers}\n{old}"), ExpansionLimits::DEFAULT);
+        let after = facts(&format!("{helpers}\n{new}"), ExpansionLimits::DEFAULT);
+        let changed = compare(&before, &after).unwrap();
+        let causes: Vec<_> = changed
+            .changes
+            .iter()
+            .filter(|(_, bodies)| bodies.keys().any(|key| key.path.as_str().contains("wait")))
+            .filter(|(cause, _)| !matches!(cause, Cause::Body(_)))
+            .collect();
+        assert_eq!(causes.len(), 1, "{new}: {causes:?}");
+        assert!(matches!(causes[0].0, Cause::Place(Side::After, _, 0)));
+        // possible waiting and variation, or everything, plus both counts
+        assert!(
+            causes[0].1.values().next().unwrap().len() >= 3,
+            "{causes:?}"
+        );
+    }
 }

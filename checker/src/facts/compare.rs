@@ -5,6 +5,8 @@
 //! therefore have no more precise explanation than the body whose count changed.
 //! Within the run that lost a bound, follow the count witness to its location and reason.
 //! A helper can already have carried that witness before the caller lost its bound.
+//! If the operation belongs to a function without a matching entry, the place is at the
+//! call and names that function.
 //! The operation can already have existed and now hide work. A position in a file named
 //! by a local definition or place is local. Only generated code without a position and
 //! positions outside those files (such as hidden dependency code) use the reason alone.
@@ -401,8 +403,18 @@ impl<'a> Trace<'a> {
 fn first_place(trace: Trace<'_>, body: &BodyFacts, other: &BodyFacts) -> Option<usize> {
     // the witness identifies the operation even if it moved, was already present,
     // or precedes another occurrence with exactly the same static facts
-    if matches!(trace, Trace::Unknown(_, Witness::Local(..))) {
-        return body.places.iter().position(|p| trace.matches(p));
+    if let Trace::Unknown(metric, Witness::Local(expected, ..)) = trace {
+        let exact = body.places.iter().position(|p| trace.matches(p));
+        let Count::Unknown { at, .. } = metric.count(body) else {
+            return exact;
+        };
+        // a callee without a matching entry reports its operations at the call
+        return exact.or_else(|| {
+            body.places.iter().position(|p| {
+                p.through.last() == Some(&at.function)
+                    && matches!(p.fact, PlaceFact::Unknown { unknown } if unknown.reason == expected)
+            })
+        });
     }
 
     // without a local witness, pair identical operations in source order
