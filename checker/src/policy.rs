@@ -209,7 +209,11 @@ fn is_root_path(value: &str) -> bool {
             }
             path = rest;
         } else if let Some((part, rest)) = path.split_once("::") {
-            if !is_path_segment(part) {
+            let name = ["{fn ", "{const ", "{static "]
+                .into_iter()
+                .find_map(|prefix| part.strip_prefix(prefix)?.strip_suffix('}'))
+                .unwrap_or(part);
+            if !is_path_segment(name) {
                 return false;
             }
             path = rest;

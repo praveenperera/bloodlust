@@ -454,11 +454,25 @@ pub(super) fn root_path(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<RootPath,
                 segments.push(format!("{{impl#{} {target}}}", key.disambiguator));
             }
             DefPathData::ForeignMod => {}
-            data => segments.push(match data.get_opt_name() {
-                Some(name) if key.disambiguator != 0 => format!("{name}#{}", key.disambiguator),
-                Some(name) => name.to_string(),
-                None => format!("anonymous_{}", key.disambiguator),
-            }),
+            data => {
+                let name = match data.get_opt_name() {
+                    Some(name) if key.disambiguator != 0 => format!("{name}#{}", key.disambiguator),
+                    Some(name) => name.to_string(),
+                    None => format!("anonymous_{}", key.disambiguator),
+                };
+                // modules and values can share a name, even when both contain functions
+                let segment = if current == def_id.to_def_id() {
+                    name
+                } else {
+                    match tcx.def_kind(current) {
+                        DefKind::Fn | DefKind::AssocFn => format!("{{fn {name}}}"),
+                        DefKind::Const | DefKind::AssocConst => format!("{{const {name}}}"),
+                        DefKind::Static { .. } => format!("{{static {name}}}"),
+                        _ => name,
+                    }
+                };
+                segments.push(segment);
+            }
         }
         current = parent;
     }

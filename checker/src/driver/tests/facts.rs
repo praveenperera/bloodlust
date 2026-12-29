@@ -361,3 +361,82 @@ fn generic_closure_reports_its_caller_context() {
     };
     assert_eq!(through_caller.len(), 2);
 }
+
+#[test]
+fn item_paths_distinguish_the_value_namespace() {
+    let code = r#"
+        mod clock {
+            #[root] pub fn now() { std::time::Instant::now(); let _ = b"abc".to_vec(); }
+            pub fn each<T: Iterator>(mut t: T) { t.next(); }
+            pub fn holds() { (|| { std::time::Instant::now(); })() }
+        }
+        fn clock() {
+            #[root] fn now() {}
+            fn each<T: Clone>(t: T) { t.clone(); }
+            fn holds() { (|| {})() }
+            now(); each(1u8); holds();
+        }
+        const X: () = { fn now() {} };
+        static Y: () = { fn now() {} };
+    "#;
+    let report = facts(&code.replace("#[root]", ""), ExpansionLimits::DEFAULT);
+    let public = body(&report, "crate::clock::now");
+    assert!(public.inferred.effects.contains(Service::Clock));
+    assert_eq!(public.counts.copies, Count::Finite { maximum: 1 });
+    assert!(
+        !body(&report, "crate::{fn clock}::now")
+            .inferred
+            .may_allocate
+    );
+    for name in [
+        "crate::clock::each<T>",
+        "crate::{fn clock}::each<T>",
+        "crate::{const X}::now",
+        "crate::{static Y}::now",
+    ] {
+        assert_eq!(body(&report, name).key.path.as_str(), name);
+    }
+    for (name, clock) in [
+        ("crate::clock::holds", true),
+        ("crate::{fn clock}::holds", false),
+    ] {
+        let outer = body(&report, name);
+        let closure = &report.bodies()[*outer.runs.first().unwrap()];
+        assert_eq!(closure.key.path, outer.key.path);
+        assert_eq!(closure.inferred.effects.contains(Service::Clock), clock);
+    }
+    let checked = super::analyze(&marked(code));
+    assert_eq!(
+        checked.paths(),
+        ["crate::clock::now", "crate::{fn clock}::now"]
+    );
+}
+
+#[test]
+fn item_paths_keep_both_gaps_and_bodies() {
+    let report = facts(
+        r#"
+        mod parse { pub unsafe fn helper() {} pub async fn run() {} }
+        fn parse() { fn helper() {} helper(); async fn run() {} }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    assert_eq!(report.bodies().len(), 2);
+    assert_eq!(
+        body(&report, "crate::{fn parse}::helper").counts.copies,
+        Count::Finite { maximum: 0 }
+    );
+    assert_eq!(report.gaps().len(), 3);
+    for name in [
+        "crate::parse::helper",
+        "crate::parse::run",
+        "crate::{fn parse}::run",
+    ] {
+        assert!(
+            report
+                .gaps()
+                .iter()
+                .any(|g| g.key.as_ref().unwrap().path.as_str() == name)
+        );
+    }
+}

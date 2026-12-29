@@ -322,6 +322,7 @@ A compiler error is always status 2. In CI, treat 1 and 2 as failures, and test 
 
 - `target.kind` is `lib` or `bin`, and `target.name` is the Cargo target name
 - `features` lists exactly the features that are enabled in the package, including `default`
+- `path` starts with `crate::`. A function inside `fn clock` has a path such as `crate::{fn clock}::now`. The same name inside module `clock` gives `crate::clock::now`. Review older paths for nested items with `inventory`
 - `roots` lists every function with a contract. It can be empty only with `must_finish`
 - `must_finish` lists the types that the [crate-wide check](obligations.md#find-lost-values-before-the-program-runs) follows, such as `["bloodlust::linear::Duty"]`. A crate without such a check leaves the field out, and an empty list is an error
 - `effects` holds any of `fs`, `net`, `stdio`, `clock`, `env` and `process`. Use `null` for conditions alone and `[]` to exclude services

@@ -596,7 +596,7 @@ fn markers_become_roots_even_when_unused() {
         paths,
         [
             "crate::scene::draw",
-            "crate::scene::draw::nested",
+            "crate::scene::{fn draw}::nested",
             "crate::unused_private"
         ]
     );
