@@ -7,8 +7,8 @@ use std::{
 
 use bloodlust_checker::{
     facts::{
-        BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
-        PlaceFact,
+        BodyCounts, BodyFacts, BodyKey, Closure, FactsBuild, FactsError, FactsReport, Gap,
+        GapReason, Place, PlaceFact,
         compare::{
             Bound, BuildField, Cause, Change, Differences, GapChange, Metric, Side, compare,
         },
@@ -683,7 +683,10 @@ fn proposal(report: &FactsReport) -> Proposal<'_> {
 fn source_contracts_use_one_budget_and_only_functions_as_written() {
     let a = body("a", &[], &[]);
     let mut closure = a.clone();
-    closure.key.closures.push(0);
+    closure.key.closures.push(Closure {
+        constants: vec![0],
+        number: 0,
+    });
     let mut instance = a.clone();
     instance.key.arguments.push("u8".into());
     let mut b = body(
@@ -950,7 +953,10 @@ fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() 
 #[test]
 fn gaps_match_instances_by_key_and_unkeyed_bodies_by_name() {
     let mut instance = body("f", &[], &[]);
-    instance.key.closures = vec![2];
+    instance.key.closures = vec![Closure {
+        constants: vec![],
+        number: 2,
+    }];
     instance.key.arguments = vec!["u8".into()];
     let key = &instance.key;
     let reason = GapReason::ExpansionCap;

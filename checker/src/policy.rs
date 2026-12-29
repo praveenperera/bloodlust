@@ -210,7 +210,12 @@ fn is_root_path(value: &str) -> bool {
             path = rest;
         } else if let Some((part, rest)) = path.split_once("::") {
             // a function can also sit in a closure or an unnamed constant
-            if is_numbered(part, "{closure#") || is_numbered(part, "{constant#") {
+            let anonymous = ["{closure#", "{constant#"].into_iter().any(|prefix| {
+                part.strip_prefix(prefix)
+                    .and_then(|number| number.strip_suffix('}'))
+                    .is_some_and(|number| number.parse::<u32>().is_ok())
+            });
+            if anonymous {
                 path = rest;
                 continue;
             }
@@ -228,10 +233,6 @@ fn is_root_path(value: &str) -> bool {
             break;
         }
     }
-    // the owner of a closure can be an unnamed constant
-    if is_numbered(path, "{constant#") {
-        return true;
-    }
     if let Some((name, parameters)) = path.split_once('<') {
         let Some(parameters) = parameters.strip_suffix('>') else {
             return false;
@@ -242,13 +243,6 @@ fn is_root_path(value: &str) -> bool {
             });
     }
     is_path_segment(path)
-}
-
-fn is_numbered(value: &str, prefix: &str) -> bool {
-    value
-        .strip_prefix(prefix)
-        .and_then(|number| number.strip_suffix('}'))
-        .is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
 fn is_path_segment(value: &str) -> bool {

@@ -49,14 +49,26 @@ pub struct FactsBuild {
     pub rules_version: u32,
 }
 
+/// Closure below a function, constant or static, or below another closure
+///
+/// Numbers follow the source, separately for closures and constants in each body
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Closure {
+    /// Unnamed constants around this closure, outermost first
+    pub constants: Vec<u32>,
+    /// Number in the innermost of them
+    pub number: u32,
+}
+
 /// Name of one body, which stays the same when other code moves around it
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyKey {
-    /// Function that the body belongs to
+    /// Function, constant or static that the body belongs to
     pub path: RootPath,
-    /// Numbers of the nested closures that lead to this body, empty for the function itself
-    pub closures: Vec<u32>,
+    /// Closures that lead to this body, outermost first, empty for the function itself
+    pub closures: Vec<Closure>,
     /// Concrete type and constant arguments, empty for the function as it is written
     pub arguments: Vec<String>,
 }

@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
     facts::{
-        BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place, PlaceFact,
+        BodyFacts, BodyKey, Closure, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
+        PlaceFact,
         suggest::{Judgments, matches_filter, proposals},
     },
     graph::{self, Fact, Graph, NodeId, Root, Site, Source, SourceLocation, UnknownReason},
@@ -24,7 +25,7 @@ use super::{Context, Invocation, Walker, printed};
 
 struct Definition {
     path: RootPath,
-    closures: Vec<u32>,
+    closures: Vec<Closure>,
     source: Option<SourceLocation>,
 }
 
@@ -344,9 +345,20 @@ impl<'tcx> Walker<'tcx> {
             ) {
                 return Ok(());
             }
+            let number = |id| tcx.def_key(id).disambiguated_data.disambiguator;
             while tcx.def_kind(owner) == DefKind::Closure {
-                closures.push(tcx.def_key(owner).disambiguated_data.disambiguator);
+                let closure = number(owner);
                 owner = tcx.parent(owner);
+                let mut constants = Vec::new();
+                while tcx.def_kind(owner) == DefKind::AnonConst {
+                    constants.push(number(owner));
+                    owner = tcx.parent(owner);
+                }
+                constants.reverse();
+                closures.push(Closure {
+                    constants,
+                    number: closure,
+                });
             }
             closures.reverse();
         }
@@ -628,14 +640,17 @@ fn evidence(
 
 #[cfg(test)]
 mod tests {
-    use super::{BodyKey, Inventory};
+    use super::{BodyKey, Closure, Inventory};
 
     #[test]
     fn repeated_definition_is_an_error_before_grouping_calls() {
         let mut inventory = Inventory::default();
         let key = BodyKey {
             path: "crate::clock::now".parse().unwrap(),
-            closures: vec![0],
+            closures: vec![Closure {
+                constants: vec![],
+                number: 0,
+            }],
             arguments: vec![],
         };
         inventory.claim(&key).unwrap();

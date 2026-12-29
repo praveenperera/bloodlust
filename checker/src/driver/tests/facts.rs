@@ -2,7 +2,7 @@
 
 use bloodlust_checker::{
     facts::{
-        BodyFacts, FactsReport, GapReason, PlaceFact,
+        BodyFacts, Closure, FactsReport, GapReason, PlaceFact,
         compare::{Cause, Side, compare},
     },
     graph::UnknownReason,
@@ -114,6 +114,13 @@ fn body<'a>(report: &'a FactsReport, name: &str) -> &'a BodyFacts {
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
+fn numbered(constants: &[u32], number: u32) -> Closure {
+    Closure {
+        constants: constants.to_vec(),
+        number,
+    }
+}
+
 #[test]
 fn functions_closures_instances_and_gaps() {
     let text = r#"
@@ -160,11 +167,11 @@ fn functions_closures_instances_and_gaps() {
     assert_eq!(applied.key.path.as_str(), "crate::apply<impl#0>");
     assert_eq!(applied.key.arguments.len(), 1);
     let closure = runs(applied)[0];
-    assert_eq!(closure.key.closures, [0]);
+    assert_eq!(closure.key.closures, [numbered(&[], 0)]);
     assert!(closure.inferred.effects.contains(Service::Clock));
     let callback = body(&report, "crate::callback");
     assert!(callback.places.is_empty());
-    assert_eq!(runs(callback)[0].key.closures, [0]);
+    assert_eq!(runs(callback)[0].key.closures, [numbered(&[], 0)]);
     assert!(callback.inferred.effects.contains(Service::Clock));
     let generated = body(&report, "crate::generated");
     let clock = generated
@@ -359,7 +366,7 @@ fn generic_closure_reports_its_caller_context() {
     );
     let outer = body(&report, "crate::both<T>");
     let inner = &report.bodies()[*outer.runs.first().unwrap()];
-    assert_eq!(inner.key.closures, [0]);
+    assert_eq!(inner.key.closures, [numbered(&[], 0)]);
     assert_eq!(inner.scope, outer.scope);
     let CheckScope::Generic { through_caller } = &inner.scope else {
         panic!()
@@ -577,12 +584,18 @@ fn functions_in_closures_and_unnamed_constants_stay_apart() {
 }
 
 #[test]
-fn closures_in_unnamed_constants_have_a_key() {
+fn closures_in_unnamed_constants_belong_to_the_function_around_them() {
     let report = facts(
         r#"
         static NAMED: fn() = || {};
         static INLINE: fn() = const { || {} };
-        fn a() { let run = const { || { std::time::Instant::now(); } }; run(); }
+        fn a() {
+            let run = || {
+                let run = const { const { || { std::time::Instant::now(); } } };
+                run();
+            };
+            run();
+        }
     "#,
         ExpansionLimits::DEFAULT,
     );
@@ -590,26 +603,35 @@ fn closures_in_unnamed_constants_have_a_key() {
         .gaps()
         .iter()
         .map(|gap| (gap.key.as_ref().unwrap(), gap.reason))
-        .map(|(key, reason)| (key.path.as_str(), &key.closures[..], reason))
+        .map(|(key, reason)| (key.path.as_str(), key.closures.clone(), reason))
         .collect();
     assert_eq!(
         gaps,
         [
-            ("crate::NAMED", &[0][..], GapReason::NotFollowed),
             (
-                "crate::{static INLINE}::{constant#0}",
-                &[0],
+                "crate::NAMED",
+                vec![numbered(&[], 0)],
+                GapReason::NotFollowed
+            ),
+            (
+                "crate::INLINE",
+                vec![numbered(&[0], 0)],
                 GapReason::NotFollowed
             ),
         ]
     );
+    let nested = [numbered(&[], 0), numbered(&[0, 0], 0)];
     let called = report
         .bodies()
         .iter()
-        .find(|b| b.key.path.as_str() == "crate::{fn a}::{constant#0}")
+        .find(|b| b.key.path.as_str() == "crate::a" && b.key.closures == nested)
         .unwrap();
-    assert_eq!(called.key.closures, [0]);
-    assert!(called.inferred.effects.contains(Service::Clock));
+    assert!(called.places.iter().any(|p| matches!(
+        p.fact,
+        PlaceFact::Service {
+            service: Service::Clock
+        }
+    )));
 }
 
 #[test]

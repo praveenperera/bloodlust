@@ -83,8 +83,11 @@ fn name(key: &BodyKey) -> String {
     if !key.arguments.is_empty() {
         write!(name, " [{}]", key.arguments.join(", ")).unwrap();
     }
-    for n in &key.closures {
-        write!(name, "::{{closure#{n}}}").unwrap();
+    for closure in &key.closures {
+        for constant in &closure.constants {
+            write!(name, "::{{constant#{constant}}}").unwrap();
+        }
+        write!(name, "::{{closure#{}}}", closure.number).unwrap();
     }
     name
 }
