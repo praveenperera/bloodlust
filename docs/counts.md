@@ -17,7 +17,9 @@ A loop or recursive call that can repeat a request gives no numeric bound, even 
 
 ## Limit heap requests
 
-`#[contract(effects(), budget(allocations = 2))]` allows at most two heap requests on any path, including a panic. `no_alloc` means none. Only the checker enforces these limits, and [the program has no extra code](../README.md#what-runs-in-your-program). A bound above the limit or a cycle that can repeat a request fails with `BL111`. A call that the checker cannot follow fails with `BL201`.
+`#[contract(effects(), budget(allocations = 2))]` allows at most two heap requests on any path, including a panic. Only the checker enforces these limits, and [the program has no extra code](../README.md#what-runs-in-your-program). A bound above the limit or a cycle that can repeat a request fails with `BL111`. A call that the checker cannot follow fails with `BL201` or `BL202`.
+
+`no_alloc` and `budget(allocations = 0)` mean the same. They reject any possible request without counting. In a generic function, they cover [its own requests](rules-and-limits.md#generic-functions-and-methods) and list the calls that a caller supplies under `through its caller`. A limit above zero has to include that work, so it fails when the function runs any of it.
 
 The limit applies to the number under **all prefixes**. Suggested contracts use the same number. When a function needs a loop of requests or a [caller's implementation](#generic-calls), the checker has no bound to offer. Move the allocation out of the loop, reserve the space first in the caller, or write `budget(allocations = n, runtime)` and let a guard count.
 

@@ -11,7 +11,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 
 - `requires` checks inputs and `ensures` checks results [on each call](docs/rules-and-limits.md#conditions), including in release builds. Use [Kani](docs/verification.md#conditions) to prove the same checks for a range of inputs
 - `effects(...)` declares which host services a function can use itself (files, network, standard streams, clock, environment, or processes), including through helpers. `effects()` allows none
-- `no_alloc` rules out heap requests, and `budget(allocations = n)` limits them. The checker looks at every path, so [your program does no extra work](#what-runs-in-your-program). Add `runtime` to check each call as well
+- `no_alloc` rules out heap requests, and `budget(allocations = n)` limits them. The checker looks at every path, so [your program does no extra work](#what-runs-in-your-program). Add `runtime` to [check each call](#check-each-call-too) as the program runs
 - `steps` checks that [each cycle spends from the caller’s budget](docs/counts.md#check-every-loop)
 - `no_copy` and `budget(copies = n)` limit [logical copies](docs/counts.md) in the checker
 - `budget(stack = n)` limits the [stack of a call](docs/rules-and-limits.md#stack-limits), which `cargo bloodlust build` judges in the finished executable
@@ -153,7 +153,7 @@ fn main() {
 
 The guard panics on return if the call went over. If you want the return value and allocation counts instead of a panic, use [`check`](examples/frame_budget.rs). [Allocators and threads](#allocators-and-threads) explains the setup.
 
-The checker still judges `no_alloc(runtime)` and limits of zero. For a higher limit it reports what it can prove, and the guard decides. Adding or removing `runtime` changes the [expectation file](docs/cli.md#expectation-file).
+**With `runtime`, only the guard enforces a limit above zero.** The checker reports the bound that it can prove, and a bound over the limit is a note. It still fails `no_alloc(runtime)` and limits of zero when a request is possible. Adding or removing `runtime` changes the [expectation file](docs/cli.md#expectation-file).
 
 ### Scoped resources
 

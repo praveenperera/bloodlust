@@ -41,8 +41,9 @@ mod policy;
 /// It checks callbacks and values passed to those calls. The run-time budget includes
 /// all work in the measured body, including work done by the caller’s types
 ///
-/// Copy and step limits require a bound on the entire call. A caller-selected method
-/// or drop can do unknown work, including running a supplied callback repeatedly
+/// Limits on copies, on steps and on more than zero heap requests require a bound on the entire
+/// call. A caller-selected method or drop can do unknown work, including running a supplied
+/// callback repeatedly
 ///
 /// `no_copy` means `budget(copies = 0)`. Only `cargo bloodlust check` enforces logical copy limits.
 /// Cloning an owning collection or collecting `a.iter().copied()` counts as a copy. A loop with
@@ -55,8 +56,11 @@ mod policy;
 /// code to the program and need just the `contract` feature. Without the checker nothing enforces
 /// them
 ///
-/// `no_alloc(runtime)` keeps that check and adds a guard to each call. `budget(..., runtime)` only
-/// has the guard, and the checker reports the bound that it finds. A limit on `bytes` always needs
+/// `budget(allocations = 0)` means the same as `no_alloc`. In a generic function, both leave the
+/// requests of the caller’s types to the caller, and the checker lists those calls
+///
+/// `runtime` adds a guard to each call. `no_alloc(runtime)` and a limit of zero keep the check above.
+/// Only the guard enforces a higher limit, and the checker reports the bound that it finds. A limit on `bytes` always needs
 /// `runtime`, because the checker does not count bytes. These guards need the `budget` feature of
 /// `bloodlust`, which is on by default. Without it they are a compile error.
 /// Use `cargo bloodlust check` for services, copies, `no_block`, `deterministic` and `steps`. The

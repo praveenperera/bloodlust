@@ -9,6 +9,7 @@ pin=checker/toolchain-pin.json
 release=$(jq -er .channel "$pin")
 commit=$(jq -er .commit "$pin")
 host=$(jq -er .host "$pin")
+schema=$(sed -n 's/^pub const REPORT_SCHEMA: u32 = \([0-9]*\);$/\1/p' checker/src/report.rs)
 driver=$root/bin/bloodlust-driver-$commit
 rustc=$(rustup which --toolchain "$release" rustc)
 sysroot=$(dirname "$(dirname "$rustc")")
@@ -64,8 +65,8 @@ refuse "Rust $release"
 # even a sysroot with usable libraries must not redirect the reviewed rules
 ln -s "$sysroot/lib" incomplete/lib
 echo 'pub fn identity(x: u8) -> u8 { x }' >lib.rs
-jq -n --arg host "$host" --arg path "$root/report.json" \
-    '{schema:4,run_id:"sysroot-test",report_path:$path,package:"probe",target:{kind:"lib",name:"probe"},host:$host,profile:"dev"}' > request.json
+jq -n --argjson schema "$schema" --arg host "$host" --arg path "$root/report.json" \
+    '{$schema,run_id:"sysroot-test",report_path:$path,package:"probe",target:{kind:"lib",name:"probe"},host:$host,profile:"dev"}' > request.json
 if LD_LIBRARY_PATH="$sysroot/lib" CARGO_PRIMARY_PACKAGE=1 CARGO_PKG_NAME=probe \
     BLOODLUST_DRIVER_REQUEST="$root/request.json" "$driver" "$rustc" --crate-name probe \
     --crate-type lib --target "$host" --sysroot "$root/incomplete" --emit metadata lib.rs >log 2>&1; then
