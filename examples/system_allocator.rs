@@ -4,13 +4,13 @@
 
 use std::{alloc::System, error::Error};
 
-use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
 
     let words = ["draw", "copy", "export"];
     let joined = check(Limits::requests(1), || words.join(" "))?;

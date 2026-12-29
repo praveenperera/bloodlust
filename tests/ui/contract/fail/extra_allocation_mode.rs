@@ -1,6 +1,6 @@
 use bloodlust::contract;
 
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 fn control() {}
 
 #[cfg(feature = "broken")]

@@ -28,7 +28,7 @@ macro_rules! growth {
             }
 
             /// Growth can request heap storage
-            #[contract(effects(), no_alloc)]
+            #[contract(effects(), no_alloc(runtime))]
             pub fn heap() {
                 super::$operation::<Fixed>();
             }
@@ -120,19 +120,19 @@ growth!(
 );
 
 /// The first seed can come from the file system
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn new_map() -> HashMap<u32, u32> {
     HashMap::new()
 }
 
 /// A recoverable failure does not enter the allocation error handler
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn try_map(map: &mut HashMap<u32, u32>) -> bool {
     map.try_reserve(1).is_ok()
 }
 
 /// Sets can return allocation errors too
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn try_set(set: &mut HashSet<u32>) -> bool {
     set.try_reserve(1).is_ok()
 }
@@ -201,7 +201,7 @@ pub fn hash(set: &mut HashSet<Key>) {
 }
 
 /// Definition names alone cannot establish either error rule
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn lookalike() {
     Fallibility::Infallible.capacity_overflow();
     Fallibility::Fallible.alloc_err();

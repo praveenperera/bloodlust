@@ -2,14 +2,14 @@
 
 use std::{env, error::Error};
 
-use bl::{Counting, contract, prepare_thread};
+use bl::{Counting, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 
 /// Breaks its contract only for some inputs, while the static check covers all of them
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn append(output: &mut Vec<u8>, input: &[u8]) {
     for byte in input {
         output.push(*byte);
@@ -17,7 +17,7 @@ fn append(output: &mut Vec<u8>, input: &[u8]) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
 
     let input = env::args().nth(1).unwrap_or_default().into_bytes();
     // no spare capacity, so the first appended byte has to grow it

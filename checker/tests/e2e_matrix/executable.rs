@@ -713,7 +713,7 @@ fn panics_in_the_executable(profile: Profile) -> Vec<Control> {
     for part in [
         "FAIL crate::indexed\n  BL110 a call can panic, 1 place found\n    packet-agent/src/bin/packet-panics.rs:31:5: ",
         "UNKNOWN crate::through_pointer\n",
-        "the run-time guard of this contract can panic. `no_alloc(static)` has no guard",
+        "the run-time guard of this contract can panic. Without `runtime` there is no guard",
         "It does not exclude an abort, a failed allocation, an endless loop, a signal or too little stack.",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
@@ -927,7 +927,7 @@ fn changed_contracts(profile: Profile) -> Vec<Control> {
     let library = "budget(stack = 64)";
     changed(CODEC, library, "budget(stack = 65)", &["BL303"]);
     changed(CODEC, &format!(", {library}"), "", &["BL303"]);
-    let contract = "#[contract(effects(), no_alloc(static), budget(stack = 256))]\n";
+    let contract = "#[contract(effects(), no_alloc, budget(stack = 256))]\n";
     changed(AGENT, contract, "", &["BL301: crate::decode"]);
     let agent = fs::read_to_string(consumer.fixtures().join(AGENT)).unwrap();
     consumer.write(AGENT, &agent.replace("decode(", "decoded("));
@@ -1138,7 +1138,7 @@ fn libraries_with_one_name(profile: Profile) -> Vec<Control> {
     // the same path with another limit, which only the larger function exceeds
     consumer.write(
         "palette/src/lib.rs",
-        "use std::hint::black_box;\n\n#[bloodlust::contract(effects(), no_alloc(static), budget(stack = 16))]\npub fn checksum(value: u8) -> u64 {\n    black_box(&mut [u64::from(value); 8]).iter().sum()\n}\n",
+        "use std::hint::black_box;\n\n#[bloodlust::contract(effects(), no_alloc, budget(stack = 16))]\npub fn checksum(value: u8) -> u64 {\n    black_box(&mut [u64::from(value); 8]).iter().sum()\n}\n",
     );
     consumer.edit(
         AGENT,

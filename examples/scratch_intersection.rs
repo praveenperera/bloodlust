@@ -4,13 +4,13 @@
 
 use std::{error::Error, mem::MaybeUninit};
 
-use bloodlust::{Counting, Scratch, ScratchFull, ScratchVecExt, contract, prepare_thread};
+use bloodlust::{Counting, Scratch, ScratchFull, ScratchVecExt, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn intersection(scratch: &Scratch<'_>, left: &[u8], right: &[u8]) -> Result<usize, ScratchFull> {
     let mut matches = Vec::new_in(scratch);
     for &id in left {
@@ -22,7 +22,7 @@ fn intersection(scratch: &Scratch<'_>, left: &[u8], right: &[u8]) -> Result<usiz
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
     let mut bytes = [MaybeUninit::uninit(); 8];
     let scratch = Scratch::new(&mut bytes);
     let left = [1, 2, 3, 2, 7];

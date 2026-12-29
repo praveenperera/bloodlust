@@ -544,7 +544,7 @@ A call into a dependency owns the facts found there. A callback into a local bod
 
 ### Driver report, schema 4
 
-[`checker/tests/golden/driver-report-v4.json`](../checker/tests/golden/driver-report-v4.json) is the reference.
+[`checker/tests/golden/driver-report-v5.json`](../checker/tests/golden/driver-report-v5.json) is the reference.
 
 | Field | Content |
 |---|---|

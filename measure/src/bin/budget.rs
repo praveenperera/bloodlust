@@ -21,7 +21,7 @@ impl Frames for Budget {
     }
 }
 
-#[contract(effects(), budget(allocations = 4, bytes = 4096))]
+#[contract(effects(), budget(allocations = 4, bytes = 4096, runtime))]
 #[inline(never)]
 fn draw(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render(sample, scene, pixels);
@@ -36,7 +36,7 @@ impl Frames for BudgetInline {
     }
 }
 
-#[contract(effects(), budget(allocations = 4, bytes = 4096))]
+#[contract(effects(), budget(allocations = 4, bytes = 4096, runtime))]
 #[inline(never)]
 fn draw_inline(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render_inline(sample, scene, pixels);
@@ -54,7 +54,7 @@ impl Copies for Budget {
     }
 }
 
-#[contract(effects(), budget(allocations = 1, bytes = 1024))]
+#[contract(effects(), budget(allocations = 1, bytes = 1024, runtime))]
 #[inline(never)]
 fn copy(input: &[u8]) -> Vec<u8> {
     input.to_vec()

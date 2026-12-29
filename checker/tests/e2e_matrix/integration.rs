@@ -424,7 +424,7 @@ fn edited_example(profile: Profile) -> Vec<Control> {
     check();
     consumer.edit(
         EXAMPLE,
-        "#[contract(effects(), no_alloc)]\nfn draw(",
+        "#[contract(effects(), no_alloc(runtime))]\nfn draw(",
         "fn draw(",
     );
     let removed = consumer.check(DEMO_WITH_CLOCK.selection, profile);
@@ -459,7 +459,7 @@ macro_rules! twice {
     () => {{ let _ = Instant::now(); let _ = Instant::now(); }};
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn count_matches(space: &Scratch<'_>) {
     let mut list = Vec::with_capacity_in(1, space);
     list.push(1_u8);
@@ -532,7 +532,7 @@ fn limit_without_guard(profile: Profile) -> Vec<Control> {
         refused.message
     );
     assert!(
-        stderr.contains("need the `budget` feature of `bloodlust`"),
+        stderr.contains("needs the `budget` feature of `bloodlust`"),
         "{stderr}"
     );
     assert!(stderr.contains("feature-selection/src/lib.rs"), "{stderr}");
@@ -747,7 +747,7 @@ fn quiet() {}
 fn normal() { let _a = scene::A; quiet(); quiet(); }
 #[contract(effects())]
 fn callback(list: &mut Vec<scene::Stamp>, more: &[scene::Stamp]) { list.extend_from_slice(more); }
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn standard(list: &Vec<u8>) { std::mem::forget(list.clone()); }
 #[contract(effects())]
 fn method() { scene::fast::draw(); scene::Mesh.draw(); }
@@ -910,7 +910,7 @@ fn conditions(profile: Profile) {
     }
 
     let combined = r#"
-        #[bl::contract(effects(), no_alloc, steps, no_copy, deterministic, no_block,
+        #[bl::contract(effects(), no_alloc(runtime), steps, no_copy, deterministic, no_block,
                       requires(n <= 8), ensures(|r| r == n + 1))]
         pub fn next(n:u8) -> u8 { n+1 }
     "#;
@@ -1064,7 +1064,7 @@ fn conditions_keep_the_callers_charges_and_counts() {
         ),
     ] {
         let attr = format!(
-            "#[bl::contract(effects(), no_alloc, no_copy, steps, no_block, deterministic{extra})]"
+            "#[bl::contract(effects(), no_alloc(runtime), no_copy, steps, no_block, deterministic{extra})]"
         );
         consumer.write(
             "frame-renderer/src/main.rs",

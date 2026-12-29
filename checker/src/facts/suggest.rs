@@ -1,9 +1,7 @@
 //! Source contracts justified by one build
 //!
-//! The zero-allocation check uses `no_alloc(static)` so it covers exactly the
-//! static scope, including in a generic function. Positive request budgets add
-//! a runtime guard. A passing verdict alone cannot confirm their numeric bound.
-//! The report contains no byte, step, stack, panic or predicate evidence.
+//! Every suggested clause is enforced by the checker alone, so a passing verdict
+//! confirms all of them, including each number. The report contains no byte, step, stack, panic or predicate evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +14,8 @@ use super::{
 };
 use crate::{
     graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
-    policy::{AllocationLimits, AllocationPolicy, Conditions, Contract, RootPath, RunId},
-    quantities::{Count, Quantities},
+    policy::{AllocationPolicy, Conditions, Contract, RootPath, RunId},
+    quantities::Count,
     report::{CheckScope, DriverReport, RULES_VERSION, Verdict},
 };
 
@@ -29,8 +27,6 @@ pub struct Judgments {
     pub declared: BTreeSet<RootPath>,
     /// Functions written by a macro, where the source has no place for an attribute
     pub generated: BTreeSet<RootPath>,
-    /// Proposed guards that the function form does not allow
-    pub unsupported: BTreeMap<RootPath, String>,
     /// Ordinary source judgments, including every failing proposal
     pub checked: DriverReport,
 }
@@ -125,9 +121,6 @@ pub enum ConfirmationError {
     /// The contract failed a check
     #[error("contract did not pass")]
     Failed,
-    /// A runtime-only budget also needs evidence for the proposed count
-    #[error("allocation count was not established within the proposed limit")]
-    Budget,
 }
 
 impl<'a> Proposal<'a> {
@@ -169,8 +162,7 @@ impl<'a> Proposal<'a> {
     ///
     /// # Errors
     ///
-    /// Requires the same build, path, contract, caller scope and a passing check,
-    /// including a finite prefix count within any positive allocation budget
+    /// Requires the same build, path, contract, caller scope and a passing check
     pub fn confirm(self, checked: &DriverReport) -> Result<Confirmed<'a>, ConfirmationError> {
         let build = checked.build();
         same_build(
@@ -195,15 +187,6 @@ impl<'a> Proposal<'a> {
         }
         if root.verdict() != Verdict::Pass {
             return Err(ConfirmationError::Failed);
-        }
-        if let AllocationPolicy::Limited(limits) = self.contract.allocation {
-            let Quantities::Checked { prefixes, .. } = root.bounds() else {
-                return Err(ConfirmationError::Budget);
-            };
-            if !matches!(prefixes.allocations, Count::Finite { maximum } if Some(maximum) <= limits.allocations())
-            {
-                return Err(ConfirmationError::Budget);
-            }
         }
         Ok(Confirmed {
             proposal: self,
@@ -262,16 +245,14 @@ fn propose<'a>(
         .map_err(Omission::Unknown)
         .and_then(|()| {
             if !summary.may_allocate {
-                return Ok(AllocationPolicy::StaticOnly);
+                return Ok(AllocationPolicy::None);
             }
             // even a numeric zero would trigger a static check that this body fails
             let maximum = limit(&body.counts.allocations)?;
             if maximum == 0 {
                 return Err(Omission::Possible);
             }
-            Ok(AllocationPolicy::Limited(
-                AllocationLimits::new(Some(maximum), None).expect("request limit present"),
-            ))
+            Ok(AllocationPolicy::Requests(maximum))
         })
         .unwrap_or_else(|why| {
             omitted.insert(Clause::Allocation, why);
@@ -314,8 +295,7 @@ fn propose<'a>(
         && !through_caller.is_empty()
     {
         conditional.insert(Clause::Effects);
-        conditional
-            .extend((allocation == AllocationPolicy::StaticOnly).then_some(Clause::Allocation));
+        conditional.extend((allocation == AllocationPolicy::None).then_some(Clause::Allocation));
         conditional.extend(contract.no_block.then_some(Clause::NoBlock));
         conditional.extend(contract.deterministic.then_some(Clause::Deterministic));
     }

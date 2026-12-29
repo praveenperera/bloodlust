@@ -525,7 +525,7 @@ fn if_valid_all_twelve_everyday_bodies_and_clause_matrix() {
             v_first a_first (xs: &[u32], n: u32) { xs.first().map_or(n, |x| x ^ n) }
         }
 
-        #[contract(effects(), no_alloc(static), no_block, deterministic, requires(n > 0), ensures(|r| r > 0), no_panic(if_valid))]
+        #[contract(effects(), no_alloc, no_block, deterministic, requires(n > 0), ensures(|r| r > 0), no_panic(if_valid))]
         fn with_clauses(n: u32) -> u32 { n }
 
         #[track_caller]
@@ -655,7 +655,7 @@ fn if_valid_remaining_clauses_and_duty() {
         use bloodlust::contract;
         use std::hint::black_box;
 
-        #[contract(effects(), budget(allocations = 4), no_panic(if_valid), requires(n > 0))]
+        #[contract(effects(), budget(allocations = 4, runtime), no_panic(if_valid), requires(n > 0))]
         fn with_alloc_budget(n: u8) -> u8 { n }
 
         #[contract(effects(), budget(copies = 0), no_panic(if_valid), requires(n > 0))]

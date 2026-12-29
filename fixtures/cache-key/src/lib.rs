@@ -81,7 +81,7 @@ struct Parameter {
 ///
 /// Fails when the request is malformed or too large, or when the buffer is full. The buffer then
 /// has as much space as before
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn cache_key<'s>(space: &'s Scratch<'_>, request: Request<'_>) -> Result<Key<'s>, KeyError> {
     build_key(space, WORK, request, |name| name.starts_with(b"utm_"))
 }
@@ -94,7 +94,7 @@ pub fn cache_key<'s>(space: &'s Scratch<'_>, request: Request<'_>) -> Result<Key
 /// # Errors
 ///
 /// Fails when the buffer cannot even hold the list
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn batch_keys<'s>(
     space: &'s Scratch<'_>,
     requests: &[Request<'_>],

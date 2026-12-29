@@ -46,11 +46,11 @@ verus! {
 
 /// Version of [`DriverRequest`], [`DriverReport`] and [`CheckReport`]
 #[cfg_attr(verus_only, verus_verify)]
-pub const REPORT_SCHEMA: u32 = 4;
+pub const REPORT_SCHEMA: u32 = 5;
 
 /// Version of the classification rules, raised whenever a rule changes meaning
 #[cfg_attr(verus_only, verus_verify)]
-pub const RULES_VERSION: u32 = 10;
+pub const RULES_VERSION: u32 = 11;
 
 /// Environment variable with the path of the [`DriverRequest`] file
 pub const REQUEST_ENV: &str = "BLOODLUST_DRIVER_REQUEST";
@@ -98,6 +98,9 @@ pub enum DiagnosticCode {
     /// A function in the executable can start a panic
     #[serde(rename = "BL110")]
     PotentialPanic,
+    /// A request limit without a guard can be exceeded
+    #[serde(rename = "BL111")]
+    RequestLimit,
     /// A relevant call or fact could not be resolved
     #[serde(rename = "BL201")]
     UnresolvedCall,
@@ -132,6 +135,7 @@ impl DiagnosticCode {
             Self::PotentialVariation => "BL108",
             Self::StackLimit => "BL109",
             Self::PotentialPanic => "BL110",
+            Self::RequestLimit => "BL111",
             Self::UnresolvedCall => "BL201",
             Self::UnsupportedForm => "BL202",
             Self::MissingCoverage => "BL301",
@@ -211,7 +215,7 @@ impl Violation {
     /// Returns every reason `inferred` does not satisfy `declared`
     ///
     /// A missing service fact counts whenever source checks are requested. A
-    /// missing allocation fact only counts when a zero limit is checked statically, one about
+    /// missing allocation fact only counts when the checker enforces the limit, one about
     /// waiting only for `no_block`, and one about variation only for `deterministic`
     #[cfg_attr(verus_only, verus_spec(violations =>
         requires is_sound(*inferred),
@@ -220,7 +224,9 @@ impl Violation {
             forall|v: Self| #[trigger] violations@.contains(v)
                 <==> proof::is_violation(*declared, *inferred, v),))]
     pub fn all(declared: &Contract, inferred: &Inferred) -> BTreeSet<Self> {
-        let forbids_allocation = declared.allocation.check_mode().checks_zero();
+        let mode = declared.allocation.check_mode();
+        let forbids_allocation = mode.checks_zero();
+        let needs_facts = mode.needs_facts();
 
         let mut violations = BTreeSet::new();
         #[cfg(verus_only)]
@@ -264,6 +270,7 @@ impl Violation {
         #[cfg_attr(verus_only, verus_spec(iter => invariant
             is_sound_set(violations),
             forbids_allocation == policy::proof::is_zero(declared.allocation),
+            needs_facts == policy::proof::needs_facts(declared.allocation),
             visits_set(iter.seq(), inferred.unknowns@),
             forall|v: Self| #[trigger] violations@.contains(v) <==> match v {
                 Self::ForbiddenService { service } => policy::proof::lists(undeclared, service),
@@ -272,7 +279,7 @@ impl Violation {
                 Self::PotentialVariation {} => declared.deterministic && inferred.may_vary,
                 Self::Unknown { unknown } => (match unknown.dimension {
                     UnknownDimension::Effects | UnknownDimension::All => true,
-                    UnknownDimension::Allocation => forbids_allocation,
+                    UnknownDimension::Allocation => needs_facts,
                     UnknownDimension::Waiting => declared.no_block,
                     UnknownDimension::Variation => declared.deterministic,
                 }) && comes_before(iter.seq(), iter.index() as int, unknown),
@@ -283,7 +290,7 @@ impl Violation {
             proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
             let is_relevant = match unknown.dimension {
                 UnknownDimension::Effects | UnknownDimension::All => true,
-                UnknownDimension::Allocation => forbids_allocation,
+                UnknownDimension::Allocation => needs_facts,
                 UnknownDimension::Waiting => declared.no_block,
                 UnknownDimension::Variation => declared.deterministic,
             };
@@ -529,6 +536,8 @@ pub enum CheckScope {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(verus_only, verus_verify, verifier::external_derive(Default))]
 pub struct LimitPlaces {
+    /// Where a heap request can happen
+    pub requests: Option<Evidence>,
     /// Where a logical copy can happen
     pub copies: Option<Evidence>,
     /// Where a step budget is created
@@ -543,6 +552,11 @@ impl LimitPlaces {
         kept matches Some(places) ==> places == self.needed(findings),
     ))]
     fn keep(self, findings: crate::quantities::BoundFindings) -> Option<Self> {
+        let requests = if let Some(DiagnosticCode::RequestLimit) = findings.requests {
+            Some(self.requests?)
+        } else {
+            None
+        };
         let copies = if let Some(DiagnosticCode::CopyLimit) = findings.copies {
             Some(self.copies?)
         } else {
@@ -554,7 +568,11 @@ impl LimitPlaces {
             None
         };
 
-        Some(Self { copies, budgets })
+        Some(Self {
+            requests,
+            copies,
+            budgets,
+        })
     }
 }
 
@@ -749,7 +767,7 @@ impl RootReport {
 
     /// Returns the places behind the findings of [`Self::bounds`]
     ///
-    /// Each finding about a copy limit or a new budget has them once the bounds are attached.
+    /// Each finding about a request limit, a copy limit or a new budget has them once the bounds are attached.
     /// Before that they are only candidates, which a stored report leaves out
     pub const fn limit_places(&self) -> &LimitPlaces {
         &self.limits
@@ -1511,7 +1529,7 @@ mod tests {
 
     use super::{CheckReport, DiagnosticCode, DriverReport, DriverRequest, Verdict};
 
-    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v4.json");
+    const GOLDEN: &str = include_str!("../tests/golden/driver-report-v5.json");
 
     /// Change to a report and the expected reason
     type Edit = (fn(&mut Value), &'static str);
@@ -1562,7 +1580,7 @@ mod tests {
             "unknown field `through_caller`",
         );
         rejected(|v| v["schema"] = json!(1), "schema 1");
-        rejected(|v| v["schema"] = json!(3), "schema 3");
+        rejected(|v| v["schema"] = json!(4), "schema 4");
         rejected(
             |v| v["roots"][1]["declared"]["clauses"] = json!([{"kind": "copies", "limit": 0}]),
             "derived field",
@@ -1582,7 +1600,8 @@ mod tests {
         rejected(|v| v["rules_version"] = json!(6), "rules version 6");
         rejected(|v| v["rules_version"] = json!(8), "rules version 8");
         rejected(|v| v["rules_version"] = json!(9), "rules version 9");
-        rejected(|v| v["rules_version"] = json!(11), "rules version 11");
+        rejected(|v| v["rules_version"] = json!(10), "rules version 10");
+        rejected(|v| v["rules_version"] = json!(12), "rules version 12");
         rejected(|v| v["verdict"] = json!("pass"), "derived field");
         rejected(|v| v["stats"]["roots"] = json!(3), "derived field");
         rejected(
@@ -1761,7 +1780,7 @@ mod tests {
         let report: Value = from_str(GOLDEN).unwrap();
         let mismatch = json!({
             "result": "inventory-mismatch",
-            "schema": 4,
+            "schema": 5,
             "mismatches": [{"code": "BL301", "path": "crate::draw"}],
             "report": report,
         });
@@ -1782,7 +1801,7 @@ mod tests {
     #[test]
     fn requests_need_an_absolute_report_path() {
         let request = json!({
-            "schema": 4,
+            "schema": 5,
             "run_id": "0193-a",
             "report_path": "/tmp/run/report.json",
             "package": "frame-demo",

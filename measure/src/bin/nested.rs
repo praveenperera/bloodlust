@@ -22,13 +22,13 @@ impl Frames for Nested {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn draw(sample: u16, scene: &Scene, pixels: &mut Frame) {
     draw_inner(sample, scene, pixels);
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw_inner(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render(sample, scene, pixels);
 }
@@ -42,13 +42,13 @@ impl Frames for NestedInline {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn draw_inline(sample: u16, scene: &Scene, pixels: &mut Frame) {
     draw_inline_inner(sample, scene, pixels);
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw_inline_inner(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render_inline(sample, scene, pixels);
 }
@@ -65,13 +65,13 @@ impl Copies for Nested {
     }
 }
 
-#[contract(effects(), budget(allocations = 1, bytes = 1024))]
+#[contract(effects(), budget(allocations = 1, bytes = 1024, runtime))]
 #[inline(never)]
 fn copy(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-#[contract(effects(), budget(allocations = 64, bytes = 65_536))]
+#[contract(effects(), budget(allocations = 64, bytes = 65_536, runtime))]
 #[inline(never)]
 fn copy_batch(input: &[u8], requests: &[Request], outputs: &mut Vec<Vec<u8>>) {
     fill_batch::<Nested>(input, requests, outputs);
@@ -84,13 +84,13 @@ impl Empties for Nested {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn empty(value: u64) -> u64 {
     empty_inner(value)
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn empty_inner(value: u64) -> u64 {
     value
 }

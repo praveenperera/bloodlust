@@ -2,13 +2,13 @@
 
 use std::time::Instant;
 
-use bloodlust::{Counting, contract, prepare_thread};
+use bloodlust::{Counting, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
 static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw(sample: u8, pixels: &mut [u8; 4]) {
     pixels[0] = shade(sample);
     pixels[1] = 7;
@@ -25,13 +25,13 @@ fn host_time() -> Instant {
     Instant::now()
 }
 
-#[contract(effects(), budget(allocations = 4, bytes = 4096))]
+#[contract(effects(), budget(allocations = 4, bytes = 4096, runtime))]
 fn copy_frame(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
 fn main() {
-    prepare_thread().expect("frame accounting must be active");
+    prepare_counting().expect("frame accounting must be active");
 
     let mut pixels = [0; 4];
     draw(2, &mut pixels);

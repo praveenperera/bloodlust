@@ -2,7 +2,7 @@
 
 use bloodlust_checker::{
     quantities::{Count, Quantities},
-    report::{Assumption, RootReport, Verdict},
+    report::{Assumption, DiagnosticCode, RootReport, Verdict},
     work::Coverage,
 };
 
@@ -704,5 +704,69 @@ fn a_copy_type_can_run_user_code_in_clone() {
                 assert_eq!(root.verdict(), Verdict::Pass, "{path}");
             }
         }
+    }
+}
+
+#[test]
+fn a_request_limit_without_a_guard_covers_every_path() {
+    let limit = |maximum: u64| {
+        format!(
+            "#[bloodlust_check_run_1::v2(schema=2,effects(),alloc=\"limited-static-only\",allocations={maximum},clauses())]"
+        )
+    };
+    let text = r#"
+        fn helper(n: u8) -> Box<u8> { Box::new(n) }
+        struct Tail;
+        impl Drop for Tail { fn drop(&mut self) { drop(Box::new(1)); } }
+        #[zero] fn none(n: u8) -> u8 { n }
+        #[zero] fn some(n: u8) -> Box<u8> { Box::new(n) }
+        #[one] fn within(n: u8) -> Box<u8> { helper(n) }
+        #[one] fn branches(n: u8) -> Box<u8> { if n > 3 { Box::new(1) } else { helper(n) } }
+        #[one] fn beyond(n: u8) -> (Box<u8>, Box<u8>) { (helper(n), Box::new(n)) }
+        #[one] fn unwinding(a: &[u8], _tail: Tail) -> Box<u8> { let b = Box::new(a[0]); b }
+        #[one] fn looping(n: u8) { for i in 0..n { drop(helper(i)); } }
+        #[one] fn hidden(f: fn(u8) -> u8, n: u8) -> u8 { f(n) }
+        #[one] fn callback(f: impl Fn()) { f() }
+        #[one] fn generic<T: Copy>(t: T) -> Box<T> { Box::new(t) }
+        #[one] fn owned<T>(t: T) -> Box<T> { Box::new(t) }
+        #[one] fn clones<T: Clone>(t: &T) -> T { t.clone() }
+        #[one] const fn constant(n: u8) -> u8 { n }
+        #[two] fn both(n: u8, _tail: Tail) -> Box<u8> { helper(n) }
+    "#
+    .replace("#[zero]", &limit(0))
+    .replace("#[one]", &limit(1))
+    .replace("#[two]", &limit(2));
+    let roots = reports(analyze(&text));
+    let code = |name: &str| {
+        let root = roots
+            .iter()
+            .find(|root| {
+                let path = root.path().as_str();
+                path.rsplit("::").next().unwrap().split('<').next() == Some(name)
+            })
+            .unwrap();
+        let limit = root.bounds().findings(root.declared()).requests;
+        let findings = root.findings().iter().map(|found| found.violation().code());
+        assert_eq!(
+            root.limit_places().requests.is_some(),
+            limit == Some(DiagnosticCode::RequestLimit),
+            "{name}"
+        );
+        let codes = findings.chain(limit).collect::<Vec<_>>();
+        assert_eq!(root.verdict() == Verdict::Pass, codes.is_empty(), "{name}");
+        codes
+    };
+    use DiagnosticCode::{PotentialAllocation, RequestLimit, UnresolvedCall};
+    for name in ["none", "within", "branches", "generic", "constant", "both"] {
+        assert_eq!(code(name), [], "{name}");
+    }
+    assert_eq!(code("some"), [PotentialAllocation]);
+    for name in ["beyond", "unwinding", "looping"] {
+        assert_eq!(code(name), [RequestLimit], "{name}");
+    }
+    assert_eq!(code("hidden"), [UnresolvedCall, UnresolvedCall]);
+    // a caller can hand over a function or destructor with any number of requests
+    for name in ["callback", "clones", "owned"] {
+        assert_eq!(code(name), [UnresolvedCall], "{name}");
     }
 }

@@ -7,7 +7,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use bloodlust::{Counting, Limits, Run, Scratch, ScratchFull, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, Scratch, ScratchFull, check, prepare_counting};
 use cache_key::{KeyError, Refused, Request, WORK, batch_keys, build_key, cache_key};
 
 #[global_allocator]
@@ -45,7 +45,7 @@ fn build<'s>(space: &'s Scratch<'_>, work: usize) -> Result<cache_key::Key<'s>, 
 
 #[test]
 fn the_exact_size_is_enough_and_one_byte_less_is_not() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut buffer = Buffer::<{ KEY + LISTS }>::new();
 
     let space = Scratch::new(&mut buffer.0);
@@ -95,7 +95,7 @@ const KEYS: [Result<&str, Refused>; 5] = [
 
 #[test]
 fn a_full_buffer_keeps_the_finished_keys_and_the_rest_follows() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let requests = TARGETS.map(|target| Request { host: "h", target });
     // the first batch has room for its list and the first two keys only
     let list = 5 * size_of::<Result<cache_key::Key<'_>, Refused>>();
@@ -138,7 +138,7 @@ impl Drop for Token<'_> {
 
 #[test]
 fn a_panic_drops_every_value_once_and_returns_the_space() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let dropped = Cell::new(0);
     let mut buffer = Buffer::<{ 2 * WORK }>::new();
     let space = Scratch::new(&mut buffer.0);

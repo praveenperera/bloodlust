@@ -119,24 +119,18 @@ impl Collected<'_> {
                 && !generated.contains(path)
                 && (filters.is_empty() || filters.iter().any(|filter| matches_filter(path, filter)))
         };
-        let mut unsupported = BTreeMap::new();
-        let mut roots = Vec::new();
-        for proposal in proposals(&self.report, selected).flatten() {
-            let path = proposal.path().clone();
-            let (id, entry) = self.definitions[&path];
-            let contract = proposal.contract().clone();
-            if let marker::RootForm::Unsupported(reason) =
-                marker::root_form(tcx, id, contract.allocation)
-            {
-                unsupported.insert(path, reason.to_owned());
-                continue;
-            }
-            roots.push(Root {
-                path,
-                entry,
-                contract,
-            });
-        }
+        let roots = proposals(&self.report, selected)
+            .flatten()
+            .map(|proposal| {
+                let path = proposal.path().clone();
+                let (_, entry) = self.definitions[&path];
+                Root {
+                    path,
+                    entry,
+                    contract: proposal.contract().clone(),
+                }
+            })
+            .collect();
         let graph = self.graph.with_roots(roots)?;
         let checked = DriverReport::new(
             self.build,
@@ -150,7 +144,6 @@ impl Collected<'_> {
             Judgments {
                 declared,
                 generated,
-                unsupported,
                 checked,
             },
         ))

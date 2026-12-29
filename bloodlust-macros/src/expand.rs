@@ -51,8 +51,8 @@ pub fn runtime_crate(span: Span) -> Result<TokenStream> {
             return Err(Error::new(
                 Span::call_site(),
                 format!(
-                    "`no_alloc` and `budget(...)` need `bloodlust` as a direct dependency, \
-                     `no_alloc(static)` does not: {error}"
+                    "a `runtime` limit needs `bloodlust` as a direct dependency, \
+                     a contract for the checker alone does not: {error}"
                 ),
             ));
         }
@@ -144,14 +144,14 @@ fn instrument(
     // hides both locals from the body while other names still resolve at the call
     let span = Span::mixed_site();
     let (limits, location) = match clause.map(|clause| (clause.allocation, clause.span)) {
-        None | Some((Allocation::StaticOnly, _)) => {
+        None | Some((Allocation::None | Allocation::Requests(_), _)) => {
             return Ok(match guards {
                 Some(g) => function.with_statements(&g.body),
                 None => function.with_statements(&function.body.statements()),
             });
         }
-        Some((Allocation::None, location)) => (quote_spanned!(span=> NONE), location),
-        Some((Allocation::Limited(budget), location)) => {
+        Some((Allocation::GuardedNone, location)) => (quote_spanned!(span=> NONE), location),
+        Some((Allocation::Guarded(budget), location)) => {
             let allocations = budget.allocations().map(Literal::u64_unsuffixed);
             let bytes = budget.bytes().map(Literal::u64_unsuffixed);
             let limits = match budget {
@@ -171,7 +171,7 @@ fn instrument(
     if let Some(token) = &signature.constness {
         return Err(Error::new_spanned(
             token,
-            "a `const fn` cannot run a budget guard, remove the budget or `const`",
+            "a `const fn` cannot run a guard, remove `runtime` or `const`",
         ));
     }
     // hygiene of the definition site keeps the path global even in an edition 2015 crate
@@ -236,11 +236,15 @@ fn marker(policy: &Policy, guards: Option<&Guards>, tool: Ident) -> TokenStream 
     } else {
         quote!(run_time_only)
     };
+    // the kinds without a suffix had a guard before 0.6 and keep that meaning
     let (kind, budget) = match policy.allocation.map(|clause| clause.allocation) {
         None => ("unlimited", None),
-        Some(Allocation::None) => ("none", None),
-        Some(Allocation::StaticOnly) => ("none-static-only", None),
-        Some(Allocation::Limited(budget)) => ("limited", Some(budget)),
+        Some(Allocation::None) => ("none-static-only", None),
+        Some(Allocation::Requests(limit)) => {
+            ("limited-static-only", Some(Budget::Allocations(limit)))
+        }
+        Some(Allocation::GuardedNone) => ("none", None),
+        Some(Allocation::Guarded(budget)) => ("limited", Some(budget)),
     };
     let allocations = budget.and_then(Budget::allocations).map(|limit| {
         let limit = Literal::u64_unsuffixed(limit);
@@ -361,7 +365,9 @@ mod tests {
         let expected = tokens(&format!("{function} {{ #![allow(unused)] {NOTE} x }}"));
         for args in [
             "effects(clock, fs)",
+            "effects(), no_alloc",
             "effects(), no_alloc(static)",
+            "effects(), budget(allocations = 3)",
             "effects(), budget(stack = 64)",
             "effects(), no_panic",
         ] {
@@ -409,14 +415,20 @@ mod tests {
     #[test]
     fn each_budget_selects_its_limits() {
         let cases = [
-            ("no_alloc", "NONE"),
-            ("budget(allocations = 4)", "requests(4)"),
-            ("budget(bytes = 4096)", "bytes(4096)"),
-            ("budget(bytes = 4_096, allocations = 4)", "both(4, 4096)"),
-            ("budget(allocations = 0, bytes = 0)", "both(0, 0)"),
-            ("budget(stack = 64, allocations = 4)", "requests(4)"),
+            ("no_alloc(runtime)", "NONE"),
+            ("budget(allocations = 4, runtime)", "requests(4)"),
+            ("budget(bytes = 4096, runtime)", "bytes(4096)"),
             (
-                "budget(bytes = 18446744073709551615)",
+                "budget(bytes = 4_096, allocations = 4, runtime)",
+                "both(4, 4096)",
+            ),
+            ("budget(allocations = 0, bytes = 0, runtime)", "both(0, 0)"),
+            (
+                "budget(stack = 64, allocations = 4, runtime)",
+                "requests(4)",
+            ),
+            (
+                "budget(bytes = 18446744073709551615, runtime)",
                 "bytes(18446744073709551615)",
             ),
         ];
@@ -455,7 +467,7 @@ mod tests {
 
         for (output, annotation) in cases {
             assert_expansion(
-                "effects(), no_alloc",
+                "effects(), no_alloc(runtime)",
                 &format!("fn f() {output} {{ body() }}"),
                 &format!(
                     "fn f() {output} {{
@@ -480,7 +492,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .map(|line| line.split_once(" => ").expect("golden line has two sides"))
             .collect();
-        assert_eq!(cases.len(), 27);
+        assert_eq!(cases.len(), 31);
 
         for (args, marker) in cases {
             let item = "#[inline] fn f() -> u8 { 1 }";

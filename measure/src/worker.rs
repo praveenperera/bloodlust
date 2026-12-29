@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bloodlust::{SetupError, prepare_thread};
+use bloodlust::{SetupError, prepare_counting};
 use color_eyre::eyre::{OptionExt, Result, bail, ensure, eyre};
 use rustix::{
     thread::{CpuSet, sched_getaffinity, sched_setaffinity},
@@ -194,7 +194,7 @@ pub fn serve(accounting: Accounting, tasks: &[Task]) -> Result<()> {
     match serde_json::from_str(&argument)? {
         Request::Startup => {
             if accounting == Accounting::Guarded {
-                prepare_thread()?;
+                prepare_counting()?;
             }
         }
         Request::Prepare { threads } => {
@@ -217,7 +217,7 @@ pub fn serve(accounting: Accounting, tasks: &[Task]) -> Result<()> {
 
 fn time_preparation() -> Result<u64> {
     let start = Instant::now();
-    let prepared = prepare_thread();
+    let prepared = prepare_counting();
     let elapsed = start.elapsed();
     prepared?;
 
@@ -231,7 +231,7 @@ fn on_new_thread<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T> {
 
 /// Fails unless the allocator and the guards are what the variant claims
 fn verify_setup<W: Workload>(accounting: Accounting) -> Result<()> {
-    let probe = on_new_thread(prepare_thread)?;
+    let probe = on_new_thread(prepare_counting)?;
     let expected = match accounting {
         Accounting::Absent => Err(SetupError::ProbeFailed),
         Accounting::Idle | Accounting::Guarded => Ok(()),
@@ -360,13 +360,13 @@ fn repeat<W: Workload>(passes: u32, accounting: Accounting) -> Result<u64> {
 fn warm_state<W: Workload>(plan: Plan, accounting: Accounting) -> Result<W::State> {
     // the timed thread of an idle variant stays unprepared, as in a program without guards
     if accounting == Accounting::Guarded {
-        prepare_thread()?;
+        prepare_counting()?;
     }
     let mut state = W::state();
     W::verify(&mut state)?;
     on_new_thread(|| {
         if accounting != Accounting::Absent {
-            prepare_thread()?;
+            prepare_counting()?;
         }
         W::verify_accounting(&mut W::state(), accounting)
     })??;

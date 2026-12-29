@@ -29,7 +29,7 @@ use bloodlust_checker::{
 };
 use serde_json::{Value, from_str, from_value, to_value};
 
-const GOLDEN: &str = include_str!("golden/driver-report-v4.json");
+const GOLDEN: &str = include_str!("golden/driver-report-v5.json");
 
 const POINTER_CALL: Unknown = Unknown {
     reason: UnknownReason::FunctionPointer,
@@ -53,6 +53,7 @@ mod oracle {
         pub rule_hits: BTreeMap<String, u64>,
         pub findings: BTreeMap<Violation, Evidence>,
         pub exhaustion: Option<Evidence>,
+        pub requests: Option<Evidence>,
         pub copies: Option<Evidence>,
         pub budgets: Option<Evidence>,
     }
@@ -170,6 +171,7 @@ mod oracle {
         let mut rule_hits = BTreeMap::new();
         let mut evidence = BTreeMap::<Violation, Evidence>::new();
         let mut exhaustion = None::<Evidence>;
+        let mut requests = None::<Evidence>;
         let mut copies = None::<Evidence>;
         let mut budgets = None::<Evidence>;
 
@@ -200,6 +202,9 @@ mod oracle {
                     }
                     Fact::MayAllocate => {
                         may_allocate = true;
+                        if has_static_limit(&root.contract) {
+                            requests.get_or_insert_default();
+                        }
                         Violation::PotentialAllocation {}
                     }
                     Fact::MayWait => {
@@ -227,6 +232,7 @@ mod oracle {
             .iter_mut()
             .map(|(v, e)| (fact(*v), e))
             .chain(exhaustion.iter_mut().map(|e| (Fact::MayExhaust, e)))
+            .chain(requests.iter_mut().map(|e| (Fact::MayAllocate, e)))
             .chain(copies.iter_mut().map(|e| (Fact::MayCopy, e)))
             .chain(budgets.iter_mut().map(|e| (Fact::NewBudget, e)))
         {
@@ -245,6 +251,7 @@ mod oracle {
             rule_hits,
             findings: evidence,
             exhaustion,
+            requests,
             copies,
             budgets,
         }
@@ -271,11 +278,17 @@ mod oracle {
         distances
     }
 
+    /// Whether only a count can establish the request limit
+    fn has_static_limit(contract: &Contract) -> bool {
+        matches!(contract.allocation, AllocationPolicy::Requests(1..))
+    }
+
     fn is_violated(contract: &Contract, violation: Violation) -> bool {
         let is_zero = match contract.allocation {
             AllocationPolicy::Unlimited => false,
-            AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
-            AllocationPolicy::Limited(limits) => {
+            AllocationPolicy::GuardedNone | AllocationPolicy::None => true,
+            AllocationPolicy::Requests(limit) => limit == 0,
+            AllocationPolicy::Guarded(limits) => {
                 limits.allocations() == Some(0) || limits.bytes() == Some(0)
             }
         };
@@ -287,7 +300,7 @@ mod oracle {
             Violation::PotentialVariation {} => contract.deterministic,
             Violation::Unknown { unknown } => match unknown.dimension {
                 UnknownDimension::Effects | UnknownDimension::All => true,
-                UnknownDimension::Allocation => is_zero,
+                UnknownDimension::Allocation => is_zero || has_static_limit(contract),
                 UnknownDimension::Waiting => contract.no_block,
                 UnknownDimension::Variation => contract.deterministic,
             },
@@ -461,6 +474,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
                 .map(|finding| (finding.violation(), summary(finding.evidence())))
                 .collect(),
             exhaustion: report.exhaustion().map(summary),
+            requests: report.limit_places().requests.as_ref().map(summary),
             copies: report.limit_places().copies.as_ref().map(summary),
             budgets: report.limit_places().budgets.as_ref().map(summary),
         };
@@ -475,6 +489,13 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         let explained = findings
             .map(|finding| (oracle::fact(finding.violation()), finding.evidence()))
             .chain(report.exhaustion().map(|found| (Fact::MayExhaust, found)))
+            .chain(
+                report
+                    .limit_places()
+                    .requests
+                    .iter()
+                    .map(|found| (Fact::MayAllocate, found)),
+            )
             .chain(
                 report
                     .limit_places()
@@ -509,7 +530,8 @@ fn check(graph: &Graph) -> Vec<RootReport> {
         .into_iter()
         .map(|report| {
             let declared = report.declared();
-            if declared.copies.is_some() || declared.steps {
+            let has_limit = matches!(declared.allocation, AllocationPolicy::Requests(1..));
+            if has_limit || declared.copies.is_some() || declared.steps {
                 counted(report)
             } else {
                 report
@@ -523,7 +545,7 @@ fn check(graph: &Graph) -> Vec<RootReport> {
     reports
 }
 
-/// Attaches counts in which each place copies once, and checks what the report keeps of the places
+/// Attaches counts in which each place requests or copies once, and checks what the report keeps of the places
 fn counted(report: RootReport) -> RootReport {
     let places = report.limit_places().clone();
     // without counts the places prove no finding, so the stored form leaves them out
@@ -533,13 +555,12 @@ fn counted(report: RootReport) -> RootReport {
     assert_eq!(stored.findings(), report.findings());
     assert_eq!(stored.declared(), report.declared());
     assert_eq!(stored.verdict(), Verdict::Fail);
-    let copies = places
-        .copies
-        .as_ref()
-        .map_or(0, |found| found.sources().get());
+    let sources = |found: &Option<Evidence>| found.as_ref().map_or(0, |e| e.sources().get());
+    let requests = sources(&places.requests);
+    let copies = sources(&places.copies);
     let count = |maximum| Count::Finite { maximum };
     let counts = Counts {
-        allocations: count(0),
+        allocations: count(requests),
         copies: count(copies),
         relocations: count(0),
     };
@@ -566,6 +587,7 @@ fn counted(report: RootReport) -> RootReport {
     };
 
     let is_beyond = declared.copies.is_some_and(|limit| copies > limit);
+    let is_over = matches!(declared.allocation, AllocationPolicy::Requests(limit) if limit > 0 && requests > limit);
     let has_budget = places.budgets.is_some();
     // the counts cannot claim a cause that no place explains
     if declared.steps && !has_budget {
@@ -574,13 +596,17 @@ fn counted(report: RootReport) -> RootReport {
     }
     let counted = report.clone().with_bounds(bounds(has_budget)).unwrap();
     assert_eq!(
+        counted.limit_places().requests,
+        places.requests.filter(|_| is_over)
+    );
+    assert_eq!(
         counted.limit_places().copies,
         places.copies.filter(|_| is_beyond)
     );
     assert_eq!(counted.limit_places().budgets, places.budgets);
     assert_eq!(
         counted.verdict() == Verdict::Pass,
-        report.findings().is_empty() && !is_beyond && !has_budget
+        report.findings().is_empty() && !is_over && !is_beyond && !has_budget
     );
 
     counted
@@ -700,7 +726,7 @@ fn contract(effects: &[Service], allocation: AllocationPolicy) -> Contract {
 }
 
 fn limited(allocations: Option<u64>, bytes: Option<u64>) -> AllocationPolicy {
-    AllocationPolicy::Limited(AllocationLimits::new(allocations, bytes).unwrap())
+    AllocationPolicy::Guarded(AllocationLimits::new(allocations, bytes).unwrap())
 }
 
 /// Collects nodes and roots without the error handling that these graphs never need
@@ -780,7 +806,11 @@ fn a_chain_reports_every_step_of_the_path() {
             variation: Variation::Never,
         }),
     );
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     assert_eq!(reports[0].verdict(), Verdict::Fail);
@@ -825,7 +855,11 @@ fn a_fact_in_the_root_body_has_an_empty_path() {
     let draw = sketch.node("draw");
     let reads = vec![clock("first read"), clock("second read")];
     sketch.analyzed(draw, reads, Vec::new());
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     let [finding] = reports[0].findings() else {
@@ -850,7 +884,7 @@ fn cycles_end_with_and_without_a_sink() {
         let sink = has_sink.then(|| clock("now"));
         sketch.analyzed(own, sink.into_iter().collect(), vec![call(own), call(draw)]);
         for (path, entry) in [("crate::draw", draw), ("crate::odd", odd)] {
-            sketch.root(path, contract(&[], AllocationPolicy::None), entry);
+            sketch.root(path, contract(&[], AllocationPolicy::GuardedNone), entry);
         }
 
         let reports = sketch.check();
@@ -882,7 +916,11 @@ fn a_diamond_counts_a_source_once_and_takes_the_shortest_path() {
     sketch.calls(left, &[sink, sink]);
     sketch.calls(right, &[sink]);
     sketch.analyzed(sink, vec![clock("now")], Vec::new());
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     let [finding] = reports[0].findings() else {
@@ -908,7 +946,11 @@ fn many_sources_keep_the_exact_count_and_the_nearest_examples() {
     for (n, node) in near.into_iter().enumerate() {
         sketch.analyzed(node, vec![clock(&format!("near read {n}"))], Vec::new());
     }
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     let finding = &reports[0].findings()[0];
@@ -951,7 +993,11 @@ fn a_back_edge_cannot_blame_the_library_for_a_callback() {
         vec![observe(Fact::Service(Service::Clock), "now")],
         vec![],
     );
-    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+    sketch.root(
+        "crate::root",
+        contract(&[], AllocationPolicy::GuardedNone),
+        root,
+    );
 
     let reports = sketch.check();
     let evidence = reports[0].findings()[0].evidence();
@@ -977,7 +1023,11 @@ fn repeated_places_take_the_shortest_complete_route() {
     sketch.calls(far, &[far, near]);
     sketch.calls(near, &[far, now]);
     sketch.analyzed(now, vec![clock("read")], vec![]);
-    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+    sketch.root(
+        "crate::root",
+        contract(&[], AllocationPolicy::GuardedNone),
+        root,
+    );
 
     let reports = sketch.check();
     let finding = &reports[0].findings()[0];
@@ -1005,7 +1055,11 @@ fn a_normal_drop_wins_a_tie_in_either_order() {
         }
         sketch.analyzed(root, vec![], edges.into());
         sketch.analyzed(sink, vec![clock("now")], vec![]);
-        sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+        sketch.root(
+            "crate::draw",
+            contract(&[], AllocationPolicy::GuardedNone),
+            root,
+        );
         let reports = sketch.check();
         let finding = &reports[0].findings()[0];
         assert_eq!(finding.sources().get(), 1);
@@ -1034,7 +1088,11 @@ fn distinct_calls_to_one_operation_all_have_paths() {
         ],
         vec![],
     );
-    sketch.root("crate::root", contract(&[], AllocationPolicy::None), root);
+    sketch.root(
+        "crate::root",
+        contract(&[], AllocationPolicy::GuardedNone),
+        root,
+    );
     let reports = sketch.check();
     for evidence in [
         reports[0].findings()[0].evidence(),
@@ -1063,7 +1121,11 @@ fn unreachable_sinks_do_not_affect_a_root() {
             missing: POINTER_CALL,
         },
     );
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     assert_eq!(reports[0].verdict(), Verdict::Pass);
@@ -1083,11 +1145,11 @@ fn roots_with_a_shared_helper_are_judged_separately() {
 
     let policies = [
         (
-            contract(&[], AllocationPolicy::None),
+            contract(&[], AllocationPolicy::GuardedNone),
             vec!["BL101", "BL102"],
         ),
         (
-            contract(&[Service::Clock], AllocationPolicy::None),
+            contract(&[Service::Clock], AllocationPolicy::GuardedNone),
             vec!["BL102"],
         ),
         (
@@ -1146,7 +1208,7 @@ fn nodes_with_the_same_label_stay_distinct() {
     sketch.analyzed(dirty, vec![clock("now")], Vec::new());
     sketch.calls(first, &[clean]);
     sketch.calls(second, &[clean, dirty]);
-    let policy = contract(&[], AllocationPolicy::None);
+    let policy = contract(&[], AllocationPolicy::GuardedNone);
     sketch.root("crate::first", policy.clone(), first);
     sketch.root("crate::second", policy, second);
 
@@ -1179,7 +1241,11 @@ fn known_violations_and_missing_facts_are_all_reported() {
             missing: raw,
         },
     );
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), draw);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        draw,
+    );
 
     let reports = sketch.check();
     let violations = reports[0]
@@ -1215,7 +1281,7 @@ fn known_violations_and_missing_facts_are_all_reported() {
 }
 
 #[test]
-fn a_missing_allocation_fact_only_matters_under_a_zero_limit() {
+fn a_missing_allocation_fact_only_matters_when_the_checker_enforces_the_limit() {
     let missing = unknown(
         UnknownReason::UnmodeledIntrinsic,
         UnknownDimension::Allocation,
@@ -1228,8 +1294,10 @@ fn a_missing_allocation_fact_only_matters_under_a_zero_limit() {
         (limited(Some(0), None), Verdict::Fail),
         (limited(None, Some(0)), Verdict::Fail),
         (limited(Some(1), Some(0)), Verdict::Fail),
+        (AllocationPolicy::GuardedNone, Verdict::Fail),
         (AllocationPolicy::None, Verdict::Fail),
-        (AllocationPolicy::StaticOnly, Verdict::Fail),
+        (AllocationPolicy::Requests(0), Verdict::Fail),
+        (AllocationPolicy::Requests(1), Verdict::Fail),
     ];
 
     let mut sketch = Sketch::default();
@@ -1280,7 +1348,7 @@ fn waiting_only_matters_when_a_contract_forbids_it() {
             .intern(format!("std::{name}"), Owner::StandardLibrary);
         sketch.calls(entry, &[operation]);
         sketch.describe(operation, leaf("support::lock", waiting));
-        let open = contract(&[], AllocationPolicy::None);
+        let open = contract(&[], AllocationPolicy::GuardedNone);
         sketch.root(&format!("crate::{name}"), open.clone(), entry);
         let strict = Contract {
             no_block: true,
@@ -1341,7 +1409,7 @@ fn variation_only_matters_when_a_contract_forbids_it() {
             .intern(format!("core::{name}"), Owner::StandardLibrary);
         sketch.calls(entry, &[operation]);
         sketch.describe(operation, leaf(variation));
-        let open = contract(&[], AllocationPolicy::None);
+        let open = contract(&[], AllocationPolicy::GuardedNone);
         sketch.root(&format!("crate::{name}"), open.clone(), entry);
         let strict = Contract {
             deterministic: true,
@@ -1416,7 +1484,7 @@ fn a_cycle_through_every_instance_needs_no_deep_stack() {
     }
     let last = *nodes.last().unwrap();
     sketch.analyzed(last, vec![clock("now")], vec![call(nodes[0])]);
-    let policy = contract(&[], AllocationPolicy::None);
+    let policy = contract(&[], AllocationPolicy::GuardedNone);
     sketch.root("crate::first", policy.clone(), nodes[0]);
     sketch.root("crate::last", policy, last);
 
@@ -1470,7 +1538,7 @@ fn the_golden_report_is_reproduced() {
             variation: Variation::Never,
         }),
     );
-    let mut guarded = contract(&[], AllocationPolicy::None);
+    let mut guarded = contract(&[], AllocationPolicy::GuardedNone);
     guarded.stack = Some(512);
     guarded.no_panic = Some(PanicMode::IfValid);
     guarded.conditions = Conditions::WithSource(
@@ -1617,8 +1685,10 @@ impl Random {
         let effects = services.collect();
         let allocation = self.pick(&[
             AllocationPolicy::Unlimited,
+            AllocationPolicy::GuardedNone,
             AllocationPolicy::None,
-            AllocationPolicy::StaticOnly,
+            AllocationPolicy::Requests(0),
+            AllocationPolicy::Requests(1),
             limited(Some(2), None),
             limited(Some(0), Some(8)),
         ]);
@@ -1705,6 +1775,7 @@ fn generated_graphs_agree_with_the_reference() {
     let mut distant = 0;
     let mut exhausted = 0;
     let mut beyond_limits = 0;
+    let mut beyond_requests = 0;
     let mut seen = BTreeSet::new();
     for _ in 0..5_000 {
         for report in check(&random.graph()) {
@@ -1714,6 +1785,7 @@ fn generated_graphs_agree_with_the_reference() {
             exhausted += usize::from(is_noted && report.verdict() == Verdict::Pass);
             let limits = report.limit_places();
             beyond_limits += usize::from(limits.copies.is_some() && limits.budgets.is_some());
+            beyond_requests += usize::from(limits.requests.is_some());
             for finding in report.findings() {
                 many_places += usize::from(finding.sources().get() > 3);
                 distant += usize::from(lengths(finding.witnesses()).iter().any(|len| *len > 2));
@@ -1727,8 +1799,9 @@ fn generated_graphs_agree_with_the_reference() {
             && many_places > 100
             && distant > 100
             && exhausted > 100
-            && beyond_limits > 100,
-        "{passed} {many_places} {distant} {exhausted} {beyond_limits}"
+            && beyond_limits > 100
+            && beyond_requests > 100,
+        "{passed} {many_places} {distant} {exhausted} {beyond_limits} {beyond_requests}"
     );
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
@@ -1770,7 +1843,11 @@ fn a_cleanup_shortcut_does_not_replace_the_direct_explanation() {
     );
     sketch.calls(inner, &[sink]);
     sketch.analyzed(sink, vec![clock("read")], vec![]);
-    sketch.root("crate::draw", contract(&[], AllocationPolicy::None), root);
+    sketch.root(
+        "crate::draw",
+        contract(&[], AllocationPolicy::GuardedNone),
+        root,
+    );
     let graph = sketch.0.finish().unwrap();
     let original = analyze(&graph);
     let reports = explain(&graph, &Default::default());

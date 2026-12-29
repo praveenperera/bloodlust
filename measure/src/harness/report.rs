@@ -92,7 +92,7 @@ pub fn runtime_tables(results: &RuntimeResults) -> String {
     line(
         &mut text,
         &format!(
-            "\nFirst `prepare_thread` on a fresh thread: {} ns\n",
+            "\nFirst `prepare_counting` on a fresh thread: {} ns\n",
             spread(&results.prepare_ns)
         ),
     );

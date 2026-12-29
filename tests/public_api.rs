@@ -15,7 +15,7 @@ use bloodlust::{
     CollectResult, Counting, Excess, Limits, Rejected, Run, Scratch, ScratchFull, ScratchVecExt,
     SetupError, Steps, StepsExhausted, check,
     linear::{self, Abort, Closed, Disconnected, Duty, Open, Outcome, Queue, Resource, Unfinished},
-    prepare_thread,
+    prepare_counting,
 };
 use mimalloc::MiMalloc;
 
@@ -99,7 +99,7 @@ fn obligation_signatures_are_stable() {
 #[test]
 fn meter_signatures_are_stable() {
     // naming the types is the check, because calling them needs a working meter
-    let _: fn() -> Result<(), SetupError> = prepare_thread;
+    let _: fn() -> Result<(), SetupError> = prepare_counting;
     let _: Checker = check;
     let _: fn(Limits, &'static str) -> BudgetGuard = enter_budget;
 

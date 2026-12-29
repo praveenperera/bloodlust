@@ -569,7 +569,7 @@ fn unsupported_reason(
     if tcx.constness(def_id) != Constness::NotConst
         && matches!(
             allocation,
-            AllocationPolicy::None | AllocationPolicy::Limited(_)
+            AllocationPolicy::GuardedNone | AllocationPolicy::Guarded(_)
         )
     {
         return Some("const function with a run-time budget");

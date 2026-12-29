@@ -41,6 +41,7 @@ impl Finding {
 impl LimitPlaces {
     /// Whether each broken limit has at least one place
     pub open spec fn explains(self, findings: BoundFindings) -> bool {
+        &&& findings.requests == Some(DiagnosticCode::RequestLimit) ==> self.requests is Some
         &&& findings.copies == Some(DiagnosticCode::CopyLimit) ==> self.copies is Some
         &&& findings.creation is Some ==> self.budgets is Some
     }
@@ -48,6 +49,7 @@ impl LimitPlaces {
     /// The same places without those that no finding asks for
     pub open spec fn needed(self, findings: BoundFindings) -> Self {
         LimitPlaces {
+            requests: if findings.requests == Some(DiagnosticCode::RequestLimit) { self.requests } else { None },
             copies: if findings.copies == Some(DiagnosticCode::CopyLimit) { self.copies } else { None },
             budgets: if findings.creation is Some { self.budgets } else { None },
         }

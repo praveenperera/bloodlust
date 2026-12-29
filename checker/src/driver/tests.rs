@@ -612,7 +612,7 @@ fn markers_become_roots_even_when_unused() {
         [Service::Fs, Service::Clock]
     );
     assert_eq!(unused.allocation, AllocationPolicy::Unlimited);
-    let AllocationPolicy::Limited(limits) = contract("crate::scene::draw").allocation else {
+    let AllocationPolicy::Guarded(limits) = contract("crate::scene::draw").allocation else {
         panic!("the marker is limited");
     };
     assert_eq!(

@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
-use bloodlust::{Counting, Excess, IncompleteReason, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Excess, IncompleteReason, Limits, Run, check, prepare_counting};
 
 /// Counts how often each inner method is called
 #[derive(Default)]
@@ -127,7 +127,7 @@ unsafe fn assert_bytes(block: *mut u8, expected: &[u8]) {
 
 /// Measures without a limit that could be reached and returns requests and bytes
 fn measured(body: impl FnOnce()) -> (u64, u64) {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     match check(Limits::both(u64::MAX, u64::MAX), body).unwrap() {
         Run::Within { usage, .. } => (usage.requests(), usage.bytes()),
@@ -169,7 +169,7 @@ fn known_sequence_is_judged_against_each_limit() {
         dealloc: AtomicUsize::new(0),
     };
     let adapter = Counting::new(&CALLS);
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     for (requests, bytes, expected) in [
         (3, 48, None),
@@ -196,7 +196,7 @@ fn known_sequence_is_judged_against_each_limit() {
 fn freeing_neither_charges_nor_refunds() {
     let adapter = Counting::new(System);
     let block_layout = layout(32, 8);
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     // SAFETY: the size is nonzero
     let block = unsafe { adapter.alloc(block_layout) };
@@ -327,7 +327,7 @@ fn byte_totals_reach_the_maximum_and_then_become_incomplete() {
         request(largest);
         request(layout(1, 1));
     };
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let full = check(Limits::bytes(u64::MAX), to_the_maximum).unwrap();
     assert!(matches!(full, Run::Within { usage, .. } if usage.bytes() == u64::MAX));

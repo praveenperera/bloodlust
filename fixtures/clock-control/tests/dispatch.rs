@@ -2,7 +2,7 @@
 
 use std::alloc::System;
 
-use bl::{Counting, prepare_thread};
+use bl::{Counting, prepare_counting};
 use clock_control::{
     Clock, Fixed,
     dispatch::{Offset, allocating, borrowed, callback, invoke, nested, sum},
@@ -23,7 +23,7 @@ fn inherent_and_trait_methods_use_the_supplied_clock() {
 
 #[test]
 fn the_callback_runs_inside_the_budget() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert_eq!(invoke(|| 13), 13);
     assert_eq!(sum([1, 2, 4].into_iter()), 7);
     assert_eq!(callback(), 5);
@@ -47,7 +47,7 @@ fn caller_repetition_spends_the_heap_budget() {
         }
     }
 
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut output = [0];
     limits::twice(&mut output, &[2]);
     assert_eq!(output, [2]);

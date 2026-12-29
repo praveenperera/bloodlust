@@ -323,7 +323,7 @@ mod tests {
 
     use super::{PHASE, PROBE_SIZE, Phase, Preparation, Window, begin_probe, finish_probe};
     use crate::meter::{
-        Counting, IncompleteReason, Limits, Run, SetupError, Usage, check, prepare_thread,
+        Counting, IncompleteReason, Limits, Run, SetupError, Usage, check, prepare_counting,
     };
 
     // this binary has no counting global allocator, so only direct adapter calls are charged
@@ -424,7 +424,7 @@ mod tests {
     fn a_failed_probe_leaves_the_thread_unprepared() {
         PHASE.set(Phase::Unprepared);
 
-        assert_eq!(prepare_thread(), Err(SetupError::ProbeFailed));
+        assert_eq!(prepare_counting(), Err(SetupError::ProbeFailed));
         assert_eq!(PHASE.get(), Phase::Unprepared);
     }
 

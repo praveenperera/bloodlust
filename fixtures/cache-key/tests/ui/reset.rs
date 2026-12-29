@@ -11,7 +11,7 @@ const REQUEST: Request<'_> = Request {
 };
 
 fn main() {
-    bloodlust::prepare_thread().unwrap();
+    bloodlust::prepare_counting().unwrap();
     let mut buffer = [MaybeUninit::uninit(); 1024];
     let mut space = Scratch::new(&mut buffer);
     let keys = batch_keys(&space, &[REQUEST]).unwrap();

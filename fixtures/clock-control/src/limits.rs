@@ -24,7 +24,7 @@ impl Run for Twice {
 }
 
 /// The receiver can repeat both the copy and the heap request
-#[contract(effects(), steps, budget(allocations = 2, copies = 1))]
+#[contract(effects(), steps, budget(allocations = 2, copies = 1, runtime))]
 pub fn through<R: Run>(r: &R, output: &mut [u8], input: &[u8]) {
     r.run(|| {
         output.copy_from_slice(input);

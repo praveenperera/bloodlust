@@ -2,14 +2,14 @@
 
 use std::{alloc::System, process::Command};
 
-use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 use scratch_memory::{Short, count_matches, lowercase};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
 
 fn measured(space: &mut [u8], prefix: &[u8], words: &[&[u8]]) -> Result<usize, Short> {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let run = check(Limits::NONE, || count_matches(space, prefix, words)).unwrap();
     let Run::Within { value, usage } = run else {
         panic!("expected zero requests, got {run:?}");

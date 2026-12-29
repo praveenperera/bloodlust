@@ -17,7 +17,7 @@ use std::{
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-const MISSING_BUDGET: &str = "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml. For zero heap requests, `no_alloc(static)` uses only the checker and gives up the run-time guard.";
+const MISSING_BUDGET: &str = "a `runtime` limit needs the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml, or remove `runtime` to use only the checker.";
 
 /// Selection of features with a program that uses each of them
 struct Consumer {
@@ -42,7 +42,7 @@ const CONSUMERS: &[Consumer] = &[
             fn check() -> u8 { 3 }
             #[contract(effects())]
             fn sum() -> u8 { linear::run() + check() }
-            #[contract(effects(), no_alloc(static))]
+            #[contract(effects(), no_alloc)]
             fn doubled(x: u8) -> u8 { x.wrapping_mul(2) }
             fn main() { assert_eq!(doubled(sum()), 10); }
         "#,
@@ -51,11 +51,11 @@ const CONSUMERS: &[Consumer] = &[
         name: "only-budget",
         features: &["budget"],
         program: r#"
-            use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+            use bloodlust::{Counting, Limits, Run, check, prepare_counting};
             #[global_allocator]
             static HEAP: Counting<std::alloc::System> = Counting::new(std::alloc::System);
             fn main() {
-                prepare_thread().unwrap();
+                prepare_counting().unwrap();
                 let run = check(Limits::NONE, || std::hint::black_box(vec![1_u8])).unwrap();
                 assert!(matches!(run, Run::Exceeded { usage, .. } if usage.requests() == 1));
             }
@@ -117,17 +117,17 @@ const CONSUMERS: &[Consumer] = &[
         name: "limited-scratch",
         features: &["contract", "budget", "scratch"],
         program: r#"
-            use bloodlust::{Counting, Scratch, contract, prepare_thread};
+            use bloodlust::{Counting, Scratch, contract, prepare_counting};
             #[global_allocator]
             static HEAP: Counting<std::alloc::System> = Counting::new(std::alloc::System);
-            #[contract(effects(), no_alloc)]
+            #[contract(effects(), no_alloc(runtime))]
             fn fill(scratch: &Scratch<'_>) -> u8 {
                 let mut bytes = Vec::with_capacity_in(1, scratch);
                 bytes.push(7);
                 bytes[0]
             }
             fn main() {
-                prepare_thread().unwrap();
+                prepare_counting().unwrap();
                 let mut storage = [const { std::mem::MaybeUninit::uninit() }; 1];
                 assert_eq!(fill(&Scratch::new(&mut storage)), 7);
             }
@@ -147,10 +147,10 @@ const GUARDS: [(&str, &[&str]); 4] = [
 ///
 /// The thread is not prepared, so an entered guard always panics
 const LIMITS: &str = "\
-#[ATTRIBUTE(effects(), no_alloc)]
+#[ATTRIBUTE(effects(), no_alloc(runtime))]
 fn zero() {}
 
-#[ATTRIBUTE(effects(), budget(allocations = 1))]
+#[ATTRIBUTE(effects(), budget(allocations = 1, runtime))]
 fn one() {}
 
 fn main() {

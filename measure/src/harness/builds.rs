@@ -230,7 +230,7 @@ impl Consumer {
         let source = consumer.file("frame-renderer/src/main.rs");
         replace_once(
             &source,
-            "use bl::{Counting, contract, prepare_thread};\n",
+            "use bl::{Counting, contract, prepare_counting};\n",
             "",
         )?;
         replace_once(
@@ -238,7 +238,7 @@ impl Consumer {
             "static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);",
             "static HEAP: MiMalloc = MiMalloc;",
         )?;
-        replace_once(&source, "    prepare_thread()?;\n\n", "")?;
+        replace_once(&source, "    prepare_counting()?;\n\n", "")?;
         let contracts = fs::read_to_string(&source)?;
         let lines = contracts
             .lines()

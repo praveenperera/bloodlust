@@ -51,12 +51,26 @@ pub open(super) spec fn bytes(limits: AllocationLimits) -> Option<u64> {
     }
 }
 
+/// Positive request limit without a guard, which only a count on every path can establish
+pub open spec fn judged_requests(policy: AllocationPolicy) -> Option<u64> {
+    match policy {
+        AllocationPolicy::Requests(limit) if limit > 0 => Some(limit),
+        _ => None,
+    }
+}
+
+/// Whether a policy fails without complete allocation facts
+pub open spec fn needs_facts(policy: AllocationPolicy) -> bool {
+    is_zero(policy) || judged_requests(policy) is Some
+}
+
 /// Whether a policy has a limit of zero, in either dimension
 pub open spec fn is_zero(policy: AllocationPolicy) -> bool {
     match policy {
         AllocationPolicy::Unlimited => false,
-        AllocationPolicy::None | AllocationPolicy::StaticOnly => true,
-        AllocationPolicy::Limited(limits) => {
+        AllocationPolicy::None | AllocationPolicy::GuardedNone => true,
+        AllocationPolicy::Requests(limit) => limit == 0,
+        AllocationPolicy::Guarded(limits) => {
             allocations(limits) == Some(0u64) || bytes(limits) == Some(0u64)
         },
     }

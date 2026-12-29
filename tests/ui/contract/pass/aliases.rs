@@ -9,7 +9,7 @@ fn renamed() -> u8 {
 
 #[c(effects())]
 fn outer() -> u8 {
-    #[c(effects(), no_alloc)]
+    #[c(effects(), no_alloc(runtime))]
     fn guarded() {}
     let _: fn() = guarded;
     #[c(effects())]

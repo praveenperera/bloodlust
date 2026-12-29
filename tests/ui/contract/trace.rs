@@ -29,7 +29,7 @@ fn checked_tail(n: u8, _argument: Noisy) -> u8 {
     Noisy("temporary").value()
 }
 
-#[contract(effects(), no_alloc, requires(n < 10), ensures(|r| r == n))]
+#[contract(effects(), no_alloc(runtime), requires(n < 10), ensures(|r| r == n))]
 fn checked_window(n: u8) -> u8 {
     let _local = Noisy("local");
     Noisy("temporary").value()
@@ -56,28 +56,28 @@ hidden!(
     #[allow(non_upper_case_globals)]
     const n: u32 = 1;,
 );
-hidden!(glob, use other::*;, effects(), no_alloc(static));
-hidden!(metered, use other::*;, effects(), no_alloc);
+hidden!(glob, use other::*;, effects(), no_alloc);
+hidden!(metered, use other::*;, effects(), no_alloc(runtime));
 hidden!(post, use other::*;, ensures(|r| r == 1 && n == 2));
 hidden!(
     both,
     use other::*;,
     effects(),
-    no_alloc,
+    no_alloc(runtime),
     ensures(|r| r == 1 && n == 2)
 );
 
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 fn unguarded_tail(_argument: Noisy) -> u8 {
     let _local = Noisy("local");
     Noisy("temporary").value()
 }
 
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 fn unguarded_outer() -> u8 {
-    #[contract(effects(), no_alloc)]
+    #[contract(effects(), no_alloc(runtime))]
     fn guarded() -> u8 {
-        #[contract(effects(), no_alloc(static))]
+        #[contract(effects(), no_alloc)]
         fn unguarded_inner() -> u8 {
             record("inner");
             8
@@ -88,13 +88,13 @@ fn unguarded_outer() -> u8 {
     guarded()
 }
 
-#[contract(effects(), budget(allocations = 4))]
+#[contract(effects(), budget(allocations = 4, runtime))]
 fn tail(_argument: Noisy) -> u8 {
     let _local = Noisy("local");
     Noisy("temporary").value()
 }
 
-#[contract(effects(), budget(bytes = 4096))]
+#[contract(effects(), budget(bytes = 4096, runtime))]
 fn early(leave: bool) -> u8 {
     let _local = Noisy("local");
     if leave {
@@ -103,7 +103,7 @@ fn early(leave: bool) -> u8 {
     2
 }
 
-#[contract(effects(), budget(bytes = 4096, allocations = 4))]
+#[contract(effects(), budget(bytes = 4096, allocations = 4, runtime))]
 fn question(input: Result<u8, &'static str>) -> Result<u8, String> {
     let _local = Noisy("local");
     let value = input?;
@@ -111,7 +111,7 @@ fn question(input: Result<u8, &'static str>) -> Result<u8, String> {
     Ok(value)
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn labeled(leave: bool) -> u8 {
     let value = 'found: {
         if leave {
@@ -123,37 +123,37 @@ fn labeled(leave: bool) -> u8 {
     value + 1
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn counter() -> impl Iterator<Item = u8> {
     record("body");
     (0..3).inspect(|_| record("item"))
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn returned() -> Noisy {
     Noisy("result")
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn failing() {
     let _local = Noisy("local");
     panic!("user");
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn outer() -> u8 {
     inner::leaf()
 }
 
 mod inner {
-    #[bloodlust::contract(effects(), budget(allocations = 0, bytes = 0))]
+    #[bloodlust::contract(effects(), budget(allocations = 0, bytes = 0, runtime))]
     pub fn leaf() -> u8 {
         7
     }
 }
 
 // the names inside the expansion must neither capture nor shadow these
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn hygienic(__bloodlust_guard: u8) -> u8 {
     let __bloodlust_result = __bloodlust_guard + 1;
     __bloodlust_result

@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use bl::{Counting, Limits, Run, Usage, check, prepare_thread};
+use bl::{Counting, Limits, Run, Usage, check, prepare_counting};
 use bounded_transform::try_copy_bytes;
 use mimalloc::MiMalloc;
 
@@ -16,7 +16,7 @@ const INPUTS: [&[u8]; 3] = [&[1; 100], &[2; 200], &[3; 300]];
 
 #[test]
 fn a_parent_is_not_charged_for_its_workers() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     // threads, channels and the barrier exist before anything is measured
     let is_done = Arc::new(Barrier::new(INPUTS.len() + 1));
@@ -25,7 +25,7 @@ fn a_parent_is_not_charged_for_its_workers() {
         let (send_result, results) = sync_channel(1);
         let is_done = Arc::clone(&is_done);
         let thread = thread::spawn(move || {
-            prepare_thread().unwrap();
+            prepare_counting().unwrap();
             let input = jobs.recv().unwrap();
             let run = try_copy_bytes(input).unwrap();
             send_result.send(run).unwrap();

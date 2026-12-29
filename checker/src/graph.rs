@@ -1304,6 +1304,11 @@ fn judge(
     }
     let exhaustion = reach.look_up(Fact::MayExhaust, callers, cache);
     let limits = LimitPlaces {
+        requests: if root.contract.allocation.judged_requests().is_some() {
+            reach.look_up(Fact::MayAllocate, callers, cache)
+        } else {
+            None
+        },
         copies: if root.contract.copies.is_some() {
             reach.look_up(Fact::MayCopy, callers, cache)
         } else {
@@ -1993,7 +1998,7 @@ mod tests {
                 stack: None,
                 no_panic: None,
                 effects: ServiceSet::EMPTY,
-                allocation: AllocationPolicy::None,
+                allocation: AllocationPolicy::GuardedNone,
             },
             entry,
         }

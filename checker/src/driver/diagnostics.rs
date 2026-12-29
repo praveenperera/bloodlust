@@ -72,26 +72,34 @@ impl Callbacks for Diagnostics {
                     tcx.dcx().err(message);
                 }
             };
-            let copies = match evidence {
-                Quantities::Checked { prefixes, .. } => Some(&prefixes.copies),
+            let counts = match evidence {
+                Quantities::Checked { prefixes, .. } => Some(prefixes),
                 Quantities::Unchecked {} => None,
             };
-            if let Some(code) = failures.copies {
-                match copies {
-                    // the places below show every copy, only the loop is missing there
+            for (failure, count, repeated, unproven) in [
+                (
+                    failures.requests,
+                    counts.map(|counts| &counts.allocations),
+                    "can repeat a heap request without a limit",
+                    "cannot prove the heap request limit",
+                ),
+                (
+                    failures.copies,
+                    counts.map(|counts| &counts.copies),
+                    "can repeat a copy without a limit",
+                    "cannot prove the logical copy limit",
+                ),
+            ] {
+                let Some(code) = failure else { continue };
+                match count {
+                    // the places below show every operation, only the loop is missing there
                     Some(Count::Repeated { cycle, .. }) => {
                         let site = cycle.iter().find_map(|point| point.site.as_ref());
-                        emit(code, "can repeat a copy without a limit", site);
+                        emit(code, repeated, site);
                     }
                     Some(Count::Finite { .. } | Count::Overflow {}) => {}
-                    Some(Count::Unknown { at, .. }) => {
-                        emit(
-                            code,
-                            "cannot prove the logical copy limit",
-                            at.site.as_ref(),
-                        );
-                    }
-                    None => emit(code, "cannot prove the logical copy limit", None),
+                    Some(Count::Unknown { at, .. }) => emit(code, unproven, at.site.as_ref()),
+                    None => emit(code, unproven, None),
                 }
             }
             let work = match evidence {
@@ -110,6 +118,11 @@ impl Callbacks for Diagnostics {
             }
             let limits = root.limit_places();
             for (code, problem, places) in [
+                (
+                    DiagnosticCode::RequestLimit,
+                    "cannot prove the heap request limit",
+                    &limits.requests,
+                ),
                 (
                     DiagnosticCode::CopyLimit,
                     "cannot prove the logical copy limit",

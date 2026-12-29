@@ -5,7 +5,7 @@
 use std::{alloc::System, env, hint::black_box, mem};
 
 use bloodlust::{
-    __private::enter_budget, Counting, Limits, Run, check, prepare_thread,
+    __private::enter_budget, Counting, Limits, Run, check, prepare_counting,
 };
 
 #[global_allocator]
@@ -35,7 +35,7 @@ fn main() {
     println!("start");
 
     if case != "unprepared" {
-        prepare_thread().expect("the counting allocator is installed");
+        prepare_counting().expect("the counting allocator is installed");
     }
 
     match case.as_str() {

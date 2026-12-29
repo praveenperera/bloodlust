@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-use bloodlust::{Counting, contract, prepare_thread};
+use bloodlust::{Counting, contract, prepare_counting};
 use fixed_storage::Fixed;
 
 #[global_allocator]
@@ -95,7 +95,7 @@ impl Drop for Sample {
 }
 
 /// Breaks its contract when the fixed storage is full
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn continues_on_global(storage: &Fixed<256>, input: &[u32]) -> u32 {
     let mut values = Vec::new_in(OrGlobal(storage));
     values.extend_from_slice(input);
@@ -104,7 +104,7 @@ fn continues_on_global(storage: &Fixed<256>, input: &[u32]) -> u32 {
 }
 
 /// Breaks its contract when the fixed storage is full, unseen by the budget of the run
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn continues_on_system(storage: &Fixed<256>, input: &[u32]) -> u32 {
     let mut values = Vec::new_in(OrSystem(storage));
     values.extend_from_slice(input);
@@ -113,7 +113,7 @@ fn continues_on_system(storage: &Fixed<256>, input: &[u32]) -> u32 {
 }
 
 /// Breaks its contract behind a reference to the same allocator
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn continues_behind_a_reference(storage: &Fixed<256>) -> u32 {
     let allocator = OrGlobal(storage);
     let value = Box::new_in(8, &allocator);
@@ -122,7 +122,7 @@ fn continues_behind_a_reference(storage: &Fixed<256>) -> u32 {
 }
 
 /// Breaks its contract in the allocator, before the vector has a value
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn reads_the_clock(storage: &Fixed<256>) -> u32 {
     let mut values = Vec::new_in(Timed(storage));
     values.push(9);
@@ -131,7 +131,7 @@ fn reads_the_clock(storage: &Fixed<256>) -> u32 {
 }
 
 /// Cannot be judged, because any allocator can be behind the trait object
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn any_allocator(storage: &dyn Allocator) -> u32 {
     let mut values = Vec::new_in(storage);
     values.push(10);
@@ -140,7 +140,7 @@ fn any_allocator(storage: &dyn Allocator) -> u32 {
 }
 
 /// Cannot be judged, because the checker does not see foreign code
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn foreign_code() -> u32 {
     let mut values = Vec::new_in(Foreign);
     values.push(11);
@@ -149,7 +149,7 @@ fn foreign_code() -> u32 {
 }
 
 /// Breaks its contract in the destructor of an element
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn drops_elements(storage: &Fixed<256>) -> u32 {
     let mut values = Vec::new_in(storage);
     values.push(Sample(12));
@@ -158,7 +158,7 @@ fn drops_elements(storage: &Fixed<256>) -> u32 {
 }
 
 /// Breaks its contract with the heap under a harmless name
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn renamed_heap() -> Vec<u32, Quiet> {
     let mut values = Vec::new_in(Quiet);
     if black_box(false) {
@@ -169,7 +169,7 @@ fn renamed_heap() -> Vec<u32, Quiet> {
 }
 
 /// Breaks its contract, because a stable sort takes its buffer from the heap for long inputs
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn stable_sort(storage: &Fixed<256>, input: &[u32]) -> u32 {
     let mut values = Vec::new_in(storage);
     values.extend_from_slice(input);
@@ -179,7 +179,7 @@ fn stable_sort(storage: &Fixed<256>, input: &[u32]) -> u32 {
 }
 
 fn main() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let storage = Fixed::new();
     match env::args().nth(1).as_deref() {
         Some("--global") => {

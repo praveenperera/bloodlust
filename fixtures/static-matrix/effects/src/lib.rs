@@ -117,7 +117,7 @@ fn sample<C: Clock>(clock: &C) -> u64 {
 }
 
 /// Holds, although it shares its helper with [`generic_host`]
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn generic_fixed(clock: &Fixed) -> u64 {
     sample(clock)
 }
@@ -199,7 +199,7 @@ impl Drop for Allocating {
 }
 
 /// Drops its parameter after the runtime guard has closed, so only the static check fails
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn allocating_parameter(_value: Allocating) {}
 
 /// Reaches the clock from inside a cycle
@@ -369,7 +369,7 @@ pub fn guarded_clock() -> std::thread::Result<Instant> {
 }
 
 /// A caught overflow returns a panic payload before the budget guard closes
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn guarded_sum(a: u32, b: u32) -> std::thread::Result<u32> {
     std::panic::catch_unwind(|| a.checked_add(b).unwrap())
 }

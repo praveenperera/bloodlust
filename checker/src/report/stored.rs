@@ -44,6 +44,7 @@ impl super::DriverReport {
             for evidence in findings
                 .chain(cycles)
                 .chain(&mut root.exhaustion)
+                .chain(&mut root.limits.requests)
                 .chain(&mut root.limits.copies)
                 .chain(&mut root.limits.budgets)
             {
@@ -115,6 +116,8 @@ struct LimitFinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum PlacedLimit {
+    /// More heap requests are possible than the limit allows
+    RequestLimit {},
     /// More copies are possible than the limit allows
     CopyLimit {},
     /// A cycle can skip every charge
@@ -126,6 +129,7 @@ enum PlacedLimit {
 impl PlacedLimit {
     const fn code(self) -> DiagnosticCode {
         match self {
+            Self::RequestLimit {} => DiagnosticCode::RequestLimit,
             Self::CopyLimit {} => DiagnosticCode::CopyLimit,
             Self::UnmeteredCycle {} => DiagnosticCode::UnmeteredCycle,
             Self::FreshBudget {} => DiagnosticCode::FreshBudget,
@@ -137,6 +141,8 @@ impl PlacedLimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum LimitViolation {
+    /// A gap hides heap requests
+    UnknownRequests { reason: UnknownReason },
     /// A gap hides copies
     UnknownCopies { reason: UnknownReason },
     /// A gap hides cycles
@@ -146,7 +152,9 @@ enum LimitViolation {
 impl LimitViolation {
     const fn code(self) -> DiagnosticCode {
         match self {
-            Self::UnknownCopies { reason } | Self::UnknownSteps { reason } => reason.code(),
+            Self::UnknownRequests { reason }
+            | Self::UnknownCopies { reason }
+            | Self::UnknownSteps { reason } => reason.code(),
         }
     }
 }
@@ -206,27 +214,31 @@ fn limit_findings(path: &RootPath, declared: &Contract, bounds: &Quantities) -> 
         }
     };
     let mut findings = Vec::new();
-    let (copies, work) = match bounds {
+    let (counts, work) = match bounds {
         Quantities::Unchecked {} => (None, None),
         Quantities::Checked {
             prefixes, steps, ..
-        } => (Some(&prefixes.copies), steps.as_ref()),
+        } => (Some(prefixes.as_ref()), steps.as_ref()),
     };
-    if required.copies.is_some() {
-        match copies {
-            None => findings.push(finding(
-                LimitViolation::UnknownCopies {
-                    reason: UnknownReason::OpaqueDependency,
-                },
-                vec![],
-            )),
-            Some(Count::Unknown { reason, at }) => findings.push(finding(
-                LimitViolation::UnknownCopies { reason: *reason },
-                vec![vec![at.clone()]],
-            )),
-            // the graph has every place of a known copy, see `placed_limits`
+    let mut unknown = |count: Option<&Count>, violation: fn(UnknownReason) -> LimitViolation| {
+        match count {
+            None => findings.push(finding(violation(UnknownReason::OpaqueDependency), vec![])),
+            Some(Count::Unknown { reason, at }) => {
+                findings.push(finding(violation(*reason), vec![vec![at.clone()]]));
+            }
+            // the graph has every place of a known request or copy, see `placed_limits`
             Some(Count::Repeated { .. } | Count::Finite { .. } | Count::Overflow {}) => {}
         }
+    };
+    if required.requests.is_some() {
+        unknown(counts.map(|counts| &counts.allocations), |reason| {
+            LimitViolation::UnknownRequests { reason }
+        });
+    }
+    if required.copies.is_some() {
+        unknown(counts.map(|counts| &counts.copies), |reason| {
+            LimitViolation::UnknownCopies { reason }
+        });
     }
     if required.steps.is_some() {
         findings.push(match work.map(|work| &work.coverage) {
@@ -264,6 +276,7 @@ fn placed_limits(
     cycles: Option<Evidence>,
 ) -> impl Iterator<Item = PlacedFinding<PlacedLimit>> {
     [
+        (PlacedLimit::RequestLimit {}, places.requests),
         (PlacedLimit::CopyLimit {}, places.copies),
         (PlacedLimit::UnmeteredCycle {}, cycles),
         (PlacedLimit::FreshBudget {}, places.budgets),
@@ -343,6 +356,10 @@ impl TryFrom<Root> for RootReport {
                 StoredFinding::Placed(finding) => {
                     let code = finding.violation.code();
                     match finding.violation {
+                        PlacedLimit::RequestLimit {} => {
+                            claim(|claimed| &mut claimed.requests, code)?;
+                            places.requests = Some(finding.read(code)?);
+                        }
                         PlacedLimit::CopyLimit {} => {
                             claim(|claimed| &mut claimed.copies, code)?;
                             places.copies = Some(finding.read(code)?);
@@ -365,6 +382,9 @@ impl TryFrom<Root> for RootReport {
                         return Err(ReportError::WrongCode(finding.code.as_str()));
                     }
                     match finding.violation {
+                        LimitViolation::UnknownRequests { .. } => {
+                            claim(|claimed| &mut claimed.requests, code)?;
+                        }
                         LimitViolation::UnknownCopies { .. } => {
                             claim(|claimed| &mut claimed.copies, code)?;
                         }
@@ -420,6 +440,7 @@ impl RootReport {
         }
         for (fact, places) in [
             (Fact::MayExhaust, &mut self.exhaustion),
+            (Fact::MayAllocate, &mut self.limits.requests),
             (Fact::MayCopy, &mut self.limits.copies),
             (Fact::NewBudget, &mut self.limits.budgets),
         ] {

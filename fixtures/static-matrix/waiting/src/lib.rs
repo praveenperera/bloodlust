@@ -182,7 +182,7 @@ pub fn caught(value: &Mutex<u32>) -> thread::Result<u32> {
 }
 
 /// Mixes with the code of a dependency
-#[contract(effects(), no_alloc, no_block)]
+#[contract(effects(), no_alloc(runtime), no_block)]
 pub fn dependency(out: &mut [f32], voice: &[f32]) {
     matrix_engine::mix(out, voice, 0.5);
 }
@@ -258,7 +258,7 @@ pub fn pure_assembly(value: u32) -> u32 {
 }
 
 /// Runs the same instructions without a promise about waiting
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn pure_assembly_without_promise(value: u32) -> u32 {
     double(value)
 }

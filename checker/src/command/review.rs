@@ -16,9 +16,7 @@ use super::{
     batch::{Entry, UnjudgedRoots, UnjudgedTarget, label, parse_entries},
     describe_features, describe_target, list_contracts,
     obligations::describe_watch,
-    output, print_error, print_output, read_expectation, require_same,
-    summary::describe_contract,
-    write_error,
+    output, print_error, print_output, read_expectation, require_same, write_error,
 };
 use crate::policy::{
     AllocationPolicy, Contract, EXPECTATION_SCHEMA, ExpectationFile, ExpectedRoot, FeatureSet,
@@ -341,12 +339,10 @@ fn write_contracts(
             }
             [Some(old), Some(new)] => writeln!(
                 out,
-                "  ~ {path}\n      reviewed: {}\n      found:    {}",
-                describe_contract(&old),
-                describe_contract(&new)
+                "  ~ {path}\n      reviewed: {old}\n      found:    {new}"
             )?,
-            [Some(old), None] => writeln!(out, "  - {path}: {}", describe_contract(&old))?,
-            [None, Some(new)] => writeln!(out, "  + {path}: {}", describe_contract(&new))?,
+            [Some(old), None] => writeln!(out, "  - {path}: {old}")?,
+            [None, Some(new)] => writeln!(out, "  + {path}: {new}")?,
             [None, None] => continue,
         }
         differences += 1;

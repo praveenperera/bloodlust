@@ -14,7 +14,7 @@ use std::{
 };
 
 use bloodlust::{
-    Counting, Limits, Run, Scratch, ScratchFull, ScratchVecExt, check, contract, prepare_thread,
+    Counting, Limits, Run, Scratch, ScratchFull, ScratchVecExt, check, contract, prepare_counting,
 };
 use cache_key::{Request, batch_keys};
 
@@ -43,7 +43,7 @@ unsafe impl Allocator for Spill<'_> {
 }
 
 /// Breaks its contract in the destructor of an element
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn stores_a_clock(space: &Scratch<'_>, hosts: &[&str]) -> Result<usize, ScratchFull> {
     let mut dated = Vec::new_in(space);
     for host in hosts {
@@ -54,7 +54,7 @@ fn stores_a_clock(space: &Scratch<'_>, hosts: &[&str]) -> Result<usize, ScratchF
 }
 
 /// Breaks its contract when the box closes the file
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn stores_a_file(space: &Scratch<'_>, log: File) -> Result<(), ScratchFull> {
     let _log = space.try_box(log)?;
 
@@ -62,7 +62,7 @@ fn stores_a_file(space: &Scratch<'_>, log: File) -> Result<(), ScratchFull> {
 }
 
 /// Breaks its contract in the allocator, once the buffer is full
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn spills_in_the_allocator(space: &Scratch<'_>, host: &str) -> usize {
     let mut copy = Vec::new_in(Spill(space));
     copy.extend_from_slice(host.as_bytes());
@@ -71,7 +71,7 @@ fn spills_in_the_allocator(space: &Scratch<'_>, host: &str) -> usize {
 }
 
 /// Breaks its contract where it handles the full buffer
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn spills_in_the_program(space: &Scratch<'_>, host: &str) -> usize {
     match space.try_collect(host.bytes()) {
         Ok(copy) => copy.len(),
@@ -80,7 +80,7 @@ fn spills_in_the_program(space: &Scratch<'_>, host: &str) -> usize {
 }
 
 /// Holds its contract, but ends the program when the buffer is full
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn aborts_when_full(space: &Scratch<'_>, host: &str) -> usize {
     let mut copy = Vec::with_capacity_in(host.len(), space);
     copy.extend_from_slice(host.as_bytes());
@@ -167,7 +167,7 @@ fn run_control(space: &Scratch<'_>, name: &str, input: &str) -> usize {
 }
 
 fn main() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut buffer = [MaybeUninit::uninit(); BUFFER];
     let mut arguments = env::args().skip(1);
     if let Some((name, input)) = arguments.next().zip(arguments.next()) {

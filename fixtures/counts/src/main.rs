@@ -2,7 +2,7 @@
 
 use std::{hint::black_box, panic::catch_unwind};
 
-use bl::{Counting, Limits, Run, check, contract, prepare_thread};
+use bl::{Counting, Limits, Run, check, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -19,7 +19,7 @@ fn capacity(n: usize) -> Vec<u8> {
     Vec::with_capacity(n)
 }
 
-#[contract(effects(), budget(copies = 1))]
+#[contract(effects(), budget(allocations = 1, copies = 1))]
 fn slice(input: &[u8], count: &mut Counts) -> Vec<u8> {
     count.copies += 1;
     input.to_vec()
@@ -30,7 +30,7 @@ fn boxed(n: usize) -> Box<usize> {
     Box::new(n)
 }
 
-#[contract(effects(), budget(allocations = 1))]
+#[contract(effects(), budget(allocations = 1, runtime))]
 fn append(output: &mut Vec<u8>, twice: bool, count: &mut Counts) {
     let before = output.as_ptr();
     let live = !output.is_empty();
@@ -109,7 +109,7 @@ impl Drop for Tail {
     }
 }
 
-#[contract(effects(), budget(allocations = 2))]
+#[contract(effects(), budget(allocations = 2, runtime))]
 fn limited(n: usize, _tail: Tail) {
     for i in 0..n {
         black_box(boxed(i));
@@ -154,7 +154,7 @@ fn measure<T>(name: &str, run: impl FnOnce(&mut Counts) -> T) {
 }
 
 fn main() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     for n in [0, 1, 2, 64, 256] {
         let input = vec![1; n];
         let mut steps = bl::Steps::new(n as u64);

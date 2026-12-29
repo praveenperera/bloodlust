@@ -381,7 +381,7 @@ pub fn pure_assembly(value: u32) -> u32 {
 }
 
 /// Runs the same instructions without the clause
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn pure_assembly_without_promise(value: u32) -> u32 {
     double(value)
 }
@@ -405,7 +405,7 @@ pub fn volatile(value: &u32) -> u32 {
 }
 
 /// Holds every promise at once
-#[contract(effects(), no_alloc, no_copy, steps, no_block, deterministic)]
+#[contract(effects(), no_alloc(runtime), no_copy, steps, no_block, deterministic)]
 pub fn all_clauses(left: u32, right: u32) -> Option<u32> {
     left.checked_mul(right)?.checked_div(3)
 }

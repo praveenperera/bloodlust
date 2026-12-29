@@ -393,7 +393,7 @@ all|trim)
     cp Cargo.toml base
     printf '\n[profile.dev]\ntrim-paths="all"\n' >>Cargo.toml
     sed -i 's/"unlimited"/"none"/' expect.json
-    printf '#[bloodlust::contract(effects(), no_alloc)]\npub fn run() { helper::work(); }\n' >src/lib.rs
+    printf '#[bloodlust::contract(effects(), no_alloc(runtime))]\npub fn run() { helper::work(); }\n' >src/lib.rs
     "${check[@]}" 2>cold || { cat cold; exit 1; }
     grep 'Checking helper ' cold
     "${check[@]}" 2>warm || { cat warm; exit 1; }
@@ -417,12 +417,12 @@ all|static)
     cp Cargo.toml base
     sed -i '/^bloodlust = /s/ }$/, default-features=false, features=["contract"] }/' Cargo.toml
     sed -i 's/"unlimited"/"none-static-only"/' expect.json
-    printf '#[bloodlust::contract(effects(), no_alloc(static))]\npub fn run() { helper::work(); }\n' >src/lib.rs
+    printf '#[bloodlust::contract(effects(), no_alloc)]\npub fn run() { helper::work(); }\n' >src/lib.rs
     cargo check -p probe
     cargo bloodlust enable
     cargo check -p probe
     cat >src/lib.rs <<'RS'
-#[bloodlust::contract(effects(), no_alloc(static))]
+#[bloodlust::contract(effects(), no_alloc)]
 pub fn run() {
     first();
     second();

@@ -23,7 +23,7 @@ pub struct Header {
 pub struct TooLarge(u32);
 
 /// Compares the header with the receiver's limit
-#[bl::contract(effects(), no_alloc)]
+#[bl::contract(effects(), no_alloc(runtime))]
 pub fn check_size(header: &Header, limit: u32) -> Result<(), TooLarge> {
     if header.size > limit {
         Err(TooLarge(header.size - limit))

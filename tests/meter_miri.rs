@@ -8,7 +8,7 @@
 
 use std::{alloc::System, hint::black_box};
 
-use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 
 #[path = "meter/adapter.rs"]
 mod adapter;
@@ -20,7 +20,7 @@ static HEAP: Counting<System> = Counting::new(System);
 
 #[test]
 fn collections_keep_their_contents_while_measured() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let run = check(Limits::both(8, 1024), || {
         let mut numbers = Vec::with_capacity(2);

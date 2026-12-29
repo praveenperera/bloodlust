@@ -5,7 +5,7 @@ use std::{
     process::{Command, Output},
 };
 
-use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 use fixed_storage::{
     Fixed, boxed, consume, grow, named_like_the_heap, rearrange, through_handle, through_reference,
     try_append,
@@ -15,7 +15,7 @@ use fixed_storage::{
 static HEAP: Counting<System> = Counting::new(System);
 
 fn without_heap<T>(body: impl FnOnce() -> T) -> T {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let run = check(Limits::NONE, body).unwrap();
     let Run::Within { value, .. } = run else {
         panic!("expected a complete run without a request");

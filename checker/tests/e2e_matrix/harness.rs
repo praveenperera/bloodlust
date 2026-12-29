@@ -539,7 +539,7 @@ fn driver_preserves_crate_syntax_in_members_and_dependencies() {
             fs::write(
                 &request,
                 json!({
-                    "schema": 4, "run_id": "driver-test", "report_path": report,
+                    "schema": 5, "run_id": "driver-test", "report_path": report,
                     "package": name, "target": {"kind": "lib", "name": name},
                     "host": host, "profile": "dev"
                 })
@@ -1035,7 +1035,7 @@ fn review_updates_a_shared_file(root: &Path, inventory: &Value) {
     assert!(
         shown.contains(&format!("+ package `{}`, lib ", package.as_str().unwrap()))
             && shown.ends_with(
-                "- package `gone`, lib `gone`\n  - crate::read: effects(), no_alloc, no_copy\n"
+                "- package `gone`, lib `gone`\n  - crate::read: effects(), no_alloc(runtime), no_copy\n"
             ),
         "{shown}"
     );
@@ -1259,7 +1259,7 @@ fn a_selected_runtime_still_has_to_earn_its_meter_rules() {
     fs::write(root.join("user/Cargo.toml"), "[package]\nname='user'\nversion='1.0.0'\nedition='2024'\n[dependencies]\nbloodlust={path='..'}\n").unwrap();
     fs::write(
         root.join("user/src/lib.rs"),
-        "#[bloodlust::contract(effects(), no_alloc)] pub fn fine(x: u8) -> u8 { x }",
+        "#[bloodlust::contract(effects(), no_alloc(runtime))] pub fn fine(x: u8) -> u8 { x }",
     )
     .unwrap();
     reuse::cargo(&root, &["generate-lockfile"]);

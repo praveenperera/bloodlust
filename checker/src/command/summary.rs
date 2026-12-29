@@ -421,7 +421,7 @@ fn write_help(out: &mut String, help: Option<&str>) -> fmt::Result {
 fn panic_help(root: &RootPanic, build: &UnitBuild) -> Option<&'static str> {
     if contract_for(build, root.path()).is_some_and(has_guard) {
         return Some(
-            "the run-time guard of this contract can panic. `no_alloc(static)` has no guard",
+            "the run-time guard of this contract can panic. Without `runtime` there is no guard",
         );
     }
 
@@ -462,10 +462,7 @@ fn contract_for<'a>(build: &'a UnitBuild, path: &RootPath) -> Option<&'a Contrac
 
 /// Whether the macro added an allocation guard
 fn has_guard(contract: &Contract) -> bool {
-    matches!(
-        contract.allocation.check_mode(),
-        AllocationCheckMode::RuntimeOnly | AllocationCheckMode::StaticZeroAndRuntime
-    )
+    contract.allocation.check_mode().has_guard()
 }
 
 /// Says what a person can change about a missing bound, where that is known
@@ -478,7 +475,7 @@ fn stack_help(gap: &Gap, root: &RootStack, build: &UnitBuild) -> Option<&'static
         return Some(if !matches!(contract.conditions, Conditions::None) {
             "a path that can panic has no bound. This includes any condition check that can still fail in this build"
         } else if has_guard(contract) {
-            "a path that can panic has no bound, and the run-time guard of this contract can panic. `no_alloc(static)` has no guard"
+            "a path that can panic has no bound, and the run-time guard of this contract can panic. Without `runtime` there is no guard"
         } else {
             "a path that can panic has no bound. Remove the panic, for example with `get` instead of an index"
         });
@@ -734,7 +731,7 @@ pub(super) fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
                 "relocations on return",
                 &counts.relocations,
             )?;
-            if let AllocationPolicy::Limited(limits) = root.declared().allocation
+            if let AllocationPolicy::Guarded(limits) = root.declared().allocation
                 && let Some(limit) = limits.allocations()
             {
                 match counts.allocations {
@@ -771,28 +768,40 @@ pub(super) fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             "relocations on all paths",
             &prefixes.relocations,
         )?;
-        let copied = root.limit_places().copies.as_ref();
-        if let Some(limit) = root.declared().copies {
-            let unit = if limit == 1 {
-                "logical copy"
-            } else {
-                "logical copies"
-            };
-            if let Some(code) = root.bounds().findings(root.declared()).copies {
-                write!(
-                    out,
-                    "  {} cannot prove the limit of {limit} {unit}",
-                    code.as_str()
-                )?;
-                if let Some(copies) = copied {
-                    writeln!(out, ", in {}", describe_sources(copies))?;
-                    write_places(out, root, copies, Detail::Reached)?;
-                } else {
-                    writeln!(out)?;
-                }
-            } else {
+        let findings = root.bounds().findings(root.declared());
+        let places = root.limit_places();
+        let copied = places.copies.as_ref();
+        for (limit, failure, evidence, [one, many]) in [
+            (
+                root.declared().allocation.judged_requests(),
+                findings.requests,
+                places.requests.as_ref(),
+                ["heap request", "heap requests"],
+            ),
+            (
+                root.declared().copies,
+                findings.copies,
+                copied,
+                ["logical copy", "logical copies"],
+            ),
+        ] {
+            let Some(limit) = limit else { continue };
+            let unit = if limit == 1 { one } else { many };
+            let Some(code) = failure else {
                 writeln!(out, "  proven: within {limit} {unit}")?;
-            }
+                continue;
+            };
+            write!(
+                out,
+                "  {} cannot prove the limit of {limit} {unit}",
+                code.as_str()
+            )?;
+            let Some(evidence) = evidence else {
+                writeln!(out)?;
+                continue;
+            };
+            writeln!(out, ", in {}", describe_sources(evidence))?;
+            write_places(out, root, evidence, Detail::Reached)?;
         }
         if let Some(work) = steps {
             match &work.coverage {
@@ -849,7 +858,7 @@ pub(super) fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
             }
             write_path(out, &op.path)?;
         }
-        if let AllocationPolicy::Limited(limits) = root.declared().allocation
+        if let AllocationPolicy::Guarded(limits) = root.declared().allocation
             && limits.bytes().is_some()
         {
             writeln!(out, "  note: only the runtime checks the byte limit")?;
@@ -857,17 +866,16 @@ pub(super) fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     }
     let mode = root.declared().allocation.check_mode();
     match mode {
-        AllocationCheckMode::StaticZeroOnly => writeln!(
-            out,
-            "  note: only the checker enforces `no_alloc(static)`. There is no run-time guard."
-        )?,
         AllocationCheckMode::RuntimeOnly if matches!(root.bounds(), Quantities::Checked { .. }) => {
         }
         AllocationCheckMode::RuntimeOnly => writeln!(
             out,
             "  note: the allocation budget is only checked when the code runs"
         )?,
-        AllocationCheckMode::None | AllocationCheckMode::StaticZeroAndRuntime => {}
+        AllocationCheckMode::None
+        | AllocationCheckMode::StaticZeroOnly
+        | AllocationCheckMode::StaticLimitOnly
+        | AllocationCheckMode::StaticZeroAndRuntime => {}
     }
     // elsewhere running out of memory is the ordinary risk of any heap
     if mode.checks_zero()
@@ -1265,9 +1273,7 @@ pub(super) fn write_differences(out: &mut String, mismatches: &[InventoryMismatc
                 found,
             } => writeln!(
                 out,
-                "{code}: {path} has another contract than the reviewed one\n  reviewed: {}\n  found:    {}",
-                describe_contract(expected),
-                describe_contract(found),
+                "{code}: {path} has another contract than the reviewed one\n  reviewed: {expected}\n  found:    {found}"
             )?,
             InventoryMismatch::Watch { expected, found } => writeln!(
                 out,
@@ -1291,15 +1297,6 @@ pub(super) fn write_mismatch_result(out: &mut String) -> fmt::Result {
         out,
         "result: not judged, the contracts differ from the expectation file"
     )
-}
-
-/// A dropped guard is easy to miss in a review, so it gets a remark
-pub(super) fn describe_contract(contract: &Contract) -> String {
-    let remark = match contract.allocation {
-        AllocationPolicy::StaticOnly => " (checker only, no run-time guard)",
-        _ => "",
-    };
-    format!("{contract}{remark}")
 }
 
 /// Returns the name that a plain enum has in the JSON report

@@ -23,7 +23,7 @@ pub fn insert<K: Eq + Hash, V>(map: &mut HashMap<K, V>, key: K, value: V) {
 }
 
 /// Growth can rehash and drop the key and value on cleanup
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 pub fn reserve<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     map.reserve(1);
 }

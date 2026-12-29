@@ -2,7 +2,7 @@
 
 use std::{alloc::System, env, hint::black_box};
 
-use bloodlust::{Counting, Limits, Run, check, contract, prepare_thread};
+use bloodlust::{Counting, Limits, Run, check, contract, prepare_counting};
 use scratch_memory::{Short, count_matches};
 
 #[global_allocator]
@@ -10,7 +10,7 @@ static HEAP: Counting<System> = Counting::new(System);
 
 const WORDS: &[&[u8]] = &[b"Rust", b"dust", b"RUBY"];
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn count_with_heap() -> Result<usize, Short> {
     // keep the allocation observable even in a release build
     let mut space = black_box(vec![0; 6]);
@@ -18,7 +18,7 @@ fn count_with_heap() -> Result<usize, Short> {
 }
 
 fn main() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     match env::args().nth(1).as_deref() {
         Some("--heap") => {
             println!("{} matches", count_with_heap().unwrap());

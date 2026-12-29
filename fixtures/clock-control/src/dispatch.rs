@@ -41,13 +41,13 @@ pub fn borrowed(clock: &impl Clock) -> u64 {
 }
 
 /// Runs one operation inside a zero budget
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn invoke<F: FnOnce() -> usize>(operation: F) -> usize {
     operation()
 }
 
 /// The implementation chosen here allocates
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn allocating() -> usize {
     invoke(|| *std::hint::black_box(Box::new(7)))
 }
@@ -206,7 +206,7 @@ pub fn stamp_all<I: Iterator<Item = u8>>(items: I) {
 }
 
 /// Iterates without a service or a heap allocation in the callback
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn sum<I: Iterator<Item = u8>>(items: I) -> u32 {
     let mut total = 0;
     items.for_each(|item| total += u32::from(item));

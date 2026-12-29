@@ -162,15 +162,15 @@ fn usize_uses_the_target_width() {
 #[cfg(feature = "budget")]
 #[test]
 fn budget_closes_on_guard_failure() {
-    use bloodlust::{Counting, prepare_thread};
+    use bloodlust::{Counting, prepare_counting};
     use std::alloc::System;
     #[global_allocator]
     static HEAP: Counting<System> = Counting::new(System);
-    #[contract(effects(), no_alloc, requires(n != 0), ensures(|r| r == 1))]
+    #[contract(effects(), no_alloc(runtime), requires(n != 0), ensures(|r| r == 1))]
     fn one(n: u8) -> u8 {
         n
     }
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert!(catch_unwind(|| one(0)).is_err());
     assert!(catch_unwind(|| one(2)).is_err());
     assert_eq!(one(1), 1);

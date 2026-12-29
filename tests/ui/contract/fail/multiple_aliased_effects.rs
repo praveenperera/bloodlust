@@ -1,6 +1,6 @@
 use bloodlust::contract as c;
 
-#[c(effects(), no_alloc)]
+#[c(effects(), no_alloc(runtime))]
 #[inline]
 fn control() {}
 

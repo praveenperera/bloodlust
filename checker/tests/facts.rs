@@ -16,10 +16,7 @@ use bloodlust_checker::{
         suggest::{Clause, ConfirmationError, Omission, Proposal, Unavailable, suggest},
     },
     graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
-    policy::{
-        AllocationLimits, AllocationPolicy, Conditions, Contract, Profile, RunId, Service, Target,
-        TargetKind,
-    },
+    policy::{AllocationPolicy, Conditions, Contract, Profile, RunId, Service, Target, TargetKind},
     quantities::{Count, Counts, Position, Quantities},
     report::{
         Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, Inferred,
@@ -716,7 +713,7 @@ fn source_contracts_use_one_budget_and_only_functions_as_written() {
     assert_eq!(a.path().as_str(), "crate::a");
     assert_eq!(
         a.attribute(),
-        "#[bloodlust::contract(effects(), no_alloc(static), no_copy, no_block, deterministic)]"
+        "#[bloodlust::contract(effects(), no_alloc, no_copy, no_block, deterministic)]"
     );
     assert_eq!(a.omitted(), &BTreeMap::new());
     assert_eq!(a.conditional(), &BTreeSet::new());
@@ -730,7 +727,7 @@ fn source_contracts_use_one_budget_and_only_functions_as_written() {
         &Contract {
             conditions: Conditions::None,
             effects: [Service::Fs, Service::Clock].into_iter().collect(),
-            allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(3), None).unwrap()),
+            allocation: AllocationPolicy::Requests(3),
             copies: Some(2),
             no_block: false,
             deterministic: false,
@@ -748,7 +745,7 @@ fn source_contracts_use_one_budget_and_only_functions_as_written() {
     );
     assert_eq!(
         suggestions[2].attribute(),
-        "#[bloodlust::contract(effects(), no_alloc(static), budget(copies = 1), no_block, deterministic)]"
+        "#[bloodlust::contract(effects(), no_alloc, budget(copies = 1), no_block, deterministic)]"
     );
 }
 
@@ -771,12 +768,12 @@ fn unknowns_remove_only_supported_dimensions_unless_services_are_missing() {
         (
             UnknownDimension::Waiting,
             Clause::NoBlock,
-            "effects(), no_alloc(static), no_copy, deterministic",
+            "effects(), no_alloc, no_copy, deterministic",
         ),
         (
             UnknownDimension::Variation,
             Clause::Deterministic,
-            "effects(), no_alloc(static), no_copy, no_block",
+            "effects(), no_alloc, no_copy, no_block",
         ),
         (
             UnknownDimension::Allocation,
@@ -836,7 +833,7 @@ fn caller_work_marks_only_existing_static_clauses_and_a_new_exclusion_is_a_loss(
     let p = proposal(&updated);
     assert_eq!(
         p.attribute(),
-        "#[bloodlust::contract(effects(), no_alloc(static), deterministic)]"
+        "#[bloodlust::contract(effects(), no_alloc, deterministic)]"
     );
     assert_eq!(
         p.conditional(),
@@ -903,7 +900,7 @@ fn root(p: &Proposal<'_>, allocations: Count, copies: Count) -> RootReport {
 }
 
 #[test]
-fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() {
+fn confirmation_requires_a_matching_passing_check() {
     let mut a = body("a", &[HEAP], &[]);
     a.counts.allocations = finite(2);
     let base = report(inferred(vec![a]));
@@ -941,13 +938,11 @@ fn confirmation_requires_a_matching_passing_check_and_numeric_budget_evidence() 
         p().confirm(&checked(build(), vec![failed])).unwrap_err(),
         ConfirmationError::Failed
     );
-    for count in [unknown(), finite(3)] {
-        let over = root(&p(), count, finite(0));
-        assert_eq!(
-            p().confirm(&checked(build(), vec![over])).unwrap_err(),
-            ConfirmationError::Budget
-        );
-    }
+    let uncounted = root(&p(), unknown(), finite(0));
+    assert_eq!(
+        p().confirm(&checked(build(), vec![uncounted])).unwrap_err(),
+        ConfirmationError::Failed
+    );
 }
 
 #[test]

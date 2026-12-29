@@ -21,7 +21,7 @@ impl Frames for Zero {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn draw(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render(sample, scene, pixels);
@@ -36,7 +36,7 @@ impl Frames for ZeroInline {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn draw_inline(sample: u16, scene: &Scene, pixels: &mut Frame) {
     render_inline(sample, scene, pixels);
@@ -49,7 +49,7 @@ impl Empties for Zero {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[inline(never)]
 fn empty(value: u64) -> u64 {
     value

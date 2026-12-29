@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-use bl::{Counting, Excess, Limits, Run, prepare_thread};
+use bl::{Counting, Excess, Limits, Run, prepare_counting};
 use bounded_transform::{copy_bytes, invert_into, measured_histogram, try_copy_bytes};
 use mimalloc::MiMalloc;
 
@@ -14,7 +14,7 @@ const TOO_LARGE: [u8; 4097] = [5; 4097];
 
 #[test]
 fn a_copy_within_the_budget_is_returned() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert_eq!(copy_bytes(b"frame"), b"frame");
     // the limit is inclusive
     assert_eq!(copy_bytes(&LARGEST), LARGEST);
@@ -28,7 +28,7 @@ fn a_copy_within_the_budget_is_returned() {
 
 #[test]
 fn a_large_copy_keeps_its_value_in_the_fallible_form() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let Run::Exceeded {
         value,
         usage,
@@ -70,7 +70,7 @@ fn run(length: &str) -> Output {
 
 #[test]
 fn a_borrowed_buffer_needs_no_budget() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut output = [0; 4];
     assert_eq!(invert_into(&[0x00, 0x0f, 0xff], &mut output), 3);
     assert_eq!(output, [0xff, 0xf0, 0x00, 0]);
@@ -78,7 +78,7 @@ fn a_borrowed_buffer_needs_no_budget() {
 
 #[test]
 fn requests_of_a_dependency_are_charged_to_the_measured_call() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     // 256 counters of 4 bytes in one request
     let Run::Within { value, usage } = measured_histogram(Limits::both(1, 1024), b"abca").unwrap()
     else {

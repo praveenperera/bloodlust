@@ -123,7 +123,7 @@ pub mod alloc {
 /// Adds values in every way that can ask for more storage
 ///
 /// Aborts when the storage is too small, so the result notes that separately
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn grow(storage: &Fixed<256>, input: &[u32]) -> u32 {
     let mut values = Vec::with_capacity_in(input.len(), storage);
     values.extend_from_slice(input);
@@ -136,7 +136,7 @@ pub fn grow(storage: &Fixed<256>, input: &[u32]) -> u32 {
 }
 
 /// Uses a vector in every way that works with the storage it already has
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn rearrange(values: &mut Vec<u32, &Fixed<256>>) -> Option<u32> {
     let last = values.pop();
     values.retain(|value| value % 2 == 1);
@@ -152,7 +152,7 @@ pub fn rearrange(values: &mut Vec<u32, &Fixed<256>>) -> Option<u32> {
 }
 
 /// Consumes a vector and returns its storage
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn consume(values: Vec<u32, &Fixed<256>>) -> u32 {
     values
         .into_iter()
@@ -161,7 +161,7 @@ pub fn consume(values: Vec<u32, &Fixed<256>>) -> u32 {
 }
 
 /// Moves values into boxes, also a vector into a boxed slice
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn boxed(storage: &Fixed<256>) -> u32 {
     let mut values = Vec::new_in(storage);
     values.push(20);
@@ -179,7 +179,7 @@ pub fn boxed(storage: &Fixed<256>) -> u32 {
 /// # Errors
 ///
 /// Fails without a change when there is no storage for all of the input
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn try_append(
     values: &mut Vec<u32, &Fixed<256>>,
     input: &[u32],
@@ -200,7 +200,7 @@ pub fn try_append(
 /// # Errors
 ///
 /// Fails when another vector has the storage
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn through_handle() -> Result<u32, TryReserveError> {
     let mut values = Vec::new_in(Page);
     values.try_reserve_exact(4)?;
@@ -210,7 +210,7 @@ pub fn through_handle() -> Result<u32, TryReserveError> {
 }
 
 /// Uses an allocator through one more reference
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn through_reference(storage: &&Fixed<256>) -> u32 {
     let mut values = Vec::new_in(storage);
     values.push(5);
@@ -219,7 +219,7 @@ pub fn through_reference(storage: &&Fixed<256>) -> u32 {
 }
 
 /// Uses fixed storage that has the name of the heap
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn named_like_the_heap(storage: &Fixed<256>) -> u32 {
     let mut values = Vec::new_in(alloc::alloc::Global(storage));
     values.push(6);

@@ -2,7 +2,7 @@
 
 use std::{env, error::Error, fs, io, path::Path};
 
-use bl::{Counting, contract, prepare_thread};
+use bl::{Counting, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -30,18 +30,18 @@ fn load_texture(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw(sample: u8, texture: &[u8], pixels: &mut [u8; FRAME_BYTES]) {
     scene::paint(sample, texture, pixels);
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw_at(clock: &Fixed, texture: &[u8], pixels: &mut [u8; FRAME_BYTES]) {
     draw(clock.sample(), texture, pixels);
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
 
     let texture = match env::args_os().nth(1) {
         Some(path) => load_texture(Path::new(&path))?,
@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use std::{env, path::Path};
 
-    use bl::prepare_thread;
+    use bl::prepare_counting;
 
     use super::{FRAME_BYTES, Fixed, draw, draw_at, load_texture};
 
@@ -95,7 +95,7 @@ mod tests {
     // also holds with every `inject-*` feature, because these samples skip the hidden branch
     #[test]
     fn frames_match_in_any_order() {
-        prepare_thread().unwrap();
+        prepare_counting().unwrap();
         let texture = texture();
         // drawing over a dirty buffer shows whether a frame depends on the one before it
         let mut pixels = [0xee; FRAME_BYTES];
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn a_fake_clock_selects_the_frame() {
-        prepare_thread().unwrap();
+        prepare_counting().unwrap();
         let mut pixels = [0; FRAME_BYTES];
         draw_at(&Fixed(2), &texture(), &mut pixels);
         assert_eq!(pixels, EXPECTED[1].1);
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "bloodlust: contract budget exceeded in `frame_renderer::draw`")]
     fn the_hidden_allocation_fails_once_its_branch_runs() {
-        prepare_thread().unwrap();
+        prepare_counting().unwrap();
         let mut pixels = [0; FRAME_BYTES];
         // 200 is the sample that takes the hidden branch
         draw(200, &texture(), &mut pixels);

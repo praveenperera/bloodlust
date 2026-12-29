@@ -24,7 +24,7 @@ pub fn lowercase<'a>(space: &'a mut [u8], input: &[u8]) -> Option<(&'a [u8], &'a
 /// # Errors
 ///
 /// Returns [`Short`] if the prefix or a word does not fit. Earlier writes remain in the buffer
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn count_matches(space: &mut [u8], prefix: &[u8], words: &[&[u8]]) -> Result<usize, Short> {
     let (prefix, rest) = lowercase(space, prefix).ok_or(Short::Prefix)?;
     let mut matches = 0;

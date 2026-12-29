@@ -4,7 +4,7 @@
 
 use std::{alloc::System, array, mem::MaybeUninit};
 
-use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_counting};
 use bloodlust_measure::storage::{
     self, BUFFER, Fallible, Fixed, GROUPS, Heap, Method, Ordinary, Place, Retained, Room, Store,
     group,
@@ -76,7 +76,7 @@ fn lists_that_grow_in_turn_leave_holes() {
 
 #[test]
 fn the_heap_gets_a_request_for_each_growth() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let run = check(Limits::both(1_000, 1_000_000), || {
         let mut groups = array::from_fn::<_, GROUPS, _>(|_| Vec::new());
         for value in 0..VALUES {
@@ -182,7 +182,7 @@ fn kept_vectors_request_nothing() {
         usage.requests()
     }
 
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert_eq!(requests::<Heap, Ordinary>(Room::ENOUGH), 0);
     assert_eq!(requests::<Fixed, Ordinary>(Room::ENOUGH), 0);
     assert_eq!(requests::<Fixed, Fallible>(Room::ENOUGH), 0);

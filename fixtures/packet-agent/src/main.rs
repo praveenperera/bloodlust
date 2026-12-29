@@ -8,7 +8,7 @@ use packet_codec::{PACKET, checksum, seal};
 /// Sum of the readings in a packet, or nothing when it is damaged
 ///
 /// The mask makes the readings of this sensor look random on the wire
-#[contract(effects(), no_alloc(static), budget(stack = 256))]
+#[contract(effects(), no_alloc, budget(stack = 256))]
 fn decode(packet: &[u8; PACKET], mask: u8) -> Option<u32> {
     let sent = u32::from_le_bytes(*packet.last_chunk()?);
     if checksum(packet) != sent {

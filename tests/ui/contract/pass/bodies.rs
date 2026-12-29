@@ -4,7 +4,7 @@ use std::{fmt::Display, num::ParseIntError};
 
 use bloodlust::contract;
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn early(leave: bool) -> u8 {
     if leave {
         return 1;
@@ -12,13 +12,13 @@ fn early(leave: bool) -> u8 {
     2
 }
 
-#[contract(effects(), budget(allocations = 1))]
+#[contract(effects(), budget(allocations = 1, runtime))]
 fn question(text: &str) -> Result<u8, Box<dyn std::error::Error>> {
     let value: u8 = text.parse()?;
     Ok(value)
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn labeled(limit: u8) -> u8 {
     'outer: loop {
         let mut n = 0;
@@ -31,23 +31,23 @@ fn labeled(limit: u8) -> u8 {
     }
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn iterator(input: &[u8]) -> impl Iterator<Item = u8> + '_ {
     input.iter().copied()
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn nested_impl(text: &str) -> Result<(impl Display, u8), ParseIntError> {
     let value = text.parse::<u8>()?;
     Ok((value, value))
 }
 
-#[contract(effects(), budget(bytes = 64))]
+#[contract(effects(), budget(bytes = 64, runtime))]
 fn coerced() -> Box<dyn Fn(&str) -> usize> {
     Box::new(|text| text.len())
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn borrowed<'a, 'b>(left: &'a mut [u8], _right: &'b u8) -> &'a mut u8
 where
     'b: 'a,
@@ -55,7 +55,7 @@ where
     &mut left[0]
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn call() -> u8 {
     one()
 }
@@ -64,13 +64,13 @@ fn one() -> u8 {
     1
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn diverges() -> ! {
     panic!("user")
 }
 
 /// Documentation stays in place
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 #[must_use]
 #[inline(never)]
 pub(crate) extern "Rust" fn attributes() -> u8 {
@@ -81,11 +81,11 @@ pub(crate) extern "Rust" fn attributes() -> u8 {
 
 macro_rules! frame {
     ($name:ident, $limit:literal, $output:ty, $body:block) => {
-        #[contract(effects(), budget(bytes = $limit))]
+        #[contract(effects(), budget(bytes = $limit, runtime))]
         fn $name() -> $output $body
     };
     ($item:item) => {
-        #[contract(effects(), no_alloc)]
+        #[contract(effects(), no_alloc(runtime))]
         $item
     };
 }

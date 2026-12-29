@@ -186,7 +186,7 @@ pub fn tree(tree: &mut BTreeMap<u32, u32>) -> Option<u32> {
     tree.remove(&3)
 }
 
-#[contract(effects(), no_alloc, no_block)]
+#[contract(effects(), no_alloc(runtime), no_block)]
 pub fn scratch(storage: &mut [MaybeUninit<u8>], from: &[u32]) -> usize {
     let scratch = Scratch::new(storage);
     let mut values = Vec::new_in(&scratch);
@@ -197,7 +197,7 @@ pub fn scratch(storage: &mut [MaybeUninit<u8>], from: &[u32]) -> usize {
     values.len()
 }
 
-#[contract(effects(), no_alloc, no_block)]
+#[contract(effects(), no_alloc(runtime), no_block)]
 pub fn scratch_scope(scratch: &Scratch<'_>) -> bool {
     let Ok(scope) = scratch.scope() else {
         return false;

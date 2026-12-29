@@ -415,7 +415,7 @@ fn passing_report() -> Value {
     let guard = check("allocation", "run-time", "not-run");
 
     json!({
-        "schema": 4,
+        "schema": 5,
         "run_id": "@RUN_ID@",
         "package": "frame-demo",
         "target": {"kind": "bin", "name": "frame-demo"},
@@ -423,7 +423,7 @@ fn passing_report() -> Value {
         "host": HOST,
         "features": [],
         "profile": "release",
-        "rules_version": 10,
+        "rules_version": 11,
         "roots": [
             root("crate::draw", &json!([]), &json!({"kind": "none"}), &[services.clone(), zero, guard.clone()]),
             root("crate::host_time", &json!(["clock"]), &json!({"kind": "unlimited"}), std::slice::from_ref(&services)),
@@ -1097,6 +1097,73 @@ fn a_copy_limit_names_every_place_once() {
         .tool_failure("no place explains the broken limit");
 }
 
+#[test]
+fn a_request_limit_without_a_guard_needs_a_count_on_every_path() {
+    let mut setup = Setup::new("requests");
+    let finite = |maximum: u64| json!({"kind": "finite", "maximum": maximum});
+    let allocation = json!({"kind": "limited-static-only", "allocations": 1});
+    setup.expect["roots"][0]["allocation"] = allocation.clone();
+    let root = &mut setup.report["roots"][0];
+    root["declared"]["allocation"] = allocation;
+    root["inferred"]["may_allocate"] = json!(true);
+    root["checks"].as_array_mut().unwrap().pop();
+    let mut judge = |prefixes: Value, outcome: &str, findings: Value| {
+        let failed = outcome != "pass";
+        let verdict = if failed { "fail" } else { "pass" };
+        let root = &mut setup.report["roots"][0];
+        root["checks"][1]["outcome"] = json!(outcome);
+        // an unwinding call can request more than one that returns
+        let counts = |allocations| json!({"allocations": allocations, "copies": finite(0), "relocations": finite(0)});
+        root["bounds"] = json!({
+            "kind": "checked", "prefixes": counts(prefixes), "returns": counts(finite(1)),
+            "steps": null, "operations": [],
+        });
+        root["findings"] = findings;
+        root["verdict"] = json!(verdict);
+        setup.report["stats"]["failed_roots"] = json!(u64::from(failed));
+        setup.report["verdict"] = json!(verdict);
+        setup.check()
+    };
+
+    let within = judge(finite(1), "pass", json!([]));
+    within.complete(0);
+    let proven = "  proven: within 1 heap request\n";
+    assert!(within.stderr.contains(proven), "{}", within.stderr);
+    assert!(!within.stderr.contains("run-time"), "{}", within.stderr);
+
+    let site = |line: u64| json!({"file": "src/main.rs", "line": line, "column": 17});
+    let place = |line| json!({"place": 0, "steps": [], "operation": "alloc::boxed::Box::new", "rule": null, "site": site(line)});
+    let beyond = json!([{
+        "code": "BL111", "violation": {"kind": "request-limit"},
+        "sources": 2, "omitted": 0, "witnesses": [place(13), place(14)],
+    }]);
+    let over = judge(finite(2), "finding", beyond);
+    let report = over.complete(1);
+    let requests = report.roots()[0].limit_places().requests.as_ref().unwrap();
+    assert_eq!(requests.sources().get(), 2);
+    assert!(
+        over.stderr
+            .contains("  BL111 cannot prove the limit of 1 heap request, in 2 places\n"),
+        "{}",
+        over.stderr
+    );
+
+    let at = json!({"function": "crate::draw", "site": site(15)});
+    let unknown = json!({"kind": "unknown", "reason": "handed-over", "at": at});
+    let open = json!([{
+        "code": "BL201", "violation": {"kind": "unknown-requests", "reason": "handed-over"},
+        "paths": [[at]],
+    }]);
+    let unproven = judge(unknown.clone(), "unknown", open);
+    unproven.complete(1);
+    let line = "  BL201 cannot prove the limit of 1 heap request\n";
+    assert!(unproven.stderr.contains(line), "{}", unproven.stderr);
+
+    // a stored report cannot pass over the limit
+    judge(finite(2), "pass", json!([])).tool_failure("no place explains the broken limit");
+    judge(unknown, "pass", json!([])).tool_failure("a derived field does not match");
+}
+
 // inventory
 
 #[test]
@@ -1161,12 +1228,12 @@ fn dropping_the_guard_requires_review_and_changes_the_summary() {
         changed.mismatches().as_slice(),
         [InventoryMismatch::Changed { .. }]
     ));
-    assert!(changed.stderr.contains("reviewed: effects(), no_alloc\n"));
     assert!(
         changed
             .stderr
-            .contains("found:    effects(), no_alloc(static) (checker only, no run-time guard)")
+            .contains("reviewed: effects(), no_alloc(runtime)\n")
     );
+    assert!(changed.stderr.contains("found:    effects(), no_alloc\n"));
 
     let printed = setup.run(&INVENTORY);
     assert_eq!(printed.code, Some(0), "{}", printed.stderr);
@@ -1174,12 +1241,6 @@ fn dropping_the_guard_requires_review_and_changes_the_summary() {
     assert_eq!(from_str::<Value>(&printed.stdout).unwrap(), setup.expect);
     let checked = setup.check();
     checked.complete(0);
-    assert!(
-        checked
-            .stderr
-            .contains("only the checker enforces `no_alloc(static)`")
-    );
-    assert!(checked.stderr.contains("There is no run-time guard."));
     let result: Value = from_str(&checked.result).unwrap();
     assert_eq!(
         result["report"]["roots"][0]["checks"],
@@ -1338,11 +1399,15 @@ fn a_changed_policy_is_an_inventory_mismatch_even_with_findings() {
     json_path(&mut respelled.report, "/roots/0/declared/allocation", zero);
     let outcome = respelled.check();
     assert_eq!(outcome.mismatches().len(), 1);
-    assert!(outcome.stderr.contains("reviewed: effects(), no_alloc\n"));
     assert!(
         outcome
             .stderr
-            .contains("found:    effects(), budget(allocations = 0, bytes = 0)\n")
+            .contains("reviewed: effects(), no_alloc(runtime)\n")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("found:    effects(), budget(allocations = 0, bytes = 0, runtime)\n")
     );
 
     let mut both = Setup::new("mismatch-with-finding");
@@ -2543,7 +2608,7 @@ package `frame-demo`, bin `frame-demo`
   features: [extra] becomes []
   ~ crate::draw
       reviewed: effects()
-      found:    effects(), no_alloc
+      found:    effects(), no_alloc(runtime)
   - crate::gone: effects(clock)
   + crate::host_time: effects(clock)
   1 contract unchanged
@@ -2604,8 +2669,8 @@ fn review_brings_a_file_of_the_first_schema_up_to_date() {
     assert_eq!(shown.code, Some(2), "{}", shown.stderr);
     assert!(
         shown.stdout.contains(
-            "  ~ crate::draw\n      reviewed: effects(), no_alloc, no_copy, steps\n      \
-             found:    effects(), no_alloc\n"
+            "  ~ crate::draw\n      reviewed: effects(), no_alloc(runtime), no_copy, steps\n      \
+             found:    effects(), no_alloc(runtime)\n"
         ),
         "{}",
         shown.stdout
@@ -3332,8 +3397,7 @@ fn suggestions_isolate_a_defect_and_refuse_a_different_run() {
     checked["stats"]["roots"] = json!(2);
     checked["stats"]["failed_roots"] = json!(1);
     facts["run_id"] = json!("@RUN_ID@");
-    setup.report =
-        json!([facts, {"declared":[], "generated":[], "unsupported":{}, "checked":checked}]);
+    setup.report = json!([facts, {"declared":[], "generated":[], "checked":checked}]);
     setup.on_compile = WRITE_REPORT.replace("run_id)/\"", "run_id)/g\"");
     let args = [
         "facts",

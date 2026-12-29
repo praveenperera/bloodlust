@@ -102,14 +102,18 @@ impl Budget {
 }
 
 /// Limit that a contract sets for allocation
+///
+/// A budget stays distinct from `no_alloc` even when every limit is zero
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Allocation {
-    /// `no_alloc`
+    /// `no_alloc`, which only the checker enforces
     None,
-    /// `no_alloc(static)`
-    StaticOnly,
-    /// `budget(...)`, which stays distinct from `no_alloc` even when every limit is zero
-    Limited(Budget),
+    /// `budget(allocations = ...)`, which only the checker enforces
+    Requests(u64),
+    /// `no_alloc(runtime)`, which also has a guard in the program
+    GuardedNone,
+    /// `budget(..., runtime)`, which has a guard in the program
+    Guarded(Budget),
 }
 
 /// Allocation clause and the location of its declaration
@@ -151,7 +155,7 @@ pub struct Policy {
 
 /// Limits inside of one `budget(...)`, at least one of them present
 struct Limits {
-    heap: Option<Budget>,
+    heap: Option<Allocation>,
     copies: Option<u64>,
     stack: Option<u64>,
 }
@@ -254,8 +258,8 @@ impl Parse for Policy {
                     budget_seen = true;
                     let arguments = arguments(input, &clause, "`budget(allocations = 4)`")?;
                     let limits = parse_budget(&arguments, clause.span())?;
-                    if let Some(budget) = limits.heap {
-                        set_allocation(&mut allocation, &clause, Allocation::Limited(budget))?;
+                    if let Some(limit) = limits.heap {
+                        set_allocation(&mut allocation, &clause, limit)?;
                     }
                     if let Some(limit) = limits.copies {
                         set_copies(&mut copies, &clause, limit)?;
@@ -267,7 +271,7 @@ impl Parse for Policy {
                         clause.span(),
                         format!(
                             "unknown contract option `{name}`, supported options are \
-                             `effects(...)`, `no_alloc`, `no_alloc(static)`, `no_copy`, `no_block`, `deterministic`, `no_panic`, `requires(...)`, `ensures(...)`, `steps` and `budget(...)`"
+                             `effects(...)`, `no_alloc`, `no_alloc(runtime)`, `no_copy`, `no_block`, `deterministic`, `no_panic`, `requires(...)`, `ensures(...)`, `steps` and `budget(...)`"
                         ),
                     ));
                 }
@@ -334,19 +338,25 @@ fn parse_no_alloc(input: ParseStream<'_>, clause: &Ident) -> Result<Allocation> 
     if mode.is_empty() {
         return Err(Error::new(
             clause.span(),
-            "empty `no_alloc()`, use `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone",
+            "empty `no_alloc()`, use `no_alloc` for the checker alone or `no_alloc(runtime)` to add a run-time guard",
         ));
     }
-    if !mode.peek(Token![static]) {
-        return Err(mode.error(
-            "unknown allocation mode, use `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone",
-        ));
-    }
-    mode.parse::<Token![static]>()?;
+    let name = Ident::parse_any(&mode)?;
+    let allocation = match name.to_string().as_str() {
+        "runtime" => Allocation::GuardedNone,
+        // the spelling of 0.5, when plain `no_alloc` had a guard
+        "static" => Allocation::None,
+        _ => {
+            return Err(Error::new(
+                name.span(),
+                "unknown allocation mode, use `no_alloc` for the checker alone or `no_alloc(runtime)` to add a run-time guard",
+            ));
+        }
+    };
     if !mode.is_empty() {
-        return Err(mode.error("expected only `static`, write `no_alloc(static)`"));
+        return Err(mode.error(format!("expected only `{name}`, write `no_alloc({name})`")));
     }
-    Ok(Allocation::StaticOnly)
+    Ok(allocation)
 }
 
 fn set_allocation(
@@ -361,17 +371,13 @@ fn set_allocation(
     let previous = current.replace(new).map(|clause| clause.allocation);
     let message = match (previous, allocation) {
         (None, _) => return Ok(()),
-        (Some(Allocation::None), Allocation::None) => "duplicate `no_alloc`, remove the repetition",
-        (Some(Allocation::StaticOnly), Allocation::StaticOnly) => {
-            "duplicate `no_alloc(static)`, remove the repetition"
+        (Some(Allocation::None), Allocation::None)
+        | (Some(Allocation::GuardedNone), Allocation::GuardedNone) => {
+            "duplicate `no_alloc`, remove the repetition"
         }
-        (Some(Allocation::None), Allocation::StaticOnly)
-        | (Some(Allocation::StaticOnly), Allocation::None) => {
-            "conflicting allocation clauses, keep `no_alloc` for a run-time guard or `no_alloc(static)` for the checker alone"
-        }
-        (Some(Allocation::Limited(_)), Allocation::StaticOnly)
-        | (Some(Allocation::StaticOnly), Allocation::Limited(_)) => {
-            "conflicting allocation clauses, keep either `no_alloc(static)` or `budget(...)`"
+        (Some(Allocation::None), Allocation::GuardedNone)
+        | (Some(Allocation::GuardedNone), Allocation::None) => {
+            "conflicting allocation clauses, keep `no_alloc` for the checker alone or `no_alloc(runtime)` to add a run-time guard"
         }
         (Some(_), _) => "conflicting allocation clauses, keep either `no_alloc` or `budget(...)`",
     };
@@ -403,19 +409,33 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Limits> {
     let mut stack = None;
     let mut allocations = None;
     let mut bytes = None;
+    let mut bytes_span = None;
+    let mut runtime = None;
 
     comma_separated(input, |input| {
         let field = Ident::parse_any(input)?;
+        if field == "runtime" {
+            return match runtime.replace(field.span()) {
+                None => Ok(()),
+                Some(_) => Err(Error::new(
+                    field.span(),
+                    "duplicate `runtime`, remove the repetition",
+                )),
+            };
+        }
         let limit = match field.to_string().as_str() {
             "allocations" => &mut allocations,
-            "bytes" => &mut bytes,
+            "bytes" => {
+                bytes_span.get_or_insert(field.span());
+                &mut bytes
+            }
             "copies" => &mut copies,
             "stack" => &mut stack,
             name => {
                 return Err(Error::new(
                     field.span(),
                     format!(
-                        "unknown budget field `{name}`, supported fields are `allocations`, `bytes`, `copies` and `stack`"
+                        "unknown budget field `{name}`, supported fields are `allocations`, `bytes`, `copies`, `stack` and `runtime`"
                     ),
                 ));
             }
@@ -431,12 +451,29 @@ fn parse_budget(input: ParseStream<'_>, clause: Span) -> Result<Limits> {
         Ok(())
     })?;
 
-    let heap = match (allocations, bytes) {
-        (Some(allocations), Some(bytes)) => Some(Budget::Both { allocations, bytes }),
-        (Some(allocations), None) => Some(Budget::Allocations(allocations)),
-        (None, Some(bytes)) => Some(Budget::Bytes(bytes)),
-        (None, None) if copies.is_some() || stack.is_some() => None,
-        _ => {
+    let heap = match (allocations, bytes.zip(bytes_span), runtime) {
+        (Some(allocations), Some((bytes, _)), Some(_)) => {
+            Some(Allocation::Guarded(Budget::Both { allocations, bytes }))
+        }
+        (Some(allocations), None, Some(_)) => {
+            Some(Allocation::Guarded(Budget::Allocations(allocations)))
+        }
+        (None, Some((bytes, _)), Some(_)) => Some(Allocation::Guarded(Budget::Bytes(bytes))),
+        (Some(allocations), None, None) => Some(Allocation::Requests(allocations)),
+        (_, Some((_, span)), None) => {
+            return Err(Error::new(
+                span,
+                "a byte limit needs a run-time guard, because the checker counts requests and not bytes. Add `runtime`, for example `budget(bytes = 4096, runtime)`",
+            ));
+        }
+        (None, None, Some(span)) => {
+            return Err(Error::new(
+                span,
+                "`runtime` needs a limit on `allocations` or `bytes`",
+            ));
+        }
+        (None, None, None) if copies.is_some() || stack.is_some() => None,
+        (None, None, None) => {
             return Err(Error::new(
                 clause,
                 "empty `budget()`, set `allocations`, `bytes`, `copies` or `stack`",
@@ -562,22 +599,40 @@ mod tests {
         let limit = |policy: &Policy| policy.allocation.map(|clause| clause.allocation);
 
         let policy =
-            parse("budget(bytes = 4_096, allocations = 4,), effects(process, fs, clock),").unwrap();
+            parse("budget(runtime, bytes = 4_096, allocations = 4,), effects(process, fs, clock),")
+                .unwrap();
         let services = [Service::Fs, Service::Clock, Service::Process];
         assert_eq!(policy.services, Some(services.into()));
         assert_eq!(
             limit(&policy),
-            Some(Allocation::Limited(Budget::Both {
+            Some(Allocation::Guarded(Budget::Both {
                 allocations: 4,
                 bytes: 4096,
             }))
         );
 
-        let maximum = parse("effects(), budget(bytes = 18446744073709551615)").unwrap();
+        let maximum = parse("effects(), budget(bytes = 18446744073709551615, runtime)").unwrap();
         assert_eq!(
             limit(&maximum),
-            Some(Allocation::Limited(Budget::Bytes(u64::MAX)))
+            Some(Allocation::Guarded(Budget::Bytes(u64::MAX)))
         );
+        for (clause, expected) in [
+            ("no_alloc", Allocation::None),
+            ("no_alloc(static)", Allocation::None),
+            ("no_alloc(runtime)", Allocation::GuardedNone),
+            ("budget(allocations = 3)", Allocation::Requests(3)),
+            (
+                "budget(copies = 1, allocations = 0)",
+                Allocation::Requests(0),
+            ),
+            (
+                "budget(allocations = 3, runtime)",
+                Allocation::Guarded(Budget::Allocations(3)),
+            ),
+        ] {
+            let policy = parse(&format!("effects(), {clause}")).unwrap();
+            assert_eq!(limit(&policy), Some(expected), "{clause}");
+        }
         assert_eq!(limit(&parse("effects()").unwrap()), None);
     }
 
@@ -645,16 +700,40 @@ mod tests {
             ("effects(), no_alloc, no_alloc", "duplicate `no_alloc`"),
             ("effects(), no_alloc()", "empty `no_alloc()`"),
             (
-                "effects(), no_alloc(static), no_alloc(static)",
-                "duplicate `no_alloc(static)`",
+                "effects(), no_alloc(runtime), no_alloc(runtime)",
+                "duplicate `no_alloc`",
             ),
             (
-                "effects(), no_alloc(static), no_alloc",
-                "conflicting allocation clauses",
+                "effects(), no_alloc(runtime), no_alloc",
+                "keep `no_alloc` for the checker alone or `no_alloc(runtime)`",
             ),
             (
-                "effects(), budget(bytes = 1), no_alloc(static)",
-                "keep either `no_alloc(static)` or `budget(...)`",
+                "effects(), no_alloc(runtime, runtime)",
+                "expected only `runtime`",
+            ),
+            (
+                "effects(), budget(allocations = 1), no_alloc",
+                "keep either `no_alloc` or `budget(...)`",
+            ),
+            (
+                "effects(), budget(bytes = 1)",
+                "a byte limit needs a run-time guard",
+            ),
+            (
+                "effects(), budget(allocations = 1, bytes = 1)",
+                "a byte limit needs a run-time guard",
+            ),
+            (
+                "effects(), budget(copies = 1, runtime)",
+                "`runtime` needs a limit on `allocations` or `bytes`",
+            ),
+            (
+                "effects(), budget(runtime)",
+                "`runtime` needs a limit on `allocations` or `bytes`",
+            ),
+            (
+                "effects(), budget(runtime, allocations = 1, runtime)",
+                "duplicate `runtime`",
             ),
             ("effects(), budget", "`budget` needs parentheses"),
             ("effects(), budget(bytes)", "expected `=`"),
@@ -684,11 +763,11 @@ mod tests {
             ),
             ("effects(), budget(bytes = 4 * 2)", "expected `,`"),
             (
-                "effects(), budget(bytes = 1), budget(allocations = 1)",
+                "effects(), budget(copies = 1), budget(allocations = 1)",
                 "duplicate `budget(...)`",
             ),
             (
-                "effects(), budget(bytes = 1), no_alloc",
+                "effects(), budget(bytes = 1, runtime), no_alloc",
                 "conflicting allocation clauses",
             ),
         ];

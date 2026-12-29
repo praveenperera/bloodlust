@@ -107,16 +107,14 @@ impl RootReport {
             self.scope(),
             CheckScope::Generic { through_caller } if !through_caller.is_empty()
         );
-        let graph = |clause| {
-            let codes = self
-                .findings()
+        let codes = |clause| {
+            self.findings()
                 .iter()
                 .map(|finding| finding.violation())
-                .filter(|violation| concerns(*violation, clause))
-                .map(Violation::code);
-
-            source(clause, judge(codes, is_conditional))
+                .filter(move |violation| concerns(*violation, clause))
+                .map(Violation::code)
         };
+        let graph = |clause| source(clause, judge(codes(clause), is_conditional));
         let declared = self.declared();
         let limits = self.bounds().findings(declared);
 
@@ -128,10 +126,11 @@ impl RootReport {
         if mode.checks_zero() {
             checks.push(graph(Clause::Allocation));
         }
-        if matches!(
-            mode,
-            AllocationCheckMode::StaticZeroAndRuntime | AllocationCheckMode::RuntimeOnly
-        ) {
+        if mode == AllocationCheckMode::StaticLimitOnly {
+            let codes = codes(Clause::Allocation).chain(limits.requests);
+            checks.push(source(Clause::Allocation, judge(codes, false)));
+        }
+        if mode.has_guard() {
             checks.push(Check {
                 clause: Clause::Allocation,
                 evidence: Basis::RunTime,

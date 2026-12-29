@@ -1,6 +1,6 @@
 //! Shows what a run of the broken contracts can and cannot notice
 
-use bl::{Counting, Limits, Run, check, prepare_thread};
+use bl::{Counting, Limits, Run, check, prepare_counting};
 use matrix_effects::{
     Allocating, Fixed, allocating_parameter, generic_fixed, guarded_sum, net_tcp, net_udp,
 };
@@ -12,7 +12,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 
 #[test]
 fn a_parameter_is_dropped_after_its_guard_closed() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let run = check(Limits::NONE, || allocating_parameter(Allocating)).unwrap();
     // the call itself returned, only the enclosing measurement sees the destructor
     let Run::Exceeded { usage, .. } = run else {
@@ -29,13 +29,13 @@ fn untaken_branches_run_without_a_network() {
 
 #[test]
 fn the_fixed_clock_never_moves() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert_eq!(generic_fixed(&Fixed(42)), 42);
 }
 
 #[test]
 fn caught_overflow_exceeds_the_zero_budget() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     assert_eq!(guarded_sum(1, 2).unwrap(), 3);
     let panic = catch_unwind(|| guarded_sum(u32::MAX, 1)).unwrap_err();
     let message = panic.downcast_ref::<String>().unwrap();

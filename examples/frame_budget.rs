@@ -5,7 +5,7 @@
 
 use std::{error::Error, thread, time::Instant};
 
-use bloodlust::{Counting, Excess, Limits, Run, SetupError, check, contract, prepare_thread};
+use bloodlust::{Counting, Excess, Limits, Run, SetupError, check, contract, prepare_counting};
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -14,7 +14,7 @@ static HEAP: Counting<MiMalloc> = Counting::new(MiMalloc);
 type Pixel = [u8; 4];
 
 /// Fills one pixel from its sample, without any service or heap storage
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn draw(sample: u8, pixels: &mut Pixel) {
     *pixels = [shade(sample), 7, 3, 255];
 }
@@ -30,13 +30,13 @@ fn host_time() -> Instant {
 }
 
 /// Copies a frame, and panics after the copy when it took more than the budget
-#[contract(effects(), budget(allocations = 4, bytes = 4096))]
+#[contract(effects(), budget(allocations = 4, bytes = 4096, runtime))]
 fn copy_frame(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
 
     let started = host_time();
     let mut pixels = [0; 4];
@@ -80,7 +80,7 @@ fn draw_on_worker() -> Result<(), SetupError> {
         let worker = scope.spawn(|| {
             // a prepared parent does not prepare its children
             assert_eq!(check(Limits::NONE, || ()), Err(SetupError::Unprepared));
-            prepare_thread()?;
+            prepare_counting()?;
 
             let mut pixels = [0; 4];
             draw(255, &mut pixels);

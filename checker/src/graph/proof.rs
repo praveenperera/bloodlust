@@ -152,7 +152,7 @@ pub open spec fn is_forbidden(contract: Contract, fact: Fact) -> bool {
         Fact::MayVary => contract.deterministic,
         Fact::Unknown(unknown) => match unknown.dimension {
             super::UnknownDimension::Effects | super::UnknownDimension::All => true,
-            super::UnknownDimension::Allocation => is_zero(contract.allocation),
+            super::UnknownDimension::Allocation => needs_facts(contract.allocation),
             super::UnknownDimension::Waiting => contract.no_block,
             super::UnknownDimension::Variation => contract.deterministic,
         },

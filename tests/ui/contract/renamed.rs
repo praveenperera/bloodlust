@@ -1,11 +1,11 @@
 //! The dependency is called `bl` in this package
 
-#[bl::contract(effects(), no_alloc)]
+#[bl::contract(effects(), no_alloc(runtime))]
 fn zero(x: u8) -> u8 {
     x
 }
 
-#[bl::contract(effects(fs), budget(bytes = 1))]
+#[bl::contract(effects(fs), budget(bytes = 1, runtime))]
 fn limited(x: u8) -> u8 {
     x
 }

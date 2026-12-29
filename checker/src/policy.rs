@@ -524,7 +524,7 @@ impl AllocationLimits {
     }
 }
 
-/// Declared allocation policy
+/// Declared allocation policy, spelled as in the attribute
 ///
 /// `no_alloc` and a budget of two zeros enforce the same thing but compare as different
 /// declarations, so rewriting one as the other shows up in the expectation check
@@ -539,12 +539,14 @@ impl AllocationLimits {
 pub enum AllocationPolicy {
     /// No allocation claim
     Unlimited,
-    /// `no_alloc`
+    /// `no_alloc`, which only the checker enforces
     None,
-    /// `no_alloc(static)`, with no run-time guard
-    StaticOnly,
-    /// `budget(...)`
-    Limited(AllocationLimits),
+    /// `budget(allocations = ...)`, which only the checker enforces
+    Requests(u64),
+    /// `no_alloc(runtime)`, which the checker and a guard enforce
+    GuardedNone,
+    /// `budget(..., runtime)`, whose guard enforces a positive limit
+    Guarded(AllocationLimits),
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -553,17 +555,30 @@ impl AllocationPolicy {
     #[cfg_attr(verus_only, verus_spec(mode => ensures
         (mode == AllocationCheckMode::StaticZeroAndRuntime ||
             mode == AllocationCheckMode::StaticZeroOnly) <==> proof::is_zero(self),
-        mode == AllocationCheckMode::StaticZeroOnly <==> self is StaticOnly,
+        mode == AllocationCheckMode::StaticZeroOnly <==> self is None || self == Self::Requests(0),
+        mode == AllocationCheckMode::StaticLimitOnly <==> proof::judged_requests(self) is Some,
         mode == AllocationCheckMode::None <==> self is Unlimited,))]
     pub const fn check_mode(self) -> AllocationCheckMode {
         match self {
             Self::Unlimited => AllocationCheckMode::None,
-            Self::StaticOnly => AllocationCheckMode::StaticZeroOnly,
-            Self::None => AllocationCheckMode::StaticZeroAndRuntime,
-            Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {
+            Self::None | Self::Requests(0) => AllocationCheckMode::StaticZeroOnly,
+            Self::Requests(_) => AllocationCheckMode::StaticLimitOnly,
+            Self::GuardedNone => AllocationCheckMode::StaticZeroAndRuntime,
+            Self::Guarded(limits) => match (limits.allocations(), limits.bytes()) {
                 (Some(0), _) | (_, Some(0)) => AllocationCheckMode::StaticZeroAndRuntime,
                 _ => AllocationCheckMode::RuntimeOnly,
             },
+        }
+    }
+
+    /// Returns the positive number of requests that the checker has to establish on every path
+    ///
+    /// A limit of zero is judged by the possible requests themselves, which need no count
+    #[cfg_attr(verus_only, verus_spec(limit => ensures limit == proof::judged_requests(self)))]
+    pub const fn judged_requests(self) -> Option<u64> {
+        match self {
+            Self::Requests(limit) if limit > 0 => Some(limit),
+            _ => None,
         }
     }
 }
@@ -573,10 +588,18 @@ impl AllocationPolicy {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum AllocationWire {
     Unlimited {},
-    None {},
+    /// The kinds without a suffix had a guard before 0.6 and keep that meaning, so a reviewed file
+    /// shows every contract that lost its guard
+    #[serde(rename = "none")]
+    GuardedNone {},
     #[serde(rename = "none-static-only")]
-    StaticOnly {},
-    Limited {
+    None {},
+    #[serde(rename = "limited-static-only")]
+    Requests {
+        allocations: u64,
+    },
+    #[serde(rename = "limited")]
+    Guarded {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allocations: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -589,8 +612,9 @@ impl From<AllocationPolicy> for AllocationWire {
         match policy {
             AllocationPolicy::Unlimited => Self::Unlimited {},
             AllocationPolicy::None => Self::None {},
-            AllocationPolicy::StaticOnly => Self::StaticOnly {},
-            AllocationPolicy::Limited(limits) => Self::Limited {
+            AllocationPolicy::Requests(allocations) => Self::Requests { allocations },
+            AllocationPolicy::GuardedNone => Self::GuardedNone {},
+            AllocationPolicy::Guarded(limits) => Self::Guarded {
                 allocations: limits.allocations(),
                 bytes: limits.bytes(),
             },
@@ -605,9 +629,10 @@ impl TryFrom<AllocationWire> for AllocationPolicy {
         match wire {
             AllocationWire::Unlimited {} => Ok(Self::Unlimited),
             AllocationWire::None {} => Ok(Self::None),
-            AllocationWire::StaticOnly {} => Ok(Self::StaticOnly),
-            AllocationWire::Limited { allocations, bytes } => {
-                AllocationLimits::new(allocations, bytes).map(Self::Limited)
+            AllocationWire::Requests { allocations } => Ok(Self::Requests(allocations)),
+            AllocationWire::GuardedNone {} => Ok(Self::GuardedNone),
+            AllocationWire::Guarded { allocations, bytes } => {
+                AllocationLimits::new(allocations, bytes).map(Self::Guarded)
             }
         }
     }
@@ -630,6 +655,8 @@ pub enum AllocationCheckMode {
     StaticZeroAndRuntime,
     /// Only the checker rejects potential allocation
     StaticZeroOnly,
+    /// Only the checker compares the bound on every path with a positive limit
+    StaticLimitOnly,
     /// Positive limits are only measured at runtime
     RuntimeOnly,
 }
@@ -642,7 +669,26 @@ impl AllocationCheckMode {
     pub const fn checks_zero(self) -> bool {
         match self {
             Self::StaticZeroAndRuntime | Self::StaticZeroOnly => true,
+            Self::None | Self::StaticLimitOnly | Self::RuntimeOnly => false,
+        }
+    }
+
+    /// Whether a missing allocation fact leaves the declaration open
+    #[cfg_attr(verus_only, verus_spec(needs => ensures
+        needs <==> self == Self::StaticZeroAndRuntime || self == Self::StaticZeroOnly
+            || self == Self::StaticLimitOnly))]
+    pub const fn needs_facts(self) -> bool {
+        match self {
+            Self::StaticZeroAndRuntime | Self::StaticZeroOnly | Self::StaticLimitOnly => true,
             Self::None | Self::RuntimeOnly => false,
+        }
+    }
+
+    /// Whether the macro adds a guard to the function
+    pub const fn has_guard(self) -> bool {
+        match self {
+            Self::StaticZeroAndRuntime | Self::RuntimeOnly => true,
+            Self::None | Self::StaticZeroOnly | Self::StaticLimitOnly => false,
         }
     }
 }
@@ -955,8 +1001,9 @@ impl Display for Contract {
         match self.allocation {
             AllocationPolicy::Unlimited => {}
             AllocationPolicy::None => f.write_str(", no_alloc")?,
-            AllocationPolicy::StaticOnly => f.write_str(", no_alloc(static)")?,
-            AllocationPolicy::Limited(limits) => {
+            AllocationPolicy::Requests(limit) => budget.push(format!("allocations = {limit}")),
+            AllocationPolicy::GuardedNone => f.write_str(", no_alloc(runtime)")?,
+            AllocationPolicy::Guarded(limits) => {
                 budget.extend(limits.allocations().map(|n| format!("allocations = {n}")));
                 budget.extend(limits.bytes().map(|n| format!("bytes = {n}")));
             }
@@ -967,6 +1014,9 @@ impl Display for Contract {
             None => {}
         }
         budget.extend(self.stack.map(|limit| format!("stack = {limit}")));
+        if let AllocationPolicy::Guarded(_) = self.allocation {
+            budget.push("runtime".to_owned());
+        }
         if !budget.is_empty() {
             write!(f, ", budget({})", budget.join(", "))?;
         }
@@ -1077,10 +1127,15 @@ impl TryFrom<MarkerRecord> for Contract {
                 return Err(MarkerError::UnexpectedLimits(record.alloc));
             }
             "unlimited" => AllocationPolicy::Unlimited,
-            "none" => AllocationPolicy::None,
-            "none-static-only" => AllocationPolicy::StaticOnly,
+            "none" => AllocationPolicy::GuardedNone,
+            "none-static-only" => AllocationPolicy::None,
+            "limited-static-only" => match (record.allocations, record.bytes) {
+                (Some(limit), None) => AllocationPolicy::Requests(limit),
+                (_, Some(_)) => return Err(MarkerError::UnexpectedLimits(record.alloc)),
+                (None, None) => return Err(EmptyBudget.into()),
+            },
             "limited" => {
-                AllocationPolicy::Limited(AllocationLimits::new(record.allocations, record.bytes)?)
+                AllocationPolicy::Guarded(AllocationLimits::new(record.allocations, record.bytes)?)
             }
             _ => return Err(MarkerError::AllocationKind(record.alloc)),
         };
@@ -1451,7 +1506,7 @@ mod tests {
         assert_eq!(file.roots().len(), 3);
         assert_eq!(
             file.roots()[2].contract.allocation,
-            AllocationPolicy::Limited(AllocationLimits::new(Some(4), Some(4096)).unwrap())
+            AllocationPolicy::Guarded(AllocationLimits::new(Some(4), Some(4096)).unwrap())
         );
         assert_eq!(to_value(&file).unwrap(), original);
     }
@@ -1566,6 +1621,17 @@ mod tests {
             |v| v["roots"][0]["allocation"] = json!({"kind": "none-static-only", "bytes": 0}),
             "unknown field `bytes`",
         );
+        rejected(
+            |v| v["roots"][0]["allocation"] = json!({"kind": "limited-static-only"}),
+            "missing field `allocations`",
+        );
+        rejected(
+            |v| {
+                v["roots"][0]["allocation"] =
+                    json!({"kind": "limited-static-only", "allocations": 1, "bytes": 0})
+            },
+            "unknown field `bytes`",
+        );
     }
 
     #[test]
@@ -1582,7 +1648,7 @@ mod tests {
     #[test]
     fn any_zero_limit_is_checked_statically() {
         let mode = |allocations, bytes| {
-            AllocationPolicy::Limited(AllocationLimits::new(allocations, bytes).unwrap())
+            AllocationPolicy::Guarded(AllocationLimits::new(allocations, bytes).unwrap())
                 .check_mode()
         };
 
@@ -1595,6 +1661,36 @@ mod tests {
             AllocationCheckMode::StaticZeroAndRuntime
         );
         assert_eq!(mode(Some(1), None), AllocationCheckMode::RuntimeOnly);
+
+        for (policy, mode, limit) in [
+            (
+                AllocationPolicy::None,
+                AllocationCheckMode::StaticZeroOnly,
+                None,
+            ),
+            (
+                AllocationPolicy::Requests(0),
+                AllocationCheckMode::StaticZeroOnly,
+                None,
+            ),
+            (
+                AllocationPolicy::Requests(1),
+                AllocationCheckMode::StaticLimitOnly,
+                Some(1),
+            ),
+            (
+                AllocationPolicy::GuardedNone,
+                AllocationCheckMode::StaticZeroAndRuntime,
+                None,
+            ),
+        ] {
+            assert_eq!(policy.check_mode(), mode);
+            assert_eq!(policy.judged_requests(), limit);
+            assert_eq!(
+                policy.check_mode().has_guard(),
+                mode == AllocationCheckMode::StaticZeroAndRuntime
+            );
+        }
     }
 
     #[test]
@@ -1627,7 +1723,7 @@ mod tests {
                 stack: None,
                 no_panic: None,
                 effects: ServiceSet::from_iter([Service::Clock]),
-                allocation: AllocationPolicy::Limited(
+                allocation: AllocationPolicy::Guarded(
                     AllocationLimits::new(None, Some(8)).unwrap()
                 ),
             })
@@ -1645,6 +1741,30 @@ mod tests {
             Err(MarkerError::EmptyBudget(EmptyBudget))
         );
         assert_eq!(
+            Contract::try_from(record(&[], "limited-static-only", None, None)),
+            Err(MarkerError::EmptyBudget(EmptyBudget))
+        );
+        for allocations in [None, Some(1)] {
+            assert_eq!(
+                Contract::try_from(record(&[], "limited-static-only", allocations, Some(8))),
+                Err(MarkerError::UnexpectedLimits(
+                    "limited-static-only".to_owned()
+                ))
+            );
+        }
+        for (kind, limit, allocation) in [
+            ("none", None, AllocationPolicy::GuardedNone),
+            ("none-static-only", None, AllocationPolicy::None),
+            (
+                "limited-static-only",
+                Some(3),
+                AllocationPolicy::Requests(3),
+            ),
+        ] {
+            let contract = Contract::try_from(record(&[], kind, limit, None)).unwrap();
+            assert_eq!(contract.allocation, allocation, "{kind}");
+        }
+        assert_eq!(
             Contract::try_from(MarkerRecord {
                 schema: 1,
                 ..record(&[], "none", None, None)
@@ -1658,7 +1778,7 @@ mod tests {
         let contract = Contract {
             conditions: Default::default(),
             effects: ServiceSet::from_iter([Service::Clock]),
-            allocation: AllocationPolicy::Limited(AllocationLimits::new(Some(2), None).unwrap()),
+            allocation: AllocationPolicy::Guarded(AllocationLimits::new(Some(2), None).unwrap()),
             copies: Some(1),
             steps: true,
             no_block: true,
@@ -1683,12 +1803,12 @@ mod tests {
         assert_eq!(from_value::<Contract>(stored).unwrap(), contract);
         assert_eq!(
             contract.to_string(),
-            "effects(clock), budget(allocations = 2, copies = 1, stack = 512), steps, no_block, deterministic, no_panic"
+            "effects(clock), budget(allocations = 2, copies = 1, stack = 512, runtime), steps, no_block, deterministic, no_panic"
         );
         let plain = Contract {
             conditions: Default::default(),
             effects: ServiceSet::EMPTY,
-            allocation: AllocationPolicy::StaticOnly,
+            allocation: AllocationPolicy::None,
             copies: Some(0),
             steps: false,
             no_block: false,
@@ -1696,6 +1816,20 @@ mod tests {
             stack: None,
             no_panic: None,
         };
-        assert_eq!(plain.to_string(), "effects(), no_alloc(static), no_copy");
+        assert_eq!(plain.to_string(), "effects(), no_alloc, no_copy");
+
+        let limited = Contract {
+            allocation: AllocationPolicy::Requests(3),
+            copies: Some(2),
+            ..plain
+        };
+        assert_eq!(
+            limited.to_string(),
+            "effects(), budget(allocations = 3, copies = 2)"
+        );
+        assert_eq!(
+            to_value(&limited).unwrap()["allocation"],
+            json!({"kind": "limited-static-only", "allocations": 3})
+        );
     }
 }

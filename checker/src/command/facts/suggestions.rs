@@ -47,10 +47,6 @@ pub(super) fn describe(
             }
         };
         let path = proposal.path().clone();
-        if let Some(reason) = judgments.unsupported.get(&path) {
-            writeln!(out, "Suggestion defect for {path}: {reason}")?;
-            continue;
-        }
         match proposal.confirm(&judgments.checked) {
             Ok(result) => {
                 attribute(out, result)?;

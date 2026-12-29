@@ -139,7 +139,7 @@ impl Display for IncompleteReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// This thread has not called [`prepare_thread`]
+    /// This thread has not called [`prepare_counting`]
     Unprepared,
     /// The thread state cannot be reached, for example during thread teardown
     ThreadStateUnavailable,
@@ -154,7 +154,7 @@ pub enum SetupError {
 impl Display for SetupError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unprepared => "this thread is not prepared, call bloodlust::prepare_thread first",
+            Self::Unprepared => "this thread is not prepared, call bloodlust::prepare_counting first",
             Self::ThreadStateUnavailable => "the thread accounting state is unavailable",
             Self::InvalidNesting => "the operation is not allowed at this nesting depth",
             Self::ProbeFailed => {
@@ -275,7 +275,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
 /// - [`SetupError::InvalidNesting`] inside a measured scope
 /// - [`SetupError::Unwinding`] while the thread is unwinding
 /// - [`SetupError::ThreadStateUnavailable`] when the thread state cannot be reached
-pub fn prepare_thread() -> Result<(), SetupError> {
+pub fn prepare_counting() -> Result<(), SetupError> {
     if thread::panicking() {
         return Err(SetupError::Unwinding);
     }
@@ -287,6 +287,19 @@ pub fn prepare_thread() -> Result<(), SetupError> {
             state::finish_probe()
         }
     }
+}
+
+/// Old name of [`prepare_counting`]
+///
+/// # Errors
+///
+/// Same as [`prepare_counting`]
+#[deprecated(
+    since = "0.6.0",
+    note = "the program no longer checks `no_alloc` and `budget(allocations = ...)`, only `cargo bloodlust check` does. To keep a run-time check, write `no_alloc(runtime)` or `budget(..., runtime)`. Then call `prepare_counting`"
+)]
+pub fn prepare_thread() -> Result<(), SetupError> {
+    prepare_counting()
 }
 
 /// Sends one request of [`PROBE_SIZE`] bytes through the global allocator
@@ -346,13 +359,13 @@ impl Drop for CloseOnUnwind {
 /// ```
 /// use std::alloc::System;
 ///
-/// use bloodlust::{Counting, Limits, Run, check, prepare_thread};
+/// use bloodlust::{Counting, Limits, Run, check, prepare_counting};
 ///
 /// #[global_allocator]
 /// static HEAP: Counting<System> = Counting::new(System);
 ///
 /// # fn main() -> Result<(), bloodlust::SetupError> {
-/// prepare_thread()?;
+/// prepare_counting()?;
 ///
 /// let mut samples = [3, 1, 2];
 /// let run = check(Limits::NONE, || {

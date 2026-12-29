@@ -18,14 +18,15 @@ mod policy;
 /// #[contract(effects(<service>, ...))]
 /// #[contract(requires(n <= 4096), ensures(|r| r == n + 7))]
 /// #[contract(effects(<service>, ...), no_alloc)]
-/// #[contract(effects(<service>, ...), no_alloc(static))]
+/// #[contract(effects(<service>, ...), no_alloc(runtime))]
 /// #[contract(effects(<service>, ...), no_copy)]
 /// #[contract(effects(<service>, ...), steps)]
 /// #[contract(effects(<service>, ...), no_block)]
 /// #[contract(effects(<service>, ...), deterministic)]
 /// #[contract(effects(<service>, ...), no_panic)]
 /// #[contract(effects(<service>, ...), requires(n > 0), no_panic(if_valid))]
-/// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, copies = <u64>, stack = <u64>))]
+/// #[contract(effects(<service>, ...), budget(allocations = <u64>, copies = <u64>, stack = <u64>))]
+/// #[contract(effects(<service>, ...), budget(allocations = <u64>, bytes = <u64>, runtime))]
 /// ```
 ///
 /// Services are `fs`, `net`, `stdio`, `clock`, `env` and `process`, in any order. `effects(...)`
@@ -34,7 +35,7 @@ mod policy;
 ///
 /// A contract needs a safe, synchronous function with a body and the Rust ABI. It can be a
 /// method or associated function in an `impl`. Type and const parameters, trait bounds and
-/// `impl Trait` arguments are supported. A `const fn` cannot have a run-time guard
+/// `impl Trait` arguments are supported. A `const fn` cannot have a `runtime` limit
 ///
 /// The static check lists calls and drops selected by the caller's bounds separately.
 /// It checks callbacks and values passed to those calls. The run-time budget includes
@@ -49,11 +50,14 @@ mod policy;
 /// Arrays are values, so cloning a `Box<[T; N]>` does not copy a buffer. Each element can still
 /// clone buffers of its own
 ///
-/// Choose one allocation clause. Both forms of `no_alloc` ask `cargo bloodlust check` to reject
-/// possible heap requests. Only the checker enforces `no_alloc(static)`. It needs just the
-/// `contract` feature and adds no run-time guard, even with all features enabled
+/// Choose one allocation clause. `no_alloc` asks `cargo bloodlust check` to reject possible heap
+/// requests, and `budget(allocations = n)` to reject more than `n` of them on any path. Both add no
+/// code to the program and need just the `contract` feature. Without the checker nothing enforces
+/// them
 ///
-/// Plain `no_alloc` and heap limits add run-time guards. They need the `budget` feature of
+/// `no_alloc(runtime)` keeps that check and adds a guard to each call. `budget(..., runtime)` only
+/// has the guard, and the checker reports the bound that it finds. A limit on `bytes` always needs
+/// `runtime`, because the checker does not count bytes. These guards need the `budget` feature of
 /// `bloodlust`, which is on by default. Without it they are a compile error.
 /// Use `cargo bloodlust check` for services, copies, `no_block`, `deterministic` and `steps`. The
 /// `steps` clause requires every cycle to spend from a step budget supplied by the caller or a loan from that budget
@@ -81,8 +85,8 @@ mod policy;
 ///
 /// `no_panic` says that no call can start or resume a panic, not even one that it would catch. It is
 /// also about one finished executable, so `cargo bloodlust build` judges it and the same rule for
-/// generic functions applies. The guard of `no_alloc` and of a heap budget can panic itself, so
-/// combine `no_panic` with `no_alloc(static)`. Both `requires` and `ensures` count if their panic paths remain
+/// generic functions applies. The guard of a `runtime` limit can panic itself, so
+/// combine `no_panic` with plain `no_alloc`. Both `requires` and `ensures` count if their panic paths remain
 ///
 /// `no_panic(if_valid)` needs `requires` in this contract. The guarantee is conditional on the
 /// caller meeting it. The check still runs, and a failure in any callee or in `ensures` counts
@@ -91,7 +95,7 @@ mod policy;
 ///
 /// A false condition or failed arithmetic in a condition panics in every build
 ///
-/// A function with a heap limit panics before its body when the thread is not
+/// A function with a `runtime` limit panics before its body when the thread is not
 /// prepared, and after its body when the budget was exceeded or could not be measured
 #[proc_macro_attribute]
 pub fn contract(args: TokenStream, item: TokenStream) -> TokenStream {

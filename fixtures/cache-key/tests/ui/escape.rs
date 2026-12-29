@@ -11,7 +11,7 @@ const REQUEST: Request<'_> = Request {
 };
 
 fn main() {
-    bloodlust::prepare_thread().unwrap();
+    bloodlust::prepare_counting().unwrap();
     let mut buffer = [MaybeUninit::uninit(); 1024];
     #[cfg(not(feature = "broken"))]
     let space = Scratch::new(&mut buffer);

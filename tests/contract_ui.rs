@@ -17,9 +17,9 @@ use crate::json::Json;
 #[path = "ui/contract/json.rs"]
 mod json;
 
-const REJECTED_CASES: usize = 48;
+const REJECTED_CASES: usize = 51;
 const ACCEPTED_CASES: usize = 10;
-const MARKER_CASES: usize = 27;
+const MARKER_CASES: usize = 31;
 
 /// Consumers of the real crate and of two stand-ins that make an expansion observable
 struct Workspace {
@@ -95,7 +95,7 @@ impl Workspace {
                 workspace.write(&format!("{accept}/src/bin/{name}.rs"), &source);
             }
             // cover the same signatures, body forms and macro inputs without a guard
-            let bodies = source("pass/bodies.rs").replace("no_alloc)", "no_alloc(static))");
+            let bodies = source("pass/bodies.rs").replace("no_alloc(runtime)", "no_alloc");
             workspace.write(&format!("{accept}/src/bin/static_bodies.rs"), &bodies);
 
             let trace = format!("trace-{edition}");

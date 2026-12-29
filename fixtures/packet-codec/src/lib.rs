@@ -6,7 +6,7 @@ use bloodlust::contract;
 pub const PACKET: usize = 32;
 
 /// Computes the checksum of the first 28 bytes
-#[contract(effects(), no_alloc(static), budget(stack = 64))]
+#[contract(effects(), no_alloc, budget(stack = 64))]
 pub fn checksum(packet: &[u8; PACKET]) -> u32 {
     let (body, _) = packet.split_last_chunk::<4>().unwrap_or((packet, &[0; 4]));
     let mut hash = 0x811c_9dc5_u32;

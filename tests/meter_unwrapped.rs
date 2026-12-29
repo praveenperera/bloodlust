@@ -7,7 +7,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use bloodlust::{__private::enter_budget, Counting, Limits, SetupError, check, prepare_thread};
+use bloodlust::{__private::enter_budget, Counting, Limits, SetupError, check, prepare_counting};
 
 /// Counts for this copy of the crate, but is not the global allocator
 static UNUSED: Counting<System> = Counting::new(System);
@@ -34,17 +34,17 @@ fn assert_refused() {
 
 #[test]
 fn a_missing_wrapper_fails_every_probe() {
-    assert_eq!(prepare_thread(), Err(SetupError::ProbeFailed));
+    assert_eq!(prepare_counting(), Err(SetupError::ProbeFailed));
     assert_refused();
     // the first failure must not leave anything behind that a second attempt accepts
-    assert_eq!(prepare_thread(), Err(SetupError::ProbeFailed));
+    assert_eq!(prepare_counting(), Err(SetupError::ProbeFailed));
     assert_refused();
 }
 
 #[test]
 fn direct_calls_to_a_wrapper_do_not_count_as_installed() {
     call_wrapper_directly();
-    assert_eq!(prepare_thread(), Err(SetupError::ProbeFailed));
+    assert_eq!(prepare_counting(), Err(SetupError::ProbeFailed));
     call_wrapper_directly();
     assert_refused();
 }
@@ -60,7 +60,7 @@ fn a_guard_refuses_before_the_body() {
     assert_eq!(
         refused.unwrap_err().downcast_ref::<String>().unwrap(),
         "bloodlust: contract setup failed in `tests::unwrapped`: this thread is not prepared, \
-         call bloodlust::prepare_thread first"
+         call bloodlust::prepare_counting first"
     );
     assert!(!ran);
 }

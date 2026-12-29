@@ -222,7 +222,7 @@ fn failed_assertions_name_the_function_and_the_cause() {
             "unprepared",
             "start\n",
             "bloodlust: contract setup failed in `consumer::guarded`: this thread is not \
-             prepared, call bloodlust::prepare_thread first\n",
+             prepared, call bloodlust::prepare_counting first\n",
         ),
         (
             "requests",

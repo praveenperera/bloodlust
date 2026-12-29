@@ -101,7 +101,8 @@
       "path": "crate::slice",
       "effects": [],
       "allocation": {
-        "kind": "unlimited"
+        "kind": "limited-static-only",
+        "allocations": 1
       },
       "clauses": [{"kind": "copies", "limit": 1}]
     },
@@ -109,7 +110,7 @@
       "path": "crate::text",
       "effects": [],
       "allocation": {
-        "kind": "limited",
+        "kind": "limited-static-only",
         "allocations": 4
       },
       "clauses": [{"kind": "copies", "limit": 2}]

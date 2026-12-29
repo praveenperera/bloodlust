@@ -2,18 +2,18 @@
 
 use std::{alloc::System, error::Error};
 
-use bl::{Counting, Limits, Run, check, contract, prepare_thread};
+use bl::{Counting, Limits, Run, check, contract, prepare_counting};
 
 #[global_allocator]
 static HEAP: Counting<System> = Counting::new(System);
 
-#[contract(effects(), budget(allocations = 1, bytes = 64))]
+#[contract(effects(), budget(allocations = 1, bytes = 64, runtime))]
 fn copy(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    prepare_thread()?;
+    prepare_counting()?;
 
     let input = [7; 48];
     assert_eq!(copy(&input), input);

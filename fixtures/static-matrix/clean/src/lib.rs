@@ -45,20 +45,20 @@ pub mod time {
 }
 
 /// Replaces the default method that reads the clock
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn overridden_method(animation: &Scheduled) -> Instant {
     animation.start()
 }
 
 /// Calls a closure without effects
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn invoked_closure(value: u32) -> u32 {
     let double = |value: u32| value * 2;
     double(value)
 }
 
 /// Uses an operator and a conversion without effects
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn operator_and_conversion(value: u32) -> u32 {
     operator(Length(1), value)
 }
@@ -68,7 +68,7 @@ fn operator(length: Length, value: u32) -> u32 {
 }
 
 /// Calls itself in a cycle that reaches nothing
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn recursion_without_sink(value: u32) -> bool {
     is_even(value)
 }
@@ -88,19 +88,19 @@ pub fn permitted_clock() -> Instant {
 }
 
 /// Declares the service of the file that it closes
-#[contract(effects(fs), no_alloc)]
+#[contract(effects(fs), no_alloc(runtime))]
 pub fn closed_file(file: File) {
     drop(file);
 }
 
 /// Calls functions that only sound like host operations
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn harmless_names(bytes: &[u8]) -> u32 {
     time::now(3) + u32::from(time::read(bytes))
 }
 
 /// Drops a borrowed value, which runs nothing
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn borrowed_parameter(values: &[u32]) -> usize {
     values.len()
 }
@@ -109,13 +109,13 @@ pub fn borrowed_parameter(values: &[u32]) -> usize {
 pub const BUILD_PHASE: &str = env!("BUILD_PHASE");
 
 /// Calls a contract of a crate that the build script uses too
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn shared_dependency() -> u64 {
     clock_control::fixed()
 }
 
 /// Initializes each value without a service, even on the first call
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn first_use() -> u32 {
     use std::sync::{LazyLock, Once, OnceLock};
     static START: Once = Once::new();
@@ -136,14 +136,14 @@ pub fn caught_sum(a: u32, b: u32) -> std::thread::Result<u32> {
 }
 
 /// No storage is needed for the elements or the box
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn no_storage(v: &mut Vec<()>) -> Box<()> {
     v.push(());
     Box::new(())
 }
 
 /// Computes a carry and rotates a register
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 pub fn rotate_sum(a: u64, b: u64) -> (u64, u8) {
     let mut sum = 0;
     let carry = core::arch::x86_64::_addcarry_u64(0, a, b, &mut sum);

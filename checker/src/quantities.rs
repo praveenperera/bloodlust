@@ -62,6 +62,23 @@ pub enum Count {
     },
 }
 
+#[cfg_attr(verus_only, verus_verify)]
+impl Count {
+    /// Returns why this bound does not establish `limit`, with `broken` for a bound above it
+    #[cfg_attr(verus_only, verus_spec(found => ensures
+        found == self.required_excess(limit, broken),
+        broken != DiagnosticCode::UnresolvedCall && broken != DiagnosticCode::UnsupportedForm
+            ==> (found is None <==> self.within(limit)),
+    ))]
+    const fn excess(&self, limit: u64, broken: DiagnosticCode) -> Option<DiagnosticCode> {
+        match self {
+            Self::Finite { maximum } if *maximum <= limit => None,
+            Self::Unknown { reason, .. } => Some(reason.code()),
+            _ => Some(broken),
+        }
+    }
+}
+
 /// Upper bounds for a single class of executions
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +138,8 @@ pub struct Operation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(verus_only, verus_verify, derive(StructuralEq))]
 pub struct BoundFindings {
+    /// The request limit without a guard failed or could not be established
+    pub requests: Option<DiagnosticCode>,
     /// The copy clause failed or could not be established
     pub copies: Option<DiagnosticCode>,
     /// An unchecked cycle or missing evidence
@@ -134,7 +153,10 @@ impl BoundFindings {
     /// Whether every requested check passed
     #[cfg_attr(verus_only, verus_spec(pass => ensures pass == self.clear()))]
     pub const fn is_empty(&self) -> bool {
-        self.copies.is_none() && self.steps.is_none() && self.creation.is_none()
+        self.requests.is_none()
+            && self.copies.is_none()
+            && self.steps.is_none()
+            && self.creation.is_none()
     }
 }
 
@@ -173,13 +195,18 @@ impl Quantities {
         found.clear() <==> self.satisfies(*contract),
     ))]
     pub const fn findings(&self, contract: &Contract) -> BoundFindings {
+        let requests = match (contract.allocation.judged_requests(), self) {
+            (None, _) => None,
+            (Some(limit), Self::Checked { prefixes, .. }) => prefixes
+                .allocations
+                .excess(limit, DiagnosticCode::RequestLimit),
+            (Some(_), Self::Unchecked {}) => Some(DiagnosticCode::UnresolvedCall),
+        };
         let copies = match (contract.copies, self) {
             (None, _) => None,
-            (Some(limit), Self::Checked { prefixes, .. }) => match &prefixes.copies {
-                Count::Finite { maximum } if *maximum <= limit => None,
-                Count::Unknown { reason, .. } => Some(reason.code()),
-                _ => Some(DiagnosticCode::CopyLimit),
-            },
+            (Some(limit), Self::Checked { prefixes, .. }) => {
+                prefixes.copies.excess(limit, DiagnosticCode::CopyLimit)
+            }
             (Some(_), Self::Unchecked {}) => Some(DiagnosticCode::UnresolvedCall),
         };
         let (steps, creation) = match (contract.steps, self) {
@@ -200,6 +227,7 @@ impl Quantities {
             (true, _) => (Some(DiagnosticCode::UnresolvedCall), None),
         };
         BoundFindings {
+            requests,
             copies,
             steps,
             creation,

@@ -7,8 +7,10 @@
 //! - [`Scratch`] lends fixed storage to standard vectors and boxes
 //! - [`Steps`] limits work in units chosen by the caller
 //!
-//! Stable Rust checks contract syntax, runtime budgets and the scoped resource types. Service
-//! declarations are only checked by the separate `cargo bloodlust` command
+//! `cargo bloodlust check` judges services, allocations and most other clauses before the program
+//! runs, and they add no code to it. Run it in CI, because a normal build only checks their syntax.
+//! Stable Rust checks the scoped resource types, `requires` and `ensures`, and any limit with
+//! `runtime`
 //!
 //! # Features
 //!
@@ -16,8 +18,8 @@
 //!
 //! | Feature | Gives you | Also builds |
 //! |---|---|---|
-//! | `contract` | The [`contract`] attribute with `effects(...)` and `no_alloc(static)` | `bloodlust-macros` and its dependencies, such as `syn` |
-//! | `budget` | [`Counting`], [`prepare_thread`], [`check`], [`Limits`], and run-time guards | nothing |
+//! | `contract` | The [`contract`] attribute, for the checker and for conditions | `bloodlust-macros` and its dependencies, such as `syn` |
+//! | `budget` | [`Counting`], [`prepare_counting`], [`check`], [`Limits`], and `runtime` limits in a contract | nothing |
 //! | `linear` | The [`linear`] module | nothing |
 //! | `scratch` | [`Scratch`] and [`ScratchVecExt`] | nothing |
 //! | `steps` | [`Steps`] and [`StepsExhausted`] | nothing |
@@ -26,13 +28,12 @@
 //!
 //! ```toml
 //! [dependencies]
-//! bloodlust = { version = "0.2", default-features = false, features = ["contract", "budget"] }
+//! bloodlust = { version = "0.6", default-features = false, features = ["contract", "budget"] }
 //! ```
 //!
-//! No feature turns another one on. `no_alloc` and heap limits in a contract need both `contract`
-//! and `budget`. Without `budget` they are a compile error that names the missing feature.
-//! Use `no_alloc(static)` for the same heap check in `cargo bloodlust check` with no run-time
-//! guard. It only needs `contract`, with no allocator or thread setup
+//! No feature turns another one on. `no_alloc` and `budget(allocations = ...)` only need `contract`,
+//! with no allocator or thread setup. `no_alloc(runtime)` and `budget(..., runtime)` also need
+//! `budget`. Without it they are a compile error that names the missing feature
 //!
 //! A feature only adds to the library. When several crates of a build use different features, Cargo
 //! can build the library once with all of them, and every crate still works
@@ -72,8 +73,12 @@ pub use bloodlust_macros::contract;
 
 #[cfg(feature = "budget")]
 pub use crate::meter::{
-    Counting, Excess, IncompleteReason, Limits, Run, SetupError, Usage, check, prepare_thread,
+    Counting, Excess, IncompleteReason, Limits, Run, SetupError, Usage, check, prepare_counting,
 };
+
+#[cfg(feature = "budget")]
+#[expect(deprecated, reason = "the old name stays for one release")]
+pub use crate::meter::prepare_thread;
 
 /// Entry points for the expansion of [`contract`], exempt from any stability promise
 #[cfg(any(feature = "contract", feature = "budget"))]
@@ -102,7 +107,7 @@ pub mod __private {
     macro_rules! __bloodlust_guard {
         ($($guard:tt)*) => {
             ::core::compile_error!(
-                "`no_alloc` and `budget(...)` need the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml. For zero heap requests, `no_alloc(static)` uses only the checker and gives up the run-time guard."
+                "a `runtime` limit needs the `budget` feature of `bloodlust`. Add \"budget\" to its `features` in Cargo.toml, or remove `runtime` to use only the checker."
             )
         };
     }

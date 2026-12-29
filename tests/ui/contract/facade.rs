@@ -4,24 +4,24 @@ use facade::{contract, contract as first, pass};
 #[cfg(feature = "stacked")]
 use facade::contract as second;
 
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 fn bare() -> u8 {
     1
 }
 
 /// A doc comment becomes an attribute
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 fn documented() -> u8 {
     2
 }
 
-#[contract(effects(), no_alloc(static))]
+#[contract(effects(), no_alloc)]
 #[inline]
 fn inlined() -> u8 {
     3
 }
 
-#[first(effects(), no_alloc(static))]
+#[first(effects(), no_alloc)]
 #[pass]
 #[cfg_attr(feature = "stacked", second(effects()))]
 fn static_then_effects() -> u8 {
@@ -30,13 +30,13 @@ fn static_then_effects() -> u8 {
 
 #[first(effects())]
 #[pass]
-#[cfg_attr(feature = "stacked", second(effects(), no_alloc(static)))]
+#[cfg_attr(feature = "stacked", second(effects(), no_alloc))]
 fn effects_then_static() -> u8 {
     5
 }
 
-#[first(effects(), no_alloc(static))]
-#[cfg_attr(feature = "stacked", second(effects(), no_alloc(static)))]
+#[first(effects(), no_alloc)]
+#[cfg_attr(feature = "stacked", second(effects(), no_alloc))]
 fn two_static() -> u8 {
     6
 }

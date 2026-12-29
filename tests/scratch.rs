@@ -9,7 +9,7 @@ use std::{
     mem::{self, MaybeUninit},
 };
 
-use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_thread};
+use bloodlust::{Counting, Limits, Run, Scratch, ScratchVecExt, check, prepare_counting};
 
 #[path = "scratch/adding.rs"]
 mod adding;
@@ -95,7 +95,7 @@ fn zero_sized_elements_and_size_overflow() {
 
 #[test]
 fn scratch_paths_issue_no_global_requests() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut bytes = [MaybeUninit::uninit(); 32];
     let run = check(Limits::NONE, || {
         let mut scratch = Scratch::new(black_box(&mut bytes));

@@ -16,7 +16,7 @@ use std::{
 
 use bloodlust::{
     __private::enter_budget, Excess, IncompleteReason, Limits, Run, SetupError, check,
-    prepare_thread,
+    prepare_counting,
 };
 
 const UNLIMITED: Limits = Limits::both(u64::MAX, u64::MAX);
@@ -84,7 +84,7 @@ fn guarded<T>(limits: Limits, body: impl FnOnce() -> T) -> T {
 
 #[test]
 fn real_global_requests_are_counted() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let body = || {
         let mut block = Vec::<u8>::with_capacity(black_box(16));
@@ -121,7 +121,7 @@ fn real_global_requests_are_counted() {
 
 #[test]
 fn an_unlimited_dimension_is_still_reported() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     assert_eq!(
         within(check(Limits::requests(1), || drop(request(1000)))).1,
@@ -138,7 +138,7 @@ fn an_unlimited_dimension_is_still_reported() {
 
 #[test]
 fn work_without_requests_fits_a_zero_budget() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let mut pixels = vec![0_u8; 64];
 
     let run = check(Limits::NONE, || {
@@ -162,50 +162,50 @@ fn unprepared_threads_refuse_the_body() {
         assert_eq!(
             panic_message(|| guarded(UNLIMITED, || ran = true)),
             "bloodlust: contract setup failed in `tests::guarded`: this thread is not prepared, \
-             call bloodlust::prepare_thread first"
+             call bloodlust::prepare_counting first"
         );
         assert!(!ran);
 
-        assert_eq!(prepare_thread(), Ok(()));
+        assert_eq!(prepare_counting(), Ok(()));
         assert_eq!(within(check(Limits::NONE, || 5)), (5, (0, 0)));
     });
 }
 
 #[test]
 fn preparing_a_ready_thread_again_sends_nothing() {
-    prepare_thread().unwrap();
-    assert_eq!(prepare_thread(), Ok(()));
-    assert_eq!(prepare_thread(), Ok(()));
+    prepare_counting().unwrap();
+    assert_eq!(prepare_counting(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 
     assert_eq!(within(check(Limits::requests(1), || request(3))).1, (1, 3));
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 }
 
 #[test]
 fn preparing_inside_a_scope_is_refused_without_disturbing_it() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let run = check(Limits::both(2, 30), || {
         request(10);
-        let refused = prepare_thread();
+        let refused = prepare_counting();
         request(20);
         refused
     });
     assert_eq!(within(run), (Err(SetupError::InvalidNesting), (2, 30)));
 
     let guard = enter_budget(Limits::NONE, "tests::open");
-    assert_eq!(prepare_thread(), Err(SetupError::InvalidNesting));
+    assert_eq!(prepare_counting(), Err(SetupError::InvalidNesting));
     drop(guard);
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 }
 
 #[test]
 fn a_prepared_parent_does_not_prepare_its_child() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let child = on_new_thread(|| {
         let before = check(UNLIMITED, || ());
-        let prepared = prepare_thread();
+        let prepared = prepare_counting();
         (before, prepared, check(Limits::NONE, || ()).is_ok())
     });
 
@@ -218,14 +218,14 @@ fn threads_only_charge_their_own_requests() {
     const WORKERS: usize = 3;
     // reached once when every window is open and once before any of them closes
     let (opened, requested) = (Barrier::new(WORKERS + 1), Barrier::new(WORKERS + 1));
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     thread::scope(|scope| {
         let workers: Vec<_> = (1..=WORKERS)
             .map(|worker| {
                 let (opened, requested) = (&opened, &requested);
                 scope.spawn(move || {
-                    prepare_thread().unwrap();
+                    prepare_counting().unwrap();
                     let run = check(UNLIMITED, || {
                         opened.wait();
                         for _ in 0..worker {
@@ -256,7 +256,7 @@ fn threads_only_charge_their_own_requests() {
 
 #[test]
 fn nested_requests_count_once_in_each_enclosing_scope() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let (inner, outer) = within(check(UNLIMITED, || {
         request(1);
@@ -277,7 +277,7 @@ fn nested_requests_count_once_in_each_enclosing_scope() {
 
 #[test]
 fn each_scope_applies_its_own_limits() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let (inner, outer) = within(check(Limits::both(1, 50), || {
         check(Limits::bytes(49), || drop(request(50)))
@@ -310,7 +310,7 @@ fn each_scope_applies_its_own_limits() {
 
 #[test]
 fn a_forgotten_guard_corrupts_every_enclosing_scope() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let outer = check(UNLIMITED, || {
         let middle = check(UNLIMITED, || {
@@ -329,7 +329,7 @@ fn a_forgotten_guard_corrupts_every_enclosing_scope() {
 
 #[test]
 fn a_forgotten_guard_corrupts_an_enclosing_guard() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let text = panic_message(|| {
         guarded(UNLIMITED, || {
@@ -342,12 +342,12 @@ fn a_forgotten_guard_corrupts_an_enclosing_guard() {
         "bloodlust: contract accounting incomplete in `tests::guarded`: \
          measured scopes closed out of order"
     );
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 }
 
 #[test]
 fn a_guard_forgotten_by_a_panicking_body_is_still_noticed() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let outer = check(UNLIMITED, || {
         panic_message(|| {
@@ -362,11 +362,11 @@ fn a_guard_forgotten_by_a_panicking_body_is_still_noticed() {
 #[test]
 fn a_forgotten_outermost_guard_keeps_later_scopes_exact() {
     on_new_thread(|| {
-        prepare_thread().unwrap();
+        prepare_counting().unwrap();
         mem::forget(enter_budget(Limits::NONE, "tests::forgotten"));
         request(10);
 
-        assert_eq!(prepare_thread(), Err(SetupError::InvalidNesting));
+        assert_eq!(prepare_counting(), Err(SetupError::InvalidNesting));
         assert_eq!(within(check(Limits::both(1, 5), || request(5))).1, (1, 5));
         assert!(matches!(
             check(Limits::NONE, || drop(request(5))),
@@ -377,7 +377,7 @@ fn a_forgotten_outermost_guard_keeps_later_scopes_exact() {
 
 #[test]
 fn guards_closed_out_of_order_never_pass() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let outer = enter_budget(UNLIMITED, "tests::outer");
     let inner = enter_budget(UNLIMITED, "tests::inner");
 
@@ -391,7 +391,7 @@ fn guards_closed_out_of_order_never_pass() {
         );
     }
 
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
     assert_eq!(within(check(Limits::NONE, || ())).1, (0, 0));
 }
 
@@ -423,10 +423,10 @@ fn parse_after_request(text: &str, bytes: usize) -> Result<u8, ParseIntError> {
 
 #[test]
 fn early_returns_and_question_marks_close_the_window() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     assert_eq!(copy_unless_empty(&[]), None);
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
     assert_eq!(copy_unless_empty(&[1, 2, 3, 4]), Some(4));
     assert_eq!(
         panic_message(|| copy_unless_empty(&[0; 5])),
@@ -436,19 +436,19 @@ fn early_returns_and_question_marks_close_the_window() {
 
     assert_eq!(parse_after_request("4", 8), Ok(5));
     assert!(parse_after_request("x", 8).is_err());
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
     // leaving through `?` is still judged
     assert_eq!(
         panic_message(|| parse_after_request("x", 9)),
         "bloodlust: contract budget exceeded in `tests::parse_after_request`: \
          9 of 8 allowed bytes"
     );
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 }
 
 #[test]
 fn local_destructors_run_inside_the_window() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let local = || {
         let _local = AllocatesOnDrop(12);
@@ -473,7 +473,7 @@ fn arguments_and_returned_values_stay_outside_the_window() {
         let _guard = enter_budget(Limits::NONE, "tests::first");
         (input.capacity(), AllocatesOnDrop(20))
     }
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let ((capacity, returned), before_drop) = within(check(UNLIMITED, || first(request(10))));
     assert_eq!(capacity, 10);
@@ -487,7 +487,7 @@ fn arguments_and_returned_values_stay_outside_the_window() {
 
 #[test]
 fn an_error_and_an_excess_are_both_preserved() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let run = check(Limits::both(0, 100), || -> Result<u8, String> {
         request(8);
@@ -512,7 +512,7 @@ fn an_error_and_an_excess_are_both_preserved() {
 
 #[test]
 fn a_caught_panic_restores_the_thread() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let from_check = panic_message(|| {
         check(Limits::NONE, || {
@@ -521,7 +521,7 @@ fn a_caught_panic_restores_the_thread() {
         })
     });
     assert_eq!(from_check, "inside check");
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 
     // the guard is over its budget as well, but only the first panic may surface
     let from_guard = panic_message(|| {
@@ -531,14 +531,14 @@ fn a_caught_panic_restores_the_thread() {
         })
     });
     assert_eq!(from_guard, "inside guard");
-    assert_eq!(prepare_thread(), Ok(()));
+    assert_eq!(prepare_counting(), Ok(()));
 
     assert_eq!(within(check(Limits::both(1, 6), || request(6))).1, (1, 6));
 }
 
 #[test]
 fn a_caught_inner_panic_charges_the_active_outer_scope() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let (caught, (requests, bytes)) = within(check(UNLIMITED, || {
         let caught = catch_unwind(|| {
@@ -560,7 +560,7 @@ fn a_caught_inner_panic_charges_the_active_outer_scope() {
 
 #[test]
 fn an_exceeded_inner_guard_closes_before_it_panics() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let (text, _) = within(check(UNLIMITED, || {
         let text =
@@ -582,11 +582,11 @@ fn nothing_starts_while_unwinding() {
 
     impl Drop for TriesToMeasure<'_> {
         fn drop(&mut self) {
-            let seen = (check(UNLIMITED, || ()), prepare_thread());
+            let seen = (check(UNLIMITED, || ()), prepare_counting());
             self.0.borrow_mut().push(seen);
         }
     }
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
     let seen = RefCell::new(Vec::new());
 
     panic_message(|| {
@@ -606,7 +606,7 @@ fn nothing_starts_while_unwinding() {
 
 #[test]
 fn guards_do_not_allocate() {
-    prepare_thread().unwrap();
+    prepare_counting().unwrap();
 
     let (_, totals) = within(check(Limits::NONE, || {
         guarded(Limits::NONE, || {

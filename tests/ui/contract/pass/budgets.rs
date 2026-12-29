@@ -2,34 +2,34 @@
 
 use bloodlust::contract;
 
-#[contract(effects(), budget(allocations = 4))]
+#[contract(effects(), budget(allocations = 4, runtime))]
 fn requests(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-#[contract(effects(), budget(bytes = 4096))]
+#[contract(effects(), budget(bytes = 4096, runtime))]
 fn bytes(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-#[contract(effects(), budget(allocations = 4, bytes = 4_096))]
+#[contract(effects(), budget(allocations = 4, bytes = 4_096, runtime))]
 fn both(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-#[contract(effects(), no_alloc)]
+#[contract(effects(), no_alloc(runtime))]
 fn zero(pixels: &mut [u8; 4]) {
     pixels[0] = 87;
 }
 
-#[contract(effects(), budget(allocations = 0, bytes = 0))]
+#[contract(effects(), budget(allocations = 0, bytes = 0, runtime))]
 fn zero_budget(pixels: &mut [u8; 4]) {
     pixels[0] = 87;
 }
 
 #[contract(
     effects(),
-    budget(allocations = 18446744073709551615, bytes = 18446744073709551615)
+    budget(allocations = 18446744073709551615, bytes = 18446744073709551615, runtime)
 )]
 fn maximum() {}
 
