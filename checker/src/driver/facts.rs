@@ -105,8 +105,17 @@ impl Collected<'_> {
             .into_iter()
             .map(|item| item.path)
             .collect();
+        let generated: BTreeSet<_> = self
+            .definitions
+            .iter()
+            .filter(|(path, (id, _))| {
+                !declared.contains(*path) && tcx.def_span(*id).from_expansion()
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
         let selected = |path: &RootPath| {
             !declared.contains(path)
+                && !generated.contains(path)
                 && (filters.is_empty() || filters.iter().any(|filter| matches_filter(path, filter)))
         };
         let mut unsupported = BTreeMap::new();
@@ -139,6 +148,7 @@ impl Collected<'_> {
             self.report,
             Judgments {
                 declared,
+                generated,
                 unsupported,
                 checked,
             },

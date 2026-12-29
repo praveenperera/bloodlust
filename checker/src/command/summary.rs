@@ -82,14 +82,7 @@ fn write_judgment(out: &mut String, report: &DriverReport) -> fmt::Result {
         obligations::write(out, result)?;
     }
 
-    let assumptions = report
-        .assumptions()
-        .iter()
-        .map(wire_name)
-        .collect::<Vec<_>>();
-    if !assumptions.is_empty() {
-        writeln!(out, "assumes: {}", assumptions.join(", "))?;
-    }
+    write_assumptions(out, report)?;
     // a reader who needs a deadline must not take a pass for one
     if report.roots().iter().any(|root| root.declared().no_block) {
         writeln!(
@@ -1222,6 +1215,18 @@ fn short_name(name: &str) -> String {
         }
     }
     name.to_owned()
+}
+
+pub(super) fn write_assumptions(out: &mut String, report: &DriverReport) -> fmt::Result {
+    let assumptions = report
+        .assumptions()
+        .iter()
+        .map(wire_name)
+        .collect::<Vec<_>>();
+    if assumptions.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "assumes: {}", assumptions.join(", "))
 }
 
 pub(super) fn describe_site(site: Option<&SourceLocation>) -> String {

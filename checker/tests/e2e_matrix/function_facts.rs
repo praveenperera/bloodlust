@@ -576,6 +576,13 @@ fn facts_suggestions_pass_when_pasted_on_the_fixture() {
         pub fn leaf() { let _ = b"abc".to_vec(); }
         pub fn generic<T: FnOnce()>(f: T) { f() }
         pub fn hidden(f: fn()) { f() }
+        #[bloodlust::contract(requires(n < 10))]
+        #[requires_fn(small)]
+        pub fn guarded(n: u32) -> u32 { n + 1 }
+        #[derive(Clone, PartialEq)]
+        pub struct Point { pub x: u32 }
+        macro_rules! make { ($n:ident) => { pub fn $n() -> u8 { 3 } } }
+        make!(made);
     "#,
     );
     consumer.write(file, &code);
@@ -606,7 +613,9 @@ fn facts_suggestions_pass_when_pasted_on_the_fixture() {
         code
     );
     assert!(
-        text.contains("Confirmed: 13. Skipped with a contract: 1."),
+        text.contains(
+            "Confirmed: 13. Skipped with a contract: 2. Skipped in generated code: 4.\nassumes: "
+        ) && text.contains("unseen-waits, unlisted-variation"),
         "{text}"
     );
     assert!(
@@ -636,7 +645,7 @@ fn facts_suggestions_pass_when_pasted_on_the_fixture() {
         ],
     );
     assert!(
-        filtered.contains("Confirmed for crate::sample<C>")
+        filtered.contains("Confirmed for crate::sample<C> at clock-control/src/lib.rs:")
             && filtered.contains("Confirmed: 1. Skipped with a contract: 1."),
         "{filtered}"
     );
@@ -647,7 +656,8 @@ fn facts_suggestions_pass_when_pasted_on_the_fixture() {
         .filter_map(|pair| {
             pair[0]
                 .strip_prefix("Confirmed for ")
-                .map(|path| (path, pair[1]))
+                .and_then(|line| line.rsplit_once(" at "))
+                .map(|(path, _)| (path, pair[1]))
         })
         .collect();
     assert_eq!(attrs.len(), 13);
@@ -680,7 +690,7 @@ fn facts_suggestions_pass_when_pasted_on_the_fixture() {
     else {
         panic!("no judgment")
     };
-    assert_eq!(report.roots().len(), 14);
+    assert_eq!(report.roots().len(), 15);
     assert_eq!(report.verdict(), Verdict::Pass);
     let mut passed = 0;
     for proposal in suggest(&facts).flatten() {

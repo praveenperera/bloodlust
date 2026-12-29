@@ -15,7 +15,7 @@ use super::{
     compare::{JudgeAgain, same_build},
 };
 use crate::{
-    graph::{Unknown, UnknownDimension, UnknownReason},
+    graph::{SourceLocation, Unknown, UnknownDimension, UnknownReason},
     policy::{AllocationLimits, AllocationPolicy, Conditions, Contract, RootPath, RunId},
     quantities::{Count, Quantities},
     report::{CheckScope, DriverReport, RULES_VERSION, Verdict},
@@ -27,6 +27,8 @@ use crate::{
 pub struct Judgments {
     /// Functions already annotated in the source
     pub declared: BTreeSet<RootPath>,
+    /// Functions written by a macro, where the source has no place for an attribute
+    pub generated: BTreeSet<RootPath>,
     /// Proposed guards that the function form does not allow
     pub unsupported: BTreeMap<RootPath, String>,
     /// Ordinary source judgments, including every failing proposal
@@ -132,6 +134,11 @@ impl<'a> Proposal<'a> {
     /// Function as written
     pub fn path(&self) -> &RootPath {
         &self.body.key.path
+    }
+
+    /// Definition position
+    pub fn source(&self) -> Option<&SourceLocation> {
+        self.body.source.as_ref()
     }
 
     /// Clauses for the checker's ordinary contract check

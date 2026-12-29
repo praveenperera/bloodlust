@@ -154,7 +154,7 @@ pub enum CommandError {
     #[error("the expectation file does not match the selected targets: {0}")]
     Coverage(String),
     /// A requested path matches no function or gap
-    #[error("no function or gap matches `{0}` in this target")]
+    #[error("no function or gap matches `{0}`")]
     NoFunction(RootPath),
     /// Saved facts cannot be used as a baseline
     #[error("invalid baseline `{}`", path.display())]

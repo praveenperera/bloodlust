@@ -3332,7 +3332,8 @@ fn suggestions_isolate_a_defect_and_refuse_a_different_run() {
     checked["stats"]["roots"] = json!(2);
     checked["stats"]["failed_roots"] = json!(1);
     facts["run_id"] = json!("@RUN_ID@");
-    setup.report = json!([facts, {"declared":[], "unsupported":{}, "checked":checked}]);
+    setup.report =
+        json!([facts, {"declared":[], "generated":[], "unsupported":{}, "checked":checked}]);
     setup.on_compile = WRITE_REPORT.replace("run_id)/\"", "run_id)/g\"");
     let args = [
         "facts",
@@ -3357,7 +3358,7 @@ fn suggestions_isolate_a_defect_and_refuse_a_different_run() {
     );
     assert!(
         out.stdout
-            .contains("Confirmed for crate::good\n#[bloodlust::contract(")
+            .contains("Confirmed for crate::good in generated code\n#[bloodlust::contract(")
     );
     assert_eq!(out.stdout.matches("#[bloodlust::contract(").count(), 1);
     assert_eq!(setup.calls().matches("cargo check ").count(), 1);

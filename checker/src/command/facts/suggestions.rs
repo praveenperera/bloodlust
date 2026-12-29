@@ -1,8 +1,11 @@
-use std::fmt::{self, Write};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Write},
+};
 
 use super::{View, wire_name};
 use crate::{
-    command::summary::write_root,
+    command::summary::{describe_site, write_assumptions, write_root},
     facts::{
         FactsReport,
         suggest::{Clause, Confirmed, Judgments, Omission, proposals},
@@ -24,14 +27,12 @@ pub(super) fn describe(
         View::Summary => true,
         View::Details(paths) => paths.contains(path),
     };
-    let skipped = judgments
-        .declared
-        .iter()
-        .filter(|path| selected(path))
-        .count();
+    let count = |paths: &BTreeSet<RootPath>| paths.iter().filter(|path| selected(path)).count();
+    let declared = count(&judgments.declared);
+    let generated = count(&judgments.generated);
     let mut confirmed = 0;
     for candidate in proposals(facts, |path| {
-        selected(path) && !judgments.declared.contains(path)
+        selected(path) && !judgments.declared.contains(path) && !judgments.generated.contains(path)
     }) {
         let proposal = match candidate {
             Ok(proposal) => proposal,
@@ -70,13 +71,18 @@ pub(super) fn describe(
     }
     writeln!(
         out,
-        "Confirmed: {confirmed}. Skipped with a contract: {skipped}."
-    )
+        "Confirmed: {confirmed}. Skipped with a contract: {declared}. Skipped in generated code: {generated}."
+    )?;
+    if confirmed > 0 {
+        write_assumptions(out, &judgments.checked)?;
+    }
+    Ok(())
 }
 
 fn attribute(out: &mut String, result: Confirmed<'_>) -> fmt::Result {
     let proposal = result.proposal();
-    writeln!(out, "Confirmed for {}", proposal.path())?;
+    let site = describe_site(proposal.source());
+    writeln!(out, "Confirmed for {}{site}", proposal.path())?;
     writeln!(out, "{}", proposal.attribute())?;
     for (&clause, &why) in proposal.omitted() {
         let reason = match why {
