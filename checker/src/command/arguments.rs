@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::policy::{
     DuplicateFeature, FeatureName, FeatureSet, InvalidValue, PackageName, Profile, ProfileName,
-    TargetName,
+    RootPath, TargetName,
 };
 
 /// Time a run can take without `--timeout`
@@ -31,7 +31,7 @@ Usage:
       --expect <path> [--json <path>] [--timeout <seconds>]
   cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
-      [--json <path>] [--timeout <seconds>]
+      [--function <path>...] [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -56,6 +56,7 @@ Commands:
 
 Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
+For facts, repeat --function with a function path or module prefix for details.
 
 Options:
   -h, --help     Print this text
@@ -94,6 +95,7 @@ pub(super) struct CheckArguments {
 /// Arguments of `facts`
 #[derive(Debug)]
 pub(super) struct FactsArguments {
+    pub(super) functions: BTreeSet<RootPath>,
     pub(super) selection: Selection,
     pub(super) json: Option<PathBuf>,
 }
@@ -307,6 +309,7 @@ impl Subcommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Flag {
     ManifestPath,
+    Function,
     Package,
     Workspace,
     Lib,
@@ -333,6 +336,7 @@ impl Flag {
             "--artifact" if command == Verify => Self::Artifact,
             "--report" if command == Verify => Self::Report,
             _ if command == Verify => return None,
+            "--function" if command == Facts => Self::Function,
             "--manifest-path" => Self::ManifestPath,
             "-p" | "--package" => Self::Package,
             "--workspace" if !matches!(command, Build | Facts) => Self::Workspace,
@@ -356,6 +360,7 @@ impl Flag {
 
     const fn name(self) -> &'static str {
         match self {
+            Self::Function => "--function",
             Self::ManifestPath => "--manifest-path",
             Self::Package => "--package",
             Self::Workspace => "--workspace",
@@ -457,6 +462,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
 /// Repeated selectors form sets, all other options occur at most once
 #[derive(Default)]
 struct Options {
+    functions: BTreeSet<RootPath>,
     packages: BTreeSet<PackageName>,
     targets: BTreeSet<TargetSelector>,
     values: BTreeMap<Flag, OsString>,
@@ -513,6 +519,10 @@ impl Options {
             return Err(UsageError::MissingValue(flag.name()));
         }
         match flag {
+            Flag::Function => {
+                self.functions.insert(parse_value(flag, &value)?);
+                return Ok(());
+            }
             Flag::Package => {
                 self.packages.insert(parse_value(flag, &value)?);
                 return Ok(());
@@ -557,6 +567,7 @@ impl Options {
         }
         Ok(FactsArguments {
             selection,
+            functions: self.functions.clone(),
             json: self.has(Flag::Json).then(|| self.json()).transpose()?,
         })
     }

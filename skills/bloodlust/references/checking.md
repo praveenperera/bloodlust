@@ -23,7 +23,7 @@ Automatic checks compare the selected crate's environment and the variables rust
 
 ## Find work before writing contracts
 
-Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Follow the named callees to the operations. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
+Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Add `--function crate::module` or `--function crate::module::name` to see the operations, closures and instances. Repeat it for more paths. Follow the named callees to the operations. The JSON always covers the whole target. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
 
 ## Inventory, review, check
 

@@ -16,6 +16,7 @@ use super::{
 use crate::{
     facts::{BodyFacts, BodyKey, FactsReport, PlaceFact},
     graph::UnknownDimension,
+    policy::RootPath,
     quantities::Count,
     report::{CallerOperation, CheckScope},
 };
@@ -25,8 +26,14 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
     if let Some(path) = json {
         output::discard(path).map_err(write_error(path))?;
     }
-    let report = Session::open(&arguments.selection)
-        .and_then(|session| Ok(analysis::facts(&session)?))
+    let (report, text) = Session::open(&arguments.selection)
+        .and_then(|session| {
+            let report = analysis::facts(&session)?;
+            let view = View::select(&report, &arguments.functions)?;
+            let mut text = String::new();
+            describe(&mut text, &report, view).expect("writing to a string");
+            Ok((report, text))
+        })
         .map_err(|error| match json {
             Some(path) => record_failure(path, error),
             None => error,
@@ -34,8 +41,6 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
     if let Some(path) = json {
         write_result(path, &report)?;
     }
-    let mut text = String::new();
-    describe(&mut text, &report).expect("writing to a string");
     print_output(text.as_bytes())?;
     Ok(CheckStatus::Pass)
 }
@@ -98,7 +103,50 @@ fn services(body: &BodyFacts) -> String {
     }
 }
 
-fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
+enum View<'a> {
+    Summary,
+    Details(BTreeSet<&'a RootPath>),
+}
+
+impl<'a> View<'a> {
+    fn select(report: &'a FactsReport, filters: &BTreeSet<RootPath>) -> Result<Self, CommandError> {
+        if filters.is_empty() {
+            return Ok(Self::Summary);
+        }
+        let paths: BTreeSet<_> = report
+            .bodies()
+            .iter()
+            .map(|b| &b.key.path)
+            .chain(
+                report
+                    .gaps()
+                    .iter()
+                    .filter_map(|g| g.key.as_ref().map(|k| &k.path)),
+            )
+            .collect();
+        let mut selected = BTreeSet::new();
+        for filter in filters {
+            let mut matches = paths
+                .iter()
+                .copied()
+                .filter(|path| {
+                    path.as_str()
+                        .strip_prefix(filter.as_str())
+                        .is_some_and(|tail| {
+                            tail.is_empty() || tail.starts_with("::") || tail.starts_with('<')
+                        })
+                })
+                .peekable();
+            if matches.peek().is_none() {
+                return Err(CommandError::NoFunction(filter.clone()));
+            }
+            selected.extend(matches);
+        }
+        Ok(Self::Details(selected))
+    }
+}
+
+fn describe(out: &mut String, report: &FactsReport, view: View<'_>) -> fmt::Result {
     let build = report.build();
     writeln!(
         out,
@@ -113,6 +161,37 @@ fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
     )?;
     let bodies = report.bodies();
     for (index, body) in bodies.iter().enumerate() {
+        match &view {
+            View::Summary => {
+                if body.key.is_definition() {
+                    write!(
+                        out,
+                        "{}   services: {}   allocations: {}   copies: {}",
+                        body.key.path,
+                        services(body),
+                        count(&body.counts.allocations),
+                        count(&body.counts.copies)
+                    )?;
+                    for (present, label) in [
+                        (body.inferred.may_wait, "wait"),
+                        (body.inferred.may_vary, "variation"),
+                        (!body.inferred.unknowns.is_empty(), "unknown"),
+                        (
+                            matches!(&body.scope, CheckScope::Generic {through_caller} if !through_caller.is_empty()),
+                            "caller",
+                        ),
+                    ] {
+                        if present {
+                            write!(out, "   {label}")?;
+                        }
+                    }
+                    writeln!(out)?;
+                }
+                continue;
+            }
+            View::Details(paths) if !paths.contains(&body.key.path) => continue,
+            View::Details(_) => {}
+        }
         writeln!(
             out,
             "\n{}{}",
@@ -166,6 +245,16 @@ fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
         }
     }
     for gap in report.gaps() {
+        let show = match &view {
+            View::Summary => gap.key.as_ref().is_none_or(BodyKey::is_definition),
+            View::Details(paths) => gap
+                .key
+                .as_ref()
+                .is_some_and(|key| paths.contains(&key.path)),
+        };
+        if !show {
+            continue;
+        }
         writeln!(
             out,
             "gap: {}{} ({})",

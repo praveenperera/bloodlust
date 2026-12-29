@@ -6,7 +6,7 @@
 //!     --expect <path> [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     [--json <path>] [--timeout <seconds>]
+//!     [--function <path>...] [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]
@@ -153,6 +153,9 @@ pub enum CommandError {
     /// The reviewed file does not cover exactly the selected targets
     #[error("the expectation file does not match the selected targets: {0}")]
     Coverage(String),
+    /// A requested path matches no function or gap
+    #[error("no function or gap matches `{0}` in this target")]
+    NoFunction(RootPath),
     /// The command line does not select one build
     #[error("invalid arguments, see `cargo bloodlust --help`")]
     Usage(#[from] UsageError),

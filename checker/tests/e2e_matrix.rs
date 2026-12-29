@@ -186,7 +186,7 @@ fn facts_of_one_target_need_no_contract_or_review() {
     };
     let mut previous = None;
     for _ in 0..2 {
-        let out = run(&[]);
+        let out = run(&["--function", "crate::top"]);
         assert!(out.status.success(), "{out:?}");
         let report: FactsReport = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
         assert_eq!(report.build().package.as_str(), "clock-control");

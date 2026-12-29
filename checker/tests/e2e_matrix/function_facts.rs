@@ -206,3 +206,99 @@ fn moving_anonymous_arguments_keeps_the_same_keys() {
         "{ty}"
     );
 }
+
+#[test]
+fn function_filters_show_the_work_and_keep_all_json() {
+    use super::harness::Consumer;
+    let consumer = Consumer::new("filters");
+    consumer.write(
+        "static-matrix/engine/src/lib.rs",
+        r#"
+        pub mod clock {
+            pub fn run(f: impl FnOnce()) { f() }
+            pub fn now() { run(|| { std::time::Instant::now(); }); }
+            pub async fn future() {}
+        }
+        pub fn clockwise() {}
+        unsafe fn raw() { std::thread::sleep(std::time::Duration::ZERO); }
+        pub fn wait() { unsafe { raw() } }
+        pub fn unknown(f: fn()) { f(); }
+    "#,
+    );
+    let json = consumer.path("all.json");
+    let run = |args: &[&str]| {
+        consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args(["facts", "-p", "matrix-engine", "--lib"])
+            .args(args)
+            .arg("--json")
+            .arg(&json)
+            .output()
+            .unwrap()
+    };
+    let output = |args: &[&str]| {
+        let out = run(args);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: FactsReport = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+        (text, report)
+    };
+    let (summary, all) = output(&[]);
+    assert_eq!(
+        summary
+            .lines()
+            .filter(|line| line.starts_with("crate::"))
+            .count(),
+        5,
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("closure#") && !summary.contains(" from "),
+        "{summary}"
+    );
+    for (name, mark) in [
+        ("clock::now", "variation"),
+        ("wait", "wait"),
+        ("unknown", "unknown"),
+    ] {
+        let line = summary
+            .lines()
+            .find(|l| l.starts_with(&format!("crate::{name} ")))
+            .unwrap();
+        assert!(line.split_once(' ').unwrap().1.contains(mark), "{line}");
+        assert!(
+            line.contains("allocations:") && line.contains("copies:") && line.contains("services:"),
+            "{line}"
+        );
+    }
+    let (details, filtered) = output(&["--function", "crate::clock", "--function=crate::wait"]);
+    assert!(
+        details.contains("crate::clock::now::{closure#0}")
+            && details.contains("crate::clock::run<impl#0> ["),
+        "{details}"
+    );
+    assert!(
+        details.contains("gap: crate::clock::future")
+            && details.contains(" through matrix_engine::raw"),
+        "{details}"
+    );
+    assert!(!details.contains("crate::clockwise") && !details.contains("crate::unknown"));
+    assert_eq!(all.bodies(), filtered.bodies());
+    assert_eq!(all.gaps(), filtered.gaps());
+    let (gap, _) = output(&["--function", "crate::clock::future"]);
+    assert!(gap.contains("gap: crate::clock::future") && !gap.contains("crate::clock::run"));
+    let missing = run(&["--function", "crate::wait", "--function", "crate::cloc"]);
+    assert_eq!(missing.status.code(), Some(2));
+    let CheckReport::ToolFailure { message, .. } =
+        serde_json::from_slice(&fs::read(json).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(message.contains("crate::cloc"), "{message}");
+}
