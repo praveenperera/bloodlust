@@ -6,7 +6,9 @@ use bloodlust_checker::{
     facts::{
         BodyCounts, BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place,
         PlaceFact,
-        compare::{Bound, BuildField, Cause, Change, GapChange, Metric, Side, compare},
+        compare::{
+            Bound, BuildField, Cause, Change, Differences, GapChange, Metric, Side, compare,
+        },
         selection::{Fact, Outcome, Selection, SelectionError},
         suggest::{Clause, ConfirmationError, Omission, Proposal, Unavailable, suggest},
     },
@@ -1270,6 +1272,263 @@ fn count_causes_follow_cycle_exits_then_choose_the_first_key_in_a_closed_cycle()
                         .collect()
                 )
             ])
+        );
+    }
+}
+
+// keep the graphs small enough to calculate distances between every pair
+const N: usize = 6;
+const FACTS: [PlaceFact; 6] = [
+    CLOCK,
+    HEAP,
+    WAIT,
+    VARY,
+    MISSING,
+    missing(UnknownDimension::All),
+];
+
+fn distances(bodies: &[BodyFacts], edge: impl Fn(usize, usize) -> bool) -> [[usize; N]; N] {
+    let mut d = [[N; N]; N];
+    for (i, body) in bodies.iter().enumerate() {
+        for &j in &body.runs {
+            if edge(i, j) {
+                d[i][j] = 1;
+            }
+        }
+        d[i][i] = 0;
+    }
+    for via in 0..bodies.len() {
+        for i in 0..bodies.len() {
+            for j in 0..bodies.len() {
+                d[i][j] = d[i][j].min(d[i][via] + d[via][j]);
+            }
+        }
+    }
+    d
+}
+
+fn reachable_places(bodies: &[BodyFacts]) -> Vec<BTreeSet<PlaceFact>> {
+    let d = distances(bodies, |_, _| true);
+    (0..bodies.len())
+        .map(|i| {
+            bodies
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| d[i][*j] < N)
+                .flat_map(|(_, body)| body.places.iter().map(|p| p.fact))
+                .collect()
+        })
+        .collect()
+}
+
+fn generated(next: &mut impl FnMut(u64) -> u64) -> FactsReport {
+    let names: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+        .into_iter()
+        .filter(|_| next(6) != 0)
+        .collect();
+    let mut entries: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let facts: Vec<_> = FACTS
+                .into_iter()
+                .chain([COPY])
+                .filter(|_| next(5) == 0)
+                .collect();
+            let runs: Vec<_> = (0..names.len()).filter(|_| next(3) == 0).collect();
+            body(name, &facts, &runs)
+        })
+        .collect();
+    let places = reachable_places(&entries);
+    for (entry, reachable) in entries.iter_mut().zip(places) {
+        let mut count = |fact| match next(6) {
+            0 => Count::Unknown {
+                reason: UnknownReason::OpaqueDependency,
+                at: position(),
+            },
+            _ if !reachable.contains(&fact) => finite(0),
+            1 => repeated(),
+            2 => Count::Overflow {},
+            n => finite(n - 3),
+        };
+        entry.counts = BodyCounts {
+            allocations: count(HEAP),
+            copies: count(COPY),
+        };
+    }
+    report(inferred(entries))
+}
+
+// the side with an unknown supplies its evidence even when there is no ordering
+fn severity(bound: Bound) -> u128 {
+    match bound {
+        Bound::Finite(n) => u128::from(n),
+        Bound::Overflow => u128::MAX - 2,
+        Bound::Repeated => u128::MAX - 1,
+        Bound::Unknown => u128::MAX,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Evidence {
+    Static(PlaceFact),
+    Operation(Metric),
+    Missing(Metric),
+}
+
+impl Evidence {
+    fn supports(self, fact: PlaceFact) -> bool {
+        match self {
+            Self::Static(expected) => fact == expected,
+            Self::Operation(Metric::Copies) => fact == COPY,
+            Self::Operation(Metric::Allocations) => fact == HEAP,
+            Self::Missing(_) => matches!(fact, PlaceFact::Unknown { .. }),
+        }
+    }
+
+    fn value(self, body: &BodyFacts, places: &BTreeSet<PlaceFact>) -> Bound {
+        match self {
+            Self::Static(fact) => Bound::Finite(u64::from(places.contains(&fact))),
+            Self::Operation(Metric::Copies) | Self::Missing(Metric::Copies) => {
+                (&body.counts.copies).into()
+            }
+            Self::Operation(Metric::Allocations) | Self::Missing(Metric::Allocations) => {
+                (&body.counts.allocations).into()
+            }
+        }
+    }
+
+    fn relevant(self, value: Bound) -> bool {
+        match self {
+            Self::Missing(_) => value == Bound::Unknown,
+            _ => value != Bound::Finite(0),
+        }
+    }
+}
+
+fn reference<'a>(before: &'a FactsReport, after: &'a FactsReport) -> Differences<'a> {
+    let mut result = Differences::new();
+    for (side, here, there) in [(Side::After, after, before), (Side::Before, before, after)] {
+        let bodies = here.bodies();
+        let other = there.bodies();
+        let places = reachable_places(bodies);
+        let prior = reachable_places(other);
+        let peers: Vec<_> = bodies
+            .iter()
+            .map(|b| other.iter().position(|p| p.key == b.key))
+            .collect();
+        let shared = |i: usize, j: usize| match (peers[i], peers[j]) {
+            (Some(a), Some(b)) => other[a].runs.contains(&b),
+            _ => false,
+        };
+        for (i, entry) in bodies.iter().enumerate() {
+            if peers[i].is_none() {
+                let change = if side == Side::After {
+                    Change::New
+                } else {
+                    Change::Gone
+                };
+                result
+                    .entry(Cause::Body(&entry.key))
+                    .or_default()
+                    .insert(&entry.key, vec![change]);
+            }
+        }
+        let metrics = [Metric::Allocations, Metric::Copies];
+        for kind in FACTS
+            .map(Evidence::Static)
+            .into_iter()
+            .chain(metrics.map(Evidence::Operation))
+            .chain(metrics.map(Evidence::Missing))
+        {
+            let value = |i: usize| kind.value(&bodies[i], &places[i]);
+            let affected: Vec<_> = (0..bodies.len())
+                .filter(|&i| {
+                    peers[i].is_some_and(|j| {
+                        let v = value(i);
+                        severity(v) > severity(kind.value(&other[j], &prior[j]))
+                            && (v == Bound::Unknown) == matches!(kind, Evidence::Missing(_))
+                    })
+                })
+                .collect();
+            if affected.is_empty() {
+                continue;
+            }
+            let d = distances(bodies, |i, j| {
+                shared(i, j) && affected.contains(&i) && affected.contains(&j)
+            });
+            for &i in &affected {
+                let j = peers[i].unwrap();
+                let counterpart = kind.value(&other[j], &prior[j]);
+                let change = match kind {
+                    Evidence::Static(fact) if side == Side::After => Change::Added(fact),
+                    Evidence::Static(fact) => Change::Lost(fact),
+                    Evidence::Operation(m) | Evidence::Missing(m) if side == Side::After => {
+                        Change::Bound(m, counterpart, value(i))
+                    }
+                    Evidence::Operation(m) | Evidence::Missing(m) => {
+                        Change::Bound(m, value(i), counterpart)
+                    }
+                };
+                // independent search from each body, in increasing distance and key order
+                let mut path: Vec<_> = affected.iter().copied().filter(|&k| d[i][k] < N).collect();
+                path.sort_by_key(|&k| (d[i][k], &bodies[k].key));
+                let visible = path.iter().find_map(|&k| {
+                    let body = &bodies[k];
+                    let peer = &other[peers[k].unwrap()];
+                    let place = body
+                        .places
+                        .iter()
+                        .position(|p| kind.supports(p.fact) && !peer.places.contains(p));
+                    if let Some(index) = place {
+                        return Some(Cause::Place(side, &body.key, index));
+                    }
+                    body.runs
+                        .iter()
+                        .find(|&&n| !shared(k, n) && kind.relevant(value(n)))
+                        .map(|&n| Cause::Edge(side, &body.key, &bodies[n].key))
+                });
+                let cause = visible.unwrap_or_else(|| {
+                    // terminal bodies can return from every other body they reach
+                    let key = path
+                        .iter()
+                        .filter(|&&k| path.iter().all(|&n| d[k][n] == N || d[n][k] < N))
+                        .map(|&k| &bodies[k].key)
+                        .min()
+                        .unwrap();
+                    match kind {
+                        Evidence::Operation(m) | Evidence::Missing(m) => Cause::CountOnly(key, m),
+                        Evidence::Static(_) => panic!("missing cause for {change:?}"),
+                    }
+                });
+                result
+                    .entry(cause)
+                    .or_default()
+                    .entry(&bodies[i].key)
+                    .or_default()
+                    .push(change);
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn generated_fact_and_count_causes_match_all_pairs_search() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..1024 {
+        let before = generated(&mut next);
+        let after = generated(&mut next);
+        let expected = reference(&before, &after);
+        assert_eq!(
+            compare(&before, &after).unwrap().changes,
+            expected,
+            "pair {round}"
         );
     }
 }
