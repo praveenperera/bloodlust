@@ -163,6 +163,10 @@ impl<'a> Proposal<'a> {
 
     /// Attach the result of checking the proposed attribute
     ///
+    /// `checked` must come from the source that the facts describe, with at most the attribute
+    /// added. A report does not identify its source, so an older one can confirm an outdated
+    /// proposal. For facts and a check from one run, compare their run IDs first
+    ///
     /// # Errors
     ///
     /// Requires the same build, path, contract, caller scope and a passing check,

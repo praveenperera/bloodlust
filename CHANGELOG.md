@@ -9,7 +9,7 @@ Results for functions without a contract, contracts suggested from them, and a c
 **Upgrade**
 
 - Install the checker of the same version. Reports, rules and expectation files keep their versions
-- The path of a function inside another function, a constant or a static now names what contains it, such as `crate::{fn clock}::now` in place of `crate::clock::now`. Inside a closure or an unnamed constant it has `{closure#0}` or `{constant#0}` in place of `anonymous_0`. If you have a contract on such a function, run `cargo bloodlust review --accept` and read the difference
+- The path of a function inside another function, a constant or a static now names what contains it, such as `crate::{fn clock}::now` in place of `crate::clock::now`. Inside a closure or an unnamed constant it has `{closure#0}` or `{constant#0}` in place of `anonymous_0`. If you have a contract on such a function, see the difference with [`cargo bloodlust review`](docs/cli.md#review) and accept it there
 
 **Changes**
 

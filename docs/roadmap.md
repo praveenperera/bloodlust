@@ -70,7 +70,7 @@ An optional prelude with fast default types needs a test of its own, against the
 
 Since 0.5, [`cargo bloodlust facts`](cli.md#facts) shows what your code does before you decide what to promise. It covers every function with a body in one target, with or without a contract. You can save the report, compare it with a later build, ask for contracts that already pass the source checks, and choose results that a change must not lose.
 
-A suggested contract contains only what passes for this build. If the checker cannot follow something, the result stays unknown and says why. An unknown never turns into a suggestion.
+A suggested contract contains only what passes for this build. If the checker cannot follow something, the result stays unknown and says why. The suggestion then leaves out the clause that depends on it. If the services are unknown, there is no suggestion.
 
 | Still missing | What the checker does today | Version |
 |---|---|---|

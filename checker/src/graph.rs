@@ -691,9 +691,12 @@ impl Graph {
 
     /// Reuses all nodes and their handles to judge another set of contracts
     ///
+    /// Take each entry from the graph itself. A handle is a position, so one from another graph
+    /// selects whatever function has that position here
+    ///
     /// # Errors
     ///
-    /// Rejects foreign entries, dependency entries and duplicate paths as in [`GraphBuilder::finish`]
+    /// Rejects positions past the last node, dependency entries and duplicate paths
     pub fn with_roots(self, roots: Vec<Root>) -> Result<Self, GraphError> {
         GraphBuilder {
             nodes: self
@@ -722,7 +725,7 @@ pub enum GraphError {
     /// A node was described twice
     #[error("instance `{0}` was described more than once")]
     DescribedTwice(String),
-    /// A handle belongs to another builder
+    /// A handle points past the last node, so it belongs to another graph
     #[error("node {0} does not belong to this graph")]
     ForeignNode(usize),
     /// Only code of the checked crate can be a contract
