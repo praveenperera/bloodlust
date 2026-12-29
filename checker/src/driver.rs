@@ -316,7 +316,7 @@ impl SelectedUnit {
         } = &self.request.task
         else {
             standard::verify(tcx)?;
-            let report = Walker::new(tcx, ExpansionLimits::DEFAULT).facts(build)?;
+            let report = Walker::new(tcx, ExpansionLimits::FACTS).facts(build)?;
             return write_new(&self.request.report_path, &report);
         };
         let analysis = build_graph(tcx, ExpansionLimits::DEFAULT)?;

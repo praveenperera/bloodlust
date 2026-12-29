@@ -336,7 +336,7 @@ The driver builds a graph with `GraphBuilder` and calls `graph::explain`, which 
 
 - A resolved call is an edge. An unresolved one is an observation of `Fact::Unknown`. The driver traces a function pointer to a constant only if each local has one recognized definition. For a direct field of a constant struct or tuple, it reads the pointer at the field offset in the compiler's layout. It uses the compiler's place visitor to check for other writes, including assembly outputs. A call that is effectful and opaque has both facts.
 - A rule that covers one dimension adds observations to an `Analyzed` or `Opaque` node. It never makes a `Reviewed` one.
-- The walk stops at 50,000 instances or 250,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
+- The contract walk stops at 50,000 instances or 250,000 edges. The whole-target facts walk allows 200,000 instances or 1,000,000 edges. Each node that was not expanded is `Opaque` with `expansion-cap`, so its roots fail.
 - An unsupported root is an `Opaque` node with `unsupported-root`.
 - The owner of a function is the crate that defines its body. Local closures and methods stay local through a callback. Compiler glue and foreign functions count as external.
 - The driver assigns a place number to the original span and the operation there. For calls and drops it uses the function or dropped type before substituting concrete type arguments. This separates different destructors at one closing brace but counts two drops of the same type there once. The site displays the position of the outermost macro call. Different spans in one expansion can have the same displayed position. Without a position, each operation or edge in its body counts separately.

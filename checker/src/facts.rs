@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    graph::{SourceLocation, Unknown},
+    graph::{SourceLocation, Unknown, UnknownReason},
     policy::{
         CompilerCommit, FeatureSet, HostTriple, PackageName, Profile, RootPath, RuleId, RunId,
         Service, Target,
@@ -228,6 +228,24 @@ impl FactsReport {
     /// Returns every body without facts
     pub fn gaps(&self) -> &[Gap] {
         &self.gaps
+    }
+
+    /// Number of entries with missing facts or a gap because the walk reached a limit
+    pub fn affected_by_limit(&self) -> usize {
+        self.gaps
+            .iter()
+            .filter(|gap| gap.reason == GapReason::ExpansionCap)
+            .count()
+            + self
+                .bodies
+                .iter()
+                .filter(|body| {
+                    body.inferred
+                        .unknowns
+                        .iter()
+                        .any(|u| u.reason == UnknownReason::ExpansionCap)
+                })
+                .count()
     }
 
     /// Returns the boundaries that the facts depend on

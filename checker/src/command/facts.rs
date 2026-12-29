@@ -174,6 +174,13 @@ fn describe(out: &mut String, report: &FactsReport) -> fmt::Result {
             wire_name(&gap.reason)
         )?;
     }
+    let affected = report.affected_by_limit();
+    if affected > 0 {
+        writeln!(
+            out,
+            "\nExpansion limit reached. Entries affected (including gaps): {affected}"
+        )?;
+    }
     writeln!(
         out,
         "\n{} function{}, {} gap{}",

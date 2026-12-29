@@ -234,6 +234,7 @@ fn expansion_limits_leave_gaps() {
         },
     );
     assert!(dependency.gaps().is_empty());
+    assert_eq!(dependency.affected_by_limit(), 1);
     assert!(body(&dependency, "crate::local").places.iter().any(|p|
         matches!(p.fact, PlaceFact::Unknown { unknown } if unknown.reason == UnknownReason::ExpansionCap)));
 
@@ -249,6 +250,7 @@ fn expansion_limits_leave_gaps() {
     ] {
         let report = facts("fn a() { b(); b(); } fn b() { outside::clock(); }", limits);
         assert!(!report.gaps().is_empty());
+        assert_eq!(report.affected_by_limit(), 2);
         assert!(
             report
                 .gaps()

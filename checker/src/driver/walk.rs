@@ -60,7 +60,13 @@ pub struct ExpansionLimits {
 }
 
 impl ExpansionLimits {
-    /// Limits of a real check
+    /// Limits for a walk starting at every local body
+    pub const FACTS: Self = Self {
+        instances: 200_000,
+        edges: 1_000_000,
+    };
+
+    /// Limits of a contract check
     pub const DEFAULT: Self = Self {
         instances: MAX_INSTANCES,
         edges: MAX_EDGES,
