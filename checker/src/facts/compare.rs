@@ -3,6 +3,9 @@
 //! Paths and type arguments identify bodies across runs. Positions are for display only.
 //! The report has no control flow or call multiplicities. A change in a count alone can
 //! therefore have no more precise explanation than the body whose count changed.
+//! For an unknown count, match the reason independently of the static dimension.
+//! Prefer its site within that body. Dependency calls can hide the actual site,
+//! so identical operations with the same reason can remain indistinguishable.
 
 use std::{
     cmp::Ordering,
@@ -13,7 +16,7 @@ use super::{
     BodyFacts, BodyKey, FactsBuild, FactsReport, GapReason, Place, PlaceFact, stored::claims,
 };
 use crate::{
-    graph::UnknownDimension,
+    graph::UnknownReason,
     quantities::Count,
     report::{Assumption, CheckScope},
 };
@@ -123,11 +126,15 @@ pub enum Metric {
 }
 
 impl Metric {
-    pub(super) fn bound(self, body: &BodyFacts) -> Bound {
+    fn count(self, body: &BodyFacts) -> &Count {
         match self {
-            Self::Allocations => (&body.counts.allocations).into(),
-            Self::Copies => (&body.counts.copies).into(),
+            Self::Allocations => &body.counts.allocations,
+            Self::Copies => &body.counts.copies,
         }
+    }
+
+    pub(super) fn bound(self, body: &BodyFacts) -> Bound {
+        self.count(body).into()
     }
 
     fn place(self) -> PlaceFact {
@@ -330,6 +337,7 @@ pub fn compare<'a>(
 enum Trace {
     Fact(PlaceFact),
     Count(Metric),
+    Unknown(Metric, UnknownReason),
 }
 
 impl Trace {
@@ -337,17 +345,18 @@ impl Trace {
         match self {
             Self::Fact(fact) => claims(&body.inferred).contains(&fact),
             Self::Count(metric) => metric.bound(body) != Bound::Finite(0),
+            Self::Unknown(metric, expected) => {
+                matches!(metric.count(body), Count::Unknown { reason, .. } if *reason == expected)
+            }
         }
     }
 
     fn matches(self, fact: PlaceFact) -> bool {
         match self {
             Self::Fact(expected) => fact == expected,
-            Self::Count(metric) => {
-                fact == metric.place()
-                    || matches!(fact,
-                PlaceFact::Unknown { unknown } if unknown.dimension == UnknownDimension::All
-                || (metric == Metric::Allocations && unknown.dimension == UnknownDimension::Allocation))
+            Self::Count(metric) => fact == metric.place(),
+            Self::Unknown(_, reason) => {
+                matches!(fact, PlaceFact::Unknown { unknown } if unknown.reason == reason)
             }
         }
     }
@@ -362,18 +371,32 @@ fn first_place(trace: Trace, body: &BodyFacts, other: &BodyFacts) -> Option<usiz
     for p in other.places.iter().filter(|p| trace.matches(p.fact)) {
         *remaining.entry(identity(p)).or_insert(0_usize) += 1;
     }
-    body.places.iter().position(|p| {
-        if !trace.matches(p.fact) {
-            return false;
+    let preferred = match trace {
+        Trace::Unknown(metric, _) => match metric.count(body) {
+            Count::Unknown { at, .. } => at.site.as_ref(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut first = None;
+    for (index, p) in body
+        .places
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| trace.matches(p.fact))
+    {
+        if let Some(n) = remaining.get_mut(&identity(p))
+            && *n > 0
+        {
+            *n -= 1;
+            continue;
         }
-        match remaining.get_mut(&identity(p)) {
-            Some(n) if *n > 0 => {
-                *n -= 1;
-                false
-            }
-            _ => true,
+        if preferred.is_none() || preferred == p.source.as_ref() {
+            return Some(index);
         }
-    })
+        first.get_or_insert(index);
+    }
+    first
 }
 
 // work in the report where a fact exists or a bound got worse. The two sides
@@ -404,13 +427,17 @@ fn trace<'a>(
         }
         for metric in [Metric::Allocations, Metric::Copies] {
             let (here, there) = (metric.bound(body), metric.bound(peer));
-            if here > there || (here.partial_cmp(&there).is_none() && side == Side::After) {
+            if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
                 let (old, new) = match side {
                     Side::After => (there, here),
                     Side::Before => (here, there),
                 };
+                let trace = match metric.count(body) {
+                    Count::Unknown { reason, .. } => Trace::Unknown(metric, *reason),
+                    _ => Trace::Count(metric),
+                };
                 changes
-                    .entry(Trace::Count(metric))
+                    .entry(trace)
                     .or_default()
                     .insert(i, Change::Bound(metric, old, new));
             }
@@ -455,7 +482,7 @@ fn trace<'a>(
         for (i, change) in affected {
             let key = &bodies[i].key;
             let cause = found[i].unwrap_or_else(|| match what {
-                Trace::Count(metric) => Cause::CountOnly(key, metric),
+                Trace::Count(metric) | Trace::Unknown(metric, _) => Cause::CountOnly(key, metric),
                 Trace::Fact(_) => unreachable!("each changed claim has a reachable source"),
             });
             result

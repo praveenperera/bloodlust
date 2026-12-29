@@ -1103,3 +1103,89 @@ fn losing_a_finite_overflow_bound_is_a_loss_for_either_count() {
         assert_eq!(Bound::Unknown.partial_cmp(&bound), None);
     }
 }
+
+#[test]
+fn assembly_can_hide_copies_with_only_wait_and_variation_unknowns() {
+    let before = report(vec![body("a", &[], &[1]), body("b", &[], &[])]);
+    let reason = UnknownReason::InlineAssembly;
+    let assembly = |dimension| PlaceFact::Unknown {
+        unknown: Unknown { reason, dimension },
+    };
+    let wait = assembly(UnknownDimension::Waiting);
+    let vary = assembly(UnknownDimension::Variation);
+    let mut entries = vec![body("a", &[], &[1]), body("b", &[wait, vary], &[])];
+    for entry in &mut entries {
+        entry.counts.copies = Count::Unknown {
+            reason,
+            at: position(),
+        };
+    }
+    let after = report(inferred(entries));
+    let key = &after.bodies()[1].key;
+    let cause = Cause::Place(Side::After, key, 0);
+    let hidden = Change::Bound(Metric::Copies, Bound::Finite(0), Bound::Unknown);
+    let affected = |changes: Vec<Change<'static>>| {
+        after
+            .bodies()
+            .iter()
+            .map(|b| (&b.key, changes.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        compare(&before, &after).unwrap().changes,
+        BTreeMap::from([
+            (cause, affected(vec![Change::Added(wait), hidden.clone()])),
+            (
+                Cause::Place(Side::After, key, 1),
+                affected(vec![Change::Added(vary)])
+            ),
+        ])
+    );
+    let review = select(&before, &["copies"]).unwrap().check(&after).unwrap();
+    assert_eq!(
+        review.functions[&before.bodies()[0].key.path],
+        Outcome::Lost(BTreeMap::from([(cause, vec![hidden])]))
+    );
+}
+
+#[test]
+fn an_unknown_count_follows_its_reason_and_site_across_dimensions() {
+    let before = report(vec![body("a", &[], &[])]);
+    for dimension in [
+        UnknownDimension::Effects,
+        UnknownDimension::Allocation,
+        UnknownDimension::Waiting,
+        UnknownDimension::Variation,
+        UnknownDimension::All,
+    ] {
+        let reason = UnknownReason::RawFfi;
+        let fact = PlaceFact::Unknown {
+            unknown: Unknown { reason, dimension },
+        };
+        let mut a = body("a", &[COPY, MISSING, fact, fact], &[]);
+        a.places[2].source = Some(location(1));
+        a.places[3].source = Some(location(9));
+        a.counts.copies = Count::Unknown {
+            reason,
+            at: Position {
+                function: "a".into(),
+                site: Some(location(9)),
+            },
+        };
+        let after = report(inferred(vec![a]));
+        let key = &after.bodies()[0].key;
+        let review = select(&before, &["copies"]).unwrap().check(&after).unwrap();
+        let mut expected = BTreeMap::from([(
+            Cause::Place(Side::After, key, 3),
+            vec![Change::Bound(
+                Metric::Copies,
+                Bound::Finite(0),
+                Bound::Unknown,
+            )],
+        )]);
+        if dimension == UnknownDimension::All {
+            expected.insert(Cause::Place(Side::After, key, 2), vec![Change::Added(fact)]);
+        }
+        assert_eq!(review.functions[&key.path], Outcome::Lost(expected));
+    }
+}
