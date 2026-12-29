@@ -1,0 +1,12 @@
+property: combined verdict
+fails in: excess
+
+--- a/checker/src/quantities.rs
++++ b/checker/src/quantities.rs
+@@ -73,5 +73,5 @@
+     const fn excess(&self, limit: u64, broken: DiagnosticCode) -> Option<DiagnosticCode> {
+         match self {
+-            Self::Finite { maximum } if *maximum <= limit => None,
++            Self::Finite { .. } => None,
+             Self::Unknown { reason, .. } => Some(reason.code()),
+             _ => Some(broken),

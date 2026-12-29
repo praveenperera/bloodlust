@@ -1,0 +1,12 @@
+property: combined verdict
+fails in: excess
+
+--- a/checker/src/quantities.rs
++++ b/checker/src/quantities.rs
+@@ -74,5 +74,5 @@
+         match self {
+             Self::Finite { maximum } if *maximum <= limit => None,
+-            Self::Unknown { reason, .. } => Some(reason.code()),
++            Self::Unknown { .. } => None,
+             _ => Some(broken),
+         }

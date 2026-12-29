@@ -1,0 +1,12 @@
+property: stored reports
+fails in: keep
+
+--- a/checker/src/report.rs
++++ b/checker/src/report.rs
+@@ -554,5 +554,5 @@
+     fn keep(self, findings: crate::quantities::BoundFindings) -> Option<Self> {
+         let requests = if let Some(DiagnosticCode::RequestLimit) = findings.requests {
+-            Some(self.requests?)
++            self.requests
+         } else {
+             None

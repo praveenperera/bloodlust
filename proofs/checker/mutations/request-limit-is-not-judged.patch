@@ -1,0 +1,12 @@
+property: combined verdict
+fails in: judged_requests
+
+--- a/checker/src/policy.rs
++++ b/checker/src/policy.rs
+@@ -578,5 +578,5 @@
+     pub const fn judged_requests(self) -> Option<u64> {
+         match self {
+-            Self::Requests(limit) if limit > 0 => Some(limit),
++            Self::Requests(limit) if limit > 0 => None,
+             _ => None,
+         }

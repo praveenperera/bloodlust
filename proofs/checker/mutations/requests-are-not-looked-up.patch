@@ -1,0 +1,12 @@
+property: complete places
+fails in: judge
+
+--- a/checker/src/graph.rs
++++ b/checker/src/graph.rs
+@@ -1306,5 +1306,5 @@
+     let limits = LimitPlaces {
+         requests: if root.contract.allocation.judged_requests().is_some() {
+-            reach.look_up(Fact::MayAllocate, callers, cache)
++            None
+         } else {
+             None

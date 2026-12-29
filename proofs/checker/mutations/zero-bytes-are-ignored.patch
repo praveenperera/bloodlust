@@ -3,9 +3,9 @@ fails in: check_mode
 
 --- a/checker/src/policy.rs
 +++ b/checker/src/policy.rs
-@@ -475,5 +475,5 @@
-             Self::None => AllocationCheckMode::StaticZeroAndRuntime,
-             Self::Limited(limits) => match (limits.allocations(), limits.bytes()) {
+@@ -566,5 +566,5 @@
+             Self::GuardedNone => AllocationCheckMode::StaticZeroAndRuntime,
+             Self::Guarded(limits) => match (limits.allocations(), limits.bytes()) {
 -                (Some(0), _) | (_, Some(0)) => AllocationCheckMode::StaticZeroAndRuntime,
 +                (Some(0), _) => AllocationCheckMode::StaticZeroAndRuntime,
                  _ => AllocationCheckMode::RuntimeOnly,

@@ -1,0 +1,14 @@
+property: soundness
+fails in: needs_facts
+
+--- a/checker/src/policy.rs
++++ b/checker/src/policy.rs
+@@ -680,6 +680,6 @@
+     pub const fn needs_facts(self) -> bool {
+         match self {
+-            Self::StaticZeroAndRuntime | Self::StaticZeroOnly | Self::StaticLimitOnly => true,
+-            Self::None | Self::RuntimeOnly => false,
++            Self::StaticZeroAndRuntime | Self::StaticZeroOnly => true,
++            Self::None | Self::RuntimeOnly | Self::StaticLimitOnly => false,
+         }
+     }

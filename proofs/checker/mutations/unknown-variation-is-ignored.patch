@@ -3,8 +3,8 @@ fails in: all
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -269,5 +269,5 @@
-                 UnknownDimension::Allocation => forbids_allocation,
+@@ -293,5 +293,5 @@
+                 UnknownDimension::Allocation => needs_facts,
                  UnknownDimension::Waiting => declared.no_block,
 -                UnknownDimension::Variation => declared.deterministic,
 +                UnknownDimension::Variation => false,

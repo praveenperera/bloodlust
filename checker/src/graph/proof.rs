@@ -18,7 +18,7 @@ use super::{
 use crate::{
     policy::{
         Contract, Service,
-        proof::{is_zero, lists, rank},
+        proof::{is_zero, judged_requests, lists, needs_facts, rank},
     },
     report::{
         Evidence, Inferred, RootReport, Violation, Witness, WitnessStep,
@@ -1852,6 +1852,8 @@ pub open spec fn is_judged(nodes: Seq<Node>, root: Root, report: RootReport) -> 
     // the note on storage exhaustion is there exactly when the handler is in reach
     &&& is_answer(nodes, entry, Fact::MayExhaust, report.exhausts())
     // so are the places behind the findings that control flow can add later
+    &&& judged_requests(root.contract.allocation) is Some
+        ==> is_answer(nodes, entry, Fact::MayAllocate, report.behind_limits().requests)
     &&& root.contract.copies is Some ==> is_answer(nodes, entry, Fact::MayCopy, report.behind_limits().copies)
     &&& root.contract.steps ==> is_answer(nodes, entry, Fact::NewBudget, report.behind_limits().budgets)
     &&& report.contract() == root.contract
@@ -1888,6 +1890,8 @@ pub proof fn lemma_judged(nodes: Seq<Node>, root: Root, report: RootReport)
                 is_evidence(nodes, root.entry.at(), fact_of(finding.about()), finding.proof())
             },
         is_answer(nodes, root.entry.at(), Fact::MayExhaust, report.exhausts()),
+        judged_requests(root.contract.allocation) is Some
+            ==> is_answer(nodes, root.entry.at(), Fact::MayAllocate, report.behind_limits().requests),
         root.contract.copies is Some ==> is_answer(nodes, root.entry.at(), Fact::MayCopy, report.behind_limits().copies),
         root.contract.steps ==> is_answer(nodes, root.entry.at(), Fact::NewBudget, report.behind_limits().budgets),
     ensures

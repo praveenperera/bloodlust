@@ -3,11 +3,11 @@ fails in: all
 
 --- a/checker/src/report.rs
 +++ b/checker/src/report.rs
-@@ -266,5 +266,6 @@
+@@ -290,5 +290,6 @@
              proof! { lemma_comes_next(iter.seq(), iter.index() as int); }
              let is_relevant = match unknown.dimension {
 -                UnknownDimension::Effects | UnknownDimension::All => true,
 +                UnknownDimension::Effects => true,
 +                UnknownDimension::All => forbids_allocation,
-                 UnknownDimension::Allocation => forbids_allocation,
+                 UnknownDimension::Allocation => needs_facts,
                  UnknownDimension::Waiting => declared.no_block,
