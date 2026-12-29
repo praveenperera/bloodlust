@@ -1,15 +1,20 @@
 //! Compare like builds and share one explanation across the bodies it affects
 //!
-//! Paths and type arguments identify bodies across runs. Positions are for display only.
+//! Paths and type arguments identify bodies across runs. Moving a line alone changes no fact.
 //! The report has no control flow or call multiplicities. A change in a count alone can
 //! therefore have no more precise explanation than the body whose count changed.
-//! For an unknown count, match the reason independently of the static dimension.
-//! Prefer its site within that body. Dependency calls can hide the actual site,
-//! so identical operations with the same reason can remain indistinguishable.
+//! Within the run that lost a bound, follow the count witness to its location and reason.
+//! A helper can already have carried that witness before the caller lost its bound.
+//! The operation can already have existed and now hide work. A position in a file named
+//! by a local definition or place is local. Only generated code without a position and
+//! positions outside those files (such as hidden dependency code) use the reason alone.
+//! There, or when several operations share one displayed site, the first match can be
+//! ambiguous.
 
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    num::NonZeroU32,
 };
 
 use super::{
@@ -188,14 +193,15 @@ pub enum Side {
     After,
 }
 
-/// First visible change on a shortest affected path, with positions read from that report
+/// First visible change or count witness on a shortest affected path
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause<'a> {
     /// Body appeared, disappeared, became a gap or changed its caller boundary
     Body(&'a BodyKey),
     /// An unrepresentable path has no affected key, so both states are recorded here
     UnkeyedGap(&'a str, GapChange),
-    /// Operation by its index in the body's own places
+    /// Operation by its index in the body's own places, including a previously
+    /// present operation that now prevents establishing a count
     Place(Side, &'a BodyKey, usize),
     /// Call from one body to another
     Edge(Side, &'a BodyKey, &'a BodyKey),
@@ -336,56 +342,82 @@ pub fn compare<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Trace {
+enum Trace<'a> {
     Fact(PlaceFact),
     Count(Metric),
-    Unknown(Metric, UnknownReason),
+    Unknown(Metric, Witness<'a>),
 }
 
-impl Trace {
-    fn relevant(self, body: &BodyFacts) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Witness<'a> {
+    Local(UnknownReason, &'a str, NonZeroU32, NonZeroU32),
+    Hidden(UnknownReason),
+}
+
+impl<'a> Trace<'a> {
+    fn count(metric: Metric, body: &'a BodyFacts, files: &BTreeSet<&str>) -> Self {
+        let Count::Unknown { reason, at } = metric.count(body) else {
+            return Self::Count(metric);
+        };
+        let witness = match &at.site {
+            Some(site) if files.contains(site.file.as_str()) => {
+                Witness::Local(*reason, &site.file, site.line, site.column)
+            }
+            _ => Witness::Hidden(*reason),
+        };
+        Self::Unknown(metric, witness)
+    }
+
+    fn relevant(self, body: &'a BodyFacts, files: &BTreeSet<&str>) -> bool {
         match self {
             Self::Fact(fact) => claims(&body.inferred).contains(&fact),
             Self::Count(metric) => metric.bound(body) != Bound::Finite(0),
-            Self::Unknown(metric, expected) => {
-                matches!(metric.count(body), Count::Unknown { reason, .. } if *reason == expected)
-            }
+            Self::Unknown(metric, _) => self == Self::count(metric, body, files),
         }
     }
 
-    fn matches(self, fact: PlaceFact) -> bool {
+    fn matches(self, place: &Place) -> bool {
         match self {
-            Self::Fact(expected) => fact == expected,
-            Self::Count(metric) => fact == metric.place(),
-            Self::Unknown(_, reason) => {
-                matches!(fact, PlaceFact::Unknown { unknown } if unknown.reason == reason)
+            Self::Fact(expected) => place.fact == expected,
+            Self::Count(metric) => place.fact == metric.place(),
+            Self::Unknown(_, witness) => {
+                let PlaceFact::Unknown { unknown } = place.fact else {
+                    return false;
+                };
+                match witness {
+                    Witness::Hidden(reason) => unknown.reason == reason,
+                    Witness::Local(reason, file, line, column) => {
+                        unknown.reason == reason
+                            && place.source.as_ref().is_some_and(|site| {
+                                (site.file.as_str(), site.line, site.column) == (file, line, column)
+                            })
+                    }
+                }
             }
         }
     }
 }
 
-// match identical operations by occurrence so a second copy at the same site is visible
-fn first_place(trace: Trace, body: &BodyFacts, other: &BodyFacts) -> Option<usize> {
+fn first_place(trace: Trace<'_>, body: &BodyFacts, other: &BodyFacts) -> Option<usize> {
+    // the witness identifies the operation even if it moved, was already present,
+    // or precedes another occurrence with exactly the same static facts
+    if matches!(trace, Trace::Unknown(_, Witness::Local(..))) {
+        return body.places.iter().position(|p| trace.matches(p));
+    }
+
+    // without a local witness, pair identical operations in source order
     fn identity(p: &Place) -> (PlaceFact, &str, &Option<crate::policy::RuleId>, &[String]) {
         (p.fact, &p.operation, &p.rule, &p.through)
     }
     let mut remaining = BTreeMap::new();
-    for p in other.places.iter().filter(|p| trace.matches(p.fact)) {
+    for p in other.places.iter().filter(|p| trace.matches(p)) {
         *remaining.entry(identity(p)).or_insert(0_usize) += 1;
     }
-    let preferred = match trace {
-        Trace::Unknown(metric, _) => match metric.count(body) {
-            Count::Unknown { at, .. } => at.site.as_ref(),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut first = None;
     for (index, p) in body
         .places
         .iter()
         .enumerate()
-        .filter(|(_, p)| trace.matches(p.fact))
+        .filter(|(_, p)| trace.matches(p))
     {
         if let Some(n) = remaining.get_mut(&identity(p))
             && *n > 0
@@ -393,12 +425,15 @@ fn first_place(trace: Trace, body: &BodyFacts, other: &BodyFacts) -> Option<usiz
             *n -= 1;
             continue;
         }
-        if preferred.is_none() || preferred == p.source.as_ref() {
-            return Some(index);
-        }
-        first.get_or_insert(index);
+        return Some(index);
     }
-    first
+    None
+}
+
+// a shared witness can pass through functions with no change of their own
+enum Role<'a> {
+    Changed(Change<'a>),
+    CarriesWitness,
 }
 
 // work in the report where a fact exists or a bound got worse. The two sides
@@ -411,7 +446,17 @@ fn trace<'a>(
     result: &mut Differences<'a>,
 ) {
     let bodies = report.bodies();
-    let mut changes = BTreeMap::<Trace, BTreeMap<usize, Change>>::new();
+    let files: BTreeSet<_> = bodies
+        .iter()
+        .flat_map(|body| {
+            body.source
+                .iter()
+                .chain(body.places.iter().filter_map(|p| p.source.as_ref()))
+        })
+        .chain(report.gaps().iter().filter_map(|gap| gap.source.as_ref()))
+        .map(|site| site.file.as_str())
+        .collect();
+    let mut routes = BTreeMap::<Trace, BTreeMap<usize, Role>>::new();
     for (i, body) in bodies.iter().enumerate() {
         let Some(&j) = peers.get(&body.key) else {
             continue;
@@ -422,34 +467,38 @@ fn trace<'a>(
                 Side::After => Change::Added(fact),
                 Side::Before => Change::Lost(fact),
             };
-            changes
+            routes
                 .entry(Trace::Fact(fact))
                 .or_default()
-                .insert(i, change);
+                .insert(i, Role::Changed(change));
         }
         for metric in [Metric::Allocations, Metric::Copies] {
             let (here, there) = (metric.bound(body), metric.bound(peer));
-            if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
+            let trace = Trace::count(metric, body, &files);
+            let role = if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
                 let (old, new) = match side {
                     Side::After => (there, here),
                     Side::Before => (here, there),
                 };
-                let trace = match metric.count(body) {
-                    Count::Unknown { reason, .. } => Trace::Unknown(metric, *reason),
-                    _ => Trace::Count(metric),
-                };
-                changes
-                    .entry(trace)
-                    .or_default()
-                    .insert(i, Change::Bound(metric, old, new));
-            }
+                Role::Changed(Change::Bound(metric, old, new))
+            } else if matches!(trace, Trace::Unknown(_, Witness::Local(..))) {
+                Role::CarriesWitness
+            } else {
+                continue;
+            };
+            routes.entry(trace).or_default().insert(i, role);
         }
     }
-    for (what, affected) in changes {
-        let mut callers = vec![Vec::new(); bodies.len()];
-        let mut found = vec![None; bodies.len()];
-        let mut pending = VecDeque::new();
-        for &i in affected.keys() {
+    // a different witness per body must not require clearing a whole graph per site
+    let mut callers = vec![Vec::new(); bodies.len()];
+    let mut found = vec![None; bodies.len()];
+    let mut pending = VecDeque::new();
+    let mut visiting = vec![false; bodies.len()];
+    for (what, route) in routes {
+        if !route.values().any(|role| matches!(role, Role::Changed(_))) {
+            continue;
+        }
+        for &i in route.keys() {
             let body = &bodies[i];
             let peer = &other.bodies()[peers[&body.key]];
             if let Some(place) = first_place(what, body, peer) {
@@ -461,8 +510,10 @@ fn trace<'a>(
                         .get(&callee.key)
                         .is_some_and(|j| peer.runs.contains(j))
                     {
-                        callers[next].push(i);
-                    } else if what.relevant(callee) {
+                        if route.contains_key(&next) {
+                            callers[next].push(i);
+                        }
+                    } else if what.relevant(callee, &files) {
                         found[i] = Some(Cause::Edge(side, &body.key, &callee.key));
                         break;
                     }
@@ -485,14 +536,21 @@ fn trace<'a>(
             share_counts(
                 metric,
                 bodies,
-                affected.keys().copied(),
+                route.keys().copied(),
                 &callers,
                 &mut found,
+                &mut visiting,
             );
         }
-        for (i, change) in affected {
+        for (i, role) in route {
+            callers[i].clear();
+            let cause = found[i]
+                .take()
+                .expect("changed claims have evidence and counts have a cause");
+            let Role::Changed(change) = role else {
+                continue;
+            };
             let key = &bodies[i].key;
-            let cause = found[i].expect("changed claims have evidence and counts have a cause");
             result
                 .entry(cause)
                 .or_default()
@@ -511,8 +569,8 @@ fn share_counts<'a>(
     affected: impl Iterator<Item = usize>,
     callers: &[Vec<usize>],
     found: &mut [Option<Cause<'a>>],
+    pending: &mut [bool],
 ) {
-    let mut pending = vec![false; bodies.len()];
     let mut order = Vec::new();
     let mut stack = Vec::new();
     for start in affected {
