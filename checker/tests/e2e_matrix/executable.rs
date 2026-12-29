@@ -953,8 +953,8 @@ fn changed_contracts(profile: Profile) -> Vec<Control> {
         main,
         &twins,
         &[
-            "BL302: crate::twins::twin has",
-            "BL302: crate::twins::twin#1 has",
+            "BL302: crate::{fn twins}::twin has",
+            "BL302: crate::{fn twins}::twin#1 has",
         ],
     );
 
