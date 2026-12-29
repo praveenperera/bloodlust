@@ -10,10 +10,10 @@ The checker must have the version of `bloodlust` in `Cargo.lock`, so put that ve
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.4.0 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.5.0 --all-features --locked
 ```
 
-The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
+The [release archive](https://github.com/praveenperera/bloodlust/blob/v0.5.0/docs/cli.md#install-the-release-archive) needs neither the extra components nor the build. It works with a minimal Rust 1.101.0. Verify its attestation and checksum as shown there before you extract it.
 
 On another platform, run the checker in Linux CI. Until then, call every `effects(...)` declared and unchecked.
 
@@ -23,7 +23,7 @@ Automatic checks compare the selected crate's environment and the variables rust
 
 ## Find work before writing contracts
 
-Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Add `--function crate::module` or `--function crate::module::name` to see the operations, closures and instances. Repeat it for more paths. Follow the named callees to the operations. The JSON always covers the whole target. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
+Since 0.5.0, run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Add `--function crate::module` or `--function crate::module::name` to see the operations, closures and instances. Repeat it for more paths. Follow the named callees to the operations. The JSON always covers the whole target. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
 
 Before proposing a contract, add `--suggest` and narrow the output with `--function`. A suggestion describes the current build. The owner decides what to promise. Review omitted clauses and caller work. Never paste a defect or assume an unknown is safe. A positive allocation budget needs a run-time guard, a counting allocator and thread setup. The suggestion installs none of them. After editing, review the inventory and run `check`.
 
@@ -347,4 +347,4 @@ Install the checker as above on an `x86_64` Linux runner, and run one `check` fo
 
 After the first setup, add one forbidden call on purpose, see the check fail, and remove it.
 
-The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.4.0/docs/rules-and-limits.md) lists the operations that the checker knows.
+The [command reference](https://github.com/praveenperera/bloodlust/blob/v0.5.0/docs/cli.md) has every option, and [Rules and limits](https://github.com/praveenperera/bloodlust/blob/v0.5.0/docs/rules-and-limits.md) lists the operations that the checker knows.

@@ -2,6 +2,24 @@
 
 All three crates, `bloodlust`, `bloodlust-macros` and `bloodlust-checker`, share one version.
 
+## 0.5.0
+
+Results for functions without a contract, contracts suggested from them, and a check that fails when a change loses a result you chose to keep.
+
+**Upgrade**
+
+- Install the checker of the same version. Reports, rules and expectation files keep their versions
+- The path of a function inside another function, a constant or a static now names what contains it, such as `crate::{fn clock}::now` in place of `crate::clock::now`. Inside a closure or an unnamed constant it has `{closure#0}` or `{constant#0}` in place of `anonymous_0`. If you have a contract on such a function, run `cargo bloodlust review --accept` and read the difference
+
+**Changes**
+
+- [`cargo bloodlust facts`](docs/cli.md#facts) lists the services, allocations, buffer copies, waits and sources of variation of each function in a target. It needs no contract and changes no source. `--function` shows where each result comes from, and `--json` saves the [complete report](docs/architecture.md#facts-report-schema-1). Code that the checker cannot follow is [listed as a gap or an unknown](docs/rules-and-limits.md#facts-without-contracts), and that includes `async` functions
+- [`facts --suggest`](docs/cli.md#choose-a-contract) prints contracts that pass the source checks for this build, with a reason for each clause it leaves out. You decide what a function should promise
+- [`facts --against old.json`](docs/cli.md#compare-saved-facts) shows what a change did to the results. It names the call or operation behind each difference and lists the functions affected
+- [`facts --against old.json --require keep.json`](docs/cli.md#keep-selected-facts-in-ci) fails with status 1 when a selected result is lost, also when the checker can no longer tell
+- Two items with the same name, one in a module and one in a function, no longer share a path
+- Call paths in the counts of `check` print closures and local functions in type arguments by their definition path, so moving a line does not rename them
+
 ## 0.4.0
 
 Checks for values that must be finished, for code that must not wait or panic, for hidden sources of different results and for stack use.

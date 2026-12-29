@@ -18,6 +18,7 @@ Bloodlust brings the benefits of the [Blood](https://github.com/anomalyco/blood)
 - `no_panic` excludes [every path to a panic](docs/rules-and-limits.md#no-panic) in the finished executable, which `cargo bloodlust build` judges too. Use `no_panic(if_valid)` when the caller must meet `requires`
 - `no_block` rejects operations that [may wait](docs/rules-and-limits.md#waiting) for a lock, another thread, a timer or I/O
 - `deterministic` rejects listed [sources of variation](docs/rules-and-limits.md#sources-of-variation), such as addresses, hash order, atomics and float arithmetic
+- `cargo bloodlust facts` shows [what each function does](docs/cli.md#facts) without a contract, suggests contracts, and can fail CI when a change loses a result you chose to keep
 - `linear::run` lends a resource that has to be finished or aborted before the scope returns
 - `linear::Duty` marks a value that has to be finished wherever it goes, and the checker reports each path that loses one
 
@@ -27,7 +28,7 @@ Conditions, runtime budgets and scoped resources work on stable Rust. Static [bo
 
 ```toml
 [dependencies]
-bloodlust = "0.4"
+bloodlust = "0.5"
 mimalloc = "0.1"
 ```
 
@@ -41,10 +42,10 @@ To compile the checker from crates.io, install the compiler development files an
 
 ```sh
 rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,llvm-tools
-RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.4.0 --all-features --locked
+RUSTC_BOOTSTRAP=bloodlust_driver cargo +1.101.0 install bloodlust-checker --version 0.5.0 --all-features --locked
 ```
 
-`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.4.0` with `--path checker`.
+`--all-features` builds the required driver. The feature setting applies only to the driver build. For a checkout, replace `bloodlust-checker --version 0.5.0` with `--path checker`.
 
 To upgrade, allow the new version in `Cargo.toml`, run `cargo update -p bloodlust`, then install the matching checker.
 
@@ -62,14 +63,14 @@ All features are on by default.
 
 ```toml
 [dependencies]
-bloodlust = "0.4"
+bloodlust = "0.5"
 ```
 
 To pick individual features, turn the defaults off. This builds only scoped resources, with no dependencies.
 
 ```toml
 [dependencies]
-bloodlust = { version = "0.4", default-features = false, features = ["linear"] }
+bloodlust = { version = "0.5", default-features = false, features = ["linear"] }
 ```
 
 No feature turns another one on. A contract with plain `no_alloc` or an allocation or byte limit needs both `contract` and `budget`. Without `budget` it won't compile. Bloodlust never drops a guard automatically.
@@ -124,7 +125,7 @@ Use **`no_alloc(static)`** when you run `cargo bloodlust check` in CI and want t
 
 ```toml
 [dependencies]
-bloodlust = { version = "0.4", default-features = false, features = ["contract"] }
+bloodlust = { version = "0.5", default-features = false, features = ["contract"] }
 ```
 
 ```rust
@@ -381,7 +382,7 @@ Bloodlust isn't a security boundary, and it doesn't reproduce the Blood language
 [`skills/bloodlust`](skills/bloodlust/SKILL.md) teaches Claude Code, Codex, and other agents to design with Bloodlust, choose and repair contracts, and read the checker's results. It also covers general Rust design, performance, and testing, so it doesn't need a second skill. Every release since 0.1.2 has one. The part after `#` is the Git tag of the release.
 
 ```sh
-npx skills add 'praveenperera/bloodlust#v0.4.0' --skill bloodlust --agent claude-code codex --yes
+npx skills add 'praveenperera/bloodlust#v0.5.0' --skill bloodlust --agent claude-code codex --yes
 ```
 
 This writes to the current project, so you can commit it for your team. Add `--global` to install it for yourself in every project. The [`skills`](https://github.com/vercel-labs/skills) installer needs Node.js 22.20 or later.
@@ -389,7 +390,7 @@ This writes to the current project, so you can commit it for your team. Add `--g
 With only Git, copy the directory. This is the project directory for Claude Code. Codex reads `.agents/skills`. Each agent also reads its directory under your home directory.
 
 ```sh
-git clone --depth 1 --branch v0.4.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
+git clone --depth 1 --branch v0.5.0 https://github.com/praveenperera/bloodlust /tmp/bloodlust-skill
 mkdir -p .claude/skills
 cp -R /tmp/bloodlust-skill/skills/bloodlust .claude/skills/
 ```
