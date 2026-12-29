@@ -1010,12 +1010,12 @@ pub(super) proof fn lemma_routes_complete(nodes: Seq<Node>, fact: Fact, hops: Se
 // ---- one search from an entry ----
 
 /// Whether a source is a fact of a node
-pub(super) open spec fn is_source(node: Node, source: Source<'_>) -> bool {
+pub open spec fn is_source(node: Node, source: Source<'_>) -> bool {
     establishes(node, source.fact)
 }
 
 /// Whether one of the sources is about a fact
-pub(super) open spec fn is_listed(sources: Seq<Source<'_>>, fact: Fact) -> bool {
+pub open spec fn is_listed(sources: Seq<Source<'_>>, fact: Fact) -> bool {
     exists|i: int| 0 <= i < sources.len() && (#[trigger] sources[i]).fact == fact
 }
 
@@ -1028,19 +1028,19 @@ pub(super) proof fn lemma_last_is_listed(sources: Seq<Source<'_>>)
     assert(sources[sources.len() - 1].fact == sources.last().fact);
 }
 
-pub(super) open spec fn site_ref<'a>(site: Option<Site>) -> Option<&'a Site> {
+pub open spec fn site_ref<'a>(site: Option<Site>) -> Option<&'a Site> {
     match site { Some(s) => Some(&s), None => None }
 }
 
 /// Whether the sources start with the observations of a node, in their order
-pub(super) open spec fn has_observations(node: Node, sources: Seq<Source<'_>>) -> bool {
+pub open spec fn has_observations(node: Node, sources: Seq<Source<'_>>) -> bool {
     &&& sources.len() >= observations(node).len()
     &&& forall|i: int|
         0 <= i < observations(node).len() ==> (#[trigger] sources[i]).fact == observations(node)[i].fact && sources[i].site == site_ref(observations(node)[i].site)
 }
 
 /// An observation has its own name and site. A whole-body fact names the body
-pub(super) open spec fn describes(node: Node, i: int, source: Source<'_>) -> bool {
+pub open spec fn describes(node: Node, i: int, source: Source<'_>) -> bool {
     if i < observations(node).len() {
         &&& source.fact == observations(node)[i].fact
         &&& source.site == site_ref(observations(node)[i].site)
@@ -1056,7 +1056,7 @@ pub(super) open spec fn describes(node: Node, i: int, source: Source<'_>) -> boo
     }
 }
 
-pub(super) open spec fn synthetic(node: Node, fact: Fact) -> bool {
+pub open spec fn synthetic(node: Node, fact: Fact) -> bool {
     match node.body {
         NodeBody::Analyzed { .. } => false,
         NodeBody::Reviewed(_) => establishes(node, fact),
