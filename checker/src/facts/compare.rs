@@ -199,7 +199,9 @@ pub enum Cause<'a> {
     Place(Side, &'a BodyKey, usize),
     /// Call from one body to another
     Edge(Side, &'a BodyKey, &'a BodyKey),
-    /// The count changed without a corresponding change to a recorded place or edge
+    /// No visible place or edge explains the count. Follow unchanged calls with
+    /// the same change direction and kind of evidence to their terminal bodies.
+    /// Use the smallest terminal key, including across and within recursive groups.
     CountOnly(&'a BodyKey, Metric),
 }
 
@@ -479,18 +481,87 @@ fn trace<'a>(
                 }
             }
         }
+        if let Trace::Count(metric) | Trace::Unknown(metric, _) = what {
+            share_counts(
+                metric,
+                bodies,
+                affected.keys().copied(),
+                &callers,
+                &mut found,
+            );
+        }
         for (i, change) in affected {
             let key = &bodies[i].key;
-            let cause = found[i].unwrap_or_else(|| match what {
-                Trace::Count(metric) | Trace::Unknown(metric, _) => Cause::CountOnly(key, metric),
-                Trace::Fact(_) => unreachable!("each changed claim has a reachable source"),
-            });
+            let cause = found[i].expect("changed claims have evidence and counts have a cause");
             result
                 .entry(cause)
                 .or_default()
                 .entry(key)
                 .or_default()
                 .push(change);
+        }
+    }
+}
+
+// Kosaraju's first pass on the reverse edges puts callees before callers
+// in reverse finish order. Use an explicit stack for long chains of helpers
+fn share_counts<'a>(
+    metric: Metric,
+    bodies: &'a [BodyFacts],
+    affected: impl Iterator<Item = usize>,
+    callers: &[Vec<usize>],
+    found: &mut [Option<Cause<'a>>],
+) {
+    let mut pending = vec![false; bodies.len()];
+    let mut order = Vec::new();
+    let mut stack = Vec::new();
+    for start in affected {
+        if found[start].is_some() || pending[start] {
+            continue;
+        }
+        pending[start] = true;
+        stack.push((start, callers[start].iter()));
+        while let Some((i, incoming)) = stack.last_mut() {
+            if let Some(&caller) = incoming.next() {
+                if found[caller].is_none() && !pending[caller] {
+                    pending[caller] = true;
+                    stack.push((caller, callers[caller].iter()));
+                }
+            } else {
+                order.push(*i);
+                stack.pop();
+            }
+        }
+    }
+
+    // each pass through the loop assigns one strongly connected component.
+    // A new edge to another affected body would already be a visible cause
+    let mut group = Vec::new();
+    for start in order.into_iter().rev() {
+        if !pending[start] {
+            continue;
+        }
+        pending[start] = false;
+        group.push(start);
+        let mut exits = None;
+        let mut first = &bodies[start].key;
+        let mut cursor = 0;
+        while cursor < group.len() {
+            let body = &bodies[group[cursor]];
+            first = first.min(&body.key);
+            for &callee in &body.runs {
+                if pending[callee] {
+                    pending[callee] = false;
+                    group.push(callee);
+                } else if let Some(Cause::CountOnly(key, _)) = found[callee] {
+                    exits = Some(exits.map_or(key, |previous: &BodyKey| previous.min(key)));
+                }
+            }
+            cursor += 1;
+        }
+        let cause = Cause::CountOnly(exits.unwrap_or(first), metric);
+        for i in group.drain(..) {
+            found[i] = Some(cause);
         }
     }
 }

@@ -1189,3 +1189,87 @@ fn an_unknown_count_follows_its_reason_and_site_across_dimensions() {
         assert_eq!(review.functions[&key.path], Outcome::Lost(expected));
     }
 }
+
+#[test]
+fn one_loop_in_a_helper_has_one_cause_for_all_callers() {
+    let make = |count: Count| {
+        let mut entries = vec![
+            body("a", &[], &[3]),
+            body("b", &[], &[3]),
+            body("c", &[], &[3]),
+            body("helper", &[COPY], &[]),
+        ];
+        for entry in &mut entries {
+            entry.counts.copies = count.clone();
+        }
+        report(entries)
+    };
+    let before = make(finite(1));
+    let after = make(repeated());
+    let cause = Cause::CountOnly(&after.bodies()[3].key, Metric::Copies);
+    let change = Change::Bound(Metric::Copies, Bound::Finite(1), Bound::Repeated);
+    assert_eq!(
+        compare(&before, &after).unwrap().changes,
+        BTreeMap::from([(
+            cause,
+            after
+                .bodies()
+                .iter()
+                .map(|b| (&b.key, vec![change.clone()]))
+                .collect()
+        )])
+    );
+    let review = select(&before, &["copies"]).unwrap().check(&after).unwrap();
+    assert_eq!(
+        review.functions[&before.bodies()[0].key.path],
+        Outcome::Lost(BTreeMap::from([(cause, vec![change])]))
+    );
+}
+
+#[test]
+fn count_causes_follow_cycle_exits_then_choose_the_first_key_in_a_closed_cycle() {
+    // a and b call each other and reach a closed cycle through z. The representative
+    // of that cycle is m even though z is visited first from the callers
+    let make = |amount, extra| {
+        let mut entries = vec![
+            body("a", &[], &[1]),
+            body("b", &[], &[0, 3]),
+            body("m", &[HEAP], &[3]),
+            body("z", &[], &[2]),
+        ];
+        for entry in &mut entries {
+            entry.counts.allocations = finite(amount);
+        }
+        if extra {
+            entries.insert(0, body("A", &[], &[]));
+            for body in &mut entries {
+                body.runs = body.runs.iter().map(|i| i + 1).collect();
+            }
+        }
+        report(inferred(entries))
+    };
+    let before = make(1, false);
+    let after = make(2, true);
+    let extra = &after.bodies()[0].key;
+    let cause = Cause::CountOnly(&before.bodies()[2].key, Metric::Allocations);
+    for (a, b, old, new, change) in [
+        (&before, &after, 1, 2, Change::New),
+        (&after, &before, 2, 1, Change::Gone),
+    ] {
+        let count = Change::Bound(Metric::Allocations, Bound::Finite(old), Bound::Finite(new));
+        assert_eq!(
+            compare(a, b).unwrap().changes,
+            BTreeMap::from([
+                (Cause::Body(extra), BTreeMap::from([(extra, vec![change])])),
+                (
+                    cause,
+                    before
+                        .bodies()
+                        .iter()
+                        .map(|b| (&b.key, vec![count.clone()]))
+                        .collect()
+                )
+            ])
+        );
+    }
+}
