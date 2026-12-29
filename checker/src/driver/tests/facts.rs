@@ -537,3 +537,80 @@ fn one_new_call_is_the_only_cause_of_the_counts_it_hides() {
         );
     }
 }
+
+#[test]
+fn functions_in_closures_and_unnamed_constants_stay_apart() {
+    let code = r#"
+        fn a() -> usize {
+            let f = || { #[root] fn helper() { std::time::Instant::now(); } helper(); 1 };
+            let n = const { #[root] fn helper() {} 3 };
+            f() + n
+        }
+    "#;
+    let report = facts(&code.replace("#[root]", ""), ExpansionLimits::DEFAULT);
+    let closure = "crate::{fn a}::{closure#0}::helper";
+    let constant = "crate::{fn a}::{constant#0}::helper";
+    assert!(
+        body(&report, closure)
+            .inferred
+            .effects
+            .contains(Service::Clock)
+    );
+    assert!(body(&report, constant).inferred.effects.is_empty());
+    assert_eq!(super::analyze(&marked(code)).paths(), [closure, constant]);
+}
+
+#[test]
+fn arguments_defined_in_bodies_keep_their_instances_apart() {
+    let report = facts(
+        r#"
+        trait Work { fn run(self); }
+        fn take(f: impl FnOnce()) { f() }
+        fn work<T: Work>(t: T) { t.run() }
+        fn each<A: Work, B>(pair: (A, B)) { pair.0.run() }
+        mod clock {
+            pub struct Kind;
+            impl super::Work for Kind { fn run(self) { std::time::Instant::now(); } }
+            pub fn now() { super::take(|| { std::time::Instant::now(); }); }
+        }
+        fn clock() {
+            struct Kind;
+            impl Work for Kind { fn run(self) {} }
+            fn now() { take(|| {}) }
+            now();
+            work(Kind);
+            work(clock::Kind);
+            each((Kind, clock::Kind));
+            each((clock::Kind, Kind));
+        }
+    "#,
+        ExpansionLimits::DEFAULT,
+    );
+    for name in ["crate::take<impl#0>", "crate::work<T>", "crate::each<A, B>"] {
+        let instances: Vec<_> = report
+            .bodies()
+            .iter()
+            .filter(|b| b.key.path.as_str() == name && !b.key.arguments.is_empty())
+            .collect();
+        assert_eq!(instances.len(), 2, "{name}: {:?}", report.bodies());
+        // only one of the two runs the clock
+        assert_eq!(
+            instances
+                .iter()
+                .filter(|b| b.inferred.effects.contains(Service::Clock))
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+    let plain = facts(
+        "fn take<T>(_: T) {} mod m { pub struct S; } fn a() { take((m::S, || {})) }",
+        ExpansionLimits::DEFAULT,
+    );
+    let instance = plain
+        .bodies()
+        .iter()
+        .find(|b| b.key.path.as_str() == "crate::take<T>" && !b.key.arguments.is_empty())
+        .unwrap();
+    assert!(!instance.key.arguments[0].contains("crate::"));
+}

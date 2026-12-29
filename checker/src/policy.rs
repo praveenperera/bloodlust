@@ -209,6 +209,16 @@ fn is_root_path(value: &str) -> bool {
             }
             path = rest;
         } else if let Some((part, rest)) = path.split_once("::") {
+            // a function can also sit in a closure or an unnamed constant
+            let anonymous = ["{closure#", "{constant#"].into_iter().any(|prefix| {
+                part.strip_prefix(prefix)
+                    .and_then(|number| number.strip_suffix('}'))
+                    .is_some_and(|number| number.parse::<u32>().is_ok())
+            });
+            if anonymous {
+                path = rest;
+                continue;
+            }
             let name = ["{fn ", "{const ", "{static "]
                 .into_iter()
                 .find_map(|prefix| part.strip_prefix(prefix)?.strip_suffix('}'))
