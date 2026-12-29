@@ -2,6 +2,8 @@
 
 The `cargo bloodlust` command. It checks that functions with a [Bloodlust](https://github.com/praveenperera/bloodlust) contract reach no undeclared service, such as the clock, files or the network, and no undeclared allocation.
 
+Use [`cargo bloodlust facts -p PACKAGE --lib`](https://github.com/praveenperera/bloodlust/blob/master/docs/cli.md#facts) before adding contracts. Add `--suggest` for checked proposals or `--json old.json` for a baseline. Use `--against old.json` to compare changes and add `--require keep.json` to fail CI on lost selected facts.
+
 Add `--json result.json` to `cargo bloodlust check` to save the result. Each finding points to the calls to change in your crate. The text shows up to eight places and the JSON report gives a path through every place. Both give the exact total. An unknown result fails the check and is counted separately from a violation.
 
 It runs on `x86_64-unknown-linux-gnu` and uses private compiler interfaces. A prebuilt driver matched to Rust 1.101.0 runs with the minimal stable installation. To build from source, use the following commands.

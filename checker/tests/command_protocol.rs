@@ -3253,3 +3253,121 @@ fn steps_list_local_calls_and_keep_the_closed_walk_even_under_a_gap() {
     );
     assert!(!outcome.stderr.contains("BL105"));
 }
+
+#[test]
+fn suggestions_isolate_a_defect_and_refuse_a_different_run() {
+    use bloodlust_checker::{
+        facts::{FactsReport, suggest::suggest},
+        graph::{self, Fact, GraphBuilder, NodeBody, Observation, Owner, Root},
+        quantities::{Count, Counts, Quantities},
+    };
+
+    let mut setup = Setup::new("suggest");
+    let mut checked = setup.report.clone();
+    let body = |path| {
+        json!({
+            "key": {"path":path, "closures":[], "arguments":[]},
+            "scope": {"kind":"concrete"},
+            "inferred": checked["roots"][0]["inferred"],
+            "counts": {"allocations": Count::Finite { maximum: 0 }, "copies": Count::Finite { maximum: 0 }},
+            "places": [], "runs": []
+        })
+    };
+    let mut facts = json!({
+        "schema": 1, "run_id":"current", "assumptions":[], "gaps":[],
+        "build": {
+            "package":"frame-demo", "target": checked["target"], "compiler_commit":COMMIT,
+            "host":HOST, "features":[], "profile":"release", "rules_version":checked["rules_version"]
+        },
+        "bodies":[body("crate::bad"), body("crate::good")]
+    });
+    let report: FactsReport = serde_json::from_value(facts.clone()).unwrap();
+    let mut builder = GraphBuilder::new();
+    for proposal in suggest(&report).map(Result::unwrap) {
+        let path = proposal.path().clone();
+        let entry = builder.intern(path.to_string(), Owner::Local);
+        let observations = if path.as_str() == "crate::bad" {
+            vec![Observation {
+                fact: Fact::MayWait,
+                rule: None,
+                operation: "wait_for_work".into(),
+                site: None,
+            }]
+        } else {
+            vec![]
+        };
+        builder
+            .describe(
+                entry,
+                NodeBody::Analyzed {
+                    observations,
+                    edges: vec![],
+                },
+            )
+            .unwrap();
+        builder.add_root(Root {
+            path,
+            entry,
+            contract: proposal.contract().clone(),
+        });
+    }
+    let roots = graph::analyze(&builder.finish().unwrap())
+        .into_iter()
+        .map(|root| {
+            root.with_bounds(Quantities::Checked {
+                prefixes: Box::new(Counts {
+                    allocations: Count::Finite { maximum: 0 },
+                    copies: Count::Finite { maximum: 0 },
+                    relocations: Count::Finite { maximum: 0 },
+                }),
+                operations: vec![],
+                returns: None,
+                steps: None,
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    checked["roots"] = json!(roots);
+    checked["verdict"] = json!("fail");
+    checked["stats"]["roots"] = json!(2);
+    checked["stats"]["failed_roots"] = json!(1);
+    facts["run_id"] = json!("@RUN_ID@");
+    setup.report = json!([facts, {"declared":[], "unsupported":{}, "checked":checked}]);
+    setup.on_compile = WRITE_REPORT.replace("run_id)/\"", "run_id)/g\"");
+    let args = [
+        "facts",
+        "-p",
+        "frame-demo",
+        "--bin",
+        "frame-demo",
+        "--release",
+        "--suggest",
+        "--json",
+        "result.json",
+    ];
+    let out = setup.run(&args);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(
+        out.stdout
+            .contains("Suggestion defect for crate::bad: contract did not pass")
+            && out.stdout.contains("BL107")
+            && out.stdout.contains("wait_for_work"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("Confirmed for crate::good\n#[bloodlust::contract(")
+    );
+    assert_eq!(out.stdout.matches("#[bloodlust::contract(").count(), 1);
+    assert_eq!(setup.calls().matches("cargo check ").count(), 1);
+    setup.report[1]["checked"]["run_id"] = "stale".into();
+    let stale = setup.run(&args);
+    assert_eq!(stale.code, Some(2));
+    assert!(
+        stale.stderr.contains("run ID") && stale.stderr.contains("stale"),
+        "{}",
+        stale.stderr
+    );
+    assert!(stale.result.is_empty() && stale.stdout.is_empty());
+}

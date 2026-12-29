@@ -31,8 +31,8 @@ use super::{
     unit::{Requests, UnitOptions},
 };
 use crate::{
-    facts::FactsReport,
-    policy::{FeatureSet, MustFinish, PackageName, Profile, Target, TargetKind},
+    facts::{FactsReport, suggest::Judgments},
+    policy::{FeatureSet, MustFinish, PackageName, Profile, RootPath, Target, TargetKind},
     report::{BuildIdentity, DriverReport, DriverRequest, DriverTask, REQUEST_ENV, RULES_VERSION},
 };
 
@@ -263,8 +263,15 @@ pub(super) fn analyze(
 }
 
 /// Requires a fresh artifact for the single selection, with its exact compiler inputs
-pub(super) fn facts(session: &Session<'_>) -> Result<FactsReport, AnalysisError> {
-    let (compiled, requests) = compile(session, None, |_| DriverTask::Facts)?;
+pub(super) fn facts(
+    session: &Session<'_>,
+    suggest: Option<&BTreeSet<RootPath>>,
+) -> Result<(FactsReport, Option<Judgments>), AnalysisError> {
+    let (compiled, requests) = compile(session, None, |_| {
+        suggest.map_or(DriverTask::Facts, |paths| {
+            DriverTask::Suggest(paths.clone())
+        })
+    })?;
     let ([unit], [request]) = (&session.plan.units[..], &requests[..]) else {
         return Err(AnalysisError::ArtifactCount(
             requests.len(),
@@ -275,7 +282,15 @@ pub(super) fn facts(session: &Session<'_>) -> Result<FactsReport, AnalysisError>
         .artifact(unit, &request.report_path)?
         .ok_or_else(|| AnalysisError::MissingReport(request.package.to_string()))?;
     let features = parse_features(artifact.features.clone())?;
-    let (expected, report): (_, FactsReport) = read_output(request, features, &session.toolchain)?;
+    let (expected, report, judgments) = if suggest.is_some() {
+        let (expected, (report, judgments)): (_, (FactsReport, Judgments)) =
+            read_output(request, features, &session.toolchain)?;
+        verify_identity(&expected, judgments.checked.build())?;
+        (expected, report, Some(judgments))
+    } else {
+        let (expected, report) = read_output(request, features, &session.toolchain)?;
+        (expected, report, None)
+    };
     let build = report.build();
     verify_identity(
         &expected,
@@ -297,7 +312,7 @@ pub(super) fn facts(session: &Session<'_>) -> Result<FactsReport, AnalysisError>
         });
     }
     compiled.publish();
-    Ok(report)
+    Ok((report, judgments))
 }
 
 /// One `cargo check` with the driver as the compiler

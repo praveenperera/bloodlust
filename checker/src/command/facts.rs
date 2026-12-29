@@ -1,6 +1,7 @@
 //! Human-readable index of a complete facts report
 
 mod differences;
+mod suggestions;
 
 use std::{
     collections::BTreeSet,
@@ -18,7 +19,7 @@ use super::{
     write_error, write_result,
 };
 use crate::{
-    facts::{BodyFacts, BodyKey, FactsReport, PlaceFact},
+    facts::{BodyFacts, BodyKey, FactsReport, PlaceFact, suggest::matches_filter},
     graph::UnknownDimension,
     policy::RootPath,
     quantities::Count,
@@ -51,7 +52,10 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
     } else {
         None
     };
-    let report = analysis::facts(&Session::open(&arguments.selection)?)?;
+    let (report, judgments) = analysis::facts(
+        &Session::open(&arguments.selection)?,
+        arguments.suggest.then_some(&arguments.functions),
+    )?;
     let view = View::select(&report, &arguments.functions).map_err(|error| match json {
         Some(path) => record_failure(path, error),
         None => error,
@@ -60,7 +64,10 @@ pub(super) fn run(arguments: &FactsArguments) -> Result<CheckStatus, CommandErro
         write_result(path, &report)?;
     }
     let mut text = String::new();
-    describe(&mut text, &report, view).expect("writing to a string");
+    describe(&mut text, &report, &view).expect("writing to a string");
+    if let Some(judgments) = judgments {
+        suggestions::describe(&mut text, &report, &view, judgments).expect("writing to a string");
+    }
     let status = match comparison {
         Some(plan) => plan.describe(&mut text, &report)?,
         None => CheckStatus::Pass,
@@ -153,13 +160,7 @@ impl<'a> View<'a> {
             let mut matches = paths
                 .iter()
                 .copied()
-                .filter(|path| {
-                    path.as_str()
-                        .strip_prefix(filter.as_str())
-                        .is_some_and(|tail| {
-                            tail.is_empty() || tail.starts_with("::") || tail.starts_with('<')
-                        })
-                })
+                .filter(|path| matches_filter(path, filter))
                 .peekable();
             if matches.peek().is_none() {
                 return Err(CommandError::NoFunction(filter.clone()));
@@ -170,7 +171,7 @@ impl<'a> View<'a> {
     }
 }
 
-fn describe(out: &mut String, report: &FactsReport, view: View<'_>) -> fmt::Result {
+fn describe(out: &mut String, report: &FactsReport, view: &View<'_>) -> fmt::Result {
     let build = report.build();
     writeln!(
         out,
@@ -185,7 +186,7 @@ fn describe(out: &mut String, report: &FactsReport, view: View<'_>) -> fmt::Resu
     )?;
     let bodies = report.bodies();
     for (index, body) in bodies.iter().enumerate() {
-        match &view {
+        match view {
             View::Summary => {
                 if body.key.is_definition() {
                     write!(
@@ -269,7 +270,7 @@ fn describe(out: &mut String, report: &FactsReport, view: View<'_>) -> fmt::Resu
         }
     }
     for gap in report.gaps() {
-        let show = match &view {
+        let show = match view {
             View::Summary => gap.key.as_ref().is_none_or(BodyKey::is_definition),
             View::Details(paths) => gap
                 .key

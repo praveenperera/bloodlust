@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use bloodlust_checker::{
     facts::{
         BodyFacts, BodyKey, FactsBuild, FactsError, FactsReport, Gap, GapReason, Place, PlaceFact,
+        suggest::{Judgments, matches_filter, proposals},
     },
-    graph::{self, Fact, Graph, NodeId, Site, Source, SourceLocation, UnknownReason},
+    graph::{self, Fact, Graph, NodeId, Root, Site, Source, SourceLocation, UnknownReason},
     policy::{AllocationPolicy, RootPath},
     quantities::Count,
-    report::{Assumption, BuildIdentity, CheckScope, RULES_VERSION},
+    report::{Assumption, BuildIdentity, CheckScope, DriverReport, RULES_VERSION},
 };
 use rustc_hir::{
     CoroutineKind, CoroutineSource,
@@ -18,7 +19,7 @@ use rustc_hir::{
 };
 use rustc_middle::ty::{ExistentialPredicate, InstanceKind, Ty, TyCtxt, TyKind, TypeVisitableExt};
 
-use super::super::{DriverError, marker};
+use super::super::{Callers, DriverError, extract::Solved, graph_size, marker};
 use super::{Context, Invocation, Walker, printed};
 
 struct Definition {
@@ -84,11 +85,72 @@ impl Inventory {
     }
 }
 
-impl Walker<'_> {
+pub(in crate::driver) struct Collected<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    build: BuildIdentity,
+    pub(in crate::driver) report: FactsReport,
+    graph: Graph,
+    solved: Solved,
+    callers: Callers,
+    definitions: BTreeMap<RootPath, (LocalDefId, NodeId)>,
+}
+
+impl Collected<'_> {
+    pub(in crate::driver) fn judge(
+        self,
+        filters: &BTreeSet<RootPath>,
+    ) -> Result<(FactsReport, Judgments), DriverError> {
+        let tcx = self.tcx;
+        let declared: BTreeSet<_> = marker::discover(tcx)?
+            .into_iter()
+            .map(|item| item.path)
+            .collect();
+        let selected = |path: &RootPath| {
+            !declared.contains(path)
+                && (filters.is_empty() || filters.iter().any(|filter| matches_filter(path, filter)))
+        };
+        let mut unsupported = BTreeMap::new();
+        let mut roots = Vec::new();
+        for proposal in proposals(&self.report, selected).flatten() {
+            let path = proposal.path().clone();
+            let (id, entry) = self.definitions[&path];
+            let contract = proposal.contract().clone();
+            if let marker::RootForm::Unsupported(reason) =
+                marker::root_form(tcx, id, contract.allocation)
+            {
+                unsupported.insert(path, reason.to_owned());
+                continue;
+            }
+            roots.push(Root {
+                path,
+                entry,
+                contract,
+            });
+        }
+        let graph = self.graph.with_roots(roots)?;
+        let checked = DriverReport::new(
+            self.build,
+            self.solved.reports(&graph, &self.callers)?,
+            self.report.assumptions().clone(),
+            graph_size(&graph),
+            None,
+        )?;
+        Ok((
+            self.report,
+            Judgments {
+                declared,
+                unsupported,
+                checked,
+            },
+        ))
+    }
+}
+
+impl<'tcx> Walker<'tcx> {
     pub(in crate::driver) fn facts(
         mut self,
         build: BuildIdentity,
-    ) -> Result<FactsReport, DriverError> {
+    ) -> Result<Collected<'tcx>, DriverError> {
         self.assumptions
             .extend([Assumption::UnseenWaits, Assumption::UnlistedVariation]);
         let mut inventory = Inventory::default();
@@ -117,12 +179,14 @@ impl Walker<'_> {
                 peers.insert(ordinary, helper);
             }
         }
+        let tcx = self.tcx;
         let analysis = self.finish()?;
         let graph = &analysis.graph;
         let summaries = graph::summaries(graph);
         let Inventory {
             mut entries,
             mut gaps,
+            definitions,
             ..
         } = inventory;
 
@@ -170,10 +234,17 @@ impl Walker<'_> {
                 }
             }
         }
-        let mut bounds = analysis
-            .input
-            .counts_for(graph, entries.values().flat_map(Entry::nodes))?
-            .into_iter();
+        let solved = analysis.input.solve(graph)?;
+        let definitions = definitions
+            .into_iter()
+            .filter_map(|(id, definition)| {
+                if !definition.closures.is_empty() {
+                    return None;
+                }
+                let entry = entries.get(&definition.key(vec![]))?;
+                Some((definition.path, (id, entry.id)))
+            })
+            .collect();
         let bodies = entries
             .into_iter()
             .map(|(key, entry)| {
@@ -189,7 +260,7 @@ impl Walker<'_> {
                     }
                 };
                 let mut inferred = summaries[entry.id.index()].clone();
-                let mut counts = bounds.next().expect("bound for the first invocation");
+                let mut counts = solved.counts_for(graph, entry.id);
                 for id in &entry.other_inputs {
                     let other = &summaries[id.index()];
                     inferred.effects = inferred.effects.union(other.effects);
@@ -197,7 +268,7 @@ impl Walker<'_> {
                     inferred.may_wait |= other.may_wait;
                     inferred.may_vary |= other.may_vary;
                     inferred.unknowns.extend(&other.unknowns);
-                    let next = bounds.next().expect("bound for each invocation");
+                    let next = solved.counts_for(graph, *id);
                     include(&mut counts.allocations, next.allocations);
                     include(&mut counts.copies, next.copies);
                 }
@@ -214,21 +285,30 @@ impl Walker<'_> {
             })
             .collect();
         let identity = FactsBuild {
-            package: build.package,
-            target: build.target,
-            compiler_commit: build.compiler_commit,
-            host: build.host,
-            features: build.features,
+            package: build.package.clone(),
+            target: build.target.clone(),
+            compiler_commit: build.compiler_commit.clone(),
+            host: build.host.clone(),
+            features: build.features.clone(),
             profile: build.profile,
             rules_version: RULES_VERSION,
         };
-        Ok(FactsReport::new(
-            build.run_id,
+        let report = FactsReport::new(
+            build.run_id.clone(),
             identity,
             bodies,
             gaps,
             analysis.assumptions,
-        )?)
+        )?;
+        Ok(Collected {
+            tcx,
+            build,
+            report,
+            graph: analysis.graph,
+            solved,
+            callers: analysis.callers,
+            definitions,
+        })
     }
 
     fn register(&mut self, inventory: &mut Inventory, id: LocalDefId) -> Result<(), FactsError> {

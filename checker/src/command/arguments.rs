@@ -31,7 +31,7 @@ Usage:
       --expect <path> [--json <path>] [--timeout <seconds>]
   cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
       [--release] [--features <list>] [--no-default-features] [--all-features]
-      [--function <path>...] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
+      [--function <path>...] [--suggest] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
   cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
       [--release] [--features <list>] [--no-default-features] [--all-features]
       [--out <path>] [--timeout <seconds>]
@@ -57,6 +57,7 @@ Commands:
 Repeat -p, --lib and --bin to check several targets in one build.
 With a single package, select at least one target.
 For facts, repeat --function with a function path or module prefix for details.
+Use --suggest for checked contracts on functions without an attribute.
 Use --against to compare the whole target with saved facts from the same build.
 Add --require to fail if any selected fact is lost.
 
@@ -97,6 +98,7 @@ pub(super) struct CheckArguments {
 /// Arguments of `facts`
 #[derive(Debug)]
 pub(super) struct FactsArguments {
+    pub(super) suggest: bool,
     pub(super) against: Option<Baseline>,
     pub(super) functions: BTreeSet<RootPath>,
     pub(super) selection: Selection,
@@ -317,6 +319,7 @@ impl Subcommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Flag {
+    Suggest,
     Against,
     Require,
     ManifestPath,
@@ -348,6 +351,7 @@ impl Flag {
             "--report" if command == Verify => Self::Report,
             _ if command == Verify => return None,
             "--function" if command == Facts => Self::Function,
+            "--suggest" if command == Facts => Self::Suggest,
             "--against" if command == Facts => Self::Against,
             "--require" if command == Facts => Self::Require,
             "--manifest-path" => Self::ManifestPath,
@@ -374,6 +378,7 @@ impl Flag {
     const fn name(self) -> &'static str {
         match self {
             Self::Function => "--function",
+            Self::Suggest => "--suggest",
             Self::Against => "--against",
             Self::Require => "--require",
             Self::ManifestPath => "--manifest-path",
@@ -400,6 +405,7 @@ impl Flag {
         !matches!(
             self,
             Self::Workspace
+                | Self::Suggest
                 | Self::Lib
                 | Self::Release
                 | Self::NoDefaultFeatures
@@ -479,7 +485,6 @@ pub(super) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
 /// Repeated selectors form sets, all other options occur at most once
 #[derive(Default)]
 struct Options {
-    // even repeated inputs must survive an error written to --json
     inputs: Vec<(Flag, PathBuf)>,
     functions: BTreeSet<RootPath>,
     packages: BTreeSet<PackageName>,
@@ -599,6 +604,7 @@ impl Options {
             None
         };
         Ok(FactsArguments {
+            suggest: self.has(Flag::Suggest),
             against,
             selection,
             functions: self.functions.clone(),

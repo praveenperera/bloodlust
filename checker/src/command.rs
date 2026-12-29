@@ -6,7 +6,7 @@
 //!     --expect <path> [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust facts [--manifest-path <path>] -p <package> (--lib | --bin <name>)
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
-//!     [--function <path>...] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
+//!     [--function <path>...] [--suggest] [--against <path> [--require <path>]] [--json <path>] [--timeout <seconds>]
 //! cargo bloodlust inventory --manifest-path <path> (--workspace | -p <package>...) [--lib] [--bin <name>...]
 //!     [--release] [--features <list>] [--no-default-features] [--all-features]
 //!     [--out <path>] [--timeout <seconds>]

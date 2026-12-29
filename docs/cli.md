@@ -135,9 +135,24 @@ Read the entry's own operations first. For each remaining fact, the text gives t
   allocation, copy from crate::middle
 ```
 
-The totals cover the whole target even with a filter. The last line counts entries with facts and [gaps](rules-and-limits.md#facts-without-contracts). A function as written, a closure and a concrete instance each count separately. A gap names a body for which the checker cannot give facts. An unknown marks missing information within an entry.
+The totals cover the whole target even with a filter. They count entries with facts and [gaps](rules-and-limits.md#facts-without-contracts). A function as written, a closure and a concrete instance each count separately. A gap names a body for which the checker cannot give facts. An unknown marks missing information within an entry.
 
-Status 0 means the report was produced, even with gaps or unknowns. No contract gets a verdict. Add `--json <path>` to save the [complete report](architecture.md#facts-report-schema-1) regardless of the text filter. A failed build gives status 2 and leaves no report. An invalid option or filter can produce a tool failure file.
+Plain `facts` returns status 0 even with gaps or unknowns. It gives no contract verdict. Add `--json <path>` to save the [complete report](architecture.md#facts-report-schema-1) regardless of the text filter. A failed build gives status 2 and leaves no report. An invalid option or filter can produce a tool failure file.
+
+### Choose a contract
+
+```sh
+cargo bloodlust facts --manifest-path fixtures/Cargo.toml -p clock-control --lib \
+  --function crate::with_host_clock --suggest
+```
+
+`--suggest` shows what the code does now. You decide what it should promise. The command never edits source or copies the project. It checks one proposal per matching function definition with enough facts, skipping existing contracts. Omit `--function` to cover the whole target. Read the attribute, omitted clauses and reasons, then the clauses that depend on the caller. Unknown services prevent a proposal because every source contract needs `effects(...)`. A failed proposal appears as a suggestion defect with the reason. Other proposals still get checked. There is no retry with weaker clauses.
+
+Confirmation uses the same source checks as `check` on the same compiler input as the facts. It includes the generic caller boundary and the [all-prefix counts](counts.md) for proposed limits. It does not test macro expansion, run the code or add a guard. A positive allocation budget also needs a known count within the limit. Pasting it adds a run-time check on normal return with the `budget` feature, a [counting allocator and thread setup](../README.md#allocators-and-threads). `no_alloc(static)` and copy limits have no run-time guard.
+
+Enable the `contract` feature. Use the dependency name from your manifest in place of `bloodlust` if it differs. After adding the attribute, review the inventory and run [check](#check) again. Macro expansion, build settings and [analysis limits](rules-and-limits.md#facts-without-contracts) can affect the result. Suggestions alone never fail a build. The JSON contains the facts for the next comparison.
+
+### Compare saved facts
 
 Compare the whole target with `--against facts.json`. Each change lists the operation or call and the affected functions. Removed operations use the old positions. Calls and changes without a distinct operation use the function position. The report has no call counts or control flow, so the cause of a bound change can be approximate. Differences are advice (status 0). A different package, target, compiler, host, feature set, profile or rules version means “judge again” (status 2). Save the new facts with a different `--json` path, even for a different build. Links to the input are refused.
 

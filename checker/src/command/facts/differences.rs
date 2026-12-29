@@ -1,5 +1,3 @@
-//! Explain a change at the position recorded by the build that saw it
-
 use std::{collections::BTreeMap, fmt::Write, path::Path};
 
 use super::{CheckStatus, CommandError, describe_site, label, name, wire_name};
@@ -217,7 +215,6 @@ impl<'a> Plan<'a> {
             )
             .unwrap();
         }
-        // the same operation can break a promise and also affect unselected callers
         let mut rows = BTreeMap::<_, Vec<String>>::new();
         let mut status = CheckStatus::Pass;
         let selected = review.functions.len();

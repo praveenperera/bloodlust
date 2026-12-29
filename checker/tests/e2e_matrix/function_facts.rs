@@ -541,3 +541,145 @@ fn facts_require_keeps_the_selected_promises_across_edits() {
         }
     }
 }
+
+#[test]
+fn facts_suggestions_pass_when_pasted_on_the_fixture() {
+    use super::harness::Consumer;
+    use bloodlust_checker::{facts::suggest::suggest, report::Verdict};
+    use std::collections::BTreeMap;
+
+    let consumer = Consumer::new("suggest");
+    let file = "clock-control/src/lib.rs";
+    let clock = fs::read_to_string(consumer.fixtures().join(file)).unwrap();
+    let mut code = clock
+        .lines()
+        .filter(|line| !line.starts_with("#[bl::contract") && !line.starts_with("pub mod "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.push_str(
+        r#"
+        extern crate bl as bloodlust;
+        #[bloodlust::contract(effects())]
+        pub fn annotated() {}
+        pub fn boxed(n: usize) -> Box<usize> { Box::new(n) }
+        pub fn sleep() { std::thread::sleep(std::time::Duration::from_millis(1)); }
+        pub fn exists(path: &std::path::Path) -> bool { path.exists() }
+        pub fn leaf() { let _ = b"abc".to_vec(); }
+        pub fn generic<T: FnOnce()>(f: T) { f() }
+        pub fn hidden(f: fn()) { f() }
+    "#,
+    );
+    consumer.write(file, &code);
+    let run = |command: &str, args: &[&str]| {
+        let out = consumer
+            .command()
+            .current_dir(consumer.fixtures())
+            .env("BLOODLUST_CACHE_DIR", consumer.path("cache"))
+            .args([
+                command,
+                "--manifest-path",
+                "Cargo.toml",
+                "-p",
+                "clock-control",
+                "--lib",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run("facts", &["--json", "facts", "--suggest"]);
+    let facts: FactsReport =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join("facts")).unwrap()).unwrap();
+    assert_eq!(
+        fs::read_to_string(consumer.fixtures().join(file)).unwrap(),
+        code
+    );
+    assert!(
+        text.contains("Confirmed: 13. Skipped with a contract: 1."),
+        "{text}"
+    );
+    assert!(
+        text.contains("No suggestion for crate::hidden: unknown services"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Suggestion defect") && !text.contains("Confirmed for crate::annotated")
+    );
+    for part in [
+        "budget(allocations = 1, copies = 1)",
+        "Omitted no_block: can wait",
+        "Omitted deterministic: can vary",
+        "Depend on the caller: effects",
+        "Omitted copies: unknown count",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let filtered = run(
+        "facts",
+        &[
+            "--suggest",
+            "--function",
+            "crate::sample",
+            "--function",
+            "crate::annotated",
+        ],
+    );
+    assert!(
+        filtered.contains("Confirmed for crate::sample<C>")
+            && filtered.contains("Confirmed: 1. Skipped with a contract: 1."),
+        "{filtered}"
+    );
+    assert_eq!(filtered.matches("#[bloodlust::contract(").count(), 1);
+    let lines = text.lines().collect::<Vec<_>>();
+    let attrs: BTreeMap<_, _> = lines
+        .windows(2)
+        .filter_map(|pair| {
+            pair[0]
+                .strip_prefix("Confirmed for ")
+                .map(|path| (path, pair[1]))
+        })
+        .collect();
+    assert_eq!(attrs.len(), 13);
+    assert!(
+        attrs["crate::exists"].contains("effects(fs)")
+            && !attrs["crate::exists"].contains("no_block")
+    );
+    assert!(text.contains("No suggestion for crate::sleep: unknown services (opaque-dependency)"));
+    let mut insert = BTreeMap::new();
+    for body in facts.bodies().iter().filter(|b| b.key.is_definition()) {
+        if let Some(attribute) = attrs.get(body.key.path.as_str()) {
+            let line = body.source.as_ref().unwrap().line.get() as usize;
+            assert!(insert.insert(line, *attribute).is_none());
+        }
+    }
+    let mut pasted = String::new();
+    for (i, line) in code.lines().enumerate() {
+        if let Some(attr) = insert.get(&(i + 1)) {
+            pasted.push_str(attr);
+            pasted.push('\n');
+        }
+        pasted.push_str(line);
+        pasted.push('\n');
+    }
+    consumer.write(file, &pasted);
+    run("inventory", &["--out", "expected"]);
+    run("check", &["--expect", "expected", "--json", "result"]);
+    let CheckReport::Complete { report, .. } =
+        serde_json::from_slice(&fs::read(consumer.fixtures().join("result")).unwrap()).unwrap()
+    else {
+        panic!("no judgment")
+    };
+    assert_eq!(report.roots().len(), 14);
+    assert_eq!(report.verdict(), Verdict::Pass);
+    let mut passed = 0;
+    for proposal in suggest(&facts).flatten() {
+        if let Some(attr) = attrs.get(proposal.path().as_str()) {
+            assert_eq!(proposal.attribute(), *attr);
+            proposal.confirm(&report).unwrap();
+            passed += 1;
+        }
+    }
+    assert_eq!(passed, 13);
+}

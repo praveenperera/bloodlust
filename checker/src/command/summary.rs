@@ -675,7 +675,7 @@ fn write_header(out: &mut String, report: &DriverReport) -> fmt::Result {
     )
 }
 
-fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
+pub(super) fn write_root(out: &mut String, root: &RootReport) -> fmt::Result {
     let (requires, ensures) = root.declared().conditions.expressions();
     for (name, text) in [("requires", requires), ("ensures", ensures)] {
         if let Some(text) = text {

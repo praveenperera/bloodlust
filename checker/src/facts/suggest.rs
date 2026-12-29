@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
@@ -19,6 +20,25 @@ use crate::{
     quantities::{Count, Quantities},
     report::{CheckScope, DriverReport, RULES_VERSION, Verdict},
 };
+
+/// Driver evidence for proposals made from the accompanying facts
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Judgments {
+    /// Functions already annotated in the source
+    pub declared: BTreeSet<RootPath>,
+    /// Proposed guards that the function form does not allow
+    pub unsupported: BTreeMap<RootPath, String>,
+    /// Ordinary source judgments, including every failing proposal
+    pub checked: DriverReport,
+}
+
+/// Whether a path matches a complete function name or module prefix
+pub fn matches_filter(path: &RootPath, filter: &RootPath) -> bool {
+    path.as_str()
+        .strip_prefix(filter.as_str())
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with("::") || tail.starts_with('<'))
+}
 
 /// A source restriction that the report can support
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,7 +79,7 @@ pub struct Unavailable<'a> {
     pub reason: Unknown,
 }
 
-/// A candidate that has yet to pass the checker with the attribute in place
+/// A candidate that has yet to pass the source checks
 #[derive(Debug)]
 pub struct Proposal<'a> {
     build: &'a FactsBuild,
@@ -185,10 +205,18 @@ impl<'a> Proposal<'a> {
 pub fn suggest(
     report: &FactsReport,
 ) -> impl Iterator<Item = Result<Proposal<'_>, Unavailable<'_>>> {
+    proposals(report, |_| true)
+}
+
+/// Proposals for definitions selected by path
+pub fn proposals(
+    report: &FactsReport,
+    selected: impl Fn(&RootPath) -> bool,
+) -> impl Iterator<Item = Result<Proposal<'_>, Unavailable<'_>>> {
     report
         .bodies()
         .iter()
-        .filter(|b| b.key.is_definition())
+        .filter(move |b| b.key.is_definition() && selected(&b.key.path))
         .map(|body| propose(report.build(), body))
 }
 

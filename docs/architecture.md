@@ -475,7 +475,9 @@ Existing wrappers and flags are handled by where they come from.
 
 An empty variable counts as absent. The [command reference](cli.md#environment-and-cargo-configuration) lists what this means for a user.
 
-The optional `facts` field selects a report of every local body. It defaults to `false`. A request with `facts` set to `true` cannot also ask for duty checks or a later program build.
+The optional `facts` field selects a report of every local body. It defaults to `false`. The alternative `suggest` field selects facts with source judgments. It holds an array of function or module paths, empty for the whole target. Neither request can also ask for duty checks or a later program build.
+
+For `suggest`, the driver forms proposals by function path after collecting the facts. It binds each contract to the existing node for the definition, checks that the function can carry it and judges the new roots with the same graph and solved counts. Both steps see the same compiler input, including generated code. The command checks both run IDs and build identities, then matches each proposal to its own verdict, clauses, scope and allocation evidence. Only the facts go to `--json`.
 
 The request file contains a `DriverRequest` or an array of requests with a common run ID, host and profile. For an automatic check without `--target`, the file wraps the single request in an `implicit` field. Each target has its own report path. The command accepts only a fresh Cargo artifact and a matching report for each request. A shared build failure leaves the entire selection unjudged.
 

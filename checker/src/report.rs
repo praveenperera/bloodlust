@@ -1209,6 +1209,8 @@ pub struct DriverRequest {
 pub enum DriverTask {
     /// Report every body without judging contracts
     Facts,
+    /// Infer and judge proposed contracts in the same walk, for all paths if empty
+    Suggest(BTreeSet<RootPath>),
     /// Judge the contracts and obligations selected for this unit
     Check {
         /// Types of the standard library that the manifest wants to have finished
@@ -1255,6 +1257,8 @@ pub enum RequestError {
 #[serde(deny_unknown_fields)]
 struct DriverRequestWire {
     schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggest: Option<BTreeSet<RootPath>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     facts: bool,
     run_id: RunId,
@@ -1273,16 +1277,18 @@ struct DriverRequestWire {
 
 impl From<DriverRequest> for DriverRequestWire {
     fn from(request: DriverRequest) -> Self {
-        let (facts, must_finish, can_receive_duty, program_part) = match request.task {
-            DriverTask::Facts => (true, BTreeSet::new(), false, None),
+        let (facts, suggest, must_finish, can_receive_duty, program_part) = match request.task {
+            DriverTask::Facts => (true, None, BTreeSet::new(), false, None),
+            DriverTask::Suggest(paths) => (false, Some(paths), BTreeSet::new(), false, None),
             DriverTask::Check {
                 must_finish,
                 can_receive_duty,
                 program_part,
-            } => (false, must_finish, can_receive_duty, program_part),
+            } => (false, None, must_finish, can_receive_duty, program_part),
         };
         Self {
             facts,
+            suggest,
             schema: REPORT_SCHEMA,
             run_id: request.run_id,
             report_path: request.report_path,
@@ -1315,14 +1321,15 @@ impl TryFrom<DriverRequestWire> for DriverRequest {
             target: wire.target,
             host: wire.host,
             profile: wire.profile,
-            task: if wire.facts {
+            task: if wire.facts || wire.suggest.is_some() {
                 if !wire.must_finish.is_empty()
                     || wire.can_receive_duty
                     || wire.program_part.is_some()
+                    || (wire.facts && wire.suggest.is_some())
                 {
                     return Err(RequestError::MixedTask);
                 }
-                DriverTask::Facts
+                wire.suggest.map_or(DriverTask::Facts, DriverTask::Suggest)
             } else {
                 DriverTask::Check {
                     must_finish: wire.must_finish,
@@ -1791,6 +1798,13 @@ mod tests {
         let parsed: DriverRequest = from_value(facts.clone()).unwrap();
         assert_eq!(parsed.task, super::DriverTask::Facts);
         assert_eq!(to_value(parsed).unwrap(), facts);
+        let mut suggest = request.clone();
+        suggest["suggest"] = json!(["crate::draw"]);
+        let parsed: DriverRequest = from_value(suggest.clone()).unwrap();
+        assert!(matches!(&parsed.task, super::DriverTask::Suggest(paths) if paths.len() == 1));
+        assert_eq!(to_value(parsed).unwrap(), suggest);
+        suggest["facts"] = json!(true);
+        assert!(from_value::<DriverRequest>(suggest).is_err());
         facts["can_receive_duty"] = json!(true);
         assert!(
             from_value::<DriverRequest>(facts)

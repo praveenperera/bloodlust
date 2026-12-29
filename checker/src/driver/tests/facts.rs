@@ -49,7 +49,7 @@ fn collect(tcx: TyCtxt<'_>, limits: ExpansionLimits) -> FactsReport {
         features: FeatureSet::default(),
         profile: request.profile,
     };
-    Walker::new(tcx, limits).facts(build).unwrap()
+    Walker::new(tcx, limits).facts(build).unwrap().report
 }
 
 pub(super) fn compare_controls(tcx: TyCtxt<'_>, roots: &[RootReport]) {

@@ -220,6 +220,8 @@ pub struct Upload {
 
 ## Static checks
 
+Before adding contracts, use [`cargo bloodlust facts`](docs/cli.md#facts) to inspect a target. Add `--suggest` for checked proposals. To protect selected facts in CI, save a baseline and use `--against old.json --require keep.json`.
+
 `cargo bloodlust` compares the contracts in your source against a reviewed expectation file so none can be dropped or weakened unnoticed. Generate the file once, review it, and commit it.
 
 ```sh

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use bloodlust_checker::{
     bounds::{self, Block, BlockId, Body, Bound, Edge, End, Event, Fact, Metric, Program, Returns},
+    facts::BodyCounts,
     graph::{
         self, Graph, GraphBuilder, NodeBody, NodeId, Observation, Site, SourceLocation,
         UnknownDimension, UnknownReason,
@@ -636,7 +637,7 @@ impl Input {
         );
     }
 
-    fn solve(&mut self, graph: &Graph) -> Result<Solved, DriverError> {
+    pub(super) fn solve(mut self, graph: &Graph) -> Result<Solved, DriverError> {
         let mut namespace = Namespace::new(graph);
         // an opaque call can also reach a path that bypasses the meter
         self.unmetered
@@ -666,7 +667,7 @@ impl Input {
                 }
             }
         }
-        let steps = charges::specialize(self, graph, &mut namespace);
+        let steps = charges::specialize(&mut self, graph, &mut namespace);
         let mut entries = HashMap::new();
         for &id in namespace.original.clone().iter() {
             let Some(guard) = self.guards.remove(&id) else {
@@ -684,6 +685,7 @@ impl Input {
         let program = Program::new(&index, std::mem::take(&mut self.bodies))?;
         let analysis = bounds::analyze(&program);
         Ok(Solved {
+            input: self,
             index,
             program,
             analysis,
@@ -693,37 +695,37 @@ impl Input {
         })
     }
 
-    pub(super) fn counts_for(
-        mut self,
-        graph: &Graph,
-        entries: impl Iterator<Item = NodeId>,
-    ) -> Result<Vec<bloodlust_checker::facts::BodyCounts>, DriverError> {
-        let solved = self.solve(graph)?;
-        Ok(entries
-            .map(|id| {
-                let source = solved.sources(&self, graph, id);
-                let counts = solved.analysis.summary(solved.entry(id)).prefixes;
-                bloodlust_checker::facts::BodyCounts {
-                    allocations: source.count(&counts.allocations),
-                    copies: source.count(&counts.copies),
-                }
-            })
-            .collect())
-    }
-
     pub(super) fn reports(
-        mut self,
+        self,
         graph: &Graph,
         scope: &super::Callers,
     ) -> Result<Vec<RootReport>, DriverError> {
-        let solved = self.solve(graph)?;
-        super::Analysis::graph_reports(graph, scope, &self.cold)
+        self.solve(graph)?.reports(graph, scope)
+    }
+}
+
+impl Solved {
+    pub(super) fn counts_for(&self, graph: &Graph, id: NodeId) -> BodyCounts {
+        let source = self.sources(graph, id);
+        let counts = self.analysis.summary(self.entry(id)).prefixes;
+        BodyCounts {
+            allocations: source.count(&counts.allocations),
+            copies: source.count(&counts.copies),
+        }
+    }
+
+    pub(super) fn reports(
+        &self,
+        graph: &Graph,
+        scope: &super::Callers,
+    ) -> Result<Vec<RootReport>, DriverError> {
+        super::Analysis::graph_reports(graph, scope, &self.input.cold)
             .into_iter()
             .zip(graph.roots())
             .map(|(report, root)| {
-                let entry = solved.entry(root.entry);
-                let source = solved.sources(&self, graph, root.entry);
-                let summary = solved.analysis.summary(entry);
+                let entry = self.entry(root.entry);
+                let source = self.sources(graph, root.entry);
+                let summary = self.analysis.summary(entry);
                 report.with_bounds(Quantities::Checked {
                     steps: root
                         .contract
@@ -731,13 +733,13 @@ impl Input {
                         .then(|| {
                             source.work(
                                 root.entry,
-                                solved.steps.get(&root.entry).copied().unwrap_or(entry),
-                                &self.boundaries,
-                                &solved.analysis,
+                                self.steps.get(&root.entry).copied().unwrap_or(entry),
+                                &self.input.boundaries,
+                                &self.analysis,
                             )
                         })
                         .map(Box::new),
-                    operations: source.operations(root.entry, &self.operations),
+                    operations: source.operations(root.entry, &self.input.operations),
                     prefixes: Box::new(source.counts(&summary.prefixes)),
                     returns: match summary.returns {
                         Returns::Never => None,
@@ -750,7 +752,8 @@ impl Input {
     }
 }
 
-struct Solved {
+pub(super) struct Solved {
+    input: Input,
     index: Graph,
     program: Program,
     analysis: bounds::Analysis,
@@ -764,9 +767,9 @@ impl Solved {
         self.entries.get(&id).copied().unwrap_or(id)
     }
 
-    fn sources<'a>(&'a self, input: &'a Input, graph: &'a Graph, root: NodeId) -> Sources<'a> {
+    fn sources<'a>(&'a self, graph: &'a Graph, root: NodeId) -> Sources<'a> {
         Sources {
-            cycle_sites: &input.cycle_sites,
+            cycle_sites: &self.input.cycle_sites,
             original: graph,
             origins: &self.origins,
             graph: &self.index,

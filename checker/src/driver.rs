@@ -310,8 +310,11 @@ impl SelectedUnit {
         } = &self.request.task
         else {
             standard::verify(tcx)?;
-            let report = Walker::new(tcx, ExpansionLimits::FACTS).facts(build)?;
-            return write_new(&self.request.report_path, &report);
+            let facts = Walker::new(tcx, ExpansionLimits::FACTS).facts(build)?;
+            if let DriverTask::Suggest(filters) = &self.request.task {
+                return write_new(&self.request.report_path, &facts.judge(filters)?);
+            }
+            return write_new(&self.request.report_path, &facts.report);
         };
         let analysis = build_graph(tcx, ExpansionLimits::DEFAULT)?;
         if let Some(part) = program_part {

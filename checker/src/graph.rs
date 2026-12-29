@@ -688,6 +688,23 @@ impl Graph {
     pub fn roots(&self) -> &[Root] {
         &self.roots
     }
+
+    /// Reuses all nodes and their handles to judge another set of contracts
+    ///
+    /// # Errors
+    ///
+    /// Rejects foreign entries, dependency entries and duplicate paths as in [`GraphBuilder::finish`]
+    pub fn with_roots(self, roots: Vec<Root>) -> Result<Self, GraphError> {
+        GraphBuilder {
+            nodes: self
+                .nodes
+                .into_iter()
+                .map(|node| (node.label, Some(node.body), node.owner))
+                .collect(),
+            roots,
+        }
+        .finish()
+    }
 }
 
 /// Graph that breaks the agreement between the driver and the analysis

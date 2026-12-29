@@ -25,6 +25,8 @@ Automatic checks compare the selected crate's environment and the variables rust
 
 Run `cargo bloodlust facts -p PACKAGE --lib --json facts.json` from the workspace, or replace `--lib` with `--bin NAME`. Read the services, allocation requests and logical copies for each function. Add `--function crate::module` or `--function crate::module::name` to see the operations, closures and instances. Repeat it for more paths. Follow the named callees to the operations. The JSON always covers the whole target. Check the gaps, unknowns and work left to generic callers before drawing conclusions. A successful command means that it produced a report. Use `check` for a verdict.
 
+Before proposing a contract, add `--suggest` and narrow the output with `--function`. A suggestion describes the current build. The owner decides what to promise. Review omitted clauses and caller work. Never paste a defect or assume an unknown is safe. A positive allocation budget needs a run-time guard, a counting allocator and thread setup. The suggestion installs none of them. After editing, review the inventory and run `check`.
+
 Use `--against facts.json` to see changes and all affected functions. Check new assumptions. Use a separate output file. A different build needs a new judgment.
 
 To keep known facts in CI, add `--require keep.json`. For example, use `{"schema":1,"keep":[{"function":"crate::draw","facts":["services","allocation","waiting","variation","allocation-bound","copies"]}]}`. Choose only the facts the owner needs. Status 1 means a selected fact was lost. Check the cause and possible renames before changing either file. Status 2 means the comparison failed.

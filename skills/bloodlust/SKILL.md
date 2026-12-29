@@ -22,7 +22,7 @@ Open only what you need.
 - [Design](references/design.md): types, APIs, errors, ownership, tasks, services, resources
 - [Performance](references/performance.md): algorithms, layout, hashing, memory, timing
 - [Contracts](references/contracts.md): choose, set up, repair
-- [Checking](references/checking.md): run the checker, read results
+- [Checking](references/checking.md): inspect facts, review suggestions, protect selected facts in CI
 - [Testing](references/testing.md): tests, unsafe code, proofs
 
 Runtime budgets cover the calls that ran. A checker pass covers one build configuration. Unknown is never a pass. Fix the code before you change its contract.
