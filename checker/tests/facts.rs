@@ -1797,3 +1797,34 @@ fn generated_losses_name_the_inserted_block_on_every_path() {
         );
     }
 }
+
+#[test]
+fn a_count_witness_can_pass_through_an_unchanged_helper() {
+    let mut entries = vec![
+        body("a", &[], &[1]),
+        body("b", &[], &[2]),
+        body("c", &[], &[]),
+    ];
+    entries[2].places.extend(pure_block(7));
+    entries[2].counts.copies = hidden_by("sample::c", 7);
+    entries[1].counts.copies = hidden_by("sample::c", 7);
+    let before = report(inferred(entries.clone()));
+    entries[0].counts.copies = hidden_by("sample::c", 7);
+    let after = report(inferred(entries));
+    let a = &after.bodies()[0].key;
+    let c = &after.bodies()[2].key;
+    assert_eq!(
+        compare(&before, &after).unwrap().changes,
+        BTreeMap::from([(
+            Cause::Place(Side::After, c, 0),
+            BTreeMap::from([(
+                a,
+                vec![Change::Bound(
+                    Metric::Copies,
+                    Bound::Finite(0),
+                    Bound::Unknown
+                )]
+            )])
+        )])
+    );
+}

@@ -4,6 +4,7 @@
 //! The report has no control flow or call multiplicities. A change in a count alone can
 //! therefore have no more precise explanation than the body whose count changed.
 //! Within the run that lost a bound, follow the count witness to its location and reason.
+//! A helper can already have carried that witness before the caller lost its bound.
 //! The operation can already have existed and now hide work. A position in a file named
 //! by a local definition or place is local. Only generated code without a position and
 //! positions outside those files (such as hidden dependency code) use the reason alone.
@@ -429,6 +430,12 @@ fn first_place(trace: Trace<'_>, body: &BodyFacts, other: &BodyFacts) -> Option<
     None
 }
 
+// a shared witness can pass through functions with no change of their own
+enum Role<'a> {
+    Changed(Change<'a>),
+    CarriesWitness,
+}
+
 // work in the report where a fact exists or a bound got worse. The two sides
 // can number the same bodies differently, so only match them by key
 fn trace<'a>(
@@ -449,7 +456,7 @@ fn trace<'a>(
         .chain(report.gaps().iter().filter_map(|gap| gap.source.as_ref()))
         .map(|site| site.file.as_str())
         .collect();
-    let mut changes = BTreeMap::<Trace, BTreeMap<usize, Change>>::new();
+    let mut routes = BTreeMap::<Trace, BTreeMap<usize, Role>>::new();
     for (i, body) in bodies.iter().enumerate() {
         let Some(&j) = peers.get(&body.key) else {
             continue;
@@ -460,24 +467,26 @@ fn trace<'a>(
                 Side::After => Change::Added(fact),
                 Side::Before => Change::Lost(fact),
             };
-            changes
+            routes
                 .entry(Trace::Fact(fact))
                 .or_default()
-                .insert(i, change);
+                .insert(i, Role::Changed(change));
         }
         for metric in [Metric::Allocations, Metric::Copies] {
             let (here, there) = (metric.bound(body), metric.bound(peer));
-            if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
+            let trace = Trace::count(metric, body, &files);
+            let role = if here > there || (here == Bound::Unknown && there != Bound::Unknown) {
                 let (old, new) = match side {
                     Side::After => (there, here),
                     Side::Before => (here, there),
                 };
-                let trace = Trace::count(metric, body, &files);
-                changes
-                    .entry(trace)
-                    .or_default()
-                    .insert(i, Change::Bound(metric, old, new));
-            }
+                Role::Changed(Change::Bound(metric, old, new))
+            } else if matches!(trace, Trace::Unknown(_, Witness::Local(..))) {
+                Role::CarriesWitness
+            } else {
+                continue;
+            };
+            routes.entry(trace).or_default().insert(i, role);
         }
     }
     // a different witness per body must not require clearing a whole graph per site
@@ -485,8 +494,11 @@ fn trace<'a>(
     let mut found = vec![None; bodies.len()];
     let mut pending = VecDeque::new();
     let mut visiting = vec![false; bodies.len()];
-    for (what, affected) in changes {
-        for &i in affected.keys() {
+    for (what, route) in routes {
+        if !route.values().any(|role| matches!(role, Role::Changed(_))) {
+            continue;
+        }
+        for &i in route.keys() {
             let body = &bodies[i];
             let peer = &other.bodies()[peers[&body.key]];
             if let Some(place) = first_place(what, body, peer) {
@@ -498,7 +510,7 @@ fn trace<'a>(
                         .get(&callee.key)
                         .is_some_and(|j| peer.runs.contains(j))
                     {
-                        if affected.contains_key(&next) {
+                        if route.contains_key(&next) {
                             callers[next].push(i);
                         }
                     } else if what.relevant(callee, &files) {
@@ -524,18 +536,21 @@ fn trace<'a>(
             share_counts(
                 metric,
                 bodies,
-                affected.keys().copied(),
+                route.keys().copied(),
                 &callers,
                 &mut found,
                 &mut visiting,
             );
         }
-        for (i, change) in affected {
-            let key = &bodies[i].key;
+        for (i, role) in route {
             callers[i].clear();
             let cause = found[i]
                 .take()
                 .expect("changed claims have evidence and counts have a cause");
+            let Role::Changed(change) = role else {
+                continue;
+            };
+            let key = &bodies[i].key;
             result
                 .entry(cause)
                 .or_default()
