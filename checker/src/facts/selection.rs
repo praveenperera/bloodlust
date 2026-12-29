@@ -16,9 +16,13 @@ use thiserror::Error;
 
 use super::{
     BodyFacts, FactsReport, PlaceFact,
-    compare::{Bound, Cause, Change, Differences, JudgeAgain, Metric, compare},
+    compare::{Bound, Cause, Change, Comparison, Differences, JudgeAgain, Metric, Side, compare},
 };
-use crate::{graph::UnknownDimension, policy::RootPath, report::CheckScope};
+use crate::{
+    graph::UnknownDimension,
+    policy::RootPath,
+    report::{Assumption, CheckScope},
+};
 
 /// Version of the JSON selection format
 pub const SELECTION_SCHEMA: u32 = 1;
@@ -175,6 +179,8 @@ pub enum Outcome<'a> {
 /// Results for the selected functions and all other differences
 #[derive(Debug, PartialEq, Eq)]
 pub struct Review<'a> {
+    /// Target-wide changes in trust, including when every function kept its facts
+    pub assumptions: BTreeMap<Assumption, Side>,
     /// Exactly one outcome per selected function
     pub functions: BTreeMap<&'a RootPath, Outcome<'a>>,
     /// Changes that do not break a selected fact
@@ -235,7 +241,10 @@ impl<'a> Selection<'a> {
     ///
     /// A different build requires a new judgment
     pub fn check(&self, current: &'a FactsReport) -> Result<Review<'a>, JudgeAgain> {
-        let changes = compare(self.baseline, current)?;
+        let Comparison {
+            changes,
+            assumptions,
+        } = compare(self.baseline, current)?;
         let old = definitions(self.baseline);
         let new = definitions(current);
         let mut losses = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
@@ -287,7 +296,11 @@ impl<'a> Selection<'a> {
             };
             functions.insert(path, outcome);
         }
-        Ok(Review { functions, advice })
+        Ok(Review {
+            assumptions,
+            functions,
+            advice,
+        })
     }
 }
 

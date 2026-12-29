@@ -12,7 +12,11 @@ use std::{
 use super::{
     BodyFacts, BodyKey, FactsBuild, FactsReport, GapReason, Place, PlaceFact, stored::claims,
 };
-use crate::{graph::UnknownDimension, quantities::Count, report::CheckScope};
+use crate::{
+    graph::UnknownDimension,
+    quantities::Count,
+    report::{Assumption, CheckScope},
+};
 
 /// Part of the build that must match before comparison
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -165,7 +169,7 @@ pub enum Change<'a> {
     Scope(&'a CheckScope, &'a CheckScope),
 }
 
-/// Report containing the changed operation or call
+/// Report containing the changed operation, call or assumption
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     /// A removal
@@ -191,6 +195,15 @@ pub enum Cause<'a> {
 
 /// Each cause once, with the changes to every affected body
 pub type Differences<'a> = BTreeMap<Cause<'a>, BTreeMap<&'a BodyKey, Vec<Change<'a>>>>;
+
+/// All changes between comparable reports
+#[derive(Debug, PartialEq, Eq)]
+pub struct Comparison<'a> {
+    /// Assumptions removed from or added to the target, without attribution to bodies
+    pub assumptions: BTreeMap<Assumption, Side>,
+    /// Changes to bodies and gaps, grouped by cause
+    pub changes: Differences<'a>,
+}
 
 impl BodyKey {
     /// Whether this is the function as written, excluding closures and instances
@@ -239,7 +252,7 @@ fn gaps(report: &FactsReport) -> BTreeMap<Identity<'_>, GapReason> {
 pub fn compare<'a>(
     before: &'a FactsReport,
     after: &'a FactsReport,
-) -> Result<Differences<'a>, JudgeAgain> {
+) -> Result<Comparison<'a>, JudgeAgain> {
     same_build(before.build(), after.build())?;
     let old = index(before);
     let new = index(after);
@@ -298,7 +311,16 @@ pub fn compare<'a>(
     }
     trace(Side::After, after, before, &old, &mut result);
     trace(Side::Before, before, after, &new, &mut result);
-    Ok(result)
+    let mut assumptions = BTreeMap::new();
+    for (side, here, there) in [(Side::Before, before, after), (Side::After, after, before)] {
+        for &assumption in here.assumptions().difference(there.assumptions()) {
+            assumptions.insert(assumption, side);
+        }
+    }
+    Ok(Comparison {
+        assumptions,
+        changes: result,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

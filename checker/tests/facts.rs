@@ -17,8 +17,8 @@ use bloodlust_checker::{
     },
     quantities::{Count, Counts, Position, Quantities},
     report::{
-        BuildIdentity, CallerOperation, CheckScope, DriverReport, Inferred, RULES_VERSION,
-        RootReport,
+        Assumption, BuildIdentity, CallerOperation, CheckScope, DriverReport, Inferred,
+        RULES_VERSION, RootReport,
     },
 };
 use serde_json::{from_str, from_value, json, to_string, to_value};
@@ -310,7 +310,7 @@ fn place_changes_are_shared_through_cycles_in_both_directions() {
         (&before, &after, Side::After),
         (&after, &before, Side::Before),
     ] {
-        let differences = compare(left, right).unwrap();
+        let differences = compare(left, right).unwrap().changes;
         assert_eq!(differences.len(), facts.len());
         for (i, fact) in facts.into_iter().enumerate() {
             let mut expected = vec![if side == Side::After {
@@ -349,7 +349,10 @@ fn a_changed_edge_explains_a_fact_across_renumbering_and_moved_lines() {
     let before = report(old.clone());
     old[2].places[0].source = Some(location(90));
     old[0].source = Some(location(3));
-    assert_eq!(compare(&before, &report(old)).unwrap(), BTreeMap::new());
+    assert_eq!(
+        compare(&before, &report(old)).unwrap().changes,
+        BTreeMap::new()
+    );
     let after = report(inferred(vec![
         body("a", &[], &[]),
         body("b", &[], &[2]),
@@ -358,7 +361,7 @@ fn a_changed_edge_explains_a_fact_across_renumbering_and_moved_lines() {
     ]));
     let [a, b, c, d] = std::array::from_fn(|i| &after.bodies()[i].key);
     assert_eq!(
-        compare(&before, &after).unwrap(),
+        compare(&before, &after).unwrap().changes,
         BTreeMap::from([
             (Cause::Body(a), BTreeMap::from([(a, vec![Change::New])])),
             (
@@ -371,7 +374,7 @@ fn a_changed_edge_explains_a_fact_across_renumbering_and_moved_lines() {
         ])
     );
     assert_eq!(
-        compare(&after, &before).unwrap(),
+        compare(&after, &before).unwrap().changes,
         BTreeMap::from([
             (Cause::Body(a), BTreeMap::from([(a, vec![Change::Gone])])),
             (
@@ -401,7 +404,7 @@ fn counts_compare_as_limits_and_keep_unknown_distinct() {
         let mut changed = a.clone();
         changed.counts.copies = count;
         assert_eq!(
-            compare(&baseline, &report(vec![changed])).unwrap(),
+            compare(&baseline, &report(vec![changed])).unwrap().changes,
             BTreeMap::from([(
                 Cause::CountOnly(key, Metric::Copies),
                 BTreeMap::from([(
@@ -416,7 +419,7 @@ fn counts_compare_as_limits_and_keep_unknown_distinct() {
     more.places.push(place(COPY));
     more.counts.copies = finite(2);
     assert_eq!(
-        compare(&baseline, &report(vec![more])).unwrap(),
+        compare(&baseline, &report(vec![more])).unwrap().changes,
         BTreeMap::from([(
             Cause::Place(Side::After, key, 1),
             BTreeMap::from([(
@@ -438,7 +441,10 @@ fn counts_compare_as_limits_and_keep_unknown_distinct() {
             site: Some(location(2)),
         },
     };
-    assert_eq!(compare(&first, &report(vec![a])).unwrap(), BTreeMap::new());
+    assert_eq!(
+        compare(&first, &report(vec![a])).unwrap().changes,
+        BTreeMap::new()
+    );
 }
 
 #[test]
@@ -453,7 +459,7 @@ fn a_gap_retains_its_reason_and_a_different_build_needs_a_new_judgment() {
     };
     let after = make(build(), vec![], vec![gap]).unwrap();
     assert_eq!(
-        compare(&before, &after).unwrap(),
+        compare(&before, &after).unwrap().changes,
         BTreeMap::from([(
             Cause::Body(key),
             BTreeMap::from([(key, vec![Change::Gap(GapReason::Async)])])
@@ -577,7 +583,7 @@ fn each_selected_loss_names_its_place_and_unselected_changes_stay_advice() {
             .check(&current)
             .unwrap();
         assert_eq!(unrelated.functions[&a.path], Outcome::Kept);
-        assert_eq!(unrelated.advice, compare(&base, &current).unwrap());
+        assert_eq!(unrelated.advice, compare(&base, &current).unwrap().changes);
     }
 }
 
@@ -974,7 +980,7 @@ fn gaps_match_instances_by_key_and_unkeyed_bodies_by_name() {
         ),
     ] {
         assert_eq!(
-            compare(a, b).unwrap(),
+            compare(a, b).unwrap().changes,
             BTreeMap::from([(Cause::Body(key), BTreeMap::from([(key, vec![expected])]))])
         );
     }
@@ -982,11 +988,74 @@ fn gaps_match_instances_by_key_and_unkeyed_bodies_by_name() {
     assert!(
         compare(&empty, &unkeyed)
             .unwrap()
+            .changes
             .contains_key(&Cause::UnkeyedGap("f", GapChange::Added(reason)))
     );
     assert!(
         compare(&unkeyed, &empty)
             .unwrap()
+            .changes
             .contains_key(&Cause::UnkeyedGap("f", GapChange::Removed(reason)))
     );
+}
+
+#[test]
+fn kept_services_still_show_changes_in_assumptions_and_gaps() {
+    let key = body("fresh", &[], &[]).key;
+    let gap = Gap {
+        key: Some(key.clone()),
+        name: "fresh".into(),
+        source: None,
+        reason: GapReason::ExpansionCap,
+    };
+    let with = |gaps, assumption| {
+        FactsReport::new(
+            "test".parse().unwrap(),
+            build(),
+            vec![body("a", &[], &[])],
+            gaps,
+            BTreeSet::from([Assumption::PanicMachinery, assumption]),
+        )
+        .unwrap()
+    };
+    let before = with(vec![], Assumption::PureAssembly);
+    let after = with(vec![gap], Assumption::ProcessTermination);
+    for (a, b, removed, added, gap_change) in [
+        (
+            &before,
+            &after,
+            Assumption::PureAssembly,
+            Assumption::ProcessTermination,
+            GapChange::Added(GapReason::ExpansionCap),
+        ),
+        (
+            &after,
+            &before,
+            Assumption::ProcessTermination,
+            Assumption::PureAssembly,
+            GapChange::Removed(GapReason::ExpansionCap),
+        ),
+    ] {
+        let assumptions = BTreeMap::from([(removed, Side::Before), (added, Side::After)]);
+        let gaps = BTreeMap::from([(
+            Cause::Body(&key),
+            BTreeMap::from([(&key, vec![Change::GapChanged(gap_change)])]),
+        )]);
+        let diff = compare(a, b).unwrap();
+        assert_eq!(diff.assumptions, assumptions);
+        assert_eq!(diff.changes, gaps);
+        let review = select(a, &["services"]).unwrap().check(b).unwrap();
+        assert_eq!(
+            review.functions,
+            BTreeMap::from([(&a.bodies()[0].key.path, Outcome::Kept)])
+        );
+        assert_eq!(review.assumptions, assumptions);
+        assert_eq!(review.advice, gaps);
+        assert_eq!(
+            suggest(b)
+                .map(|p| p.unwrap().path().clone())
+                .collect::<Vec<_>>(),
+            [a.bodies()[0].key.path.clone()]
+        );
+    }
 }
