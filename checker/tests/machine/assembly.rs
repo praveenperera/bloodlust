@@ -37,6 +37,12 @@ static TABLE: [Function; 5] = [uses_16, uses_64, uses_256, uses_1024, uses_4096]
 
 static mut OTHER: [u64; 1024] = [0; 1024];
 
+/// Has bytes in the file that the program can change
+static mut FILLED: [u64; 1024] = [1; 1024];
+
+/// Constant bytes, as many as ten bits can select
+static CONSTANT: [u8; 1024] = [1; 1024];
+
 functions! {
     uses_16 = call_16: ["mov byte ptr [rsp - 16], 1", "mov eax, 1", "ret"];
     uses_64 = call_64: ["mov byte ptr [rsp - 64], 1", "mov eax, 1", "ret"];
@@ -282,6 +288,27 @@ functions! {
         "mov rcx, rsp", "and ecx, 511", "lea rax, [rip + {other}]", "mov byte ptr [rax + rcx], 1",
         "mov eax, 1", "ret",
     ] (other = sym OTHER);
+    /// Does the same with a static that the file already fills
+    address_part_in_filled = call_address_part_in_filled: [
+        "mov rcx, rsp", "and ecx, 511", "lea rax, [rip + {other}]", "mov byte ptr [rax + rcx], 1",
+        "mov eax, 1", "ret",
+    ] (other = sym FILLED);
+    /// Goes from the thread pointer to the stack
+    thread_relative = call_thread_relative: [
+        "mov rcx, rsp", "sub rcx, fs:[0]", "mov byte ptr fs:[rcx - 100], 1", "mov eax, 1", "ret",
+    ];
+    /// Does the same with a second register
+    thread_relative_index = call_thread_relative_index: [
+        "mov rcx, rsp", "mov rdi, -100", "sub rdi, fs:[0]",
+        "mov byte ptr fs:[rcx + rdi], 1", "mov eax, 1", "ret",
+    ];
+    /// Takes an address apart, turns each part into a place in a table and back into a number
+    address_by_parts = call_address_by_parts: [
+        "xor eax, eax", "lea rdx, [rip + {table}]", "mov r8d, 5", "mov r9, rsp",
+        "shl r9, 14", "2:", "rol r9, 10", "mov rcx, r9", "and ecx, 1023",
+        "lea rcx, [rdx + rcx]", "sub rcx, rdx", "shl rax, 10", "or rax, rcx", "dec r8d",
+        "cmp r8d, 0", "jne 2b", "mov byte ptr [rax - 100], 1", "mov eax, 1", "ret",
+    ] (table = sym CONSTANT);
     /// Uses eight times an address to select a bit from the start of memory
     address_selects_bit = call_address_selects_bit: [
         "lea rcx, [rsp - 100]", "shl rcx, 3", "xor eax, eax", "bts [rax], rcx", "mov eax, 1",
@@ -295,7 +322,7 @@ functions! {
 }
 
 fn main() {
-    let entries: [(&str, measure::Entry); 53] = [
+    let entries: [(&str, measure::Entry); 57] = [
         ("call_16", call_16),
         ("call_64", call_64),
         ("call_256", call_256),
@@ -349,6 +376,10 @@ fn main() {
         ("call_known_address_as_index", call_known_address_as_index),
         ("call_address_part_in_file", call_address_part_in_file),
         ("call_address_part_in_static", call_address_part_in_static),
+        ("call_address_part_in_filled", call_address_part_in_filled),
+        ("call_thread_relative", call_thread_relative),
+        ("call_thread_relative_index", call_thread_relative_index),
+        ("call_address_by_parts", call_address_by_parts),
         ("call_address_selects_bit", call_address_selects_bit),
         ("call_address_part_behind_file", call_address_part_behind_file),
         // a trap on the other stack would end the measurement

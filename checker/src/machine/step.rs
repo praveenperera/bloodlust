@@ -284,6 +284,7 @@ impl<'image, 'data> Machine<'image, 'data> {
         // without a wrap around the smallest index gives the lowest address
         if address.is_local()
             && !matches!(address, Value::Stack(_))
+            && !is_thread_relative(parts.segment)
             && parts.base.is_gpr64()
             && parts.index.is_gpr64()
             // the index can also be the address, and its limits then say nothing about the depth
@@ -307,9 +308,14 @@ impl<'image, 'data> Machine<'image, 'data> {
     }
 
     fn address(&self, parts: &Parts, state: &State) -> Value {
-        // thread-local storage has its own base that no program value shows
-        if matches!(parts.segment, Register::FS | Register::GS) {
-            return Value::Opaque;
+        // the thread has its own base, but the rest can be the distance from it to the stack
+        if is_thread_relative(parts.segment) {
+            let is_local = |register: Register| match register {
+                Register::None => false,
+                register if register.is_gpr() => state.register(register).is_local(),
+                _ => state.leaked(),
+            };
+            return Value::unknown(is_local(parts.base) || is_local(parts.index));
         }
         // iced already added the instruction pointer to the displacement
         let mut address = match parts.base {
@@ -511,7 +517,13 @@ impl<'image, 'data> Machine<'image, 'data> {
             Mnemonic::Cdqe => plain(sign_extend(state.register(Register::EAX), 32, 64, state)),
             Mnemonic::Lea => {
                 let target = self.memory(instruction, state);
-                let value = target.address.narrow(bits);
+                let index = instruction.memory_index();
+                // the place in a table still tells the part of the address that selected it
+                let value = if index.is_gpr() && state.register(index).is_local() {
+                    Value::unknown(true)
+                } else {
+                    target.address.narrow(bits)
+                };
                 let limits = self.lea_limits(instruction, state, bits);
                 Some((value, limits))
             }
@@ -814,6 +826,11 @@ fn source_width(instruction: &Instruction) -> u32 {
     };
 
     (bytes as u32 * 8).clamp(8, 64)
+}
+
+/// Whether the processor adds the base of the thread to an address
+fn is_thread_relative(segment: Register) -> bool {
+    matches!(segment, Register::FS | Register::GS)
 }
 
 fn is_same_register(instruction: &Instruction) -> bool {
